@@ -10,41 +10,34 @@ Both come with the app and can be added as files.
 
 ## What ships
 
-- The Splitty themes (Salon, Salon Teal, Glass, Studio, Mica, Modern, Classic,
-  Retro, Aurora, Neon, Cozy, their light and gray variants, Adwaita), each as a
-  UI theme and as a terminal palette. Splitty Salon is the default: the rounded
-  sans-serif look of Splitty Modern in muted, neutral grays with an ochre
-  accent, terracotta for danger and sage for success. Neither end is harsh: its
-  surfaces are a dark gray that is not black, and those of Splitty Salon Light a
-  mid-light gray that is not white, with a slate teal accent. The terminal
-  palettes are in the same tones, with ANSI colors that are the interface's
-  terracotta, sage, ochre, slate blue, mauve and teal, light or dark enough to
-  read and to tell apart. Splitty Salon Teal is the same theme with grays that
-  lean to teal, the tones of the application icon, and Splitty Salon Teal Light
-  its counterpart on a warm, yellowish paper tone. Splitty Glass and Splitty
-  Glass Light combine frosted translucent surfaces (`blurred` window backdrop),
-  rounded `attached` tabs, hairline borders, and roomier terminal padding and
-  line height. Splitty Studio and Splitty Studio Light bring the same refined
-  spacing, subtle hairlines, and `pill` tabs on opaque obsidian and alabaster
-  surfaces. Splitty Mica and Splitty Mica Light pair a subtle `mica` backdrop
-  with `pill` tabs and wide Windows-style caption buttons. New settings show
-  Splitty Salon as their one theme, whatever the system's preference, and pair
-  it with Splitty Salon Light once they follow the system; settings that name
+- The Splitty themes (Glass, Studio, Mica, and Salon, each in dark and light),
+  each as a UI theme and as a paired terminal palette. **Splitty Glass** is the
+  default: smoked frosted-glass surfaces (`blurred` window backdrop), rounded
+  `attached` tabs, whisper-thin 1 px hairlines, and roomier terminal padding
+  and line height, paired with **Splitty Glass Light** when following the
+  system preference. **Splitty Studio** and **Splitty Studio Light** bring the
+  same spacing, hairlines, and floating `pill` tabs on opaque obsidian and
+  alabaster surfaces. **Splitty Mica** and **Splitty Mica Light** pair a subtle
+  `mica` backdrop with `pill` tabs and wide Windows-style caption buttons.
+  **Splitty Salon** and **Splitty Salon Light** remain bundled for the classic
+  warm neutral-gray look with ochre and slate-teal accents. New settings show
+  Splitty Glass as their one theme, whatever the system's preference, and pair
+  it with Splitty Glass Light once they follow the system; settings that name
   another theme keep it.
-- Splitty Modern and Splitty Modern Light were called Splitty Dark and Splitty
-  Light and keep those identifiers (`splitty-dark`, `splitty-light`).
-- The Windows themes, which also change the shape of the interface: Windows 11
-  Dark and Light (soft panels, small control corners, a centered title and wide
-  window buttons; the dark one's terminal palette is Splitty Classic on a
-  background nearer to its panels, the light one takes the default light
-  palette, Splitty Salon Light) and Windows Classic (3D edges, square corners,
-  a navy selection, a gradient title bar with boxed window buttons, and a black
-  console as its terminal palette). Their title-bar shape shows with Splitty
-  window decoration; see below. The colors of the Windows console are the
-  terminal palettes Campbell and Campbell Light.
-- The theme sets of [GPUI Kit](https://github.com/longbridge/gpui-kit)
-  (Catppuccin, Gruvbox, Tokyo Night, Solarized, Ayu, Everforest and others).
-- About 270 terminal palettes from
+- Platform themes: **Windows 11 Dark** and **Windows 11 Light** (soft panels,
+  small control corners, a centered title and wide window buttons), **Windows
+  Classic** (3D edges, square corners, a navy selection, a gradient title bar
+  with boxed window buttons, and a black console as its terminal palette), and
+  **macOS Classic Dark** and **macOS Classic Light**. Their title-bar shape
+  shows with Splitty window decoration; see below. The colors of the Windows
+  console are the terminal palettes Campbell and Campbell Light. Adwaita Dark
+  and Adwaita Light remain bundled internally for the GNOME System interface
+  style.
+- Curated community classics from [GPUI Kit](https://github.com/longbridge/gpui-kit):
+  **Catppuccin Mocha**, **Catppuccin Latte**, **Tokyo Night**, and **Gruvbox
+  Dark**. Additional theme sets can be dropped into the local `themes/` folder
+  at any time.
+- About 270 Ghostty-format terminal palettes from
   [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes),
   the collection Ghostty's themes come from. Only palettes whose license permits
   redistribution without further conditions are included; any other palette of
@@ -55,8 +48,8 @@ The files and their license notices are in `crates/splitty-gpui/themes/`;
 
 ## Choosing
 
-Settings, Appearance: one theme (the default, Splitty Salon), or a dark and a
-light one that follow the system (by default Splitty Salon and Splitty Salon
+Settings, Appearance: one theme (the default, Splitty Glass), or a dark and a
+light one that follow the system (by default Splitty Glass and Splitty Glass
 Light). Settings, Terminal:
 
 - **Terminal colors**: one palette for every mode, or "By interface mode".

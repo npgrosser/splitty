@@ -1764,7 +1764,7 @@ mod tests {
             let state = view.read(cx);
             assert_eq!(
                 state.snapshot.as_ref().unwrap().value(SettingsField::Theme),
-                Some(SettingsValue::Text("splitty-salon".into()))
+                Some(SettingsValue::Text("splitty-glass".into()))
             );
             // settings, Older server without metadata: the fields every
             // server knows stay editable within the fallback limits; the
@@ -1803,7 +1803,7 @@ mod tests {
             let selected = state.selects[&SettingsField::Theme].read(cx);
             assert_eq!(
                 selected.selected_value().map(String::as_str),
-                Some("Splitty Salon")
+                Some("Splitty Glass")
             );
         });
         show(
@@ -1844,13 +1844,13 @@ mod tests {
                 text("catppuccin-mocha")
             );
             assert_eq!(
-                choice(SettingsField::Theme, "Splitty Modern Light"),
-                text("splitty-light")
+                choice(SettingsField::Theme, "Splitty Glass Light"),
+                text("splitty-glass-light")
             );
             // A field for one mode offers that mode's entries.
             assert_eq!(
-                choice(SettingsField::ThemeLight, "Splitty Modern Light"),
-                text("splitty-light")
+                choice(SettingsField::ThemeLight, "Splitty Glass Light"),
+                text("splitty-glass-light")
             );
             assert_eq!(choice(SettingsField::ThemeLight, "Catppuccin Mocha"), None);
             assert_eq!(

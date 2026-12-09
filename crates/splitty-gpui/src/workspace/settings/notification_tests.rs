@@ -191,6 +191,14 @@ fn notification_switches_and_reset_use_real_local_settings_event_path() {
                         Availability::Full,
                     )),
                 );
+                // Applying the default theme may change terminal padding or
+                // line height and resize panes behind the settings panel.
+                while let Ok(command) = commands.try_recv() {
+                    assert!(
+                        matches!(command.kind(), Command::ResizePane { .. }),
+                        "appearance update may only resize terminals"
+                    );
+                }
                 window.update(|_, cx| {
                     assert!(
                         !view.read(cx).settings.read(cx).enabled(field),

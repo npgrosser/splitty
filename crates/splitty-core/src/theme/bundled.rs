@@ -4,6 +4,12 @@
 
 use super::types::ThemeFile;
 
+const SPLITTY_GLASS_TOML: &str = include_str!("bundled/splitty-glass.toml");
+const SPLITTY_GLASS_LIGHT_TOML: &str = include_str!("bundled/splitty-glass-light.toml");
+const SPLITTY_STUDIO_TOML: &str = include_str!("bundled/splitty-studio.toml");
+const SPLITTY_STUDIO_LIGHT_TOML: &str = include_str!("bundled/splitty-studio-light.toml");
+const SPLITTY_MICA_TOML: &str = include_str!("bundled/splitty-mica.toml");
+const SPLITTY_MICA_LIGHT_TOML: &str = include_str!("bundled/splitty-mica-light.toml");
 const SPLITTY_SALON_TOML: &str = include_str!("bundled/splitty-salon.toml");
 const SPLITTY_SALON_LIGHT_TOML: &str = include_str!("bundled/splitty-salon-light.toml");
 const SPLITTY_SALON_TEAL_TOML: &str = include_str!("bundled/splitty-salon-teal.toml");
@@ -22,6 +28,30 @@ const SPLITTY_CLASSIC_LIGHT_GRAY_TOML: &str =
     include_str!("bundled/splitty-classic-light-gray.toml");
 const ADWAITA_DARK_TOML: &str = include_str!("bundled/adwaita-dark.toml");
 const ADWAITA_LIGHT_TOML: &str = include_str!("bundled/adwaita-light.toml");
+
+pub fn splitty_glass() -> ThemeFile {
+    toml::from_str(SPLITTY_GLASS_TOML).expect("bundled splitty-glass.toml is valid")
+}
+
+pub fn splitty_glass_light() -> ThemeFile {
+    toml::from_str(SPLITTY_GLASS_LIGHT_TOML).expect("bundled splitty-glass-light.toml is valid")
+}
+
+pub fn splitty_studio() -> ThemeFile {
+    toml::from_str(SPLITTY_STUDIO_TOML).expect("bundled splitty-studio.toml is valid")
+}
+
+pub fn splitty_studio_light() -> ThemeFile {
+    toml::from_str(SPLITTY_STUDIO_LIGHT_TOML).expect("bundled splitty-studio-light.toml is valid")
+}
+
+pub fn splitty_mica() -> ThemeFile {
+    toml::from_str(SPLITTY_MICA_TOML).expect("bundled splitty-mica.toml is valid")
+}
+
+pub fn splitty_mica_light() -> ThemeFile {
+    toml::from_str(SPLITTY_MICA_LIGHT_TOML).expect("bundled splitty-mica-light.toml is valid")
+}
 
 pub fn splitty_salon() -> ThemeFile {
     toml::from_str(SPLITTY_SALON_TOML).expect("bundled splitty-salon.toml is valid")
@@ -96,6 +126,12 @@ pub fn adwaita_light() -> ThemeFile {
 
 pub fn bundled_theme(name: &str) -> Option<ThemeFile> {
     match name {
+        "splitty-glass" => Some(splitty_glass()),
+        "splitty-glass-light" => Some(splitty_glass_light()),
+        "splitty-studio" => Some(splitty_studio()),
+        "splitty-studio-light" => Some(splitty_studio_light()),
+        "splitty-mica" => Some(splitty_mica()),
+        "splitty-mica-light" => Some(splitty_mica_light()),
         "splitty-salon" => Some(splitty_salon()),
         "splitty-salon-light" => Some(splitty_salon_light()),
         "splitty-salon-teal" => Some(splitty_salon_teal()),
@@ -119,6 +155,12 @@ pub fn bundled_theme(name: &str) -> Option<ThemeFile> {
 
 pub fn bundled_names() -> Vec<String> {
     vec![
+        "splitty-glass".into(),
+        "splitty-glass-light".into(),
+        "splitty-studio".into(),
+        "splitty-studio-light".into(),
+        "splitty-mica".into(),
+        "splitty-mica-light".into(),
         "splitty-salon".into(),
         "splitty-salon-light".into(),
         "splitty-salon-teal".into(),
@@ -142,6 +184,26 @@ pub fn bundled_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_bundled_glass_parses() {
+        let (dark, light) = (splitty_glass(), splitty_glass_light());
+        assert_eq!(dark.name, "Splitty Glass");
+        assert_eq!(dark.palette.accent, "#82aaff");
+        assert_eq!(light.name, "Splitty Glass Light");
+        assert_eq!(light.palette.accent, "#2f6feb");
+        for name in [
+            "splitty-glass",
+            "splitty-glass-light",
+            "splitty-studio",
+            "splitty-studio-light",
+            "splitty-mica",
+            "splitty-mica-light",
+        ] {
+            assert!(bundled_theme(name).is_some(), "{name}");
+            assert!(bundled_names().iter().any(|listed| listed == name));
+        }
+    }
 
     #[test]
     fn test_bundled_dark_parses() {

@@ -9,8 +9,8 @@ use std::{collections::HashSet, path::Path, rc::Rc};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_themes.rs"));
 
-pub const DEFAULT_DARK: &str = "splitty-salon";
-pub const DEFAULT_LIGHT: &str = "splitty-salon-light";
+pub const DEFAULT_DARK: &str = "splitty-glass";
+pub const DEFAULT_LIGHT: &str = "splitty-glass-light";
 
 const MAX_THEME_SET_BYTES: u64 = 1024 * 1024;
 const MAX_THEMES_PER_SET: usize = 64;
@@ -164,6 +164,9 @@ pub struct UiTheme {
 #[derive(Debug, Default)]
 pub struct ThemeCatalog {
     ui: Vec<UiTheme>,
+    /// Internal desktop-profile themes (such as Adwaita for GNOME System style)
+    /// resolved via `ui(id)` without crowding the user-facing theme picker.
+    system_ui: Vec<UiTheme>,
     palettes: Vec<TerminalPalette>,
     /// Files of the themes directory that were not loaded, for the settings view.
     problems: Vec<String>,
@@ -176,7 +179,7 @@ impl ThemeCatalog {
         let mut catalog = Self::default();
         let mut seen = HashSet::new();
         for (file, text) in UI_THEME_SETS {
-            if let Err(problem) = catalog.add_theme_set(text, &mut seen) {
+            if let Err(problem) = catalog.add_theme_set(text, &mut seen, true) {
                 catalog.problems.push(format!("{file}: {problem}"));
             }
         }
@@ -200,7 +203,10 @@ impl ThemeCatalog {
         &self.problems
     }
     pub fn ui(&self, id: &str) -> Option<&UiTheme> {
-        self.ui.iter().find(|theme| theme.id == id)
+        self.ui
+            .iter()
+            .chain(self.system_ui.iter())
+            .find(|theme| theme.id == id)
     }
     pub fn palette(&self, id: &str) -> Option<&TerminalPalette> {
         self.palettes.iter().find(|palette| palette.id == id)
@@ -231,7 +237,12 @@ impl ThemeCatalog {
         })
     }
 
-    fn add_theme_set(&mut self, text: &str, seen: &mut HashSet<String>) -> Result<(), String> {
+    fn add_theme_set(
+        &mut self,
+        text: &str,
+        seen: &mut HashSet<String>,
+        bundled: bool,
+    ) -> Result<(), String> {
         let set: serde_json::Value =
             serde_json::from_str(text).map_err(|error| error.to_string())?;
         let themes = set
@@ -266,7 +277,12 @@ impl ThemeCatalog {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            self.ui.push(UiTheme {
+            let target = if bundled && matches!(id.as_str(), "adwaita-dark" | "adwaita-light") {
+                &mut self.system_ui
+            } else {
+                &mut self.ui
+            };
+            target.push(UiTheme {
                 id,
                 name: config.name.to_string(),
                 scheme: if config.mode.is_dark() {
@@ -328,7 +344,7 @@ impl ThemeCatalog {
                     } else {
                         std::fs::read_to_string(&path)
                             .map_err(|error| error.to_string())
-                            .and_then(|text| self.add_theme_set(&text, seen))
+                            .and_then(|text| self.add_theme_set(&text, seen, false))
                     };
                     if let Err(problem) = result {
                         self.problems.push(format!("{name}: {problem}"));
@@ -368,28 +384,42 @@ mod tests {
             let palette = catalog.default_palette(scheme).unwrap();
             assert_eq!(palette.is_dark(), scheme == ColorScheme::Dark);
         }
-        // The names stored by earlier versions still select a theme and a
-        // terminal palette of the same name.
+        // Curated bundled themes and their paired terminal palettes.
+        assert_eq!(catalog.ui_themes().len(), 17);
         for id in [
+            "splitty-glass",
+            "splitty-glass-light",
+            "splitty-studio",
+            "splitty-studio-light",
+            "splitty-mica",
+            "splitty-mica-light",
             "splitty-salon",
             "splitty-salon-light",
-            "splitty-dark",
-            "splitty-light",
-            "splitty-classic",
-            "splitty-classic-light",
-            "splitty-retro",
-            "splitty-aurora",
-            "splitty-neon",
-            "splitty-cozy",
-            "splitty-light-gray",
-            "splitty-classic-dark-gray",
-            "splitty-classic-light-gray",
             "adwaita-dark",
             "adwaita-light",
             "windows-classic",
         ] {
             assert!(catalog.ui(id).is_some(), "{id}");
             assert!(catalog.palette(id).is_some(), "{id}");
+        }
+        // Adwaita stays available for the GNOME desktop profile without
+        // crowding the user-facing theme picker.
+        assert!(catalog
+            .ui_themes()
+            .iter()
+            .all(|theme| !theme.id.starts_with("adwaita-")));
+        // Platform and curated community themes.
+        for id in [
+            "windows-11-dark",
+            "windows-11-light",
+            "macos-classic-dark",
+            "macos-classic-light",
+            "catppuccin-mocha",
+            "catppuccin-latte",
+            "tokyo-night",
+            "gruvbox-dark",
+        ] {
+            assert!(catalog.ui(id).is_some(), "{id}");
         }
         // Windows 11 Dark has a palette of its own, the light theme takes
         // the default one; the colors of the Windows console are palettes
@@ -399,7 +429,6 @@ mod tests {
         for id in ["campbell", "campbell-light"] {
             assert!(catalog.palette(id).is_some(), "{id}");
         }
-        assert!(catalog.ui("catppuccin-mocha").is_some());
         assert!(catalog.palette("catppuccin-mocha").is_some());
         let mut ids: Vec<_> = catalog.ui_themes().iter().map(|theme| &theme.id).collect();
         ids.sort();
@@ -423,7 +452,7 @@ mod tests {
                 {"name": "Mine Dark", "mode": "dark", "colors": {"background": "#101010"},
                  "splitty": {"tab-height": 28, "tab-accent": "none"}},
                 {"name": "Renamed", "mode": "light", "splitty": {"id": "mine-light"}},
-                {"name": "Splitty Dark", "mode": "light"},
+                {"name": "Splitty Glass", "mode": "light"},
                 {"name": "Broken Block", "mode": "dark", "splitty": {"tab-height": "tall"}}
             ]}"##,
         );
@@ -442,7 +471,7 @@ mod tests {
         assert_eq!(catalog.ui("mine-light").unwrap().name, "Renamed");
         // A bundled theme keeps its name.
         assert_eq!(
-            catalog.ui("splitty-dark").unwrap().scheme,
+            catalog.ui("splitty-glass").unwrap().scheme,
             ColorScheme::Dark
         );
         // A theme with an unreadable block loads with derived chrome.

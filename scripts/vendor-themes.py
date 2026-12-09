@@ -6,7 +6,8 @@ Usage: vendor-themes.py [--kit <checkout>] [--palettes <checkout>]
 Without a checkout the script clones the upstream repository (the themes
 directory only) into a temporary directory.
 
-- UI themes: every theme set in the toolkit repository's `themes/`.
+- UI themes: the curated theme sets in `CURATED_KIT` from the toolkit
+  repository's `themes/`.
 - Terminal palettes: the Ghostty-format palettes of iTerm2-Color-Schemes whose
   entry in that repository's `licenses.yml` names a license from `ALLOWED`.
   Palettes with an unknown, non-free or copyleft license are left out; a user
@@ -88,21 +89,40 @@ def licenses(path: Path) -> dict[str, tuple[str, str]]:
     return result
 
 
+CURATED_KIT: dict[str, set[str] | None] = {
+    "catppuccin.json": {"Catppuccin Latte", "Catppuccin Mocha"},
+    "gruvbox.json": {"Gruvbox Dark"},
+    "macos-classic.json": None,
+    "tokyonight.json": {"Tokyo Night"},
+}
+
+
 def vendor_kit(repo: Path) -> None:
+    import json
+
     target = THEMES / "ui/gpui-kit"
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
-    files = sorted((repo / "themes").glob("*.json"))
-    for file in files:
-        shutil.copyfile(file, target / file.name)
+    count = 0
+    for name, wanted in sorted(CURATED_KIT.items()):
+        src = repo / "themes" / name
+        if not src.is_file():
+            continue
+        if wanted is None:
+            shutil.copyfile(src, target / name)
+        else:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            data["themes"] = [t for t in data.get("themes", []) if t.get("name") in wanted]
+            (target / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        count += 1
     shutil.copyfile(repo / "LICENSE-APACHE", target / "LICENSE-APACHE")
     (target / "SOURCE.md").write_text(
-        f"UI theme sets from `themes/` of <{KIT_URL[:-4]}> at revision `{revision(repo)}`,\n"
-        "unchanged, under the Apache License 2.0 (`LICENSE-APACHE`). Each file names the\n"
+        f"Curated UI theme sets from `themes/` of <{KIT_URL[:-4]}> at revision `{revision(repo)}`,\n"
+        "under the Apache License 2.0 (`LICENSE-APACHE`). Each file names the\n"
         "author and origin of its color scheme.\n",
         encoding="utf-8",
     )
-    print(f"{len(files)} UI theme sets")
+    print(f"{count} curated UI theme sets")
 
 
 def vendor_palettes(repo: Path) -> None:

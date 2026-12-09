@@ -1531,7 +1531,7 @@ mod tests {
         let text = |value: &str| SettingsValue::Text(value.into());
         let chosen = shown(&Choices::from([
             (SettingsField::ThemeMode, text("auto")),
-            (SettingsField::ThemeLight, text("splitty-light-gray")),
+            (SettingsField::ThemeLight, text("splitty-salon-light")),
             (SettingsField::TerminalTheme, text(&palette.id)),
             (SettingsField::FontSize, SettingsValue::Number(16.)),
             (SettingsField::TerminalFontSize, SettingsValue::Number(18.)),
@@ -1544,7 +1544,7 @@ mod tests {
                 terminal_theme: &palette.id,
                 font_size: 16,
                 terminal_font_size: 18,
-                ..selection("splitty-light-gray")
+                ..selection("splitty-salon-light")
             },
             &catalog,
         );
@@ -1623,32 +1623,34 @@ mod tests {
     #[test]
     fn the_default_theme_keeps_its_chrome_and_terminal_colors() {
         let catalog = ThemeCatalog::load(None);
-        let dark = resolve(&selection("splitty-dark"), &catalog);
+        let dark = resolve(&selection(catalog::DEFAULT_DARK), &catalog);
         assert_eq!(dark.notice, None);
         assert_eq!(dark.scheme, ColorScheme::Dark);
+        assert_eq!(dark.window_background, WindowBackdrop::Blurred);
+        assert!(dark.is_translucent());
         assert_eq!(
-            (dark.surface, dark.raised, dark.overlay, dark.text),
-            (0x0f0f0f, 0x1a1a1a, 0x1e1e1e, 0xc8c8c8)
+            (dark.text, dark.secondary, dark.muted, dark.accent),
+            (0xeef0f4, 0x9da2ae, 0x6c7280, 0x82aaff)
         );
-        assert_eq!((dark.secondary, dark.muted), (0x6b6b6b, 0x505050));
+        assert_eq!((dark.hover_overlay, dark.shadow), (0xffffff14, 0x00000099));
         assert_eq!(
-            (dark.active, dark.hover, dark.accent),
-            (0x313131, 0x282828, 0x63a0ff)
-        );
-        assert_eq!((dark.hover_overlay, dark.shadow), (0xffffff0f, 0x00000073));
-        assert_eq!(
-            (dark.tab_height, dark.tab_font_size, dark.radius),
-            (32., 12., 8.)
+            (
+                dark.tab_height,
+                dark.tab_font_size,
+                dark.radius,
+                dark.control_radius
+            ),
+            (36., 12., 12., 7.)
         );
         assert_eq!((dark.tab_accent, dark.drag_over_border), (None, None));
-        assert_eq!((dark.font_size, dark.font_family.as_str()), (12., "UI"));
-        assert_eq!(dark.terminal.background, 0x0f0f0f);
-        assert_eq!(dark.terminal.ansi[4], 0x63a0ff);
+        assert_eq!((dark.font_size, dark.font_family.as_str()), (12.5, "UI"));
+        assert_eq!(dark.terminal.background, 0x18191c);
+        assert_eq!(dark.terminal.ansi[4], 0x82aaff);
         assert_eq!(
             (dark.selection_background, dark.selection_foreground),
-            (0x2a2a2a, 0xc8c8c8)
+            (0x3a4252, 0xf4f6fa)
         );
-        let light = resolve(&selection("splitty-light"), &catalog);
+        let light = resolve(&selection(catalog::DEFAULT_LIGHT), &catalog);
         assert_eq!(
             (light.notice.as_deref(), light.scheme),
             (None, ColorScheme::Light)
@@ -1667,9 +1669,9 @@ mod tests {
             window_buttons: "all".into(),
             title_bar_style: "theme".into(),
             theme_mode: "auto".into(),
-            theme: "splitty-dark".into(),
-            theme_dark: "splitty-dark".into(),
-            theme_light: "splitty-light".into(),
+            theme: "splitty-glass".into(),
+            theme_dark: "splitty-glass".into(),
+            theme_light: "splitty-glass-light".into(),
             font_size: 15,
             font_family: String::new(),
             zoom: 1.25,
@@ -1721,7 +1723,7 @@ mod tests {
             &ThemeSelection {
                 os_scheme: ColorScheme::Light,
                 font_size: 15,
-                ..selection("splitty-light")
+                ..selection("splitty-glass-light")
             },
             &catalog,
         );
@@ -1817,18 +1819,18 @@ mod tests {
             (shown.terminal.background, shown.notice)
         };
         let of = |id: &str| catalog.palette(id).unwrap().colors.background;
-        let mut chosen = selection("splitty-dark");
+        let mut chosen = selection("splitty-glass");
         chosen.terminal_theme_dark = "catppuccin-mocha";
         chosen.terminal_theme_light = "catppuccin-latte";
         assert_eq!(background(&chosen), (of("catppuccin-mocha"), None));
-        chosen.ui_theme = "splitty-light";
+        chosen.ui_theme = "splitty-glass-light";
         assert_eq!(background(&chosen), (of("catppuccin-latte"), None));
         chosen.terminal_theme = "nord";
         assert_eq!(background(&chosen), (of("nord"), None));
         // An unavailable palette shows the theme's and says so.
         chosen.terminal_theme = "no-such-palette";
         let (shown, notice) = background(&chosen);
-        assert_eq!(shown, of("splitty-light"));
+        assert_eq!(shown, of("splitty-glass-light"));
         assert!(notice.unwrap().contains("no-such-palette"));
         // A theme without a palette of its name takes the default of its mode.
         let unpaired = catalog
@@ -2068,12 +2070,12 @@ mod tests {
             assert!(contrast(text, rgb(shown.surface).into()) >= 7., "{id}");
             assert!(contrast(text, rgb(shown.active).into()) >= 7., "{id}");
         }
-        // Windows 11 Dark keeps Splitty Classic's colors on a background
-        // nearer to its panels; the light theme takes the default palette.
+        // Windows 11 Dark uses its own dark console palette; the light theme
+        // takes the default light palette.
         let dark = resolve(&selection("windows-11-dark"), &catalog).terminal;
-        let classic = catalog.palette("splitty-classic").unwrap();
         assert_eq!(dark.background, 0x141414);
-        assert_eq!(dark.ansi[1..], classic.colors.ansi[1..]);
+        assert_eq!(dark.foreground, 0xe8e8e8);
+        assert_eq!(dark.ansi[1], 0xe05050);
         assert_eq!(
             resolve(&selection("windows-11-light"), &catalog)
                 .terminal
@@ -2106,10 +2108,6 @@ mod tests {
             assert_eq!(f32::from(theme.radius), 0.);
             assert_eq!(f32::from(theme.radius_lg), 0.);
 
-            // A square theme that names its radius only in the `splitty`
-            // block squares the components too.
-            resolve(&selection("splitty-classic"), &catalog).apply_component_theme(cx);
-            assert_eq!(f32::from(cx.theme().radius), 0.);
             resolve(&selection("windows-11-dark"), &catalog).apply_component_theme(cx);
             let theme = cx.theme();
             assert_eq!(
@@ -2117,7 +2115,7 @@ mod tests {
                 (4., 8.)
             );
 
-            resolve(&selection("splitty-dark"), &catalog).apply_component_theme(cx);
+            resolve(&selection("splitty-salon"), &catalog).apply_component_theme(cx);
             let theme = cx.theme();
             assert!(theme.bevel.is_none());
             assert_eq!(theme.field, None);
@@ -2127,7 +2125,7 @@ mod tests {
     #[test]
     fn text_on_a_selected_entry_is_readable_without_a_token() {
         let catalog = ThemeCatalog::load(None);
-        let dark = resolve(&selection("splitty-dark"), &catalog);
+        let dark = resolve(&selection("splitty-salon"), &catalog);
         // A theme whose text already reads on `active` keeps it.
         assert_eq!(dark.active_text, dark.text);
         assert_eq!(
@@ -2174,7 +2172,7 @@ mod tests {
         let show = |selection: &ThemeSelection| {
             NativeAppearance::resolve(selection, &catalog, &fonts, "UI", "Mono")
         };
-        let mut chosen = selection("splitty-dark");
+        let mut chosen = selection("splitty-salon");
         chosen.font_size = 16;
         chosen.font_family = "'Missing Font', inter, sans-serif";
         let shown = show(&chosen);
@@ -2202,10 +2200,10 @@ mod tests {
         };
         let terminal = |shown: &NativeAppearance| shown.terminal_font.clone();
         // A theme without a proposal and no setting: the bundled font.
-        let plain = selection("splitty-classic");
+        let plain = selection("splitty-salon");
         assert_eq!(
             catalog
-                .ui("splitty-classic")
+                .ui("splitty-salon")
                 .unwrap()
                 .chrome
                 .terminal_font_family,
@@ -2273,7 +2271,7 @@ mod tests {
         }
 
         // The size: the setting's within the window's bounds, else the default.
-        let mut sized = selection("splitty-classic");
+        let mut sized = selection("splitty-salon");
         for (size, shown) in [
             (18, 18.),
             (8, 8.),

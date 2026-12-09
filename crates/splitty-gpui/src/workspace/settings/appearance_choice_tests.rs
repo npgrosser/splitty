@@ -203,7 +203,7 @@ fn a_chosen_theme_shows_at_once_and_gives_way_to_the_saved_value() {
         let (owner, mut commands) = setup(window, &view, |owner| {
             settings_snapshot_with_terminal(owner, 1, json!({}), json!({}))
         });
-        assert_eq!(remembered(window), "splitty-salon");
+        assert_eq!(remembered(window), "splitty-glass");
         let light = confirmed(
             window,
             &view,
@@ -211,13 +211,19 @@ fn a_chosen_theme_shows_at_once_and_gives_way_to_the_saved_value() {
                 owner,
                 9,
                 json!({}),
-                json!({"theme": "splitty-light"}),
+                json!({"theme": "splitty-glass-light"}),
             ),
         );
         assert_eq!(light.scheme, ColorScheme::Light);
 
         let field = SettingsField::Theme;
-        let request = choose(window, &view, &mut commands, field, text("splitty-light"));
+        let request = choose(
+            window,
+            &view,
+            &mut commands,
+            field,
+            text("splitty-glass-light"),
+        );
         assert_eq!(
             shown(window, &view).0,
             light.surface,
@@ -231,7 +237,7 @@ fn a_chosen_theme_shows_at_once_and_gives_way_to_the_saved_value() {
         assert!(status(window, &view, field)
             .unwrap()
             .starts_with("Applying"));
-        assert_eq!(remembered(window), "splitty-salon");
+        assert_eq!(remembered(window), "splitty-glass");
 
         // A read that was in flight before the write carries other changes
         // but not the choice: the choice stays drawn over it.
@@ -245,7 +251,7 @@ fn a_chosen_theme_shows_at_once_and_gives_way_to_the_saved_value() {
             shown(window, &view),
             (light.surface, light.terminal.background, 16.)
         );
-        assert_eq!(remembered(window), "splitty-salon");
+        assert_eq!(remembered(window), "splitty-glass");
         window.update(|_, cx| assert_eq!(view.read(cx).appearance_generation, 2));
 
         deliver(
@@ -264,14 +270,14 @@ fn a_chosen_theme_shows_at_once_and_gives_way_to_the_saved_value() {
             owner,
             3,
             json!({"fontSize": 16}),
-            json!({"theme": "splitty-classic"}),
+            json!({"theme": "splitty-studio"}),
         );
-        let classic = confirmed(window, &view, &saved);
-        assert_ne!(classic.surface, light.surface);
+        let studio = confirmed(window, &view, &saved);
+        assert_ne!(studio.surface, light.surface);
         deliver(window, &view, Update::Appearance(saved));
-        assert_eq!(shown(window, &view).0, classic.surface);
+        assert_eq!(shown(window, &view).0, studio.surface);
         assert_eq!(status(window, &view, field), None);
-        assert_eq!(remembered(window), "splitty-classic");
+        assert_eq!(remembered(window), "splitty-studio");
     });
 }
 
@@ -321,7 +327,13 @@ fn a_rejected_or_uncertain_choice_returns_to_the_confirmed_appearance() {
         );
 
         let field = SettingsField::Theme;
-        let request = choose(window, &view, &mut commands, field, text("splitty-light"));
+        let request = choose(
+            window,
+            &view,
+            &mut commands,
+            field,
+            text("splitty-glass-light"),
+        );
         assert_ne!(shown(window, &view).0, before.0);
         deliver(
             window,
@@ -387,7 +399,7 @@ fn a_terminal_size_choice_measures_the_terminals_and_a_rejection_measures_them_b
 fn a_read_for_the_other_os_preference_resolves_the_choice_for_it() {
     with_view(|window, view| {
         let appearance = json!({
-            "themeMode": "auto", "themeDark": "splitty-dark", "themeLight": "splitty-light"
+            "themeMode": "auto", "themeDark": "splitty-glass", "themeLight": "splitty-glass-light"
         });
         let first = appearance.clone();
         let (owner, mut commands) = setup(window, &view, move |owner| {
@@ -400,7 +412,7 @@ fn a_read_for_the_other_os_preference_resolves_the_choice_for_it() {
             &view,
             &mut commands,
             field,
-            text("splitty-light-gray"),
+            text("splitty-salon-light"),
         );
         assert_eq!(
             shown(window, &view),
@@ -411,7 +423,7 @@ fn a_read_for_the_other_os_preference_resolves_the_choice_for_it() {
         let read =
             settings_snapshot_for_scheme(owner, 2, ColorScheme::Light, json!({}), appearance);
         let chosen = json!({
-            "themeMode": "auto", "themeDark": "splitty-dark", "themeLight": "splitty-light-gray"
+            "themeMode": "auto", "themeDark": "splitty-glass", "themeLight": "splitty-salon-light"
         });
         let gray = confirmed(
             window,
