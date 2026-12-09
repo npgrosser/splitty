@@ -14,7 +14,7 @@ from typing import Callable
 
 
 # The height of the app's title bar in the scenes' theme and zoom.
-TITLE_BAR = 40
+TITLE_BAR = 38
 # Seconds the stand-in test run and build take, with a margin. A program that
 # ends in a pane nobody looks at leaves an unread mark, so a setup waits for
 # it while its pane has the focus.
@@ -29,7 +29,7 @@ class Scene:
     setup: Callable | None = None
     drawer: bool = False
     zoom: float = 1.25
-    theme: str = "splitty-salon"
+    theme: str = "splitty-glass"
     size: tuple[int, int] | None = None
     # The machines the scene reaches over SSH, by name.
     hosts: tuple[str, ...] = ()
@@ -85,8 +85,8 @@ def pointer(stage):
     """Five tabs become a layout by dragging them out of their group."""
     width, height = stage.size
     # The tab bar's height, and where the five tabs of the setup are.
-    bar = 17
-    monitor, serve, logs, tests, graph = 55, 175, 285, 440, 650
+    bar = 22
+    monitor, serve, logs, tests, graph = 58, 162, 262, 362, 500
     stage.wait(0.4)
     quick = dict(pause=0.35, pace=0.95)
     # The last tab takes the right half, two more the lower halves.
@@ -97,7 +97,7 @@ def pointer(stage):
     stage.drag((width * 0.5, height * 0.3), (width * 0.56, height * 0.33), pause=0.3, pace=0.9)
     stage.drag((width * 0.2, height * 0.5), (width * 0.21, height * 0.62), pause=0.3, pace=0.9)
     # A tab moves over to another group, beside the tab that is there.
-    stage.drag((monitor + 180, bar), (width * 0.56 + 160, bar), **quick)
+    stage.drag((monitor + 115, bar), (width * 0.56 + 160, bar), **quick)
     stage.move(width * 0.5, height * 0.45)
 
 
@@ -121,7 +121,7 @@ def customize_setup(stage):
 
 
 # The Theme list of the settings after the page is scrolled.
-THEME_SELECT = (430, 376)
+THEME_SELECT = (430, 357)
 
 
 def customize(stage):
@@ -132,7 +132,7 @@ def customize(stage):
     stage.click(*THEME_SELECT, pause=0.35)
     # The list filters by what is typed; it opens again from the keyboard,
     # wherever a theme's own metrics have put it. The last theme stays.
-    themes = (("Splitty Aurora", 0.9), ("Splitty Retro", 0.9), ("Windows Classic", 2.6))
+    themes = (("Splitty Glass Light", 1.0), ("Tokyo Night", 0.9), ("Windows Classic", 2.5))
     for index, (name, hold) in enumerate(themes):
         stage.type(name, delay=0.03, pause=0.25)
         stage.key("Return", label="", pause=hold)

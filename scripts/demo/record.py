@@ -31,7 +31,7 @@ import threading
 import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 import scenes
 
@@ -62,7 +62,7 @@ XImage._fields_ = [
 class Screen:
     """The private display, read through Xlib: its pixels and its pointer."""
 
-    def __init__(self, display: str, size: tuple[int, int]):
+    def __init__(self, display: str, size: tuple[int, int], window: int | None = None):
         self.lib = ctypes.CDLL("libX11.so.6")
         self.lib.XOpenDisplay.restype = ctypes.c_void_p
         self.lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -86,7 +86,18 @@ class Screen:
         else:
             raise RuntimeError(f"cannot open display {display}")
         self.root = self.lib.XDefaultRootWindow(self.display)
+        self.target = window if window is not None else self.root
         self.size = size
+        self.has_alpha = False
+        if window is not None:
+            probe = self.lib.XGetImage(self.display, window, 0, 0, 1, 1, ~0, 2)
+            if probe:
+                try:
+                    self.has_alpha = probe.contents.depth == 32
+                finally:
+                    probe.contents.destroy_image(probe)
+            if not self.has_alpha:
+                self.target = self.root
         self.lib.XFlush.argtypes = [ctypes.c_void_p]
         self.test = ctypes.CDLL("libXtst.so.6")
         self.test.XTestFakeMotionEvent.argtypes = [
@@ -141,9 +152,9 @@ class Screen:
         self.lib.XFlush(self.display)
 
     def grab(self) -> bytes:
-        """The screen as BGRX rows."""
+        """The target drawable as BGRA (32-bit window) or BGRX (root) rows."""
         width, height = self.size
-        image = self.lib.XGetImage(self.display, self.root, 0, 0, width, height, ~0, 2)
+        image = self.lib.XGetImage(self.display, self.target, 0, 0, width, height, ~0, 2)
         if not image:
             raise RuntimeError("XGetImage failed")
         try:
@@ -463,6 +474,40 @@ def key_chip(label: str, font, grow: float) -> Image.Image:
     return chip
 
 
+def glass_backdrop(size: tuple[int, int]) -> Image.Image:
+    """A subtle blurred desktop backdrop for translucent themes in Xvfb."""
+    w, h = size
+    sw, sh = max(1, w // 8), max(1, h // 8)
+    base = Image.new("RGB", (sw, sh), (26, 30, 38))
+    draw = ImageDraw.Draw(base, "RGBA")
+    for cx, cy, rx, ry, color in (
+        (0.18, 0.22, 0.42, 0.48, (74, 110, 158, 175)),
+        (0.76, 0.28, 0.44, 0.46, (54, 102, 104, 165)),
+        (0.55, 0.78, 0.48, 0.44, (116, 86, 62, 155)),
+        (0.88, 0.82, 0.36, 0.40, (66, 72, 126, 150)),
+        (0.12, 0.85, 0.34, 0.36, (44, 82, 92, 145)),
+    ):
+        draw.ellipse(
+            ((cx - rx) * sw, (cy - ry) * sh, (cx + rx) * sw, (cy + ry) * sh),
+            fill=color,
+        )
+    return base.resize((w, h), Image.BICUBIC).filter(ImageFilter.GaussianBlur(radius=28))
+
+
+def composite_frame(pixels: bytes, size: tuple[int, int], backdrop: Image.Image | None) -> Image.Image:
+    """Decode one grabbed frame, compositing premultiplied translucent pixels over `backdrop`."""
+    if backdrop is None:
+        return Image.frombuffer("RGB", size, pixels, "raw", "BGRX", 0, 1).convert("RGBA")
+    rgba = Image.frombuffer("RGBA", size, pixels, "raw", "BGRA", 0, 1)
+    r, g, b, a = rgba.split()
+    rgb = Image.merge("RGB", (r, g, b))
+    if a.getextrema()[0] < 255:
+        inv = ImageChops.invert(a)
+        under = ImageChops.multiply(backdrop, Image.merge("RGB", (inv, inv, inv)))
+        rgb = ImageChops.add(rgb, under)
+    return rgb.convert("RGBA")
+
+
 def compose(recorder: Recorder, stage: Stage, length: float, size, font_path: str | None):
     """The recorded frames with the pointer and the key chips drawn in."""
     # The pointer and the chips keep their share of a clip of any width.
@@ -470,6 +515,7 @@ def compose(recorder: Recorder, stage: Stage, length: float, size, font_path: st
     font = ImageFont.truetype(font_path, round(15 * grow))
     cursor = cursor_sprite(grow)
     chips = {label: key_chip(label, font, grow) for _, _, label in stage.keys}
+    backdrop = glass_backdrop(size) if recorder.screen.has_alpha else None
     # A chip appearing or leaving is a frame of its own.
     moments = sorted({0.0} | {frame[0] for frame in recorder.frames}
                      | {t for start, end, _ in stage.keys for t in (start, end)})
@@ -480,7 +526,7 @@ def compose(recorder: Recorder, stage: Stage, length: float, size, font_path: st
         while index + 1 < len(recorder.frames) and recorder.frames[index + 1][0] <= moment:
             index += 1
         _, pixels, pointer = recorder.frames[index]
-        image = Image.frombuffer("RGB", size, pixels, "raw", "BGRX", 0, 1).convert("RGBA")
+        image = composite_frame(pixels, size, backdrop)
         shown = [label for start, end, label in stage.keys if start <= moment < end]
         if shown:
             chip = chips[shown[-1]]
@@ -581,7 +627,7 @@ def record(scene, args, out: Path, display: str):
         if scene.setup:
             scene.setup(stage)
             time.sleep(1.2)
-        recorder = Recorder(Screen(display, size))
+        recorder = Recorder(Screen(display, size, window=int(handle)))
         stage.recorder, stage.fast = recorder, False
         recorder.start()
         time.sleep(0.5)
