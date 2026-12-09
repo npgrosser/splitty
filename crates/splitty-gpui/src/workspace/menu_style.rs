@@ -40,7 +40,7 @@ fn surface(appearance: &NativeAppearance) -> Div {
         .flex_col()
         .p(chrome_rems(PANEL_PADDING))
         .min_w(chrome_rems(PANEL_MIN_WIDTH))
-        .bg(rgb(appearance.overlay))
+        .bg(appearance.overlay_bg())
         .rounded(chrome_rems(appearance.radius))
         .shadow(vec![BoxShadow {
             color: rgba(appearance.shadow).into(),
@@ -76,7 +76,7 @@ pub(super) fn framed(appearance: &NativeAppearance, scrolling: impl IntoElement)
         div()
             .flex()
             .flex_col()
-            .bg(rgb(appearance.overlay))
+            .bg(appearance.overlay_bg())
             .rounded(chrome_rems(appearance.radius))
             .edged(appearance, Relief::Frame)
             .child(scrolling)
@@ -95,11 +95,11 @@ const ROW_GROUP: &str = "menu-row";
 /// turns a danger row red.
 pub(super) fn item(appearance: &NativeAppearance, highlighted: bool, danger: bool) -> Div {
     let (background, text) = if danger {
-        (appearance.danger_hover, appearance.danger)
+        (appearance.danger_hover_bg(), appearance.danger)
     } else {
-        (appearance.menu_hover, appearance.menu_hover_text)
+        (appearance.menu_hover_bg(), appearance.menu_hover_text)
     };
-    let (focus, focus_text) = (appearance.menu_hover, appearance.menu_hover_text);
+    let (focus, focus_text) = (appearance.menu_hover_bg(), appearance.menu_hover_text);
     div()
         .group(ROW_GROUP)
         .flex()
@@ -111,10 +111,8 @@ pub(super) fn item(appearance: &NativeAppearance, highlighted: bool, danger: boo
         .py(chrome_rems(ITEM_PADDING_Y))
         .rounded(chrome_rems(appearance.corner(ITEM_RADIUS)))
         .cursor_pointer()
-        .when(highlighted, |row| {
-            row.bg(rgb(focus)).text_color(rgb(focus_text))
-        })
-        .hover(move |row| row.bg(rgb(background)).text_color(rgb(text)))
+        .when(highlighted, |row| row.bg(focus).text_color(rgb(focus_text)))
+        .hover(move |row| row.bg(background).text_color(rgb(text)))
 }
 
 /// `color` as it reads on a highlighted row: itself where it stands out on
@@ -159,7 +157,7 @@ pub(super) fn separator(appearance: &NativeAppearance) -> Div {
         .mb(chrome_rems(SEPARATOR_BELOW))
         .mx(chrome_rems(SEPARATOR_INSET));
     line.edged_or(appearance, Relief::Etched, Sides::TOP, |line| {
-        line.h(px(1.)).bg(rgb(appearance.subtle_border))
+        line.h(px(1.)).bg(appearance.subtle_border_rgba())
     })
 }
 
@@ -253,7 +251,7 @@ pub(super) fn badge(
         .px(chrome_rems(4.))
         .py(px(1.))
         .border_1()
-        .border_color(rgb(appearance.border))
+        .border_color(appearance.border_rgba())
         .rounded(chrome_rems(appearance.corner(BADGE_RADIUS)))
         .text_size(chrome_rems(BADGE_TEXT))
         .child(text.into())

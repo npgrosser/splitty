@@ -57,6 +57,7 @@ struct RootView {
     startup_title_bar_style: TitleBarStyle,
     startup_window_decoration: WindowDecoration,
     requested_decoration: Option<WindowDecorations>,
+    requested_background: Option<WindowBackgroundAppearance>,
     gnome: bool,
     system_font: SystemFont,
     _desktop_observers: Vec<Subscription>,
@@ -219,6 +220,7 @@ impl RootView {
             startup_title_bar_style: title_bar_style,
             startup_window_decoration: window_decoration,
             requested_decoration: None,
+            requested_background: None,
             gnome,
             system_font,
             _desktop_observers: desktop_observers,
@@ -306,6 +308,18 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(workspace) = self.workspace.as_ref().and_then(|w| w.upgrade()) {
+            let background = workspace.read(cx).appearance().window_background.gpui();
+            if self.requested_background != Some(background) {
+                window.set_background_appearance(background);
+                gpui_kit::component::set_window_transparent_surface(
+                    window,
+                    cx,
+                    background != gpui_kit::WindowBackgroundAppearance::Opaque,
+                );
+                self.requested_background = Some(background);
+            }
+        }
         if cfg!(target_os = "linux") && self.workspace.is_some() {
             let decoration = self
                 .workspace

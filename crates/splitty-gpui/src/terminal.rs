@@ -347,8 +347,10 @@ struct SearchPaint<'a> {
 
 #[derive(Clone, Copy)]
 struct PaintGeometry {
-    /// The pane: what is painted, and clipped to.
-    bounds: Bounds<Pixels>,
+    /// The full unpadded pane bounds: background fill and outer clip.
+    pane_bounds: Bounds<Pixels>,
+    /// The padded inner grid area: what rows and cells clip to.
+    content_bounds: Bounds<Pixels>,
     metrics: TerminalMetrics,
     /// The emulator's grid, the session's PTY size, at the pane's origin.
     grid: Size,
@@ -362,7 +364,8 @@ impl PaintGeometry {
     /// Where the grid's rows and columns lie, moved up by `shift` rows.
     fn grid_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
-            self.bounds.origin - point(px(0.), self.metrics.line_height * f32::from(self.shift)),
+            self.content_bounds.origin
+                - point(px(0.), self.metrics.line_height * f32::from(self.shift)),
             size(
                 self.metrics.cell_width * f32::from(self.grid.cols),
                 self.metrics.line_height * f32::from(self.grid.rows),
@@ -448,7 +451,7 @@ pub(crate) struct TerminalPresentation {
 
 impl TerminalPresentation {
     pub(crate) fn bounds(&self) -> Bounds<Pixels> {
-        self.geometry.bounds
+        self.geometry.pane_bounds
     }
 
     pub(crate) fn is_valid(&self, cx: &App) -> bool {
@@ -461,22 +464,27 @@ impl TerminalPresentation {
 
 impl RenderOnce for TerminalPresentation {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let size = self.geometry.bounds.size;
+        let size = self.geometry.pane_bounds.size;
         canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
                 if !self.is_valid(cx) || window.scale_factor() != self.display_scale {
                     return;
                 }
+                let delta = bounds.origin - self.geometry.pane_bounds.origin;
                 let geometry = PaintGeometry {
                     // Translation belongs to the outgoing viewport. Its size
                     // and cell metrics remain those of the last live layout.
-                    bounds: Bounds::new(bounds.origin, self.geometry.bounds.size),
+                    pane_bounds: Bounds::new(bounds.origin, self.geometry.pane_bounds.size),
+                    content_bounds: Bounds::new(
+                        self.geometry.content_bounds.origin + delta,
+                        self.geometry.content_bounds.size,
+                    ),
                     ..self.geometry
                 };
                 window.with_content_mask(
                     Some(ContentMask {
-                        bounds: geometry.bounds,
+                        bounds: geometry.pane_bounds,
                     }),
                     |window| {
                         self.terminal.update(cx, |terminal, cx| {
@@ -551,12 +559,14 @@ struct TerminalMetrics {
     font_size: Pixels,
     line_height: Pixels,
     cell_width: Pixels,
+    line_height_factor: f32,
+    underline_inset: Pixels,
 }
 
 impl TerminalMetrics {
     /// `size` is the configured text size in pixels, `scale` the zoom's,
     /// within the levels of the local service.
-    fn new(size: f32, scale: f32) -> Self {
+    fn new(size: f32, scale: f32, line_height_factor: f32) -> Self {
         let scale = if scale.is_finite() && scale > 0. {
             scale
         } else {
@@ -567,13 +577,24 @@ impl TerminalMetrics {
         } else {
             BASE_FONT_SIZE
         };
+        let line_height_factor =
+            if line_height_factor.is_finite() && (1. ..=2.).contains(&line_height_factor) {
+                line_height_factor
+            } else {
+                1.
+            };
         let relative = size / BASE_FONT_SIZE * scale;
+        let natural = px(BASE_LINE_HEIGHT * relative);
+        let line_height = px(BASE_LINE_HEIGHT * relative * line_height_factor);
+        let underline_inset = ((line_height - natural) / 2.).floor().max(px(0.));
         Self {
             scale,
             font_size: px(size * scale),
-            line_height: px(BASE_LINE_HEIGHT * relative),
+            line_height,
             // This value is provisional until layout measures the actual face.
             cell_width: px(BASE_CELL_WIDTH * relative),
+            line_height_factor,
+            underline_inset,
         }
     }
 
@@ -810,8 +831,11 @@ pub struct Terminal {
     commands: Box<dyn Fn(Command) -> std::result::Result<(), String>>,
     command_error: Option<String>,
     focus: FocusHandle,
+    pane_bounds: Bounds<Pixels>,
     bounds: Bounds<Pixels>,
     metrics: TerminalMetrics,
+    padding: (f32, f32),
+    background_opacity: f32,
     geometry_ready: bool,
     presentation_epoch: u64,
     display_scale: f32,
@@ -909,8 +933,11 @@ impl Terminal {
             commands: Box::new(commands),
             command_error: None,
             focus: cx.focus_handle(),
+            pane_bounds: Bounds::default(),
             bounds: Bounds::default(),
-            metrics: TerminalMetrics::new(font.size, 1.),
+            metrics: TerminalMetrics::new(font.size, 1., 1.),
+            padding: (0., 0.),
+            background_opacity: 1.,
             geometry_ready: false,
             presentation_epoch: 0,
             display_scale: 1.,
@@ -1037,7 +1064,7 @@ impl Terminal {
     /// Stage the confirmed scale. The next visible layout measures the font
     /// before any painting, hit testing or PTY size claim uses new geometry.
     pub fn set_zoom(&mut self, scale: f32, cx: &mut Context<Self>) {
-        let metrics = TerminalMetrics::new(self.font.size, scale);
+        let metrics = TerminalMetrics::new(self.font.size, scale, self.metrics.line_height_factor);
         if self.metrics.scale == metrics.scale {
             return;
         }
@@ -1049,7 +1076,7 @@ impl Terminal {
     /// any painting, hit testing or PTY size claim uses the new geometry,
     /// and the PTY learns a grid size that changed.
     pub(crate) fn set_font(&mut self, font: TerminalFont, scale: f32, cx: &mut Context<Self>) {
-        let metrics = TerminalMetrics::new(font.size, scale);
+        let metrics = TerminalMetrics::new(font.size, scale, self.metrics.line_height_factor);
         if self.font == font && self.metrics.scale == metrics.scale {
             return;
         }
@@ -1058,6 +1085,46 @@ impl Terminal {
             self.font = font;
         }
         self.restage(metrics, cx);
+    }
+
+    /// Update theme-driven terminal presentation: default background opacity,
+    /// inner padding (pixels before zoom) and line-height multiplier.
+    pub(crate) fn apply_presentation_style(
+        &mut self,
+        opacity: f32,
+        padding: (f32, f32),
+        line_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0., 1.)
+        } else {
+            1.
+        };
+        let padding = (
+            if padding.0.is_finite() {
+                padding.0.clamp(0., 32.)
+            } else {
+                0.
+            },
+            if padding.1.is_finite() {
+                padding.1.clamp(0., 32.)
+            } else {
+                0.
+            },
+        );
+        let metrics = TerminalMetrics::new(self.font.size, self.metrics.scale, line_height);
+        let geometry_changed = self.padding != padding
+            || self.metrics.line_height_factor != metrics.line_height_factor;
+        let opacity_changed = self.background_opacity != opacity;
+        self.background_opacity = opacity;
+        self.padding = padding;
+        if geometry_changed {
+            self.restage(metrics, cx);
+        } else if opacity_changed {
+            self.content_revision = self.content_revision.wrapping_add(1);
+            cx.notify();
+        }
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -1087,7 +1154,9 @@ impl Terminal {
     /// the next layout as after `set_zoom`; the PTY learns its size once no
     /// further step came for a moment, so a burst costs one resize.
     pub fn step_zoom(&mut self, scale: f32, cx: &mut Context<Self>) {
-        if self.metrics.scale == TerminalMetrics::new(self.font.size, scale).scale {
+        if self.metrics.scale
+            == TerminalMetrics::new(self.font.size, scale, self.metrics.line_height_factor).scale
+        {
             return;
         }
         self.set_zoom(scale, cx);
@@ -1351,7 +1420,8 @@ impl Terminal {
 
     fn paint_geometry(&self) -> PaintGeometry {
         PaintGeometry {
-            bounds: self.bounds,
+            pane_bounds: self.pane_bounds,
+            content_bounds: self.bounds,
             metrics: self.metrics,
             grid: self.size,
             shift: self.grid_shift,
@@ -2400,7 +2470,13 @@ impl Terminal {
     }
 
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = (self.bounds, self.metrics, self.display_scale);
+        let previous = (
+            self.pane_bounds,
+            self.bounds,
+            self.metrics,
+            self.display_scale,
+        );
+        self.pane_bounds = bounds;
         self.bounds = bounds;
         let font_id = window.text_system().resolve_font(&self.face);
         if let Ok(advance) = window
@@ -2409,20 +2485,47 @@ impl Terminal {
         {
             let width = advance.width.max(px(1.));
             let text = window.text_system();
-            let line_height = (text.ascent(font_id, self.metrics.font_size)
+            let natural = (text.ascent(font_id, self.metrics.font_size)
                 + text.descent(font_id, self.metrics.font_size).abs())
             .round()
             .max(px(1.));
-            if width != self.metrics.cell_width || line_height != self.metrics.line_height {
+            let line_height = px((f32::from(natural) * self.metrics.line_height_factor)
+                .round()
+                .max(1.));
+            let underline_inset = ((line_height - natural) / 2.).floor().max(px(0.));
+            if width != self.metrics.cell_width
+                || line_height != self.metrics.line_height
+                || underline_inset != self.metrics.underline_inset
+            {
                 self.metrics.cell_width = width;
                 self.metrics.line_height = line_height;
+                self.metrics.underline_inset = underline_inset;
                 self.row_cache.clear();
                 self.content_revision = self.content_revision.wrapping_add(1);
             }
         }
-        // As the web client's balanced window padding, the space left over by
-        // whole cells is split evenly: removing its leading half keeps the grid.
-        let bounds = self.metrics.balanced(bounds);
+        // Apply theme inner padding (clamped so small panes keep a usable grid),
+        // then balance any sub-cell remainder evenly.
+        let inner = if self.padding.0 > 0. || self.padding.1 > 0. {
+            let max_x = ((f32::from(bounds.size.width) - f32::from(self.metrics.cell_width) * 2.)
+                / 2.)
+                .max(0.);
+            let max_y = ((f32::from(bounds.size.height) - f32::from(self.metrics.line_height))
+                / 2.)
+                .max(0.);
+            let pad_x = px((self.padding.0 * self.metrics.scale).round().min(max_x));
+            let pad_y = px((self.padding.1 * self.metrics.scale).round().min(max_y));
+            Bounds::new(
+                bounds.origin + point(pad_x, pad_y),
+                gpui_kit::size(
+                    (bounds.size.width - pad_x * 2.).max(px(0.)),
+                    (bounds.size.height - pad_y * 2.).max(px(0.)),
+                ),
+            )
+        } else {
+            bounds
+        };
+        let bounds = self.metrics.balanced(inner);
         self.bounds = bounds;
         // Pixel positions are floats; clamp before converting to protocol cell dimensions.
         let size = self
@@ -2430,7 +2533,14 @@ impl Terminal {
             .grid_size(bounds.size.width, bounds.size.height);
         let scale = window.scale_factor();
         self.display_scale = scale;
-        if previous != (self.bounds, self.metrics, self.display_scale) {
+        if previous
+            != (
+                self.pane_bounds,
+                self.bounds,
+                self.metrics,
+                self.display_scale,
+            )
+        {
             self.invalidate_presentation();
         }
         let was_ready = self.geometry_ready;
@@ -2571,7 +2681,7 @@ impl Terminal {
         let geometry = self.paint_geometry();
         let painted = window.with_content_mask(
             Some(ContentMask {
-                bounds: geometry.bounds,
+                bounds: geometry.pane_bounds,
             }),
             |window| self.paint_engine(geometry, true, window, cx),
         );
@@ -2624,140 +2734,161 @@ impl Terminal {
         let cursor = frame.cursor;
         self.paint_sequence = self.paint_sequence.wrapping_add(1);
         let current_frame = self.paint_sequence;
-        window.paint_quad(fill(geometry.bounds, rgb(base)));
+        let background_fill = terminal_bg_rgba(base, self.background_opacity);
+        window.paint_quad(fill(geometry.pane_bounds, background_fill));
         let pane = geometry;
         // Rows, images and the cursor lie on the grid, which can be smaller
-        // or larger than the pane and moved up; the pane clips it.
-        let geometry = PaintGeometry {
-            bounds: pane.grid_bounds(),
-            ..pane
-        };
-        // Images: their pixels are read once per generation and kept as
-        // textures while they are on screen.
-        let placements = frame.images()?;
-        let mut stale = std::mem::take(&mut self.image_cache);
-        for placement in &placements {
-            if self.image_cache.contains_key(&placement.image_id) {
-                continue;
-            }
-            let texture = match stale.remove(&placement.image_id) {
-                Some((generation, texture)) if generation == placement.generation => Some(texture),
-                replaced => {
-                    if let Some((_, texture)) = replaced {
-                        let _ = window.drop_image(texture);
+        // or larger than the pane and moved up; the padded pane area clips it.
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: pane.content_bounds,
+            }),
+            |window| {
+                let geometry = PaintGeometry {
+                    content_bounds: pane.grid_bounds(),
+                    ..pane
+                };
+                // Images: their pixels are read once per generation and kept as
+                // textures while they are on screen.
+                let placements = frame.images()?;
+                let mut stale = std::mem::take(&mut self.image_cache);
+                for placement in &placements {
+                    if self.image_cache.contains_key(&placement.image_id) {
+                        continue;
                     }
-                    frame.image_pixels(placement.image_id)?.and_then(|pixels| {
-                        image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra).map(
-                            |buffer| Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
-                        )
-                    })
+                    let texture = match stale.remove(&placement.image_id) {
+                        Some((generation, texture)) if generation == placement.generation => {
+                            Some(texture)
+                        }
+                        replaced => {
+                            if let Some((_, texture)) = replaced {
+                                let _ = window.drop_image(texture);
+                            }
+                            frame.image_pixels(placement.image_id)?.and_then(|pixels| {
+                                image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)
+                                    .map(|buffer| {
+                                        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+                                    })
+                            })
+                        }
+                    };
+                    if let Some(texture) = texture {
+                        self.image_cache
+                            .insert(placement.image_id, (placement.generation, texture));
+                    }
                 }
-            };
-            if let Some(texture) = texture {
-                self.image_cache
-                    .insert(placement.image_id, (placement.generation, texture));
-            }
-        }
-        for (_, texture) in stale.into_values() {
-            let _ = window.drop_image(texture);
-        }
-        let display_scale = window.scale_factor();
-        paint_images(
-            &placements,
-            false,
-            &self.image_cache,
-            geometry,
-            display_scale,
-            window,
-        );
-        while let Some(mut row) = frame.next_row()? {
-            let index = row.index;
-            let id = row.id;
-            if needs_shape(self.row_cache.get(&id), row.dirty, full_dirty) {
-                let cached = shape_row(
-                    &mut row,
-                    RowFaces {
-                        face: &self.face,
-                        fallback: self.fallback_face.as_ref(),
-                    },
-                    geometry.metrics,
-                    base,
-                    SelectionColors {
-                        foreground: self.selection_foreground,
-                        background: self.selection_background,
-                    },
+                for (_, texture) in stale.into_values() {
+                    let _ = window.drop_image(texture);
+                }
+                let display_scale = window.scale_factor();
+                paint_images(
+                    &placements,
+                    false,
+                    &self.image_cache,
+                    geometry,
+                    display_scale,
                     window,
-                    current_frame,
-                )?;
-                self.shaped_rows = self.shaped_rows.saturating_add(1);
-                self.shaped_runs = self
-                    .shaped_runs
-                    .saturating_add(u64::try_from(cached.runs.len()).unwrap_or(u64::MAX));
-                self.row_cache.insert(id, cached);
-            }
-            if let Some(cached) = self.row_cache.get_mut(&id) {
-                cached.last_frame = current_frame;
-                paint_cached_row(
-                    cached,
-                    index,
-                    geometry.bounds,
-                    geometry.metrics,
-                    SearchPaint {
-                        highlights: search_rows
-                            .get(&index)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
-                        passive: self.colors.ansi[3],
-                        active: self.colors.ansi[4],
-                    },
+                );
+                while let Some(mut row) = frame.next_row()? {
+                    let index = row.index;
+                    let id = row.id;
+                    if needs_shape(self.row_cache.get(&id), row.dirty, full_dirty) {
+                        let cached = shape_row(
+                            &mut row,
+                            RowFaces {
+                                face: &self.face,
+                                fallback: self.fallback_face.as_ref(),
+                            },
+                            geometry.metrics,
+                            base,
+                            SelectionColors {
+                                foreground: self.selection_foreground,
+                                background: self.selection_background,
+                            },
+                            window,
+                            current_frame,
+                        )?;
+                        self.shaped_rows = self.shaped_rows.saturating_add(1);
+                        self.shaped_runs = self
+                            .shaped_runs
+                            .saturating_add(u64::try_from(cached.runs.len()).unwrap_or(u64::MAX));
+                        self.row_cache.insert(id, cached);
+                    }
+                    if let Some(cached) = self.row_cache.get_mut(&id) {
+                        cached.last_frame = current_frame;
+                        paint_cached_row(
+                            cached,
+                            index,
+                            geometry.content_bounds,
+                            geometry.metrics,
+                            SearchPaint {
+                                highlights: search_rows
+                                    .get(&index)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default(),
+                                passive: self.colors.ansi[3],
+                                active: self.colors.ansi[4],
+                            },
+                            window,
+                            cx,
+                        )?;
+                    }
+                }
+                frame.finish()?;
+                self.row_cache
+                    .retain(|_, row| row.last_frame == current_frame);
+                if composition {
+                    paint_link_underline(
+                        self.links.underline(),
+                        geometry,
+                        self.colors.foreground,
+                        window,
+                    );
+                }
+                paint_images(
+                    &placements,
+                    true,
+                    &self.image_cache,
+                    geometry,
+                    display_scale,
                     window,
-                    cx,
-                )?;
-            }
-        }
-        frame.finish()?;
-        self.row_cache
-            .retain(|_, row| row.last_frame == current_frame);
-        if composition {
-            paint_link_underline(
-                self.links.underline(),
-                geometry,
-                self.colors.foreground,
-                window,
-            );
-        }
-        paint_images(
-            &placements,
-            true,
-            &self.image_cache,
-            geometry,
-            display_scale,
-            window,
-        );
-        // As in the web client, only the focused terminal shows its cursor.
-        if self.focus.is_focused(window) {
-            paint_cursor(
-                cursor,
-                if composition { &self.composition } else { "" },
-                SelectionColors {
-                    foreground: self.selection_foreground,
-                    background: self.selection_background,
-                },
-                &self.face,
-                geometry,
-                window,
-                cx,
-            )?;
-        }
-        paint_size_marker(pane, self.colors.ansi[8], window);
-        Ok(())
+                );
+                // As in the web client, only the focused terminal shows its cursor.
+                if self.focus.is_focused(window) {
+                    paint_cursor(
+                        cursor,
+                        if composition { &self.composition } else { "" },
+                        SelectionColors {
+                            foreground: self.selection_foreground,
+                            background: self.selection_background,
+                        },
+                        &self.face,
+                        geometry,
+                        window,
+                        cx,
+                    )?;
+                }
+                paint_size_marker(pane, self.colors.ansi[8], window);
+                Ok(())
+            },
+        )
+    }
+}
+
+/// Default terminal background color with the theme's opacity applied.
+fn terminal_bg_rgba(color: u32, opacity: f32) -> Rgba {
+    if opacity >= 1. {
+        rgb(color)
+    } else {
+        let alpha = (opacity.clamp(0., 1.) * 255.).round() as u32;
+        rgba((color << 8) | alpha)
     }
 }
 
 /// Hatch the pane's area outside a narrower or shorter grid, with a dashed
 /// edge along the grid: that area belongs to a size another client set.
 fn paint_size_marker(geometry: PaintGeometry, color: u32, window: &mut Window) {
-    let pane = geometry.bounds;
+    let pane = geometry.content_bounds;
     let grid = geometry.grid_bounds();
     let mut areas = Vec::with_capacity(2);
     if geometry.marked.right && grid.right() < pane.right() {
@@ -2833,7 +2964,7 @@ fn image_bounds(
     }
     let scale = display_scale.max(0.1);
     let device = |value: u32| px(value as f32 / scale);
-    let origin = geometry.bounds.origin
+    let origin = geometry.content_bounds.origin
         + point(
             geometry.metrics.cell_width * placement.col as f32 + device(placement.offset_x),
             geometry.metrics.line_height * placement.row as f32 + device(placement.offset_y),
@@ -2873,7 +3004,7 @@ fn paint_images(
     }
     window.with_content_mask(
         Some(ContentMask {
-            bounds: geometry.bounds,
+            bounds: geometry.content_bounds,
         }),
         |window| {
             for placement in placements
@@ -3176,7 +3307,10 @@ fn paint_cached_row(
         let x = bounds.left() + metrics.cell_width * f32::from(span.col);
         window.paint_quad(fill(
             Bounds::new(
-                point(x, y + metrics.line_height - px(2. * metrics.scale)),
+                point(
+                    x,
+                    y + metrics.line_height - metrics.underline_inset - px(2. * metrics.scale),
+                ),
                 size(
                     metrics.cell_width * f32::from(span.width),
                     px(metrics.scale),
@@ -3196,14 +3330,19 @@ fn paint_link_underline(
     window: &mut Window,
 ) {
     let PaintGeometry {
-        bounds, metrics, ..
+        content_bounds: bounds,
+        metrics,
+        ..
     } = geometry;
     for run in runs {
         let x = bounds.left() + metrics.cell_width * f32::from(run.cols.start);
         let y = bounds.top() + metrics.line_height * f32::from(run.row);
         window.paint_quad(fill(
             Bounds::new(
-                point(x, y + metrics.line_height - px(2. * metrics.scale)),
+                point(
+                    x,
+                    y + metrics.line_height - metrics.underline_inset - px(2. * metrics.scale),
+                ),
                 size(
                     metrics.cell_width * f32::from(run.cols.end - run.cols.start),
                     px(metrics.scale),
@@ -3257,8 +3396,8 @@ fn paint_cursor(
     let hairline = px(metrics.scale.max(1.));
     let bar = px((2. * metrics.scale).max(1.));
     let origin = point(
-        geometry.bounds.left() + metrics.cell_width * f32::from(cursor.col),
-        geometry.bounds.top() + metrics.line_height * f32::from(cursor.row),
+        geometry.content_bounds.left() + metrics.cell_width * f32::from(cursor.col),
+        geometry.content_bounds.top() + metrics.line_height * f32::from(cursor.row),
     );
     let color = rgb(cursor.color);
     match cursor.shape {
@@ -3399,7 +3538,15 @@ impl Render for Terminal {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(self.colors.background))
+            .when(
+                self.background_opacity >= 1. || self.engine.is_none(),
+                |el| {
+                    el.bg(terminal_bg_rgba(
+                        self.colors.background,
+                        self.background_opacity,
+                    ))
+                },
+            )
             .track_focus(&self.focus)
             .when(self.focus.is_focused(window), |terminal| {
                 terminal.key_context("TerminalInput")
@@ -4236,7 +4383,7 @@ mod presentation_tests {
                 let terminal = terminal.read(cx);
                 assert!(terminal.painted_current());
                 (
-                    terminal.bounds,
+                    terminal.pane_bounds,
                     terminal.metrics,
                     terminal.size,
                     terminal.resized_pixel_cell,
@@ -4310,7 +4457,7 @@ mod presentation_tests {
                         .links
                         .finish(Some(cell), (1., 1.), terminal.generation, Some(target))
                         .is_some());
-                    assert_eq!(terminal.bounds, baseline.0);
+                    assert_eq!(terminal.pane_bounds, baseline.0);
                     assert_eq!(terminal.metrics, baseline.1);
                     assert_eq!(terminal.size, baseline.2);
                     assert_eq!(terminal.resized_pixel_cell, baseline.3);
@@ -4327,6 +4474,65 @@ mod presentation_tests {
             });
             assert!(window.opened_url().is_none());
             assert_eq!(commands.borrow().len(), command_count);
+        });
+    }
+
+    #[test]
+    fn presentation_style_insets_grid_scales_line_height_and_tints_background_opacity() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            let (base_pane, base_bounds, base_size, base_line_height) = window.update(|_, cx| {
+                let t = terminal.read(cx);
+                (t.pane_bounds, t.bounds, t.size, t.metrics.line_height)
+            });
+
+            window.update(|window, cx| {
+                terminal.update(cx, |t, cx| {
+                    t.apply_presentation_style(0.77, (16., 12.), 1.25, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            let (padded_pane, padded_bounds, padded_size, padded_metrics, bg_rgba) =
+                window.update(|_, cx| {
+                    let t = terminal.read(cx);
+                    (
+                        t.pane_bounds,
+                        t.bounds,
+                        t.size,
+                        t.metrics,
+                        super::terminal_bg_rgba(0x18191c, t.background_opacity),
+                    )
+                });
+
+            // Outer pane bounds stay edge-to-edge while the cell grid is inset by padding.
+            assert_eq!(padded_pane, base_pane);
+            assert!(padded_bounds.origin.x >= base_pane.origin.x + px(16.));
+            assert!(padded_bounds.origin.y >= base_pane.origin.y + px(12.));
+            assert!(padded_bounds.size.width <= base_bounds.size.width - px(24.));
+            assert!(padded_size.cols < base_size.cols);
+            assert!(padded_size.rows < base_size.rows);
+            assert!(padded_metrics.line_height > base_line_height);
+            assert!(padded_metrics.underline_inset > px(0.));
+            assert!((bg_rgba.a - 0.77).abs() < 0.005);
+
+            // Clamping: generous padding on a tiny window never collapses the grid below 1x1.
+            let handle = window.update(|window, _| window.window_handle());
+            window.simulate_window_resize(handle, size(px(80.), px(50.)));
+            window.update(|window, cx| {
+                terminal.update(cx, |t, cx| {
+                    t.apply_presentation_style(1.0, (32., 32.), 1.25, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            window.update(|_, cx| {
+                let t = terminal.read(cx);
+                assert!(t.size.cols >= 1 && t.size.rows >= 1);
+                assert_eq!(
+                    super::terminal_bg_rgba(0x18191c, t.background_opacity).a,
+                    1.0
+                );
+            });
         });
     }
 
@@ -4683,7 +4889,7 @@ mod tests {
     #[test]
     fn scaled_text_grid_and_hit_cells_share_the_same_metrics() {
         for (scale, font, row) in [(0.5, 7., 9.), (1.25, 17.5, 22.5), (3., 42., 54.)] {
-            let mut metrics = TerminalMetrics::new(super::BASE_FONT_SIZE, scale);
+            let mut metrics = TerminalMetrics::new(super::BASE_FONT_SIZE, scale, 1.);
             metrics.cell_width = px(9. * scale);
             assert_eq!(f32::from(metrics.font_size), font);
             assert_eq!(f32::from(metrics.line_height), row);
@@ -4701,7 +4907,7 @@ mod tests {
 
     #[test]
     fn leftover_space_is_split_evenly_without_changing_the_grid() {
-        let mut metrics = TerminalMetrics::new(super::BASE_FONT_SIZE, 1.);
+        let mut metrics = TerminalMetrics::new(super::BASE_FONT_SIZE, 1., 1.);
         metrics.cell_width = px(10.);
         metrics.line_height = px(20.);
         let bounds = Bounds::new(point(px(100.), px(50.)), size(px(105.), px(47.)));
@@ -4722,7 +4928,7 @@ mod tests {
 
     #[test]
     fn pixel_cell_change_refreshes_vt_even_when_grid_dimensions_match() {
-        let new = |scale| TerminalMetrics::new(super::BASE_FONT_SIZE, scale);
+        let new = |scale| TerminalMetrics::new(super::BASE_FONT_SIZE, scale, 1.);
         let baseline = new(1.);
         let enlarged = new(1.25);
         let small_bounds = (px(20.), px(20.));
@@ -4747,19 +4953,19 @@ mod tests {
     /// face is measured.
     #[test]
     fn metrics_scale_the_configured_size() {
-        let sized = TerminalMetrics::new(18., 1.);
+        let sized = TerminalMetrics::new(18., 1., 1.);
         assert_eq!(
             (sized.scale, sized.font_size, sized.line_height),
             (1., px(18.), px(18. * 18. / 14.))
         );
-        let zoomed = TerminalMetrics::new(20., 1.5);
+        let zoomed = TerminalMetrics::new(20., 1.5, 1.);
         assert_eq!((zoomed.scale, zoomed.font_size), (1.5, px(30.)));
         assert_eq!(zoomed.cell_width, px(9. * 20. / 14. * 1.5));
         // A size no setting holds is the base size.
         for invalid in [0., -3., f32::NAN] {
             assert_eq!(
-                TerminalMetrics::new(invalid, 1.),
-                TerminalMetrics::new(super::BASE_FONT_SIZE, 1.)
+                TerminalMetrics::new(invalid, 1., 1.),
+                TerminalMetrics::new(super::BASE_FONT_SIZE, 1., 1.)
             );
         }
     }

@@ -25,6 +25,7 @@ pub(crate) fn init(cx: &mut App) {
 /// Component-owned window state and presentation; Base owns the actual root.
 pub(crate) struct WindowState {
     pub(crate) corner_radius: Pixels,
+    pub(crate) transparent_surface: bool,
     pub(crate) active_sheet: Option<ActiveSheet>,
     pub(crate) active_dialogs: Vec<ActiveDialog>,
     pub(super) focused_input: Option<AnyInputState>,
@@ -105,6 +106,7 @@ impl WindowState {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             corner_radius: window_border::BORDER_RADIUS,
+            transparent_surface: false,
             active_sheet: None,
             active_dialogs: Vec::new(),
             focused_input: None,
@@ -719,12 +721,13 @@ impl gpui_base::RootPlugin for WindowState {
 
     fn style(&self, surface: &mut gpui::Stateful<gpui::Div>, _window: &mut Window, cx: &mut App) {
         use gpui::Refineable as _;
-        surface.style().refine(
-            &gpui::StyleRefinement::default()
-                .font_family(cx.theme().font_family.clone())
-                .bg(cx.theme().tokens.background)
-                .text_color(cx.theme().foreground),
-        );
+        let mut style = gpui::StyleRefinement::default()
+            .font_family(cx.theme().font_family.clone())
+            .text_color(cx.theme().foreground);
+        if !self.transparent_surface {
+            style = style.bg(cx.theme().tokens.background);
+        }
+        surface.style().refine(&style);
     }
 
     fn decorate(

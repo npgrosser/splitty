@@ -31,71 +31,238 @@ pub(super) fn tab_surface(
     group_focused: bool,
     first: bool,
 ) -> Div {
-    // Only the focused group's visible tab joins the pane content's surface.
-    let (background, text) = match (selected, group_focused) {
-        (true, true) => (appearance.surface, appearance.text),
-        (true, false) | (false, true) => (appearance.raised, appearance.secondary),
-        (false, false) => (appearance.raised, appearance.muted),
+    let style = if appearance.bevel.is_some() {
+        crate::appearance::TabStyle::Flat
+    } else {
+        appearance.tab_style
     };
-    div()
-        .relative()
-        .cursor_pointer()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h_full()
-        .max_w(chrome_rems(TAB_MAX_WIDTH))
-        .pl(chrome_rems(TAB_INSET))
-        .pr(chrome_rems(TAB_INSET))
-        .text_size(chrome_rems(appearance.tab_font_size))
-        .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(background))
-        .text_color(rgb(text))
-        .edged_or(
-            appearance,
-            if selected {
-                Relief::Sunken
-            } else {
-                Relief::Raised
-            },
-            Sides::ALL,
-            |tab| {
-                tab.when(!first, |tab| {
+    match style {
+        crate::appearance::TabStyle::Flat => {
+            // Only the focused group's visible tab joins the pane content's surface;
+            // on translucent themes lift it with `active` to avoid double-compositing.
+            let (background, text) = match (selected, group_focused) {
+                (true, true) => (
+                    Some(if appearance.is_translucent() {
+                        appearance.active_bg()
+                    } else {
+                        appearance.surface_bg()
+                    }),
+                    appearance.text,
+                ),
+                (true, false) | (false, true) => (None, appearance.secondary),
+                (false, false) => (None, appearance.muted),
+            };
+            div()
+                .relative()
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h_full()
+                .max_w(chrome_rems(TAB_MAX_WIDTH))
+                .pl(chrome_rems(TAB_INSET))
+                .pr(chrome_rems(TAB_INSET))
+                .text_size(chrome_rems(appearance.tab_font_size))
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(background, |tab, bg| tab.bg(bg))
+                .when(background.is_none() && appearance.bevel.is_some(), |tab| {
+                    tab.bg(appearance.raised_bg())
+                })
+                .text_color(rgb(text))
+                .edged_or(
+                    appearance,
+                    if selected {
+                        Relief::Sunken
+                    } else {
+                        Relief::Raised
+                    },
+                    Sides::ALL,
+                    |tab| {
+                        tab.when(!first, |tab| {
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(1.))
+                                    .bg(appearance.subtle_border_rgba()),
+                            )
+                        })
+                    },
+                )
+                .when(appearance.bevel.is_some() && !first, |tab| {
+                    tab.ml(px(BEVEL_TAB_GAP))
+                })
+                .when_some(appearance.tab_accent.filter(|_| selected), |tab, accent| {
                     tab.child(
                         div()
                             .absolute()
                             .left_0()
-                            .top_0()
-                            .h_full()
-                            .w(px(1.))
-                            .bg(rgb(appearance.subtle_border)),
+                            .right_0()
+                            .h(chrome_rems(accent.thickness))
+                            .map(|line| {
+                                if accent.bottom {
+                                    line.bottom_0()
+                                } else {
+                                    line.top_0()
+                                }
+                            })
+                            .bg(rgb(accent.color))
+                            .when(!group_focused, |line| {
+                                line.opacity(UNFOCUSED_ACCENT_OPACITY)
+                            }),
                     )
                 })
-            },
-        )
-        .when(appearance.bevel.is_some() && !first, |tab| {
-            tab.ml(px(BEVEL_TAB_GAP))
-        })
-        .when_some(appearance.tab_accent.filter(|_| selected), |tab, accent| {
-            tab.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .h(chrome_rems(accent.thickness))
-                    .map(|line| {
-                        if accent.bottom {
-                            line.bottom_0()
-                        } else {
-                            line.top_0()
-                        }
-                    })
-                    .bg(rgb(accent.color))
-                    .when(!group_focused, |line| {
-                        line.opacity(UNFOCUSED_ACCENT_OPACITY)
-                    }),
-            )
-        })
+        }
+        crate::appearance::TabStyle::Pill => {
+            let pill_height = (appearance.tab_height - 8.).max(18.);
+            let radius = chrome_rems(appearance.corner(7.));
+            let hover_bg = appearance.hover_bg();
+            let active_rim = appearance
+                .card_border_rgba()
+                .unwrap_or_else(|| appearance.subtle_border_rgba());
+            let (bg, text, border) = match (selected, group_focused) {
+                (true, true) => (
+                    Some(appearance.active_bg()),
+                    appearance.active_text,
+                    Some(active_rim),
+                ),
+                (true, false) => (
+                    Some(hover_bg),
+                    appearance.secondary,
+                    Some(appearance.subtle_border_rgba()),
+                ),
+                (false, true) => (None, appearance.secondary, None),
+                (false, false) => (None, appearance.muted, None),
+            };
+            div()
+                .relative()
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(chrome_rems(pill_height))
+                .max_w(chrome_rems(TAB_MAX_WIDTH))
+                .pl(chrome_rems(10.))
+                .pr(chrome_rems(8.))
+                .rounded(radius)
+                .border_1()
+                .border_color(border.map_or_else(transparent_black, Into::into))
+                .text_size(chrome_rems(appearance.tab_font_size))
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(bg, |tab, color| tab.bg(color))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover_bg)))
+                .text_color(rgb(text))
+                .when_some(appearance.tab_accent.filter(|_| selected), |tab, accent| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left(chrome_rems(8.))
+                            .right(chrome_rems(8.))
+                            .h(chrome_rems(accent.thickness))
+                            .rounded_full()
+                            .map(|line| {
+                                if accent.bottom {
+                                    line.bottom_0()
+                                } else {
+                                    line.top_0()
+                                }
+                            })
+                            .bg(rgb(accent.color))
+                            .when(!group_focused, |line| {
+                                line.opacity(UNFOCUSED_ACCENT_OPACITY)
+                            }),
+                    )
+                })
+        }
+        crate::appearance::TabStyle::Attached => {
+            let tab_height = (appearance.tab_height - 5.).max(20.);
+            let radius = chrome_rems(appearance.corner(8.));
+            let hover_bg = appearance.hover_bg();
+            let active_rim = appearance
+                .card_border_rgba()
+                .unwrap_or_else(|| appearance.subtle_border_rgba());
+            let (bg, text, border) = match (selected, group_focused) {
+                (true, true) => (
+                    Some(appearance.active_bg()),
+                    appearance.active_text,
+                    Some(active_rim),
+                ),
+                (true, false) => (
+                    Some(hover_bg),
+                    appearance.secondary,
+                    Some(appearance.subtle_border_rgba()),
+                ),
+                (false, true) => (None, appearance.secondary, None),
+                (false, false) => (None, appearance.muted, None),
+            };
+            div()
+                .relative()
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(chrome_rems(tab_height))
+                .max_w(chrome_rems(TAB_MAX_WIDTH))
+                .pl(chrome_rems(12.))
+                .pr(chrome_rems(10.))
+                .rounded_tl(radius)
+                .rounded_tr(radius)
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(border.map_or_else(transparent_black, Into::into))
+                .text_size(chrome_rems(appearance.tab_font_size))
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(bg, |tab, color| tab.bg(color))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover_bg)))
+                .text_color(rgb(text))
+                .when_some(appearance.tab_accent.filter(|_| selected), |tab, accent| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left(chrome_rems(8.))
+                            .right(chrome_rems(8.))
+                            .h(chrome_rems(accent.thickness))
+                            .rounded_full()
+                            .map(|line| {
+                                if accent.bottom {
+                                    line.bottom_0()
+                                } else {
+                                    line.top_0()
+                                }
+                            })
+                            .bg(rgb(accent.color))
+                            .when(!group_focused, |line| {
+                                line.opacity(UNFOCUSED_ACCENT_OPACITY)
+                            }),
+                    )
+                })
+        }
+    }
+}
+
+/// Aligns a tab strip for the active tab silhouette (`Flat`, `Pill` or `Attached`).
+pub(super) fn style_tab_strip<E: Styled>(appearance: &NativeAppearance, strip: E) -> E {
+    let style = if appearance.bevel.is_some() {
+        crate::appearance::TabStyle::Flat
+    } else {
+        appearance.tab_style
+    };
+    match style {
+        crate::appearance::TabStyle::Flat => strip,
+        crate::appearance::TabStyle::Pill => strip
+            .items_center()
+            .pl(chrome_rems(6.))
+            .pr(chrome_rems(2.))
+            .gap(chrome_rems(4.)),
+        crate::appearance::TabStyle::Attached => strip
+            .items_end()
+            .pl(chrome_rems(6.))
+            .pr(chrome_rems(2.))
+            .gap(chrome_rems(3.)),
+    }
 }
 
 /// `.tab-label`'s gap between a title's leading icon and its text.
@@ -461,7 +628,9 @@ impl Workspace {
             .w(outgoing.viewport.size.width)
             .h(outgoing.viewport.size.height)
             .overflow_hidden()
-            .bg(rgb(self.appearance.surface))
+            .when(!self.appearance.is_translucent(), |layer| {
+                layer.bg(self.appearance.surface_bg())
+            })
             .child(self.render_node(root, surface, &projection, window, cx))
             .children(Self::presented_terminals(root, outgoing));
         let mut floats: Vec<_> = outgoing.model.presented_floats().iter().collect();
@@ -501,7 +670,10 @@ impl Workspace {
             .get(id.as_str())
             .copied()
             .unwrap_or_default();
-        let mut tabs = div().flex().flex_none().h_full().relative().left(offset.x);
+        let mut tabs = style_tab_strip(
+            &self.appearance,
+            div().flex().flex_none().h_full().relative().left(offset.x),
+        );
         for (ix, pane) in pane_ids.iter().enumerate() {
             let title = outgoing
                 .model
@@ -623,7 +795,10 @@ impl Workspace {
                         .items_center()
                         .flex_none()
                         .h(chrome_rems(self.appearance.tab_height))
-                        .bg(rgb(self.appearance.raised))
+                        .bg(self.appearance.raised_bg())
+                        .when_some(self.appearance.tab_bar_border_rgba(), |bar, color| {
+                            bar.border_b_1().border_color(color)
+                        })
                         .child(
                             div()
                                 .flex_initial()
@@ -692,7 +867,11 @@ impl Workspace {
             // The web client's floating group frame.
             .edged(&self.appearance, Relief::Frame)
             .shadow_lg()
-            .bg(rgb(self.appearance.surface))
+            .bg(if self.appearance.is_translucent() {
+                self.appearance.overlay_bg()
+            } else {
+                self.appearance.surface_bg()
+            })
             .child(
                 div()
                     .flex()
@@ -701,7 +880,7 @@ impl Workspace {
                     .gap_2()
                     .h(chrome_rems((self.appearance.font_size + 19.).max(32.)))
                     .px_2()
-                    .bg(rgb(self.appearance.raised))
+                    .bg(self.appearance.raised_bg())
                     .child(
                         div()
                             .flex_1()

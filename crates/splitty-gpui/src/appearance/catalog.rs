@@ -58,6 +58,14 @@ pub enum FillBlock {
     Gradient { from: String, to: String },
 }
 
+/// Inner padding of a terminal pane, either uniform or horizontal and vertical.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum TerminalPaddingBlock {
+    Uniform(f32),
+    Axes { x: f32, y: f32 },
+}
+
 /// The title bar an application-drawn window header takes from the theme.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
@@ -66,6 +74,8 @@ pub struct TitleBarBlock {
     pub foreground: Option<String>,
     pub inactive_background: Option<FillBlock>,
     pub inactive_foreground: Option<String>,
+    /// Bottom hairline border (`#rrggbbaa` / `#rrggbb`) or `"none"`.
+    pub border: Option<String>,
     pub height: Option<f32>,
     /// `center` or `start`.
     pub align: Option<String>,
@@ -83,6 +93,8 @@ pub struct TitleBarBlock {
 pub struct ChromeBlock {
     /// The name settings store, where it differs from the display name's.
     pub id: Option<String>,
+    /// Platform window backdrop: `opaque`, `transparent`, `blurred`, `mica` or `mica-alt`.
+    pub window_background: Option<String>,
     pub surface: Option<String>,
     pub raised: Option<String>,
     pub overlay: Option<String>,
@@ -91,6 +103,8 @@ pub struct ChromeBlock {
     pub text_muted: Option<String>,
     pub border: Option<String>,
     pub border_subtle: Option<String>,
+    /// Optional hairline rim drawn on elevated active cards (`#rrggbbaa` or `"none"`).
+    pub card_border: Option<String>,
     pub active: Option<String>,
     /// Text on `active`.
     pub active_text: Option<String>,
@@ -109,6 +123,10 @@ pub struct ChromeBlock {
     pub drag_over_border: Option<Maybe<BorderBlock>>,
     pub tab_height: Option<f32>,
     pub tab_font_size: Option<f32>,
+    /// Tab silhouette: `flat`, `pill` or `attached`.
+    pub tab_style: Option<String>,
+    /// Optional bottom hairline under each group tab bar (`#rrggbbaa` or `"none"`).
+    pub tab_bar_border: Option<String>,
     pub tab_accent: Option<Maybe<TabAccentBlock>>,
     pub radius: Option<f32>,
     /// The corners of controls, where they differ from `radius`.
@@ -126,6 +144,12 @@ pub struct ChromeBlock {
     /// terminal font setting is empty; `monospace` names the bundled
     /// terminal font.
     pub terminal_font_family: Option<String>,
+    /// Terminal background opacity (`0.0` to `1.0`) when `window-background` is translucent.
+    pub terminal_opacity: Option<f32>,
+    /// Inner terminal pane padding in pixels (`0` to `32`, uniform or `{ "x", "y" }`).
+    pub terminal_padding: Option<Maybe<TerminalPaddingBlock>>,
+    /// Terminal line height multiplier (`1.0` to `2.0`).
+    pub terminal_line_height: Option<f32>,
 }
 
 #[derive(Clone, Debug)]

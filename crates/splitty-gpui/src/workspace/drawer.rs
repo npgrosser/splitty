@@ -2754,7 +2754,12 @@ impl Workspace {
             window,
             cx,
         )
-        .when(active, |item| item.bg(rgb(self.appearance.active)))
+        .when(active, |item| {
+            item.bg(self.appearance.active_bg())
+                .when_some(self.appearance.card_border_rgba(), |item, rim| {
+                    item.border_1().border_color(rim)
+                })
+        })
         .small()
         .w_full()
         .h(chrome_rems(NAV_ITEM_HEIGHT))
@@ -3159,10 +3164,10 @@ impl Workspace {
                                     self.appearance.accent,
                                 )
                                 .rounded(chrome_rems(self.appearance.corner(RENAME_RADIUS)))
-                                .bg(rgb(self
+                                .bg(self
                                     .appearance
-                                    .field
-                                    .unwrap_or(self.appearance.surface)))
+                                    .field_bg()
+                                    .unwrap_or_else(|| self.appearance.surface_bg()))
                                 .text_color(rgb(self.appearance.text))
                                 .text_size(chrome_rems(SIDEBAR_TEXT))
                                 .font_weight(FontWeight::MEDIUM)
@@ -3477,14 +3482,16 @@ impl Workspace {
                 if actions_visible {
                     row = row.child(row_actions);
                 }
-                // `active-bg` and `hover-bg` composited over the Drawer, which
-                // is the card's own color at rest.
+                // Keep inactive cards transparent so a translucent Drawer never
+                // double-composites; share hover's hue/lightness so transitions
+                // fade smoothly in alpha.
+                let hover_bg: Hsla = self.appearance.hover_bg().into();
                 let block_background: Hsla = if active {
-                    rgb(self.appearance.active).into()
+                    self.appearance.active_bg().into()
                 } else if actions_visible {
-                    rgb(self.appearance.hover).into()
+                    hover_bg
                 } else {
-                    rgb(self.appearance.raised).into()
+                    Hsla { a: 0., ..hover_bg }
                 };
                 let block_background = transition(
                     format!("drawer-screen-background-{key}"),
@@ -3544,6 +3551,19 @@ impl Workspace {
                     .when(opacity < 1., |block| block.opacity(opacity))
                     .rounded(chrome_rems(self.appearance.corner(CARD_RADIUS)))
                     .bg(block_background)
+                    .when_some(
+                        active.then(|| self.appearance.card_border_rgba()).flatten(),
+                        |block, rim| {
+                            block.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(chrome_rems(self.appearance.corner(CARD_RADIUS)))
+                                    .border_1()
+                                    .border_color(rim),
+                            )
+                        },
+                    )
                     .when(!editing, |block| {
                         let select = key.clone();
                         let rename_on_click = key.clone();
@@ -3680,7 +3700,7 @@ impl Workspace {
                                         .rounded(chrome_rems(
                                             self.appearance.corner(STACK_RAIL_RADIUS),
                                         ))
-                                        .bg(rgb(self.appearance.border)),
+                                        .bg(self.appearance.border_rgba()),
                                 );
                         }
                         for pane_id in group {
@@ -4032,14 +4052,15 @@ impl Workspace {
             .w(chrome_rems(self.drawer_width as f32))
             .min_h_0()
             .h_full()
-            .bg(rgb(self.appearance.raised))
-            .occlude()
-            .edged_sides(
-                &self.appearance,
-                Relief::Etched,
-                Sides::RIGHT,
-                self.appearance.subtle_border,
+            .bg(
+                if !self.drawer_visible && self.appearance.is_translucent() {
+                    self.appearance.overlay_bg()
+                } else {
+                    self.appearance.raised_bg()
+                },
             )
+            .occlude()
+            .edged_subtle(&self.appearance, Relief::Etched, Sides::RIGHT)
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.has_drawer_panel() && !GlobalState::is_in_deferred_context(cx) {
                     this.close_drawer_panel(window, cx);
@@ -4144,12 +4165,7 @@ impl Workspace {
                     .pt(chrome_rems(NAV_PADDING[0]))
                     .px(chrome_rems(NAV_PADDING[1]))
                     .pb(chrome_rems(NAV_PADDING[2]))
-                    .edged_sides(
-                        &self.appearance,
-                        Relief::Etched,
-                        Sides::TOP,
-                        self.appearance.subtle_border,
-                    )
+                    .edged_subtle(&self.appearance, Relief::Etched, Sides::TOP)
                     .child(self.render_hosts_navigation(window, cx))
                     .child(templates)
                     .child(

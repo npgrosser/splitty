@@ -52,7 +52,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(appearance.surface));
+            .bg(appearance.surface_bg());
         let page = div()
             .id(page_id)
             .when(cfg!(all(test, feature = "ui-test-support")), |page| {

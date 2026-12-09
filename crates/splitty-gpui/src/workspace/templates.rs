@@ -1090,7 +1090,7 @@ impl Workspace {
                     } else {
                         body = body.child("Commands to run if approved:");
                         for (name, pane) in commands {
-                            body = body.child(div().px_2().py_1().bg(rgb(colors.overlay))
+                            body = body.child(div().px_2().py_1().bg(colors.overlay_bg())
                             .child(format!("{name} · command: {} · directory: {} · profile: {} · restore: {}",
                                 pane.command,
                                 if pane.dir.is_empty() { "default" } else { &pane.dir },
@@ -1157,7 +1157,9 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(colors.raised))
+            .when(!colors.is_translucent(), |panel| {
+                panel.bg(colors.raised_bg())
+            })
             .text_color(rgb(colors.text))
             .child(
                 div()
@@ -1168,7 +1170,7 @@ impl Workspace {
                     .gap_2()
                     .px_4()
                     .py_3()
-                    .edged_sides(colors, Relief::Etched, Sides::BOTTOM, colors.subtle_border)
+                    .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
                     .child(
                         div()
                             .text_size(chrome_rems(12.5))
@@ -1233,22 +1235,19 @@ impl Workspace {
                     .gap_1()
                     .h(self.tab_header_height())
                     .overflow_hidden()
-                    .bg(rgb(self.appearance.raised));
+                    .bg(self.appearance.raised_bg());
                 for id in pane_ids {
                     let name = preview.pane_name(id.as_str()).unwrap_or("Terminal");
+                    let is_selected = selected == Some(id.as_str());
                     header = header.child(
                         div()
                             .flex_none()
                             .px_2()
                             .py_1()
-                            .when(selected == Some(id.as_str()), |tab| {
-                                tab.text_color(rgb(self.appearance.active_text))
+                            .when(is_selected, |tab| {
+                                tab.bg(self.appearance.active_bg())
+                                    .text_color(rgb(self.appearance.active_text))
                             })
-                            .bg(rgb(if selected == Some(id.as_str()) {
-                                self.appearance.active
-                            } else {
-                                self.appearance.raised
-                            }))
                             .child(name.to_owned()),
                     );
                 }
@@ -1267,7 +1266,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(self.appearance.surface))
+                            .bg(self.appearance.surface_bg())
                             .text_color(rgb(self.appearance.secondary))
                             .child(format!(
                                 "Pending terminal · {}",
@@ -1310,7 +1309,7 @@ impl Workspace {
                         split = split.child(
                             div()
                                 .flex_none()
-                                .bg(rgb(self.appearance.border))
+                                .bg(self.appearance.border_rgba())
                                 .when(horizontal, |view| view.w(chrome_rems(5.)).h_full())
                                 .when(!horizontal, |view| view.h(chrome_rems(5.)).w_full()),
                         );
@@ -1372,12 +1371,12 @@ impl Workspace {
                         .overflow_hidden()
                         .border_2()
                         .border_color(rgb(self.appearance.accent))
-                        .bg(rgb(self.appearance.surface))
+                        .bg(self.appearance.overlay_bg())
                         .child(
                             div()
                                 .px_2()
                                 .py_1()
-                                .bg(rgb(self.appearance.raised))
+                                .bg(self.appearance.raised_bg())
                                 .child("Pending floating group"),
                         )
                         .child(
@@ -1409,14 +1408,14 @@ fn action_style<E: Styled + ParentElement + StatefulInteractiveElement>(
         .items_center()
         .justify_center()
         .rounded(chrome_rems(colors.corner(5.)))
-        .edged_sides(
+        .edged_sides_color(
             colors,
             Relief::Raised,
             Sides::ALL,
             if primary {
-                colors.accent
+                rgb(colors.accent)
             } else {
-                colors.subtle_border
+                colors.subtle_border_rgba()
             },
         )
         .font_weight(FontWeight::MEDIUM)
@@ -1441,7 +1440,7 @@ fn row_style<E: Styled + StatefulInteractiveElement>(
         colors.secondary
     };
     let (hover, hover_text): (Hsla, Hsla) = (
-        rgb(colors.menu_hover).into(),
+        colors.menu_hover_bg().into(),
         rgb(super::menu_style::on_highlight(colors, text)).into(),
     );
     row.px(chrome_rems(10.))
@@ -1449,7 +1448,7 @@ fn row_style<E: Styled + StatefulInteractiveElement>(
         .rounded(chrome_rems(colors.corner(4.)))
         .cursor_pointer()
         .bg(if chosen {
-            rgb(colors.active).into()
+            colors.active_bg().into()
         } else {
             gpui::transparent_black()
         })
@@ -1478,8 +1477,8 @@ fn field_box<E: Styled + ParentElement>(field: E, colors: &NativeAppearance) -> 
         .flex()
         .items_center()
         .rounded(chrome_rems(colors.corner(5.)))
-        .edged_sides(colors, Relief::Sunken, Sides::ALL, colors.subtle_border)
-        .bg(rgb(colors.field.unwrap_or(colors.surface)))
+        .edged_subtle(colors, Relief::Sunken, Sides::ALL)
+        .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
 }
 
 fn field_label(colors: &NativeAppearance, text: &'static str) -> Div {

@@ -1156,8 +1156,8 @@ impl Workspace {
             .flex_none()
             .w(chrome_rems(NOTES_WIDTH))
             .h_full()
-            .edged_sides(colors, Relief::Etched, Sides::LEFT, colors.subtle_border)
-            .bg(rgb(colors.raised))
+            .edged_subtle(colors, Relief::Etched, Sides::LEFT)
+            .bg(colors.raised_bg())
             .text_size(chrome_rems(NOTE_TEXT))
             .text_color(rgb(colors.text));
         let _ = &record;
@@ -1190,7 +1190,7 @@ impl Workspace {
                     .flex_col()
                     .gap(chrome_rems(6.))
                     .p(chrome_rems(10.))
-                    .edged_sides(colors, Relief::Etched, Sides::BOTTOM, colors.subtle_border)
+                    .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
                     .child(format!(
                         "{} waits for your review",
                         if title.is_empty() {
@@ -1264,7 +1264,7 @@ impl Workspace {
             .flex_col()
             .gap(chrome_rems(4.))
             .p(chrome_rems(10.))
-            .edged_sides(colors, Relief::Etched, Sides::BOTTOM, colors.subtle_border);
+            .edged_subtle(colors, Relief::Etched, Sides::BOTTOM);
         let mut purpose_row = div()
             .flex()
             .items_center()
@@ -1305,7 +1305,7 @@ impl Workspace {
                     .py(chrome_rems(4.))
                     .edged(colors, Relief::Sunken)
                     .rounded(chrome_rems(colors.corner(5.)))
-                    .bg(rgb(colors.field.unwrap_or(colors.surface)))
+                    .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
                     .child(
                         Textarea::new(state)
                             .appearance(false)
@@ -1419,7 +1419,7 @@ impl Workspace {
                         .gap(chrome_rems(4.))
                         .px(chrome_rems(10.))
                         .py(chrome_rems(8.))
-                        .edged_sides(colors, Relief::Etched, Sides::BOTTOM, colors.subtle_border)
+                        .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
                         .when(!open, |card| card.opacity(0.6))
                         .child(
                             div()
@@ -1454,7 +1454,7 @@ impl Workspace {
                                         .px(chrome_rems(6.))
                                         .py(chrome_rems(3.))
                                         .rounded(chrome_rems(colors.corner(4.)))
-                                        .bg(rgb(colors.surface))
+                                        .bg(colors.surface_bg())
                                         .font_family(crate::terminal::terminal_family(cx))
                                         .text_size(chrome_rems(NOTE_META))
                                         .child(text.to_owned()),
@@ -1565,7 +1565,7 @@ impl Workspace {
                     .gap(chrome_rems(2.))
                     .px(chrome_rems(6.))
                     .py(chrome_rems(3.))
-                    .edged_sides(colors, Relief::Etched, Sides::TOP, colors.subtle_border)
+                    .edged_subtle(colors, Relief::Etched, Sides::TOP)
                     .child(self.note_action(
                         format!("viewer-marks-{key}"),
                         if entry.marks_hidden {
@@ -1602,7 +1602,7 @@ impl Workspace {
                     .flex_none()
                     .px(chrome_rems(6.))
                     .py(chrome_rems(4.))
-                    .edged_sides(colors, Relief::Etched, Sides::TOP, colors.subtle_border);
+                    .edged_subtle(colors, Relief::Etched, Sides::TOP);
                 if targets.is_empty() {
                     ways = ways.child(
                         div()
@@ -1654,7 +1654,7 @@ impl Workspace {
                     .justify_end()
                     .gap(chrome_rems(6.))
                     .p(chrome_rems(8.))
-                    .edged_sides(colors, Relief::Etched, Sides::TOP, colors.subtle_border)
+                    .edged_subtle(colors, Relief::Etched, Sides::TOP)
                     .child(self.note_action(
                         format!("viewer-review-copy-{key}"),
                         "Copy review",

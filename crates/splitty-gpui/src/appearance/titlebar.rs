@@ -240,6 +240,8 @@ pub struct TitleBarAppearance {
     /// The title of a window without focus; `None` dims `foreground` by the
     /// profile's inactive opacities.
     pub inactive_foreground: Option<u32>,
+    /// Optional bottom hairline border as `0xRRGGBBAA`.
+    pub border: Option<u32>,
     pub button: u32,
     pub hover: u32,
     pub height: f32,
@@ -278,7 +280,7 @@ impl TitleBarAppearance {
         let theme = &app.title_bar;
         let (background, foreground, button, hover) = match style {
             TitleBarStyle::Theme => (
-                theme.background.unwrap_or(BarFill::Solid(app.raised)),
+                theme.background.unwrap_or_else(|| app.raised_fill()),
                 theme.foreground.unwrap_or(app.text),
                 app.hover,
                 app.active,
@@ -320,6 +322,7 @@ impl TitleBarAppearance {
             foreground,
             inactive_background: themed.then_some(theme.inactive_background).flatten(),
             inactive_foreground: themed.then_some(theme.inactive_foreground).flatten(),
+            border: themed.then_some(theme.border).flatten(),
             button,
             hover,
             height: shape
@@ -487,6 +490,7 @@ mod tests {
                 to: 0xb5b5b5,
             }),
             inactive_foreground: Some(0xc0c0c0),
+            border: None,
             height: Some(22.),
             align: TitleAlign::Start,
             weight: Some(FontWeight::BOLD),
@@ -691,5 +695,36 @@ mod tests {
         assert!(WindowDecoration::System.native(TitleBarStyle::System));
         assert!(!WindowDecoration::System.native(TitleBarStyle::Theme));
         assert!(!WindowDecoration::Splitty.native(TitleBarStyle::System));
+    }
+
+    #[test]
+    fn title_bar_border_and_translucent_fill_apply_only_under_theme_colors() {
+        let mut app = NativeAppearance::fallback("UI");
+        app.window_background = super::super::WindowBackdrop::Blurred;
+        app.alpha.raised = Some(0x141518d4);
+        app.title_bar.border = Some(0xffffff14);
+        let font = SystemFont {
+            family: "UI".into(),
+            size: 13.,
+        };
+        let themed = TitleBarAppearance::resolve(
+            TitleBarStyle::Theme,
+            &app,
+            WindowAppearance::Dark,
+            false,
+            font.clone(),
+        );
+        assert_eq!(themed.background, BarFill::Translucent(0x141518d4));
+        assert_eq!(themed.border, Some(0xffffff14));
+
+        let system = TitleBarAppearance::resolve(
+            TitleBarStyle::System,
+            &app,
+            WindowAppearance::Dark,
+            false,
+            font,
+        );
+        assert!(matches!(system.background, BarFill::Solid(_)));
+        assert_eq!(system.border, None);
     }
 }

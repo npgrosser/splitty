@@ -595,9 +595,12 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .edged_or(&self.appearance, Relief::Sunken, Sides::ALL, |pad| {
-                    pad.border_t_1().border_color(rgb(self.appearance.border))
+                    pad.border_t_1().border_color(self.appearance.border_rgba())
                 })
-                .bg(rgb(self.appearance.field.unwrap_or(self.appearance.raised)))
+                .bg(self
+                    .appearance
+                    .field_bg()
+                    .unwrap_or_else(|| self.appearance.raised_bg()))
                 .font(font(self.mono_family.clone()))
                 .drag_over::<ExternalPaths>(|pad, _, _, _| pad.opacity(0.7))
                 .on_drop({

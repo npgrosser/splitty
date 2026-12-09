@@ -41,6 +41,17 @@ pub fn set_window_corner_radius(window: &mut Window, cx: &mut App, radius: Pixel
     });
 }
 
+/// Suppress the root surface's default background fill so translucent windows
+/// do not double-composite under their content layers.
+pub fn set_window_transparent_surface(window: &mut Window, cx: &mut App, transparent: bool) {
+    crate::root::WindowState::try_update(window, cx, |state, _, cx| {
+        if state.transparent_surface != transparent {
+            state.transparent_surface = transparent;
+            cx.notify();
+        }
+    });
+}
+
 /// Create a new window border.
 pub fn window_border() -> WindowBorder {
     WindowBorder::new()
@@ -227,7 +238,9 @@ impl RenderOnce for WindowBorder {
         window.set_client_inset(platform_inset);
         let window_size = window.window_bounds().get_bounds().size;
         let is_window_active = window.is_window_active();
-        let border_color = if cx.theme().is_dark() {
+        let border_color = if cx.theme().window_border.a > 0. {
+            cx.theme().window_border
+        } else if cx.theme().is_dark() {
             Hsla {
                 h: 0.,
                 s: 0.,

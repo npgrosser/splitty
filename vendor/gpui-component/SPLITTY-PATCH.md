@@ -9,7 +9,11 @@ Crate archive SHA-256: `45bbfdba0efa392190f2fd446ec311325302eb047d5ce45dc1bcf189
 `UPSTREAM-SHA256.json` records the original published files.
 
 Local change: `window_border` accepts a per-window corner radius, stored in
-component WindowState and exposed by `set_window_corner_radius`. The visible
+component WindowState and exposed by `set_window_corner_radius`, and draws its
+1 px outer frame border in `Theme::window_border` (preserving alpha for
+translucent themes) when non-transparent. `set_window_transparent_surface`
+suppresses `WindowState`'s default root background fill so translucent windows
+do not double-composite under their content layers. The visible
 border and shadow round all four untiled corners; tiled corners stay square.
 The wrapper publishes exactly those radii to the platform. Default radius zero
 preserves upstream callers until the application opts in with renderer support.

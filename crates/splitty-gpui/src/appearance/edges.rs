@@ -4,7 +4,7 @@
 //! keeps its content box whichever theme draws it.
 use super::{Bevel, NativeAppearance};
 use gpui_kit::{
-    canvas, fill, point, px, rgb, size, Bounds, IntoElement, ParentElement, Pixels, Styled,
+    canvas, fill, point, px, rgb, size, Bounds, Hsla, IntoElement, ParentElement, Pixels, Styled,
 };
 
 /// What an edge makes its element look like.
@@ -143,18 +143,36 @@ pub trait Edged: Styled + ParentElement + Sized {
     /// A border on every side: the bevel of `relief`, or a flat line in the
     /// theme's border color.
     fn edged(self, appearance: &NativeAppearance, relief: Relief) -> Self {
-        self.edged_sides(appearance, relief, Sides::ALL, appearance.border)
+        self.edged_sides_color(appearance, relief, Sides::ALL, appearance.border_rgba())
+    }
+
+    /// A subtle border on `sides`: the bevel of `relief`, or a flat line in the
+    /// theme's subtle border color (preserving alpha).
+    fn edged_subtle(self, appearance: &NativeAppearance, relief: Relief, sides: Sides) -> Self {
+        self.edged_sides_color(appearance, relief, sides, appearance.subtle_border_rgba())
     }
 
     /// A border on `sides`: the bevel of `relief`, or a flat line in `flat`.
     /// Call it before adding children that should paint over nothing of it;
     /// the border keeps its own space either way.
     fn edged_sides(
-        mut self,
+        self,
         appearance: &NativeAppearance,
         relief: Relief,
         sides: Sides,
         flat: u32,
+    ) -> Self {
+        self.edged_sides_color(appearance, relief, sides, rgb(flat))
+    }
+
+    /// A border on `sides`: the bevel of `relief`, or a flat line in `flat`
+    /// (preserving alpha).
+    fn edged_sides_color(
+        mut self,
+        appearance: &NativeAppearance,
+        relief: Relief,
+        sides: Sides,
+        flat: impl Into<Hsla>,
     ) -> Self {
         let width = px(if appearance.bevel.is_some() {
             relief.width()
@@ -176,7 +194,7 @@ pub trait Edged: Styled + ParentElement + Sized {
         }
         match appearance.bevel {
             Some(bevel) => self.child(bevel_lines(bevel, relief, sides)),
-            None => self.border_color(rgb(flat)),
+            None => self.border_color(flat),
         }
     }
 

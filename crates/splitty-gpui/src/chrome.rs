@@ -459,7 +459,10 @@ impl RenderOnce for WindowChrome {
                         .bg(a.fill(active).background())
                         // The toolkit's own controls draw in the bar's color.
                         .text_color(rgb(a.control_color(active).0))
-                        .border_b_0()
+                        .map(|bar| match a.border {
+                            Some(border) => bar.border_b_1().border_color(rgba(border)),
+                            None => bar.border_b_0(),
+                        })
                         .when(custom, |bar| {
                             bar.window_controls(
                                 div()
@@ -527,6 +530,9 @@ impl RenderOnce for WindowChrome {
             .pl(pad_left)
             .pr(pad_right)
             .bg(a.fill(active).background())
+            .when_some(a.border, |bar, border| {
+                bar.border_b_1().border_color(rgba(border))
+            })
             .on_double_click(|_, window, _| {
                 if window.window_controls().maximize {
                     window.zoom_window();

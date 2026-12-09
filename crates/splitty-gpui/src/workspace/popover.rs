@@ -1869,7 +1869,7 @@ impl Workspace {
                         .items_center()
                         .edged(colors, Relief::Sunken)
                         .rounded(chrome_rems(colors.corner(5.)))
-                        .bg(rgb(colors.field.unwrap_or(colors.surface)))
+                        .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
                         .line_height(relative(1.3))
                         .child(div().flex_1().min_w_0().child(Input::new(input))),
                 )

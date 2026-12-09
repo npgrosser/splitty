@@ -579,13 +579,14 @@ impl Render for DragPreview {
                 .when(cfg!(all(test, feature = "ui-test-support")), |tab| {
                     tab.debug_selector(|| "tab-drag-preview".into())
                 })
+                .when(!self.active, |tab| tab.bg(self.appearance.raised_bg()))
                 .h(chrome_rems(self.appearance.tab_height))
                 .ml(self.grab.x - px(DRAG_PREVIEW_LEFT_OF_POINTER * scale))
                 .mt(self.grab.y + px(DRAG_PREVIEW_BELOW_POINTER * scale))
                 .font(font(self.appearance.font_family.clone()))
                 // A bevel theme's tab has its own edge.
                 .when(self.appearance.bevel.is_none(), |tab| {
-                    tab.border_1().border_color(rgb(self.appearance.border))
+                    tab.border_1().border_color(self.appearance.border_rgba())
                 })
                 .child(screen_motion::passive_tab_label(&self.title, cx))
                 .child(
@@ -2212,6 +2213,12 @@ impl Workspace {
         let mut failure = None;
         for view in self.panes.values() {
             let applied = view.terminal.update(cx, |terminal, cx| {
+                terminal.apply_presentation_style(
+                    next.terminal_opacity,
+                    (next.terminal_padding.x, next.terminal_padding.y),
+                    next.terminal_line_height,
+                    cx,
+                );
                 terminal.apply_colors(
                     next.terminal,
                     next.selection_foreground,
@@ -3735,9 +3742,21 @@ impl Workspace {
         );
         let scroll_to_bottom = self.scroll_to_bottom;
         let clipboard_writes = self.clipboard_writes;
+        let terminal_opacity = self.appearance.terminal_opacity;
+        let terminal_padding = (
+            self.appearance.terminal_padding.x,
+            self.appearance.terminal_padding.y,
+        );
+        let terminal_line_height = self.appearance.terminal_line_height;
         if let Err(error) = terminal.update(cx, |terminal, cx| {
             terminal.set_search_active(false, cx);
             terminal.set_font(terminal_font, terminal_scale, cx);
+            terminal.apply_presentation_style(
+                terminal_opacity,
+                terminal_padding,
+                terminal_line_height,
+                cx,
+            );
             terminal.set_scroll_to_bottom(scroll_to_bottom, cx);
             terminal.set_clipboard_writes(clipboard_writes);
             terminal.apply_colors(colors, selection_foreground, selection_background, cx)
@@ -6563,74 +6582,76 @@ impl Workspace {
                     .and_then(SourceWorkspace::focused_pane)
                     .is_some_and(|pane| pane_ids.iter().any(|id| id.as_str() == pane));
                 let chrome_scale = self.appearance.zoom.window_scale();
-                let mut tabs = div()
-                    .on_children_prepainted(move |_, window, _| {
-                        let width = tracked.handle.bounds().size.width;
-                        if width <= px(0.) {
-                            return;
-                        }
-                        let previous = tracked.last_width.replace(Some(width));
-                        if previous.is_some_and(|old| width >= old) {
-                            return;
-                        }
-                        let Some(owner) = identity else {
-                            return;
-                        };
-                        let weak = weak.clone();
-                        let slot = slot_for_width.clone();
-                        let tracked = tracked.clone();
-                        window.on_next_frame(move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                let same_handle =
-                                    this.tab_scrolls.get(&slot).is_some_and(|current| {
-                                        Rc::ptr_eq(&current.last_width, &tracked.last_width)
-                                    });
-                                let same_screen = this.selected_model().is_some_and(|model| {
-                                    model.source_token() == owner
-                                        && model.shown_screen_id()
-                                            == Some(slot.screen().screen_id())
-                                        && model.screen_key(slot.screen().screen_id())
-                                            == *slot.screen()
-                                });
-                                if same_handle && same_screen {
-                                    this.reveal_selected_slot(slot.node_id());
-                                    cx.notify();
-                                }
-                            });
-                        });
-                    })
-                    .id(SharedString::from(format!("tab-strip-{slot_key}")))
-                    .flex()
-                    .flex_initial()
-                    .min_w_0()
-                    .h(chrome_rems(self.appearance.tab_height))
-                    .bg(rgb(self.appearance.raised))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&scroll.handle)
-                    .on_scroll({
-                        let slot = id.to_string();
-                        let screen = self
-                            .selected_model()
-                            .and_then(SourceWorkspace::shown_screen_id)
-                            .unwrap_or_default()
-                            .to_owned();
-                        let source = identity;
-                        cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                            if let Some(source) = source {
-                                this.chrome_wheel(
-                                    source,
-                                    WheelTarget::Slot {
-                                        screen: screen.clone(),
-                                        slot: slot.clone(),
-                                    },
-                                    event,
-                                    window,
-                                    cx,
-                                );
+                let mut tabs = screen_motion::style_tab_strip(
+                    &self.appearance,
+                    div()
+                        .on_children_prepainted(move |_, window, _| {
+                            let width = tracked.handle.bounds().size.width;
+                            if width <= px(0.) {
+                                return;
                             }
+                            let previous = tracked.last_width.replace(Some(width));
+                            if previous.is_some_and(|old| width >= old) {
+                                return;
+                            }
+                            let Some(owner) = identity else {
+                                return;
+                            };
+                            let weak = weak.clone();
+                            let slot = slot_for_width.clone();
+                            let tracked = tracked.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let same_handle =
+                                        this.tab_scrolls.get(&slot).is_some_and(|current| {
+                                            Rc::ptr_eq(&current.last_width, &tracked.last_width)
+                                        });
+                                    let same_screen = this.selected_model().is_some_and(|model| {
+                                        model.source_token() == owner
+                                            && model.shown_screen_id()
+                                                == Some(slot.screen().screen_id())
+                                            && model.screen_key(slot.screen().screen_id())
+                                                == *slot.screen()
+                                    });
+                                    if same_handle && same_screen {
+                                        this.reveal_selected_slot(slot.node_id());
+                                        cx.notify();
+                                    }
+                                });
+                            });
                         })
-                    });
+                        .id(SharedString::from(format!("tab-strip-{slot_key}")))
+                        .flex()
+                        .flex_initial()
+                        .min_w_0()
+                        .h(chrome_rems(self.appearance.tab_height))
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&scroll.handle),
+                )
+                .on_scroll({
+                    let slot = id.to_string();
+                    let screen = self
+                        .selected_model()
+                        .and_then(SourceWorkspace::shown_screen_id)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let source = identity;
+                    cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                        if let Some(source) = source {
+                            this.chrome_wheel(
+                                source,
+                                WheelTarget::Slot {
+                                    screen: screen.clone(),
+                                    slot: slot.clone(),
+                                },
+                                event,
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                });
                 for (index, pane) in pane_ids.iter().enumerate() {
                     let Some(pane_key) = self
                         .selected_model()
@@ -6851,7 +6872,10 @@ impl Workspace {
                     .items_center()
                     .flex_none()
                     .h(chrome_rems(self.appearance.tab_height))
-                    .bg(rgb(self.appearance.raised))
+                    .bg(self.appearance.raised_bg())
+                    .when_some(self.appearance.tab_bar_border_rgba(), |bar, color| {
+                        bar.border_b_1().border_color(color)
+                    })
                     .child(tabs)
                     .child(self.render_group_new_tab_actions(id.as_str(), selected, window, cx))
                     .child(
@@ -7091,9 +7115,18 @@ impl Workspace {
                                     Relief::Etched,
                                     if horizontal { Sides::LEFT } else { Sides::TOP },
                                     |line| {
-                                        line.bg(rgb(self.appearance.subtle_border))
+                                        let sized = line
                                             .when(horizontal, |view| view.w(px(1.)).h_full())
-                                            .when(!horizontal, |view| view.h(px(1.)).w_full())
+                                            .when(!horizontal, |view| view.h(px(1.)).w_full());
+                                        if self.appearance.is_translucent() {
+                                            sized.bg(self.appearance.surface_bg()).child(
+                                                div()
+                                                    .size_full()
+                                                    .bg(self.appearance.subtle_border_rgba()),
+                                            )
+                                        } else {
+                                            sized.bg(self.appearance.subtle_border_rgba())
+                                        }
                                     },
                                 )
                                 .when(horizontal, |view| view.h_full())
@@ -7214,7 +7247,11 @@ impl Workspace {
             // The web client's floating group frame.
             .edged(&self.appearance, Relief::Frame)
             .shadow_lg()
-            .bg(rgb(self.appearance.surface))
+            .bg(if self.appearance.is_translucent() {
+                self.appearance.overlay_bg()
+            } else {
+                self.appearance.surface_bg()
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -7236,7 +7273,7 @@ impl Workspace {
                     .gap_2()
                     .px_2()
                     .cursor(CursorStyle::OpenHand)
-                    .bg(rgb(self.appearance.raised))
+                    .bg(self.appearance.raised_bg())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -7451,13 +7488,12 @@ impl Render for Workspace {
                 .min_h_0()
                 .flex_none()
                 .overflow_hidden()
-                .bg(rgb(self.appearance.raised))
-                .edged_sides(
-                    &self.appearance,
-                    Relief::Etched,
-                    Sides::RIGHT,
-                    self.appearance.subtle_border,
-                )
+                .bg(if self.appearance.is_translucent() {
+                    self.appearance.overlay_bg()
+                } else {
+                    self.appearance.raised_bg()
+                })
+                .edged_subtle(&self.appearance, Relief::Etched, Sides::RIGHT)
                 .occlude()
                 .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .child(panel_content)
@@ -7505,12 +7541,24 @@ impl Render for Workspace {
         } else {
             None
         };
+        let translucent_panes = self.appearance.is_translucent()
+            && self.selected_model().is_some_and(|model| {
+                let pending_template =
+                    !self.is_remote_selected() && model.pending_template().is_some();
+                !pending_template
+                    && !model.screens().is_empty()
+                    && model
+                        .snapshot()
+                        .is_some_and(|screen| !screen.panes.is_empty())
+            });
         let view = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(self.appearance.surface))
+            .when(!translucent_panes, |view| {
+                view.bg(self.appearance.surface_bg())
+            })
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(Self::drag_hover))
             .on_drag_move(cx.listener(Self::group_drag_hover))
@@ -7825,6 +7873,7 @@ impl Render for Workspace {
                         .px_3()
                         .py_1()
                         .ml(chrome_rems(reserved_width))
+                        .when(translucent_panes, |bar| bar.bg(self.appearance.raised_bg()))
                         .flex_none()
                         .flex()
                         .flex_col()

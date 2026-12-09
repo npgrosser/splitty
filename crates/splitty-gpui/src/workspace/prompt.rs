@@ -92,14 +92,14 @@ impl Render for ThemedPrompt {
                 .flex()
                 .items_center()
                 .rounded(chrome_rems(colors.corner(5.)))
-                .edged_sides(
+                .edged_sides_color(
                     colors,
                     Relief::Raised,
                     Sides::ALL,
                     if primary {
-                        confirm
+                        rgb(confirm)
                     } else {
-                        colors.subtle_border
+                        colors.subtle_border_rgba()
                     },
                 )
                 .text_size(chrome_rems(BUTTON_TEXT))
@@ -120,7 +120,7 @@ impl Render for ThemedPrompt {
             .flex_col()
             .gap(chrome_rems(6.))
             .p(chrome_rems(PADDING))
-            .bg(rgb(colors.overlay))
+            .bg(colors.overlay_bg())
             .edged(colors, Relief::Frame)
             .rounded(chrome_rems(colors.radius))
             .shadow(vec![BoxShadow {

@@ -292,7 +292,7 @@ impl KeyboardPage {
         if recording {
             keys = keys.child(
                 key_cap(appearance, "Press a key…")
-                    .bg(rgb(appearance.active))
+                    .bg(appearance.active_bg())
                     .text_color(rgb(appearance.active_text)),
             );
         } else if bindings.is_empty() {
@@ -456,7 +456,7 @@ fn key_cap(appearance: &NativeAppearance, label: impl Into<SharedString>) -> Div
         .py(px(1.))
         .edged(appearance, Relief::Raised)
         .rounded(px(appearance.corner(4.)))
-        .bg(rgb(appearance.raised))
+        .bg(appearance.raised_bg())
         .text_color(rgb(appearance.text))
         .text_xs()
         .whitespace_nowrap()

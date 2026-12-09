@@ -633,7 +633,7 @@ impl Workspace {
             .gap(chrome_rems(8.))
             .h(chrome_rems(HEADER_HEIGHT))
             .px(chrome_rems(10.))
-            .edged_sides(colors, Relief::Etched, Sides::BOTTOM, colors.subtle_border)
+            .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
             .text_size(chrome_rems(11.))
             .text_color(rgb(colors.muted))
             .child(
@@ -789,10 +789,10 @@ impl Workspace {
                                     .with_selection(
                                         rgba(colors.selection_background << 8 | 0x88).into(),
                                     )
-                                    .with_code_background(rgb(colors.raised).into())
-                                    .with_border(rgb(colors.border).into())
+                                    .with_code_background(colors.raised_bg().into())
+                                    .with_border(colors.border_rgba().into())
                                     .with_inline_code(HighlightStyle {
-                                        background_color: Some(rgb(colors.raised).into()),
+                                        background_color: Some(colors.raised_bg().into()),
                                         ..Default::default()
                                     }),
                             )
@@ -812,7 +812,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .min_h_0()
-            .bg(rgb(colors.surface))
+            .bg(colors.surface_bg())
             .child(header)
             .child(
                 div()

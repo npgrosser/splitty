@@ -1283,7 +1283,9 @@ impl Render for SettingsView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(cx.theme().sidebar)
+            .when(cx.theme().sidebar.a >= 1., |view| {
+                view.bg(cx.theme().sidebar)
+            })
             .text_color(cx.theme().foreground)
             .child(
                 div()
@@ -1295,7 +1297,6 @@ impl Render for SettingsView {
                     .py_2()
                     .flex_none()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().sidebar)
                     .text_color(cx.theme().sidebar_foreground)
                     .px_3()
                     .child(nav),

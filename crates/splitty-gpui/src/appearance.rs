@@ -10,7 +10,8 @@ use crate::terminal::TerminalColors;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::theme::{Theme, ThemeColor, ThemeConfig, ThemeMode};
 use gpui_kit::{
-    linear_color_stop, linear_gradient, px, rgb, App, Background, FontWeight, Hsla, Rgba,
+    linear_color_stop, linear_gradient, px, rgb, rgba, App, Background, FontWeight, Hsla, Rgba,
+    WindowBackgroundAppearance,
 };
 use splitty_client_core::appearance::{
     terminal_palette_name, ui_theme_name, AppearanceSnapshot, ColorScheme, RememberedAppearance,
@@ -26,7 +27,7 @@ pub mod edges;
 mod palette;
 pub mod titlebar;
 
-pub use catalog::{ChromeBlock, FillBlock, Maybe, ThemeCatalog, UiTheme};
+pub use catalog::{ChromeBlock, FillBlock, Maybe, TerminalPaddingBlock, ThemeCatalog, UiTheme};
 pub use palette::TerminalPalette;
 
 /// A solid border of the given width and color.
@@ -55,10 +56,11 @@ pub struct Bevel {
     pub dark_shadow: u32,
 }
 
-/// A solid color, or a gradient from the start to the end of the bar.
+/// A solid color, translucent RGBA color, or a gradient from the start to the end of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarFill {
     Solid(u32),
+    Translucent(u32),
     Gradient { from: u32, to: u32 },
 }
 
@@ -66,6 +68,7 @@ impl BarFill {
     pub fn background(self) -> Background {
         match self {
             Self::Solid(color) => rgb(color).into(),
+            Self::Translucent(color) => rgba(color).into(),
             Self::Gradient { from, to } => linear_gradient(
                 90.,
                 linear_color_stop(rgb(from), 0.),
@@ -73,6 +76,72 @@ impl BarFill {
             ),
         }
     }
+}
+
+/// Platform backdrop material requested for the window surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowBackdrop {
+    #[default]
+    Opaque,
+    Transparent,
+    Blurred,
+    Mica,
+    MicaAlt,
+}
+
+impl WindowBackdrop {
+    pub fn is_translucent(self) -> bool {
+        !matches!(self, Self::Opaque)
+    }
+
+    pub fn gpui(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::Opaque => WindowBackgroundAppearance::Opaque,
+            Self::Transparent => WindowBackgroundAppearance::Transparent,
+            Self::Blurred => WindowBackgroundAppearance::Blurred,
+            #[cfg(target_os = "windows")]
+            Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
+            #[cfg(target_os = "windows")]
+            Self::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+            #[cfg(not(target_os = "windows"))]
+            Self::Mica | Self::MicaAlt => WindowBackgroundAppearance::Blurred,
+        }
+    }
+}
+
+/// Silhouette of group tabs in the workspace tab bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabStyle {
+    /// Full-height rectangular tabs separated by hairline rules.
+    #[default]
+    Flat,
+    /// Floating rounded pill tabs inset inside the tab strip.
+    Pill,
+    /// Rounded top-corner tabs rising from the pane surface over a hairline.
+    Attached,
+}
+
+/// Inner padding around a terminal pane's cell grid, in CSS pixels at zoom 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerminalPadding {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Optional `0xRRGGBBAA` overrides retained when a theme supplies translucent colors.
+/// Absent entries fall back to the corresponding opaque `0xRRGGBB` fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AlphaOverrides {
+    surface: Option<u32>,
+    raised: Option<u32>,
+    overlay: Option<u32>,
+    border: Option<u32>,
+    subtle_border: Option<u32>,
+    active: Option<u32>,
+    hover: Option<u32>,
+    menu_hover: Option<u32>,
+    danger_hover: Option<u32>,
+    field: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,6 +172,8 @@ pub struct TitleBarTheme {
     pub foreground: Option<u32>,
     pub inactive_background: Option<BarFill>,
     pub inactive_foreground: Option<u32>,
+    /// Optional bottom hairline border as `0xRRGGBBAA`.
+    pub border: Option<u32>,
     pub height: Option<f32>,
     pub align: TitleAlign,
     pub weight: Option<FontWeight>,
@@ -115,6 +186,7 @@ pub struct NativeAppearance {
     pub window_decoration: titlebar::WindowDecoration,
     pub window_buttons: titlebar::WindowButtons,
     pub title_bar_style: titlebar::TitleBarStyle,
+    pub window_background: WindowBackdrop,
     pub surface: u32,
     pub raised: u32,
     pub overlay: u32,
@@ -123,6 +195,8 @@ pub struct NativeAppearance {
     pub muted: u32,
     pub border: u32,
     pub subtle_border: u32,
+    /// Optional hairline rim (`0xRRGGBBAA`) drawn on elevated active cards.
+    pub card_border: Option<u32>,
     pub active: u32,
     /// Primary text on `active`, readable there.
     pub active_text: u32,
@@ -134,9 +208,12 @@ pub struct NativeAppearance {
     pub accent: u32,
     pub font_family: String,
     pub font_size: f32,
-    /// Group tab bar sizing.
+    /// Group tab bar sizing and silhouette.
     pub tab_height: f32,
     pub tab_font_size: f32,
+    pub tab_style: TabStyle,
+    /// Optional bottom hairline (`0xRRGGBBAA`) under each group tab bar.
+    pub tab_bar_border: Option<u32>,
     /// The selected tab's line; `None` when the theme has none.
     pub tab_accent: Option<TabAccent>,
     /// Menus: destructive entries and the corner radius.
@@ -162,6 +239,12 @@ pub struct NativeAppearance {
     /// The drop marker's border, if the theme has one.
     pub drag_over_border: Option<DragOverBorder>,
     pub terminal: TerminalColors,
+    /// Opacity of the terminal's default background fill (`0.0` to `1.0`).
+    pub terminal_opacity: f32,
+    /// Inner padding of terminal panes in pixels before zoom.
+    pub terminal_padding: TerminalPadding,
+    /// Terminal line height multiplier (`1.0` to `2.0`).
+    pub terminal_line_height: f32,
     pub selection_foreground: u32,
     pub selection_background: u32,
     /// The installed family terminals draw text in, chosen by the setting,
@@ -176,6 +259,8 @@ pub struct NativeAppearance {
     pub notice: Option<String>,
     /// The mode of the shown UI theme, which can differ from the system's.
     pub scheme: ColorScheme,
+    /// Translucent overrides retained for glass/hairline themes.
+    alpha: AlphaOverrides,
     /// The toolkit theme the components use; `None` keeps the toolkit default.
     config: Option<Rc<ThemeConfig>>,
 }
@@ -242,6 +327,80 @@ impl NativeAppearance {
         natural.min(self.control_radius)
     }
 
+    pub fn is_translucent(&self) -> bool {
+        self.window_background.is_translucent()
+    }
+
+    pub fn surface_bg(&self) -> Rgba {
+        self.alpha.surface.map_or_else(|| rgb(self.surface), rgba)
+    }
+
+    pub fn raised_bg(&self) -> Rgba {
+        self.alpha.raised.map_or_else(|| rgb(self.raised), rgba)
+    }
+
+    pub fn raised_fill(&self) -> BarFill {
+        self.alpha
+            .raised
+            .map_or(BarFill::Solid(self.raised), BarFill::Translucent)
+    }
+
+    pub fn overlay_bg(&self) -> Rgba {
+        self.alpha.overlay.map_or_else(|| rgb(self.overlay), rgba)
+    }
+
+    pub fn border_rgba(&self) -> Rgba {
+        self.alpha.border.map_or_else(|| rgb(self.border), rgba)
+    }
+
+    pub fn subtle_border_rgba(&self) -> Rgba {
+        self.alpha
+            .subtle_border
+            .map_or_else(|| rgb(self.subtle_border), rgba)
+    }
+
+    pub fn active_bg(&self) -> Rgba {
+        self.alpha.active.map_or_else(|| rgb(self.active), rgba)
+    }
+
+    pub fn hover_bg(&self) -> Rgba {
+        self.alpha.hover.map_or_else(|| rgb(self.hover), rgba)
+    }
+
+    pub fn menu_hover_bg(&self) -> Rgba {
+        if let Some(color) = self.alpha.menu_hover {
+            rgba(color)
+        } else if self.menu_hover == self.hover {
+            self.hover_bg()
+        } else {
+            rgb(self.menu_hover)
+        }
+    }
+
+    pub fn danger_hover_bg(&self) -> Rgba {
+        self.alpha
+            .danger_hover
+            .map_or_else(|| rgb(self.danger_hover), rgba)
+    }
+
+    pub fn field_bg(&self) -> Option<Rgba> {
+        self.alpha.field.map(rgba).or_else(|| self.field.map(rgb))
+    }
+
+    pub fn card_border_rgba(&self) -> Option<Rgba> {
+        self.card_border.map(rgba)
+    }
+
+    pub fn tab_bar_border_rgba(&self) -> Option<Rgba> {
+        self.tab_bar_border.map(rgba)
+    }
+
+    fn subtle_border_packed(&self) -> u32 {
+        self.alpha
+            .subtle_border
+            .unwrap_or((self.subtle_border << 8) | 0xff)
+    }
+
     /// `color` as it reads on `active`, for secondary and muted text of a
     /// selected entry. Where the theme's own text is the text of selected
     /// entries, its subdued colors stay as they are, as on every other
@@ -276,6 +435,14 @@ impl NativeAppearance {
         if !self.system_style {
             return;
         }
+        self.window_background = WindowBackdrop::Opaque;
+        self.terminal_opacity = 1.;
+        self.tab_style = TabStyle::Flat;
+        self.tab_bar_border = None;
+        self.card_border = None;
+        self.terminal_padding = TerminalPadding::default();
+        self.terminal_line_height = 1.;
+        self.alpha = AlphaOverrides::default();
         if let Some(desktop) = cx.try_global::<titlebar::DesktopAppearance>() {
             self.font_family = desktop.font.family.clone();
             self.font_size = desktop.font.size;
@@ -292,6 +459,7 @@ impl NativeAppearance {
             window_decoration: titlebar::WindowDecoration::System,
             window_buttons: titlebar::WindowButtons::All,
             title_bar_style: titlebar::TitleBarStyle::Theme,
+            window_background: WindowBackdrop::Opaque,
             surface: 0x10151c,
             raised: 0x18232f,
             overlay: 0x293b4d,
@@ -300,6 +468,7 @@ impl NativeAppearance {
             muted: 0x8ea3b7,
             border: 0x416783,
             subtle_border: 0x263544,
+            card_border: None,
             active: 0x30475b,
             active_text: 0xd9e2ef,
             hover: 0x1f2c3a,
@@ -310,6 +479,8 @@ impl NativeAppearance {
             font_size: 13.,
             tab_height: 32.,
             tab_font_size: 12.,
+            tab_style: TabStyle::Flat,
+            tab_bar_border: None,
             tab_accent: None,
             danger: 0xe06c75,
             danger_hover: 0x3a2730,
@@ -324,6 +495,9 @@ impl NativeAppearance {
             shadow: 0x00000073,
             drag_over_border: None,
             terminal: TerminalColors::default(),
+            terminal_opacity: 1.,
+            terminal_padding: TerminalPadding::default(),
+            terminal_line_height: 1.,
             selection_foreground: 0xd9e2ef,
             selection_background: 0x345778,
             terminal_font: None,
@@ -332,6 +506,7 @@ impl NativeAppearance {
             zoom_steps: ZoomSteps::default(),
             notice: None,
             scheme: ColorScheme::Dark,
+            alpha: AlphaOverrides::default(),
             config: None,
         }
     }
@@ -586,9 +761,17 @@ impl NativeAppearance {
         self.hover_overlay = (self.text << 8) | 0x0f;
         self.shadow = if dark { 0x00000073 } else { 0x00000033 };
         self.drag_over_border = None;
+        self.window_background = WindowBackdrop::Opaque;
+        self.card_border = None;
         self.tab_height = 32.;
         self.tab_font_size = 12.;
+        self.tab_style = TabStyle::Flat;
+        self.tab_bar_border = None;
         self.tab_accent = None;
+        self.terminal_opacity = 1.;
+        self.terminal_padding = TerminalPadding::default();
+        self.terminal_line_height = 1.;
+        self.alpha = AlphaOverrides::default();
     }
 
     /// Lay the theme's `splitty` block over the derived chrome. Returns the
@@ -606,33 +789,96 @@ impl NativeAppearance {
         bool,
     ) {
         let mut valid = true;
-        let mut color = |target: &mut u32, value: &Option<String>, under: u32| {
-            if let Some(value) = value {
-                match parse_color(value) {
-                    Some(color) => *target = color.over(under),
-                    None => valid = false,
+        if let Some(value) = &block.window_background {
+            match value.as_str() {
+                "opaque" => self.window_background = WindowBackdrop::Opaque,
+                "transparent" => self.window_background = WindowBackdrop::Transparent,
+                "blurred" => self.window_background = WindowBackdrop::Blurred,
+                "mica" => self.window_background = WindowBackdrop::Mica,
+                "mica-alt" => self.window_background = WindowBackdrop::MicaAlt,
+                _ => valid = false,
+            }
+        }
+        let allow_surface_alpha = self.window_background.is_translucent();
+        let mut color = |target: &mut u32,
+                         alpha_slot: Option<(&mut Option<u32>, bool)>,
+                         value: &Option<String>,
+                         under: u32|
+         -> Option<Color> {
+            let value = value.as_ref()?;
+            match parse_color(value) {
+                Some(parsed) => {
+                    *target = parsed.over(under);
+                    if let Some((slot, keep_alpha)) = alpha_slot {
+                        *slot = (keep_alpha && parsed.alpha < 1.).then(|| parsed.rgba());
+                    }
+                    Some(parsed)
+                }
+                None => {
+                    valid = false;
+                    None
                 }
             }
         };
         let surface = self.surface;
-        color(&mut self.surface, &block.surface, surface);
+        let parsed_surface = color(
+            &mut self.surface,
+            Some((&mut self.alpha.surface, allow_surface_alpha)),
+            &block.surface,
+            surface,
+        );
         let surface = self.surface;
-        color(&mut self.raised, &block.raised, surface);
+        color(
+            &mut self.raised,
+            Some((&mut self.alpha.raised, allow_surface_alpha)),
+            &block.raised,
+            surface,
+        );
         let raised = self.raised;
-        color(&mut self.overlay, &block.overlay, raised);
+        color(
+            &mut self.overlay,
+            Some((&mut self.alpha.overlay, allow_surface_alpha)),
+            &block.overlay,
+            raised,
+        );
         let overlay = self.overlay;
-        color(&mut self.text, &block.text, surface);
-        color(&mut self.secondary, &block.text_secondary, surface);
-        color(&mut self.muted, &block.text_muted, surface);
-        color(&mut self.border, &block.border, surface);
-        color(&mut self.subtle_border, &block.border_subtle, surface);
-        color(&mut self.active, &block.active, raised);
-        color(&mut self.hover, &block.hover, raised);
-        color(&mut self.accent, &block.accent, surface);
-        color(&mut self.danger, &block.danger, overlay);
-        color(&mut self.danger_hover, &block.danger_hover, overlay);
-        color(&mut self.success, &block.success, surface);
-        color(&mut self.warning, &block.warning, surface);
+        color(&mut self.text, None, &block.text, surface);
+        color(&mut self.secondary, None, &block.text_secondary, surface);
+        color(&mut self.muted, None, &block.text_muted, surface);
+        color(
+            &mut self.border,
+            Some((&mut self.alpha.border, true)),
+            &block.border,
+            surface,
+        );
+        color(
+            &mut self.subtle_border,
+            Some((&mut self.alpha.subtle_border, true)),
+            &block.border_subtle,
+            surface,
+        );
+        color(
+            &mut self.active,
+            Some((&mut self.alpha.active, true)),
+            &block.active,
+            raised,
+        );
+        color(
+            &mut self.hover,
+            Some((&mut self.alpha.hover, true)),
+            &block.hover,
+            raised,
+        );
+        color(&mut self.accent, None, &block.accent, surface);
+        color(&mut self.danger, None, &block.danger, overlay);
+        color(
+            &mut self.danger_hover,
+            Some((&mut self.alpha.danger_hover, true)),
+            &block.danger_hover,
+            overlay,
+        );
+        color(&mut self.success, None, &block.success, surface);
+        color(&mut self.warning, None, &block.warning, surface);
         let mut translucent = |target: &mut u32, value: &Option<String>| {
             if let Some(value) = value {
                 match parse_color(value) {
@@ -643,6 +889,32 @@ impl NativeAppearance {
         };
         translucent(&mut self.hover_overlay, &block.hover_overlay);
         translucent(&mut self.shadow, &block.shadow);
+        if let Some(value) = &block.tab_style {
+            match value.as_str() {
+                "flat" => self.tab_style = TabStyle::Flat,
+                "pill" => self.tab_style = TabStyle::Pill,
+                "attached" => self.tab_style = TabStyle::Attached,
+                _ => valid = false,
+            }
+        }
+        let mut optional_rgba = |target: &mut Option<u32>, value: &Option<String>| {
+            if let Some(value) = value {
+                if value == "none" {
+                    *target = None;
+                } else {
+                    match parse_color(value) {
+                        Some(color) => *target = (color.alpha > 0.).then(|| color.rgba()),
+                        None => valid = false,
+                    }
+                }
+            }
+        };
+        optional_rgba(&mut self.card_border, &block.card_border);
+        if block.tab_bar_border.is_some() {
+            optional_rgba(&mut self.tab_bar_border, &block.tab_bar_border);
+        } else if self.tab_style != TabStyle::Flat {
+            self.tab_bar_border = Some(self.subtle_border_packed());
+        }
         let mut length = |target: &mut f32, value: Option<f32>, min: f32, max: f32| {
             if let Some(value) = value {
                 if value.is_finite() && (min..=max).contains(&value) {
@@ -657,6 +929,12 @@ impl NativeAppearance {
         length(&mut self.radius, block.radius, 0., 24.);
         self.control_radius = self.radius;
         length(&mut self.control_radius, block.control_radius, 0., 24.);
+        length(
+            &mut self.terminal_line_height,
+            block.terminal_line_height,
+            1.,
+            2.,
+        );
         let mut title_height = 0.;
         let title_block = block.title_bar.as_ref();
         length(
@@ -668,6 +946,36 @@ impl NativeAppearance {
         let mut font_size = DEFAULT_FONT_SIZE;
         length(&mut font_size, block.font_size, 8., 24.);
         let font_size = block.font_size.map(|_| font_size);
+        if allow_surface_alpha {
+            self.terminal_opacity = parsed_surface
+                .filter(|color| color.alpha < 1.)
+                .map_or(1., |color| color.alpha);
+        }
+        if let Some(opacity) = block.terminal_opacity {
+            if opacity.is_finite() && (0. ..=1.).contains(&opacity) {
+                if allow_surface_alpha {
+                    self.terminal_opacity = opacity;
+                }
+            } else {
+                valid = false;
+            }
+        }
+        let valid_pad = |value: f32| value.is_finite() && (0. ..=32.).contains(&value);
+        match &block.terminal_padding {
+            None => {}
+            Some(Maybe::Keyword(keyword)) if keyword == "none" => {
+                self.terminal_padding = TerminalPadding::default();
+            }
+            Some(Maybe::Value(TerminalPaddingBlock::Uniform(pad))) if valid_pad(*pad) => {
+                self.terminal_padding = TerminalPadding { x: *pad, y: *pad };
+            }
+            Some(Maybe::Value(TerminalPaddingBlock::Axes { x, y }))
+                if valid_pad(*x) && valid_pad(*y) =>
+            {
+                self.terminal_padding = TerminalPadding { x: *x, y: *y };
+            }
+            Some(_) => valid = false,
+        }
         let bounded = |value: f32| value.is_finite() && (0. ..=8.).contains(&value);
         match &block.drag_over_border {
             None => {}
@@ -713,14 +1021,22 @@ impl NativeAppearance {
             color
         });
         let menu_hover = block.menu_hover.as_ref().and_then(|value| {
-            let color = parse_color(value).map(|color| color.over(self.overlay));
-            valid &= color.is_some();
-            color
+            let parsed = parse_color(value);
+            valid &= parsed.is_some();
+            if let Some(parsed) = parsed {
+                self.alpha.menu_hover = (parsed.alpha < 1.).then(|| parsed.rgba());
+                Some(parsed.over(self.overlay))
+            } else {
+                None
+            }
         });
         if let Some(value) = &block.field {
-            let color = parse_color(value).map(|color| color.over(self.surface));
-            valid &= color.is_some();
-            self.field = color.or(self.field);
+            if let Some(parsed) = parse_color(value) {
+                self.field = Some(parsed.over(self.surface));
+                self.alpha.field = (parsed.alpha < 1.).then(|| parsed.rgba());
+            } else {
+                valid = false;
+            }
         }
         match &block.bevel {
             None => {}
@@ -750,7 +1066,13 @@ impl NativeAppearance {
             let raised = self.raised;
             let color = |value: &str| parse_color(value).map(|color| color.over(raised));
             let fill = |value: &FillBlock| match value {
-                FillBlock::Color(value) => color(value).map(BarFill::Solid),
+                FillBlock::Color(value) => parse_color(value).map(|parsed| {
+                    if allow_surface_alpha && parsed.alpha < 1. {
+                        BarFill::Translucent(parsed.rgba())
+                    } else {
+                        BarFill::Solid(parsed.over(raised))
+                    }
+                }),
                 FillBlock::Gradient { from, to } => color(from)
                     .zip(color(to))
                     .map(|(from, to)| BarFill::Gradient { from, to }),
@@ -780,6 +1102,19 @@ impl NativeAppearance {
             if let Some(value) = &bar.inactive_foreground {
                 let color = color(value);
                 take(&mut || theme.inactive_foreground = color, color.is_some());
+            }
+            if let Some(value) = &bar.border {
+                if value == "none" {
+                    theme.border = None;
+                } else {
+                    let parsed = parse_color(value);
+                    take(
+                        &mut || {
+                            theme.border = parsed.filter(|color| color.alpha > 0.).map(Color::rgba);
+                        },
+                        parsed.is_some(),
+                    );
+                }
             }
             if bar.height.is_some() && title_height > 0. {
                 theme.height = Some(title_height);
@@ -857,7 +1192,7 @@ impl NativeAppearance {
                 shadow: rgb(bevel.shadow).into(),
                 dark_shadow: rgb(bevel.dark_shadow).into(),
             });
-            theme.field = self.field.map(|field| rgb(field).into());
+            theme.field = self.field_bg().map(Into::into);
             // The chrome's corners bound the components' too.
             theme.radius = theme.radius.min(px(self.control_radius));
             theme.radius_lg = theme.radius_lg.min(px(self.radius));
@@ -1631,6 +1966,7 @@ mod tests {
                 foreground: Some(0xffffff),
                 inactive_background: Some(BarFill::Solid(0x808080)),
                 inactive_foreground: Some(0xc0c0c0),
+                border: None,
                 height: Some(22.),
                 align: TitleAlign::Start,
                 weight: Some(FontWeight::BOLD),
@@ -1962,5 +2298,185 @@ mod tests {
             ),
             ("Fira Code", None, 14.)
         );
+    }
+
+    #[test]
+    fn window_backdrop_alpha_tabs_borders_and_terminal_spacing_tokens() {
+        let block: ChromeBlock = serde_json::from_value(serde_json::json!({
+            "window-background": "blurred",
+            "surface": "#18191cc4",
+            "raised": "#141518d4",
+            "overlay": "#1d1f24",
+            "border": "#ffffff24",
+            "border-subtle": "#ffffff14",
+            "card-border": "#ffffff20",
+            "active": "#ffffff1e",
+            "hover": "#ffffff0f",
+            "menu-hover": "#ffffff18",
+            "field": "#00000045",
+            "tab-style": "attached",
+            "terminal-padding": { "x": 16, "y": 12 },
+            "terminal-line-height": 1.22,
+            "terminal-opacity": 0.77,
+            "title-bar": { "border": "#ffffff14", "height": 38, "align": "center" },
+        }))
+        .unwrap();
+        let mut shown = NativeAppearance::fallback("UI");
+        let (_, _, _, valid) = shown.apply_block(&block);
+        assert!(valid);
+        assert_eq!(shown.window_background, WindowBackdrop::Blurred);
+        assert!(shown.is_translucent());
+        assert_eq!(shown.tab_style, TabStyle::Attached);
+        assert_eq!(shown.terminal_padding, TerminalPadding { x: 16., y: 12. });
+        assert_eq!(shown.terminal_line_height, 1.22);
+        assert!((shown.terminal_opacity - 0.77).abs() < 1e-4);
+        assert_eq!(shown.alpha.surface, Some(0x18191cc4));
+        assert_eq!(shown.alpha.raised, Some(0x141518d4));
+        assert_eq!(shown.alpha.overlay, None);
+        assert_eq!(shown.card_border, Some(0xffffff20));
+        // Attached and pill tabs default tab_bar_border to subtle_border when unset.
+        assert_eq!(shown.tab_bar_border, Some(0xffffff14));
+        assert_eq!(shown.title_bar.border, Some(0xffffff14));
+        assert_eq!(shown.raised_fill(), BarFill::Translucent(0x141518d4));
+        assert!((shown.surface_bg().a - (0xc4 as f32 / 255.)).abs() < 1e-3);
+        assert_eq!(shown.overlay_bg().a, 1.);
+
+        // Opaque window-background keeps surface/raised/overlay opaque and terminal_opacity at 1.
+        let opaque_block: ChromeBlock = serde_json::from_value(serde_json::json!({
+            "window-background": "opaque",
+            "surface": "#18191cc4",
+            "raised": "#141518d4",
+            "tab-style": "pill",
+            "tab-bar-border": "none",
+            "card-border": "none",
+            "terminal-padding": 10,
+            "terminal-opacity": 0.5,
+        }))
+        .unwrap();
+        let mut opaque = NativeAppearance::fallback("UI");
+        assert!(opaque.apply_block(&opaque_block).3);
+        assert_eq!(opaque.window_background, WindowBackdrop::Opaque);
+        assert!(!opaque.is_translucent());
+        assert_eq!(opaque.alpha.surface, None);
+        assert_eq!(opaque.alpha.raised, None);
+        assert_eq!(opaque.terminal_opacity, 1.);
+        assert_eq!(opaque.tab_style, TabStyle::Pill);
+        assert_eq!(opaque.tab_bar_border, None);
+        assert_eq!(opaque.card_border, None);
+        assert_eq!(opaque.terminal_padding, TerminalPadding { x: 10., y: 10. });
+
+        // Translucent surface without explicit terminal-opacity derives terminal_opacity from surface.
+        let derived_opacity: ChromeBlock = serde_json::from_value(serde_json::json!({
+            "window-background": "mica-alt",
+            "surface": "#10101080",
+            "terminal-padding": "none",
+        }))
+        .unwrap();
+        let mut derived = NativeAppearance::fallback("UI");
+        assert!(derived.apply_block(&derived_opacity).3);
+        assert_eq!(derived.window_background, WindowBackdrop::MicaAlt);
+        assert!((derived.terminal_opacity - (0x80 as f32 / 255.)).abs() < 1e-3);
+        assert_eq!(derived.terminal_padding, TerminalPadding::default());
+        assert_eq!(derived.tab_bar_border, None);
+
+        // Invalid values keep defaults and mark the block invalid.
+        let bad_block: ChromeBlock = serde_json::from_value(serde_json::json!({
+            "window-background": "acrylic-typo",
+            "tab-style": "floating",
+            "tab-bar-border": "not-a-color",
+            "card-border": "not-a-color",
+            "terminal-padding": { "x": 64, "y": -2 },
+            "terminal-line-height": 3.5,
+            "terminal-opacity": 1.5,
+            "title-bar": { "border": "invalid" },
+        }))
+        .unwrap();
+        let mut invalid = NativeAppearance::fallback("UI");
+        assert!(!invalid.apply_block(&bad_block).3);
+        assert_eq!(invalid.window_background, WindowBackdrop::Opaque);
+        assert_eq!(invalid.tab_style, TabStyle::Flat);
+        assert_eq!(invalid.terminal_padding, TerminalPadding::default());
+        assert_eq!(invalid.terminal_line_height, 1.);
+        assert_eq!(invalid.terminal_opacity, 1.);
+    }
+
+    #[cfg(feature = "ui-test-support")]
+    #[test]
+    fn desktop_profile_resets_translucent_and_modern_theme_overrides() {
+        let catalog = ThemeCatalog::load(None);
+        let mut shown = resolve(&selection("splitty-glass"), &catalog);
+        assert!(shown.is_translucent());
+        assert_eq!(shown.tab_style, TabStyle::Attached);
+        shown.system_style = true;
+        let app = gpui_kit::TestAppContext::single();
+        app.update(gpui_kit::init);
+        app.update(|cx| shown.apply_desktop(cx));
+        assert_eq!(shown.window_background, WindowBackdrop::Opaque);
+        assert_eq!(shown.tab_style, TabStyle::Flat);
+        assert_eq!(shown.terminal_padding, TerminalPadding::default());
+        assert_eq!(shown.terminal_line_height, 1.);
+        assert_eq!(shown.terminal_opacity, 1.);
+        assert_eq!(shown.card_border, None);
+        assert_eq!(shown.tab_bar_border, None);
+    }
+
+    #[test]
+    fn curated_modern_themes_resolve_with_expected_backdrop_tabs_and_spacing() {
+        let catalog = ThemeCatalog::load(None);
+        for (id, backdrop, tab_style, translucent) in [
+            (
+                "splitty-glass",
+                WindowBackdrop::Blurred,
+                TabStyle::Attached,
+                true,
+            ),
+            (
+                "splitty-glass-light",
+                WindowBackdrop::Blurred,
+                TabStyle::Attached,
+                true,
+            ),
+            (
+                "splitty-studio",
+                WindowBackdrop::Opaque,
+                TabStyle::Pill,
+                false,
+            ),
+            (
+                "splitty-studio-light",
+                WindowBackdrop::Opaque,
+                TabStyle::Pill,
+                false,
+            ),
+            ("splitty-mica", WindowBackdrop::Mica, TabStyle::Pill, true),
+            (
+                "splitty-mica-light",
+                WindowBackdrop::Mica,
+                TabStyle::Pill,
+                true,
+            ),
+        ] {
+            let shown = resolve(&selection(id), &catalog);
+            assert_eq!(shown.notice, None, "{id}: {:?}", shown.notice);
+            assert_eq!(shown.window_background, backdrop, "{id}");
+            assert_eq!(shown.tab_style, tab_style, "{id}");
+            assert_eq!(shown.is_translucent(), translucent, "{id}");
+            assert_eq!(
+                shown.terminal_padding,
+                TerminalPadding { x: 16., y: 12. },
+                "{id}"
+            );
+            assert!(shown.terminal_line_height > 1.1, "{id}");
+            assert!(shown.card_border.is_some(), "{id}");
+            assert!(shown.tab_bar_border.is_some(), "{id}");
+            assert!(shown.title_bar.border.is_some(), "{id}");
+            // In-window overlays stay opaque so underlying terminal text never ghosts through.
+            assert_eq!(shown.overlay_bg().a, 1., "{id}");
+            if translucent {
+                assert!(shown.terminal_opacity < 1., "{id}");
+            } else {
+                assert_eq!(shown.terminal_opacity, 1., "{id}");
+            }
+        }
     }
 }
