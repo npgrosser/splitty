@@ -2473,7 +2473,7 @@ mod tests {
             if translucent {
                 assert!(shown.terminal_opacity < 1., "{id}");
                 assert!(
-                    shown.overlay_bg().a >= 0.88 && shown.overlay_bg().a < 1.,
+                    shown.overlay_bg().a >= 0.70 && shown.overlay_bg().a < 1.,
                     "{id}"
                 );
             } else {

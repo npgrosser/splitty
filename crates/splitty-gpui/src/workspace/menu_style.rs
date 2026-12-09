@@ -37,28 +37,66 @@ const VIEWPORT_MARGIN: f32 = 8.;
 fn surface(appearance: &NativeAppearance) -> Div {
     let modern = appearance.is_translucent() || appearance.card_border.is_some();
     let padding = if modern { 5. } else { PANEL_PADDING };
-    let (shadow_offset, shadow_blur) = if appearance.is_translucent() {
-        (14., 36.)
+    let base = appearance.overlay_bg();
+    let dark = (0.2126 * base.r + 0.7152 * base.g + 0.0722 * base.b) < 0.5;
+    let shadows = if appearance.is_translucent() {
+        vec![
+            BoxShadow {
+                color: rgba(appearance.shadow).into(),
+                offset: point(px(0.), px(16.)),
+                blur_radius: px(40.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            // Top inner specular glass sheen catching ambient light.
+            BoxShadow {
+                color: Hsla {
+                    h: 0.,
+                    s: 0.,
+                    l: 1.,
+                    a: if dark { 0.16 } else { 0.75 },
+                },
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+        ]
     } else {
-        (SHADOW_OFFSET, SHADOW_BLUR)
+        vec![BoxShadow {
+            color: rgba(appearance.shadow).into(),
+            offset: point(px(0.), px(SHADOW_OFFSET)),
+            blur_radius: px(SHADOW_BLUR),
+            spread_radius: px(0.),
+            inset: false,
+        }]
     };
-    div()
+    let panel = div()
         .flex()
         .flex_col()
         .p(chrome_rems(padding))
         .min_w(chrome_rems(PANEL_MIN_WIDTH))
-        .bg(appearance.overlay_bg())
         .rounded(chrome_rems(appearance.radius))
-        .shadow(vec![BoxShadow {
-            color: rgba(appearance.shadow).into(),
-            offset: point(px(0.), px(shadow_offset)),
-            blur_radius: px(shadow_blur),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(shadows)
         .text_color(rgb(appearance.text))
         .text_size(chrome_rems(ITEM_TEXT))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::MEDIUM);
+    if appearance.is_translucent() && base.a < 1. {
+        let lift = if dark { 0.06 } else { 0.04 };
+        let top = Rgba {
+            r: (base.r + lift).min(1.),
+            g: (base.g + lift).min(1.),
+            b: (base.b + lift).min(1.),
+            a: (base.a - 0.03).max(0.55),
+        };
+        panel.bg(linear_gradient(
+            180.,
+            linear_color_stop(top, 0.),
+            linear_color_stop(base, 1.),
+        ))
+    } else {
+        panel.bg(base)
+    }
 }
 
 pub(super) fn panel(appearance: &NativeAppearance) -> Div {
