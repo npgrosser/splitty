@@ -1,0 +1,23 @@
+# name: Splitty Mica Light
+palette = 0=#1f2229
+palette = 1=#c04448
+palette = 2=#2c7a4e
+palette = 3=#9c6816
+palette = 4=#0067c0
+palette = 5=#7f4bb5
+palette = 6=#1b7b78
+palette = 7=#d7dbe2
+palette = 8=#6e7482
+palette = 9=#d65c60
+palette = 10=#3b9060
+palette = 11=#b47b21
+palette = 12=#197dd1
+palette = 13=#9461ca
+palette = 14=#27918d
+palette = 15=#f5f6f8
+background = #f6f7f9
+foreground = #1a1d24
+cursor-color = #0067c0
+cursor-text = #f5f6f8
+selection-background = #cde0f2
+selection-foreground = #12151a

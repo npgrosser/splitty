@@ -1,0 +1,23 @@
+# name: Splitty Studio
+palette = 0=#1e2028
+palette = 1=#e0727a
+palette = 2=#7ec496
+palette = 3=#e5bd73
+palette = 4=#7aa2ff
+palette = 5=#be95eb
+palette = 6=#6cc5be
+palette = 7=#d6dae4
+palette = 8=#686e7d
+palette = 9=#ee9097
+palette = 10=#9ad8af
+palette = 11=#f0d092
+palette = 12=#9cbaff
+palette = 13=#d2b1f5
+palette = 14=#8bd8d2
+palette = 15=#f4f6fb
+background = #15161a
+foreground = #e4e7ee
+cursor-color = #7aa2ff
+cursor-text = #15161a
+selection-background = #303748
+selection-foreground = #f4f6fb

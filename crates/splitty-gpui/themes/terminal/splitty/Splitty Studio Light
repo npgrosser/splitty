@@ -1,0 +1,23 @@
+# name: Splitty Studio Light
+palette = 0=#1e2128
+palette = 1=#c0434c
+palette = 2=#2b7a52
+palette = 3=#9b6715
+palette = 4=#3668d4
+palette = 5=#7f49b8
+palette = 6=#1c7c77
+palette = 7=#d5d9e2
+palette = 8=#6e7585
+palette = 9=#d65a63
+palette = 10=#3a9064
+palette = 11=#b37a20
+palette = 12=#4c7ee3
+palette = 13=#945fcc
+palette = 14=#29938d
+palette = 15=#f7f8fa
+background = #f9fafb
+foreground = #17191f
+cursor-color = #3b6fd8
+cursor-text = #f7f8fa
+selection-background = #d4dff0
+selection-foreground = #12151a

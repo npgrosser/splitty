@@ -1,0 +1,23 @@
+# name: Splitty Glass Light
+palette = 0=#23262d
+palette = 1=#c24646
+palette = 2=#2f7b50
+palette = 3=#9e6918
+palette = 4=#386bd0
+palette = 5=#824cb8
+palette = 6=#1f7d78
+palette = 7=#d4d8e0
+palette = 8=#707684
+palette = 9=#d85c5c
+palette = 10=#3d9162
+palette = 11=#b57c22
+palette = 12=#4f80e0
+palette = 13=#9762cc
+palette = 14=#2b948e
+palette = 15=#f6f7f9
+background = #f7f8fa
+foreground = #181b22
+cursor-color = #3b6fd8
+cursor-text = #f3f4f6
+selection-background = #d2dceb
+selection-foreground = #14171c

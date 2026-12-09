@@ -1,0 +1,23 @@
+# name: Splitty Glass
+palette = 0=#26282c
+palette = 1=#e07a7a
+palette = 2=#8bc49e
+palette = 3=#e5bd73
+palette = 4=#82aaff
+palette = 5=#c49ae8
+palette = 6=#76c7c0
+palette = 7=#d8dce4
+palette = 8=#6e7480
+palette = 9=#ef9898
+palette = 10=#a6d8b6
+palette = 11=#f0d090
+palette = 12=#a3c2ff
+palette = 13=#d7b6f2
+palette = 14=#94dad4
+palette = 15=#f4f6fa
+background = #18191c
+foreground = #eef0f4
+cursor-color = #82aaff
+cursor-text = #1c1d1f
+selection-background = #3a4252
+selection-foreground = #f4f6fa

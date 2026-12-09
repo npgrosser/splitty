@@ -1,0 +1,23 @@
+# name: Splitty Mica
+palette = 0=#24262b
+palette = 1=#e37b80
+palette = 2=#83c699
+palette = 3=#e6bf76
+palette = 4=#72c3ff
+palette = 5=#c29be8
+palette = 6=#70c8c4
+palette = 7=#d9dde5
+palette = 8=#6d7380
+palette = 9=#f0999d
+palette = 10=#9fd9b2
+palette = 11=#f1d294
+palette = 12=#94d2ff
+palette = 13=#d6b7f3
+palette = 14=#8fdcd8
+palette = 15=#f4f6fa
+background = #1a1b1e
+foreground = #e8eaee
+cursor-color = #72c3ff
+cursor-text = #1a1b1e
+selection-background = #334052
+selection-foreground = #f4f6fa
