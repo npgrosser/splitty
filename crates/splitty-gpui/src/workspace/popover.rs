@@ -1858,7 +1858,26 @@ impl Workspace {
                 panel.child(note(status, tone(kind)).pb(chrome_rems(5.)))
             })
             .when_some(popover.input.as_ref(), |panel, input| {
-                panel.child(
+                let modern = colors.is_translucent() || colors.card_border.is_some();
+                panel.child(if modern {
+                    div()
+                        .mx(chrome_rems(2.))
+                        .mb(chrome_rems(5.))
+                        .h(chrome_rems(30.))
+                        .px(chrome_rems(8.))
+                        .flex()
+                        .items_center()
+                        .gap(chrome_rems(7.))
+                        .border_b_1()
+                        .border_color(colors.subtle_border_rgba())
+                        .line_height(relative(1.3))
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(chrome_rems(12.))
+                                .text_color(rgb(colors.muted)),
+                        )
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                } else {
                     div()
                         .mx(chrome_rems(4.))
                         .mt(chrome_rems(2.))
@@ -1871,8 +1890,8 @@ impl Workspace {
                         .rounded(chrome_rems(colors.corner(5.)))
                         .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
                         .line_height(relative(1.3))
-                        .child(div().flex_1().min_w_0().child(Input::new(input))),
-                )
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                })
             })
             .when_some(error, |panel, error| {
                 panel.child(note(display(&error).into(), tone(Tone::Danger)))

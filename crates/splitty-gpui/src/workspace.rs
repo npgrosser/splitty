@@ -230,6 +230,90 @@ fn chrome_rems(base_px: f32) -> Rems {
     rems(base_px / 16.)
 }
 
+/// Paint-only left clip mask so a translucent side panel (`drawer-panel` or an
+/// unpinned drawer) composites directly over the OS backdrop blur without
+/// terminal content bleeding behind it or resizing PTY grids.
+struct ClipLeft {
+    inset: Rems,
+    child: AnyElement,
+}
+
+impl ClipLeft {
+    fn new(inset: Rems, child: impl IntoElement) -> Self {
+        Self {
+            inset,
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl IntoElement for ClipLeft {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ClipLeft {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let inset = self.inset.to_pixels(window.rem_size()).max(px(0.));
+        if inset <= px(0.) {
+            self.child.paint(window, cx);
+            return;
+        }
+        let clipped = Bounds::new(
+            point(bounds.origin.x + inset, bounds.origin.y),
+            size((bounds.size.width - inset).max(px(0.)), bounds.size.height),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: clipped }), |window| {
+            self.child.paint(window, cx);
+        });
+    }
+}
+
 /// What the native tab bars show (`nativeTabs` of the settings).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TabPrefs {
@@ -7488,17 +7572,24 @@ impl Render for Workspace {
                 .min_h_0()
                 .flex_none()
                 .overflow_hidden()
-                .bg(if self.appearance.is_translucent() {
-                    self.appearance.overlay_bg()
-                } else {
-                    self.appearance.raised_bg()
-                })
+                .bg(self.appearance.raised_bg())
                 .edged_subtle(&self.appearance, Relief::Etched, Sides::RIGHT)
                 .occlude()
                 .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .child(panel_content)
                 .into_any_element()
         });
+        let covered_left =
+            if self.appearance.is_translucent() && (drawer_fraction > 0. || reserved_width > 0.) {
+                drawer_fraction * self.drawer_width as f32
+                    + if drawer_panel.is_some() {
+                        panel_width
+                    } else {
+                        0.
+                    }
+            } else {
+                0.
+            };
         let hosts_overlay = if self.destination == Destination::Hosts {
             let width = (f32::from(window.viewport_size().width)
                 / self.appearance.zoom.window_scale()
@@ -7862,32 +7953,41 @@ impl Render for Workspace {
             main_content = main_content.child(self.render_startup_page());
         }
         content = content.child(main_content);
-        view.child(content)
+        let clip_covered = self.appearance.is_translucent() && covered_left > reserved_width;
+        let content_el: AnyElement = if clip_covered {
+            ClipLeft::new(chrome_rems(covered_left), content).into_any_element()
+        } else {
+            content.into_any_element()
+        };
+        view.child(content_el)
             .when(!messages.is_empty(), |view| {
-                view.child(
-                    div()
-                        .id("workspace-status")
-                        .when(cfg!(all(test, feature = "ui-test-support")), |status| {
-                            status.debug_selector(|| "workspace-status".into())
-                        })
-                        .px_3()
-                        .py_1()
-                        .ml(chrome_rems(reserved_width))
-                        .when(translucent_panes, |bar| bar.bg(self.appearance.raised_bg()))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .text_size(chrome_rems((self.appearance.font_size - 2.).max(11.)))
-                        .text_color(rgb(self.appearance.secondary))
-                        .children(messages.into_iter().map(|message| {
-                            div()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(message)
-                        })),
-                )
+                let status_bar = div()
+                    .id("workspace-status")
+                    .when(cfg!(all(test, feature = "ui-test-support")), |status| {
+                        status.debug_selector(|| "workspace-status".into())
+                    })
+                    .px_3()
+                    .py_1()
+                    .ml(chrome_rems(reserved_width))
+                    .when(translucent_panes, |bar| bar.bg(self.appearance.raised_bg()))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .text_size(chrome_rems((self.appearance.font_size - 2.).max(11.)))
+                    .text_color(rgb(self.appearance.secondary))
+                    .children(messages.into_iter().map(|message| {
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(message)
+                    }));
+                if clip_covered {
+                    view.child(ClipLeft::new(chrome_rems(covered_left), status_bar))
+                } else {
+                    view.child(status_bar)
+                }
             })
             .when(drawer_fraction > 0. || reserved_width > 0., |view| {
                 let owner = self.lifecycle_token();
@@ -7901,7 +8001,14 @@ impl Render for Workspace {
                         div()
                             .id("drawer-backdrop")
                             .absolute()
-                            .inset_0()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .left(if self.appearance.is_translucent() {
+                                chrome_rems(covered_left)
+                            } else {
+                                chrome_rems(0.)
+                            })
                             .bg(rgba((self.appearance.overlay << 8) | shade))
                             .occlude()
                             .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))

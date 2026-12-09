@@ -1296,7 +1296,7 @@ impl Render for SettingsView {
                     .border_b_1()
                     .py_2()
                     .flex_none()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().sidebar_border)
                     .text_color(cx.theme().sidebar_foreground)
                     .px_3()
                     .child(nav),

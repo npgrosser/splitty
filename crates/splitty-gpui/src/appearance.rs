@@ -2470,12 +2470,15 @@ mod tests {
             assert!(shown.card_border.is_some(), "{id}");
             assert!(shown.tab_bar_border.is_some(), "{id}");
             assert!(shown.title_bar.border.is_some(), "{id}");
-            // In-window overlays stay opaque so underlying terminal text never ghosts through.
-            assert_eq!(shown.overlay_bg().a, 1., "{id}");
             if translucent {
                 assert!(shown.terminal_opacity < 1., "{id}");
+                assert!(
+                    shown.overlay_bg().a >= 0.88 && shown.overlay_bg().a < 1.,
+                    "{id}"
+                );
             } else {
                 assert_eq!(shown.terminal_opacity, 1., "{id}");
+                assert_eq!(shown.overlay_bg().a, 1., "{id}");
             }
         }
     }

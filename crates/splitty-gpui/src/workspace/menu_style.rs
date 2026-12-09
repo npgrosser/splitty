@@ -35,17 +35,24 @@ const VIEWPORT_MARGIN: f32 = 8.;
 
 /// A panel's surface without its edge.
 fn surface(appearance: &NativeAppearance) -> Div {
+    let modern = appearance.is_translucent() || appearance.card_border.is_some();
+    let padding = if modern { 5. } else { PANEL_PADDING };
+    let (shadow_offset, shadow_blur) = if appearance.is_translucent() {
+        (14., 36.)
+    } else {
+        (SHADOW_OFFSET, SHADOW_BLUR)
+    };
     div()
         .flex()
         .flex_col()
-        .p(chrome_rems(PANEL_PADDING))
+        .p(chrome_rems(padding))
         .min_w(chrome_rems(PANEL_MIN_WIDTH))
         .bg(appearance.overlay_bg())
         .rounded(chrome_rems(appearance.radius))
         .shadow(vec![BoxShadow {
             color: rgba(appearance.shadow).into(),
-            offset: point(px(0.), px(SHADOW_OFFSET)),
-            blur_radius: px(SHADOW_BLUR),
+            offset: point(px(0.), px(shadow_offset)),
+            blur_radius: px(shadow_blur),
             spread_radius: px(0.),
             inset: false,
         }])
@@ -100,8 +107,14 @@ pub(super) fn item(appearance: &NativeAppearance, highlighted: bool, danger: boo
         (appearance.menu_hover_bg(), appearance.menu_hover_text)
     };
     let (focus, focus_text) = (appearance.menu_hover_bg(), appearance.menu_hover_text);
+    let modern = appearance.is_translucent() || appearance.card_border.is_some();
+    let radius = appearance.corner(if modern { 7. } else { ITEM_RADIUS });
+    let rim = (highlighted && !danger)
+        .then(|| appearance.card_border_rgba())
+        .flatten();
     div()
         .group(ROW_GROUP)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -109,9 +122,19 @@ pub(super) fn item(appearance: &NativeAppearance, highlighted: bool, danger: boo
         .gap(chrome_rems(ITEM_META_GAP))
         .px(chrome_rems(ITEM_PADDING_X))
         .py(chrome_rems(ITEM_PADDING_Y))
-        .rounded(chrome_rems(appearance.corner(ITEM_RADIUS)))
+        .rounded(chrome_rems(radius))
         .cursor_pointer()
         .when(highlighted, |row| row.bg(focus).text_color(rgb(focus_text)))
+        .when_some(rim, |row, color| {
+            row.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(chrome_rems(radius))
+                    .border_1()
+                    .border_color(color),
+            )
+        })
         .hover(move |row| row.bg(background).text_color(rgb(text)))
 }
 

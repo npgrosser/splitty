@@ -225,24 +225,47 @@ impl Workspace {
                             })),
                     );
                 }
-                panel
-                    .child(
-                        div()
-                            .mx(chrome_rems(4.))
-                            .mt(chrome_rems(2.))
-                            .mb(chrome_rems(4.))
-                            .h(chrome_rems(28.))
-                            .px(chrome_rems(8.))
-                            .flex()
-                            .items_center()
-                            .edged(colors, Relief::Sunken)
-                            .rounded(chrome_rems(colors.corner(5.)))
-                            .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
-                            .line_height(relative(1.3))
-                            .child(div().flex_1().min_w_0().child(Input::new(input))),
-                    )
-                    .child(list)
+                let modern = colors.is_translucent() || colors.card_border.is_some();
+                let search = if modern {
+                    div()
+                        .mx(chrome_rems(2.))
+                        .mb(chrome_rems(5.))
+                        .h(chrome_rems(34.))
+                        .px(chrome_rems(8.))
+                        .flex()
+                        .items_center()
+                        .gap(chrome_rems(8.))
+                        .border_b_1()
+                        .border_color(colors.subtle_border_rgba())
+                        .line_height(relative(1.3))
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(chrome_rems(13.))
+                                .text_color(rgb(colors.muted)),
+                        )
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                } else {
+                    div()
+                        .mx(chrome_rems(4.))
+                        .mt(chrome_rems(2.))
+                        .mb(chrome_rems(4.))
+                        .h(chrome_rems(28.))
+                        .px(chrome_rems(8.))
+                        .flex()
+                        .items_center()
+                        .edged(colors, Relief::Sunken)
+                        .rounded(chrome_rems(colors.corner(5.)))
+                        .bg(colors.field_bg().unwrap_or_else(|| colors.surface_bg()))
+                        .line_height(relative(1.3))
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                };
+                panel.child(search).child(list)
             }
+        };
+        let backdrop = if colors.is_translucent() {
+            rgba(0x0000005c)
+        } else {
+            rgba(0x00000040)
         };
         Some(
             div()
@@ -256,7 +279,7 @@ impl Workspace {
                 .flex_col()
                 .items_center()
                 .pt(relative(PANEL_TOP))
-                .bg(rgba(0x00000040))
+                .bg(backdrop)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_palette(window, cx)),

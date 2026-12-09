@@ -2691,7 +2691,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .bg(surface)
+            .when(surface.a >= 1., |view| view.bg(surface))
             .text_color(foreground)
             .child(
                 div()

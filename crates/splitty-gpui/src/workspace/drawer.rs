@@ -4052,13 +4052,7 @@ impl Workspace {
             .w(chrome_rems(self.drawer_width as f32))
             .min_h_0()
             .h_full()
-            .bg(
-                if !self.drawer_visible && self.appearance.is_translucent() {
-                    self.appearance.overlay_bg()
-                } else {
-                    self.appearance.raised_bg()
-                },
-            )
+            .bg(self.appearance.raised_bg())
             .occlude()
             .edged_subtle(&self.appearance, Relief::Etched, Sides::RIGHT)
             .on_click(cx.listener(|this, _, window, cx| {

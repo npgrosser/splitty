@@ -294,8 +294,10 @@ components of settings and dialogs follow the same edges and `field`.
 `mica` or `mica-alt`, Splitty requests the platform backdrop (vibrancy on macOS,
 Acrylic or Mica on Windows 11, blur on Wayland compositors that support it) and
 preserves `#rrggbbaa` alpha on `surface`, `raised`, `overlay` and
-`terminal-opacity`. Keep `overlay` opaque when floating panels such as Settings
-or the Command Palette sit over terminal text. `tab-style` switches pane tabs
+`terminal-opacity`. Docked overlays such as Settings, Templates and the unpinned
+drawer clip terminal painting behind them so they inherit the platform backdrop
+cleanly without text bleed; floating panels such as the Command Palette and
+menus use `overlay`. `tab-style` switches pane tabs
 between flush rectangular `flat` tabs, rounded inset `pill` tabs, and
 top-rounded `attached` tabs that meet the terminal below; `card-border` and
 `tab-bar-border` add subtle 1 px hairlines without adding bevels.
