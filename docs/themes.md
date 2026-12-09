@@ -10,20 +10,26 @@ Both come with the app and can be added as files.
 
 ## What ships
 
-- The Splitty themes (Salon, Salon Teal, Modern, Classic, Retro, Aurora, Neon,
-  Cozy, their light and gray variants, Adwaita), each as a UI theme and as a
-  terminal palette. Splitty Salon is the default: the rounded sans-serif look
-  of Splitty Modern in muted, neutral grays with an ochre accent, terracotta
-  for danger and sage for success. Neither end is harsh: its surfaces are a
-  dark gray that is not black, and those of Splitty Salon Light a mid-light
-  gray that is not white, with a slate teal accent. The terminal palettes are
-  in the same tones, with ANSI colors that are the interface's terracotta,
-  sage, ochre, slate blue, mauve and teal, light or dark enough to read and
-  to tell apart. Splitty Salon Teal is the same theme with grays that lean to
-  teal, the tones of the application icon, and Splitty Salon Teal Light its
-  counterpart on a warm, yellowish paper tone. New settings show Splitty
-  Salon as their one theme, whatever the system's preference, and pair it
-  with Splitty Salon Light once they follow the system; settings that name
+- The Splitty themes (Salon, Salon Teal, Glass, Studio, Mica, Modern, Classic,
+  Retro, Aurora, Neon, Cozy, their light and gray variants, Adwaita), each as a
+  UI theme and as a terminal palette. Splitty Salon is the default: the rounded
+  sans-serif look of Splitty Modern in muted, neutral grays with an ochre
+  accent, terracotta for danger and sage for success. Neither end is harsh: its
+  surfaces are a dark gray that is not black, and those of Splitty Salon Light a
+  mid-light gray that is not white, with a slate teal accent. The terminal
+  palettes are in the same tones, with ANSI colors that are the interface's
+  terracotta, sage, ochre, slate blue, mauve and teal, light or dark enough to
+  read and to tell apart. Splitty Salon Teal is the same theme with grays that
+  lean to teal, the tones of the application icon, and Splitty Salon Teal Light
+  its counterpart on a warm, yellowish paper tone. Splitty Glass and Splitty
+  Glass Light combine frosted translucent surfaces (`blurred` window backdrop),
+  rounded `attached` tabs, hairline borders, and roomier terminal padding and
+  line height. Splitty Studio and Splitty Studio Light bring the same refined
+  spacing, subtle hairlines, and `pill` tabs on opaque obsidian and alabaster
+  surfaces. Splitty Mica and Splitty Mica Light pair a subtle `mica` backdrop
+  with `pill` tabs and wide Windows-style caption buttons. New settings show
+  Splitty Salon as their one theme, whatever the system's preference, and pair
+  it with Splitty Salon Light once they follow the system; settings that name
   another theme keep it.
 - Splitty Modern and Splitty Modern Light were called Splitty Dark and Splitty
   Light and keep those identifiers (`splitty-dark`, `splitty-light`).
@@ -227,7 +233,8 @@ derived from the theme's colors.
 | `id` | identifier, where the name's should not be used | the name |
 | `surface`, `raised`, `overlay` | color | `background`, `title_bar.background`, `popover.background` |
 | `text`, `text-secondary`, `text-muted` | color | `foreground`, `muted.foreground`, a dimmer step of it |
-| `border`, `border-subtle` | color | `border`, `title_bar.border` |
+| `border`, `border-subtle` | color (alpha preserved on borders and dividers) | `border`, `title_bar.border` |
+| `card-border` | color or `"none"`: 1 px rim on active drawer cards and active `pill`/`attached` tabs | none |
 | `active`, `hover` | color: selected and hovered entries | `accent.background`, halfway to it |
 | `active-text` | color: text on selected entries | `text` where it reads on `active`, else black or white |
 | `menu-hover` | color: the highlighted row of a menu | `hover` |
@@ -236,7 +243,11 @@ derived from the theme's colors.
 | `danger`, `danger-hover`, `success`, `warning` | color | `danger`, a tint of it, `success`, `warning` |
 | `hover-overlay`, `shadow` | `#rrggbbaa`: drop marker fill, menu shadow | text at 6 %, black |
 | `drag-over-border` | `{ "width": 1, "color": "#…" }` or `"none"` | none |
+| `window-background` | `opaque`, `transparent`, `blurred`, `mica` or `mica-alt` | `opaque` |
+| `terminal-opacity` | `0.0` to `1.0`: terminal background alpha when `window-background` is not `opaque` | `surface` alpha, else `1.0` |
 | `tab-height`, `tab-font-size` | pixels, 16 to 64 and 8 to 24 | 32, 12 |
+| `tab-style` | `flat`, `pill` or `attached` | `flat` |
+| `tab-bar-border` | color or `"none"`: bottom hairline of each tab bar | `border-subtle` for `pill`/`attached`, none for `flat` |
 | `tab-accent` | `{ "color", "thickness" (0 to 8), "position": "top" or "bottom" }` or `"none"` | none |
 | `radius` | pixels, 0 to 24: corners of menus, panels and dialogs; the largest corner of a control | the theme's `radius` |
 | `control-radius` | pixels, 0 to 24: the largest corner of a control, where it differs | `radius` |
@@ -245,6 +256,8 @@ derived from the theme's colors.
 | `font-size` | pixels, 8 to 24 | 12 |
 | `font-family` | family list; `system-ui` and `monospace` name the platform's fonts | the system font |
 | `terminal-font-family` | family list for terminal text, used while the Terminal font setting is "Default"; the first installed family wins; `monospace` names the bundled font | the bundled terminal font |
+| `terminal-padding` | pixels `0` to `32`, `{ "x": …, "y": … }`, or `"none"`: inner padding around the terminal cell grid | `0` |
+| `terminal-line-height` | multiplier `1.0` to `2.0`: scales terminal row height | `1.0` |
 
 Colors are `#rgb`, `#rrggbb` or `#rrggbbaa`. A value outside these forms or
 ranges keeps its derived value, and the app says so in its status line. A
@@ -277,6 +290,16 @@ components of settings and dialogs follow the same edges and `field`.
 }
 ```
 
+**Translucency and tabs.** When `window-background` is `transparent`, `blurred`,
+`mica` or `mica-alt`, Splitty requests the platform backdrop (vibrancy on macOS,
+Acrylic or Mica on Windows 11, blur on Wayland compositors that support it) and
+preserves `#rrggbbaa` alpha on `surface`, `raised`, `overlay` and
+`terminal-opacity`. Keep `overlay` opaque when floating panels such as Settings
+or the Command Palette sit over terminal text. `tab-style` switches pane tabs
+between flush rectangular `flat` tabs, rounded inset `pill` tabs, and
+top-rounded `attached` tabs that meet the terminal below; `card-border` and
+`tab-bar-border` add subtle 1 px hairlines without adding bevels.
+
 **Highlights.** `active-text` is the text of selected entries and `menu-hover`
 the highlighted row of a menu. Text on either stays readable without them.
 
@@ -299,6 +322,7 @@ the highlighted row of a menu. Text on either stays readable without them.
 |---|---|---|
 | `background`, `inactive-background` | color, or `{ "from", "to" }` for a gradient along the bar | with title bar colors set to Match app theme |
 | `foreground`, `inactive-foreground` | color | with title bar colors set to Match app theme |
+| `border` | color or `"none"`: 1 px bottom hairline | with title bar colors set to Match app theme |
 | `height` | pixels, 20 to 64 | with Splitty window decoration |
 | `align` | `center` or `start` | with Splitty window decoration |
 | `weight` | `normal`, `medium`, `semibold` or `bold` | with Splitty window decoration |
