@@ -19,6 +19,10 @@ pub enum SettingsField {
     Theme,
     ThemeDark,
     ThemeLight,
+    WindowBackdrop,
+    BackgroundOpacity,
+    BackgroundImage,
+    BackgroundBlur,
     FontSize,
     FontFamily,
     Zoom,
@@ -55,7 +59,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 41] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -64,6 +68,10 @@ impl SettingsField {
         Self::Theme,
         Self::ThemeDark,
         Self::ThemeLight,
+        Self::WindowBackdrop,
+        Self::BackgroundOpacity,
+        Self::BackgroundImage,
+        Self::BackgroundBlur,
         Self::FontSize,
         Self::FontFamily,
         Self::Zoom,
@@ -116,6 +124,10 @@ impl SettingsField {
             Self::Theme => "appearance.theme",
             Self::ThemeDark => "appearance.themeDark",
             Self::ThemeLight => "appearance.themeLight",
+            Self::WindowBackdrop => "appearance.windowBackdrop",
+            Self::BackgroundOpacity => "appearance.backgroundOpacity",
+            Self::BackgroundImage => "appearance.backgroundImage",
+            Self::BackgroundBlur => "appearance.backgroundBlur",
             Self::FontSize => "appearance.fontSize",
             Self::FontFamily => "appearance.fontFamily",
             Self::Zoom => "appearance.zoom",
@@ -175,6 +187,10 @@ impl SettingsField {
                 | Self::WindowDecoration
                 | Self::WindowButtons
                 | Self::TitleBarStyle
+                | Self::WindowBackdrop
+                | Self::BackgroundOpacity
+                | Self::BackgroundImage
+                | Self::BackgroundBlur
                 | Self::FontFamily
                 | Self::DrawerPinned
                 | Self::ScrollToBottom
@@ -252,9 +268,10 @@ impl SettingsEdit {
             // Ranges and choices are the server's (`SettingsMetadata`), or
             // the fallback for a server without metadata (`fallback_limits`);
             // a value only has the field's shape here.
-            (SettingsValue::Number(n), F::FontSize | F::DrawerWidth | F::TerminalFontSize) => {
-                n.fract() == 0.0 && (0.0..=MAX_SETTING_NUMBER).contains(n)
-            }
+            (
+                SettingsValue::Number(n),
+                F::FontSize | F::BackgroundOpacity | F::DrawerWidth | F::TerminalFontSize,
+            ) => n.fract() == 0.0 && (0.0..=MAX_SETTING_NUMBER).contains(n),
             (SettingsValue::Number(n), F::Zoom) => {
                 n.is_finite() && (0.0..=MAX_SETTING_NUMBER).contains(n)
             }
@@ -264,6 +281,8 @@ impl SettingsEdit {
                 | F::WindowDecoration
                 | F::WindowButtons
                 | F::TitleBarStyle
+                | F::WindowBackdrop
+                | F::BackgroundBlur
                 | F::ThemeMode
                 | F::ZoomScope
                 | F::TabsCloseButton
@@ -271,9 +290,10 @@ impl SettingsEdit {
                 | F::EditorFolder
                 | F::CloseOnExit,
             ) => !s.is_empty() && s.len() <= MAX_CHOICE_BYTES && !s.chars().any(char::is_control),
-            (SettingsValue::Text(s), F::FontFamily | F::TerminalFontFamily) => {
-                s.len() <= 4096 && !s.chars().any(char::is_control)
-            }
+            (
+                SettingsValue::Text(s),
+                F::FontFamily | F::TerminalFontFamily | F::BackgroundImage,
+            ) => s.len() <= 4096 && !s.chars().any(char::is_control),
             (SettingsValue::Text(s), f) if f.is_theme() => {
                 !s.is_empty() && s.len() <= 64 && !s.chars().any(char::is_control)
             }
@@ -304,6 +324,7 @@ impl SettingsEdit {
             (
                 SettingsValue::Number(n),
                 SettingsField::FontSize
+                | SettingsField::BackgroundOpacity
                 | SettingsField::DrawerWidth
                 | SettingsField::TerminalFontSize,
             ) => serde_json::from_str(&format!("{n:.0}")).expect("bounded integer"),
@@ -414,6 +435,34 @@ pub fn fallback_limits(field: SettingsField) -> Option<&'static SettingsLimits> 
                 (F::WindowDecoration, choices(&["system", "splitty"])),
                 (F::WindowButtons, choices(&["system", "all"])),
                 (F::TitleBarStyle, choices(&["system", "theme"])),
+                (
+                    F::WindowBackdrop,
+                    choices(&[
+                        "theme",
+                        "opaque",
+                        "blurred",
+                        "mica",
+                        "mica-alt",
+                        "transparent",
+                        "image",
+                    ]),
+                ),
+                (
+                    F::BackgroundOpacity,
+                    range(
+                        0.0,
+                        100.0,
+                        5.0,
+                        splitty_core::config::BACKGROUND_OPACITY_LEVELS
+                            .into_iter()
+                            .map(f64::from)
+                            .collect(),
+                    ),
+                ),
+                (
+                    F::BackgroundBlur,
+                    choices(&["none", "low", "medium", "high"]),
+                ),
                 (F::ZoomScope, choices(&["window", "terminals"])),
                 (F::TabsCloseButton, choices(&["always", "active"])),
                 (F::EditorFile, choices(&["vscode", "zed"])),
@@ -574,7 +623,60 @@ mod tests {
                 .into_iter()
                 .filter(|field| field.domain() == SettingsDomain::Appearance)
                 .count(),
-            30
+            34
         );
+    }
+
+    #[test]
+    fn backdrop_edits_match_wire_shapes_and_require_metadata() {
+        use SettingsField as F;
+        use SettingsValue as V;
+
+        for (field, path) in [
+            (F::WindowBackdrop, "appearance.windowBackdrop"),
+            (F::BackgroundOpacity, "appearance.backgroundOpacity"),
+            (F::BackgroundImage, "appearance.backgroundImage"),
+            (F::BackgroundBlur, "appearance.backgroundBlur"),
+        ] {
+            assert_eq!(field.domain(), SettingsDomain::Appearance);
+            assert_eq!(field.path(), path);
+            assert!(field.needs_metadata(), "{field:?}");
+            assert!(!field.is_theme(), "{field:?}");
+        }
+
+        let opacity = SettingsEdit::new(F::BackgroundOpacity, V::Number(85.0)).unwrap();
+        assert_eq!(
+            opacity.args()["body"]["appearance"]["backgroundOpacity"].as_u64(),
+            Some(85)
+        );
+        for wrong in [V::Number(85.5), V::Number(-5.0), V::Text("85".into())] {
+            assert!(SettingsEdit::new(F::BackgroundOpacity, wrong).is_err());
+        }
+
+        let image = SettingsEdit::new(F::BackgroundImage, V::Text("/tmp/bg.png".into())).unwrap();
+        assert_eq!(
+            image.args()["body"]["appearance"]["backgroundImage"].as_str(),
+            Some("/tmp/bg.png")
+        );
+        assert!(SettingsEdit::new(F::BackgroundImage, V::Text(String::new())).is_ok());
+        for wrong in [
+            V::Text("bad\u{7}.png".into()),
+            V::Text("x".repeat(4097)),
+            V::Bool(true),
+        ] {
+            assert!(SettingsEdit::new(F::BackgroundImage, wrong).is_err());
+        }
+
+        assert!(SettingsEdit::new(F::WindowBackdrop, V::Text("image".into())).is_ok());
+        assert!(SettingsEdit::new(F::WindowBackdrop, V::Number(1.0)).is_err());
+        assert!(SettingsEdit::new(F::BackgroundBlur, V::Text("high".into())).is_ok());
+        assert!(SettingsEdit::new(F::BackgroundBlur, V::Bool(false)).is_err());
+
+        let backdrop_limits = fallback_limits(F::WindowBackdrop).unwrap();
+        assert!(backdrop_limits.choices().contains(&"image".to_owned()));
+        let opacity_limits = fallback_limits(F::BackgroundOpacity).unwrap();
+        assert_eq!(opacity_limits.values().len(), 12);
+        let blur_limits = fallback_limits(F::BackgroundBlur).unwrap();
+        assert_eq!(blur_limits.choices(), ["none", "low", "medium", "high"]);
     }
 }

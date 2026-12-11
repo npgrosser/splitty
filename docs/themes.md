@@ -50,7 +50,27 @@ The files and their license notices are in `crates/splitty-gpui/themes/`;
 
 Settings, Appearance: one theme (the default, Splitty Glass), or a dark and a
 light one that follow the system (by default Splitty Glass and Splitty Glass
-Light). Settings, Terminal:
+Light). Four backdrop settings override a theme's translucency without editing
+theme files:
+
+- **Window backdrop** (`appearance.windowBackdrop`): `Theme default` follows
+  the active UI theme, or choose `Opaque`, `Frosted (behind window)`,
+  `Wallpaper (Mica)` (Windows), `Transparent`, or `Image` for a local
+  background picture rendered inside an opaque window.
+- **Background opacity** (`appearance.backgroundOpacity`): `Theme default`
+  keeps the theme's opacity (`85%` on Splitty Glass, `88%` on Splitty Glass
+  Light), or pick `100% (Opaque)` down to `50%` in 5% steps. Choosing a
+  translucent opacity on an opaque theme enables frosted translucency
+  automatically; choosing `100% (Opaque)` forces opaque surfaces.
+- **Background image** (`appearance.backgroundImage`): shown when **Window
+  backdrop** is `Image` (or when an image is configured). Picks a local PNG,
+  JPEG or WebP file rendered cover-fit behind the translucent window surfaces.
+- **Image blur** (`appearance.backgroundBlur`): shown when **Window backdrop**
+  is `Image`. Softens the background image (`Off`, `Subtle`, `Medium`, or
+  `Strong`, default `Medium`) off the UI thread so terminal text stays easy to
+  read.
+
+Settings, Terminal:
 
 - **Terminal colors**: one palette for every mode, or "By interface mode".
 - **Terminal colors, dark / light**: the palette used with a dark or a light UI

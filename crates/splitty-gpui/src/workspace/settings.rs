@@ -32,6 +32,10 @@ const APPEARANCE: &[SettingsField] = &[
     SettingsField::Theme,
     SettingsField::ThemeDark,
     SettingsField::ThemeLight,
+    SettingsField::WindowBackdrop,
+    SettingsField::BackgroundOpacity,
+    SettingsField::BackgroundImage,
+    SettingsField::BackgroundBlur,
     SettingsField::FontSize,
     SettingsField::FontFamily,
     SettingsField::Zoom,
@@ -87,6 +91,10 @@ fn is_switch(field: SettingsField) -> bool {
             | SettingsField::TabsShowMaximize
             | SettingsField::TabsLocked
     ) || field.domain() == SettingsDomain::Notifications
+}
+
+fn is_file_picker(field: SettingsField) -> bool {
+    field == SettingsField::BackgroundImage
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -265,6 +273,7 @@ pub(super) struct SettingsView {
     notification: Option<NotificationSettingsRead>,
     notification_generation: u64,
     notification_error: Option<String>,
+    backdrop_image_error: Option<String>,
     section: Section,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -298,7 +307,7 @@ impl SettingsView {
         let mut selects = BTreeMap::new();
         let mut subscriptions = Vec::new();
         for field in SettingsField::ALL {
-            if is_switch(field) {
+            if is_switch(field) || is_file_picker(field) {
                 continue;
             }
             let select = cx.new(|cx| {
@@ -353,6 +362,7 @@ impl SettingsView {
             notification: None,
             notification_generation: 0,
             notification_error: None,
+            backdrop_image_error: None,
             section: Section::Appearance,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -520,7 +530,7 @@ impl SettingsView {
         });
         self.snapshot = Some(snapshot);
         for field in SettingsField::ALL {
-            if is_switch(field) {
+            if is_switch(field) || is_file_picker(field) {
                 continue;
             }
             let choices = self.options(field);
@@ -602,15 +612,29 @@ impl SettingsView {
         }
     }
 
+    /// Record or clear the last error from loading the custom background image.
+    pub(super) fn set_backdrop_image_error(
+        &mut self,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.backdrop_image_error != error {
+            self.backdrop_image_error = error;
+            cx.notify();
+        }
+    }
+
+    fn effective_value(&self, field: SettingsField) -> Option<SettingsValue> {
+        match self.writes.get(&field) {
+            Some(WriteState::Pending { value, .. }) => Some(value.clone()),
+            _ => self.value(field),
+        }
+    }
+
     /// The hosts to reconnect at start: what a pending change asks for, else
     /// what the service holds.
     pub(super) fn reconnect_hosts(&self) -> Vec<String> {
-        let field = SettingsField::ReconnectHosts;
-        let pending = match self.writes.get(&field) {
-            Some(WriteState::Pending { value, .. }) => Some(value.clone()),
-            _ => None,
-        };
-        match pending.or_else(|| self.value(field)) {
+        match self.effective_value(SettingsField::ReconnectHosts) {
             Some(SettingsValue::List(hosts)) => hosts,
             _ => Vec::new(),
         }
@@ -675,6 +699,7 @@ impl SettingsView {
         self.notification = None;
         self.notification_generation = 0;
         self.notification_error = None;
+        self.backdrop_image_error = None;
         self.writes.clear();
         self.choices.clear();
         for select in self.selects.values() {
@@ -858,6 +883,7 @@ impl SettingsView {
             | SettingsField::TabsShowFloat
             | SettingsField::TabsShowMaximize
             | SettingsField::TabsLocked
+            | SettingsField::BackgroundImage
             | SettingsField::NotificationEnabled
             | SettingsField::NotificationToasts
             | SettingsField::NotificationDesktop
@@ -865,11 +891,47 @@ impl SettingsView {
             | SettingsField::NotificationProcessExited
             | SettingsField::NotificationProcessCrashed
             | SettingsField::NotificationProgramStatus => None,
+            SettingsField::WindowBackdrop => snapshot.choices(field).map(|choices| {
+                let current = match snapshot.value(field) {
+                    Some(SettingsValue::Text(current)) => current,
+                    _ => String::new(),
+                };
+                choices
+                    .iter()
+                    .filter(|choice| {
+                        if choice.as_str() == current {
+                            return true;
+                        }
+                        if choice.as_str() == "mica-alt" {
+                            return false;
+                        }
+                        if choice.as_str() == "mica" && !cfg!(target_os = "windows") {
+                            return false;
+                        }
+                        true
+                    })
+                    .cloned()
+                    .map(SettingsValue::Text)
+                    .collect()
+            }),
+            SettingsField::BackgroundOpacity => snapshot.limits(field).and_then(|limits| {
+                if limits.values().is_empty() {
+                    return None;
+                }
+                let mut ordered = limits.values().to_vec();
+                ordered.sort_by(|a, b| match (*a == 0., *b == 0.) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => b.total_cmp(a),
+                });
+                Some(ordered.into_iter().map(SettingsValue::Number).collect())
+            }),
             SettingsField::InterfaceStyle
             | SettingsField::WindowDecoration
             | SettingsField::WindowButtons
             | SettingsField::TitleBarStyle
             | SettingsField::ThemeMode
+            | SettingsField::BackgroundBlur
             | SettingsField::ZoomScope
             | SettingsField::CloseOnExit
             | SettingsField::EditorFile
@@ -1029,6 +1091,12 @@ impl SettingsView {
             return;
         };
         let request_id = Uuid::new_v4();
+        if matches!(
+            field,
+            SettingsField::BackgroundImage | SettingsField::WindowBackdrop
+        ) {
+            self.backdrop_image_error = None;
+        }
         self.writes
             .insert(field, WriteState::Pending { request_id, value });
         cx.emit(SettingsEvent::Update {
@@ -1062,6 +1130,7 @@ impl SettingsView {
                     !field.needs_metadata() || metadata.default_value(field).is_some()
                 })
         }) && (is_switch(field)
+            || is_file_picker(field)
             || field == SettingsField::ReconnectHosts
             || self
                 .choices
@@ -1088,6 +1157,39 @@ impl SettingsView {
                     return Some(format!(
                         "The server named no settings limits, so built-in ones apply: {error}"
                     ));
+                }
+                if field == SettingsField::BackgroundImage {
+                    if let Some(error) = &self.backdrop_image_error {
+                        return Some(error.clone());
+                    }
+                    let image_backdrop = self.effective_value(SettingsField::WindowBackdrop)
+                        == Some(SettingsValue::Text("image".into()));
+                    let empty_path = !matches!(
+                        self.effective_value(SettingsField::BackgroundImage),
+                        Some(SettingsValue::Text(path)) if !path.trim().is_empty()
+                    );
+                    if image_backdrop && empty_path {
+                        return Some("Choose a PNG, JPEG or WebP file".into());
+                    }
+                    return None;
+                }
+                if field == SettingsField::WindowBackdrop {
+                    let translucent_backdrop = matches!(
+                        self.effective_value(SettingsField::WindowBackdrop),
+                        Some(SettingsValue::Text(ref mode))
+                            if matches!(
+                                mode.as_str(),
+                                "blurred" | "mica" | "mica-alt" | "transparent" | "image"
+                            )
+                    );
+                    if translucent_backdrop
+                        && self.effective_value(SettingsField::BackgroundOpacity)
+                            == Some(SettingsValue::Number(100.))
+                    {
+                        return Some(
+                            "Background opacity is 100%; lower it to reveal the backdrop".into(),
+                        );
+                    }
                 }
                 // Files of the themes directory that could not be loaded.
                 let problems = self.themes.problems();
@@ -1122,6 +1224,10 @@ impl SettingsView {
                 | SettingsField::Theme
                 | SettingsField::ThemeDark
                 | SettingsField::ThemeLight
+                | SettingsField::WindowBackdrop
+                | SettingsField::BackgroundOpacity
+                | SettingsField::BackgroundImage
+                | SettingsField::BackgroundBlur
                 | SettingsField::FontSize
                 | SettingsField::FontFamily
         );
@@ -1152,6 +1258,116 @@ impl SettingsView {
                     });
                 })
                 .into_any_element()
+        } else if is_file_picker(field) {
+            let effective = self.effective_value(field);
+            let is_empty = !matches!(
+                effective.as_ref(),
+                Some(SettingsValue::Text(path)) if !path.trim().is_empty()
+            );
+            let label = effective
+                .as_ref()
+                .map(|value| display_value(field, value))
+                .unwrap_or_else(|| "None".into());
+            let picker_bg = cx.theme().field.unwrap_or(cx.theme().background);
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().input)
+                        .bg(picker_bg)
+                        .text_sm()
+                        .text_color(if is_empty {
+                            cx.theme().muted_foreground
+                        } else {
+                            cx.theme().foreground
+                        })
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .child(
+                    Button::new("settings-choose-background-image")
+                        .label("Choose…")
+                        .accessibility_label("Choose background image")
+                        .when(cfg!(all(test, feature = "ui-test-support")), |button| {
+                            button.debug_selector(|| "settings-choose-background-image".into())
+                        })
+                        .outline()
+                        .small()
+                        .flex_none()
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Choose background image".into()),
+                            });
+                            let captured_owner = owner;
+                            cx.spawn(async move |this, cx| match receiver.await {
+                                Ok(Ok(Some(paths))) => {
+                                    let Some(path) = paths.into_iter().next() else {
+                                        return;
+                                    };
+                                    let Some(path) = path.to_str().map(str::to_owned) else {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.set_backdrop_image_error(
+                                                Some("Image path is not valid UTF-8.".into()),
+                                                cx,
+                                            );
+                                        });
+                                        return;
+                                    };
+                                    let _ = this.update(cx, |this, cx| {
+                                        if SettingsEdit::new(
+                                            SettingsField::BackgroundImage,
+                                            SettingsValue::Text(path.clone()),
+                                        )
+                                        .is_err()
+                                        {
+                                            this.set_backdrop_image_error(
+                                                Some(
+                                                    "Image path is too long or contains unsupported characters."
+                                                        .into(),
+                                                ),
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        this.backdrop_image_error = None;
+                                        this.request_captured(
+                                            captured_owner,
+                                            SettingsField::BackgroundImage,
+                                            SettingsValue::Text(path),
+                                            cx,
+                                        );
+                                    });
+                                }
+                                Ok(Ok(None)) | Err(_) => {}
+                                Ok(Err(error)) => {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.set_backdrop_image_error(
+                                            Some(format!("Could not open file picker: {error}")),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
+                        })),
+                )
+                .into_any_element()
         } else {
             let select = self.selects.get(&field).expect("known select field");
             Select::new(select)
@@ -1173,6 +1389,7 @@ impl SettingsView {
             && default.as_ref().is_some_and(|default| {
                 Some(default) != current.as_ref()
                     && (is_switch(field)
+                        || is_file_picker(field)
                         || self.choices.get(&field).is_some_and(|choices| {
                             choices.iter().any(|(_, value)| value == default)
                         }))
@@ -1218,12 +1435,15 @@ impl SettingsView {
                     .child(reset),
             );
         if let Some(status) = self.status(field) {
-            field_view = field_view.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            );
+            let status_color = if field == SettingsField::BackgroundImage
+                && !self.writes.contains_key(&field)
+                && self.backdrop_image_error.is_some()
+            {
+                cx.theme().danger
+            } else {
+                cx.theme().muted_foreground
+            };
+            field_view = field_view.child(div().text_sm().text_color(status_color).child(status));
         } else if let Some(reason) = disabled_reason {
             field_view = field_view.child(
                 div()
@@ -1268,8 +1488,20 @@ impl Render for SettingsView {
         let notification_notice = (self.section == Section::Notifications)
             .then(|| self.notification_notice())
             .flatten();
+        let image_backdrop = self.effective_value(SettingsField::WindowBackdrop)
+            == Some(SettingsValue::Text("image".into()));
+        let has_image = matches!(
+            self.effective_value(SettingsField::BackgroundImage),
+            Some(SettingsValue::Text(path)) if !path.trim().is_empty()
+        );
         let mut form = Form::new();
         for field in self.section.fields() {
+            if *field == SettingsField::BackgroundImage && !image_backdrop && !has_image {
+                continue;
+            }
+            if *field == SettingsField::BackgroundBlur && !image_backdrop {
+                continue;
+            }
             form = form.child(self.render_field(*field, cx));
         }
         div()
@@ -1400,6 +1632,10 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::Theme => "Theme",
         SettingsField::ThemeDark => "Dark theme",
         SettingsField::ThemeLight => "Light theme",
+        SettingsField::WindowBackdrop => "Window backdrop",
+        SettingsField::BackgroundOpacity => "Background opacity",
+        SettingsField::BackgroundImage => "Background image",
+        SettingsField::BackgroundBlur => "Image blur",
         SettingsField::FontSize => "Interface font size",
         SettingsField::FontFamily => "Interface font",
         SettingsField::Zoom => "Display zoom",
@@ -1458,6 +1694,12 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::Theme => "Used when theme mode is fixed",
         SettingsField::ThemeDark => "Used when the system is dark",
         SettingsField::ThemeLight => "Used when the system is light",
+        SettingsField::WindowBackdrop => {
+            "OS translucency or a local background image behind translucent surfaces"
+        }
+        SettingsField::BackgroundOpacity => "How opaque the window surfaces are when translucent",
+        SettingsField::BackgroundImage => "Local PNG, JPEG or WebP image shown behind the window",
+        SettingsField::BackgroundBlur => "Softens the background image for readable terminal text",
         SettingsField::FontSize => "Controls the interface, not terminal text",
         SettingsField::FontFamily => "Choose an installed font or the theme default",
         SettingsField::Zoom => "Scales the interface or terminals according to scope",
@@ -1519,6 +1761,18 @@ fn display_value(field: SettingsField, value: &SettingsValue) -> String {
         SettingsValue::Text(text) if field.is_terminal_theme() && text == "default" => {
             "Follow interface theme".into()
         }
+        SettingsValue::Text(text) if field == SettingsField::BackgroundImage => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                "None".into()
+            } else {
+                let name = std::path::Path::new(trimmed)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(trimmed);
+                super::hosts::display(name)
+            }
+        }
         SettingsValue::Text(text) => match (field, text.as_str()) {
             (SettingsField::InterfaceStyle, "system") => "System".into(),
             (SettingsField::InterfaceStyle, "theme") => "Splitty theme".into(),
@@ -1530,6 +1784,17 @@ fn display_value(field: SettingsField, value: &SettingsValue) -> String {
             (SettingsField::TitleBarStyle, "theme") => "Match app theme".into(),
             (SettingsField::ThemeMode, "auto") => "Follow system".into(),
             (SettingsField::ThemeMode, "fixed") => "Fixed".into(),
+            (SettingsField::WindowBackdrop, "theme") => "Theme default".into(),
+            (SettingsField::WindowBackdrop, "opaque") => "Opaque".into(),
+            (SettingsField::WindowBackdrop, "blurred") => "Frosted (behind window)".into(),
+            (SettingsField::WindowBackdrop, "mica") => "Wallpaper (Mica)".into(),
+            (SettingsField::WindowBackdrop, "mica-alt") => "Wallpaper (Mica Alt)".into(),
+            (SettingsField::WindowBackdrop, "transparent") => "Transparent".into(),
+            (SettingsField::WindowBackdrop, "image") => "Image".into(),
+            (SettingsField::BackgroundBlur, "none") => "Off".into(),
+            (SettingsField::BackgroundBlur, "low") => "Subtle".into(),
+            (SettingsField::BackgroundBlur, "medium") => "Medium".into(),
+            (SettingsField::BackgroundBlur, "high") => "Strong".into(),
             (SettingsField::ZoomScope, "window") => "Whole window".into(),
             (SettingsField::ZoomScope, "terminals") => "Terminals".into(),
             (SettingsField::EditorFile | SettingsField::EditorFolder, "vscode") => "VS Code".into(),
@@ -1541,6 +1806,15 @@ fn display_value(field: SettingsField, value: &SettingsValue) -> String {
             (SettingsField::CloseOnExit, "graceful") => "When successful".into(),
             _ => text.clone(),
         },
+        SettingsValue::Number(number) if field == SettingsField::BackgroundOpacity => {
+            if *number == 0. {
+                "Theme default".into()
+            } else if *number == 100. {
+                "100% (Opaque)".into()
+            } else {
+                format!("{number:.0}%")
+            }
+        }
         SettingsValue::Number(number) if field == SettingsField::FontSize && *number == 0. => {
             "Theme default".into()
         }
@@ -2147,6 +2421,127 @@ mod tests {
         window.update(|_, cx| {
             assert!(view.read(cx).enabled(field));
             assert!(view.read(cx).status(field).unwrap().contains("Reply lost"));
+        });
+    }
+
+    #[test]
+    fn backdrop_settings_hide_image_controls_until_image_backdrop_is_selected() {
+        use splitty_client_core::appearance::test_support::settings_snapshot_with_terminal;
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let (view, window) = cx.add_window_view(|window, cx| {
+            SettingsView::new(
+                Rc::new(ThemeCatalog::load(None)),
+                Vec::new(),
+                gpui_kit::WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        let owner = Uuid::new_v4();
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.set_owner(owner, window, cx));
+        });
+        show(
+            &view,
+            window,
+            settings_snapshot(owner, 1, Availability::Full),
+        );
+        assert!(window
+            .debug_bounds("settings-control-appearance.windowBackdrop")
+            .is_some());
+        assert!(window
+            .debug_bounds("settings-control-appearance.backgroundOpacity")
+            .is_some());
+        assert!(window
+            .debug_bounds("settings-control-appearance.backgroundImage")
+            .is_none());
+        assert!(window
+            .debug_bounds("settings-control-appearance.backgroundBlur")
+            .is_none());
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            assert!(state.enabled(SettingsField::WindowBackdrop));
+            assert!(state.enabled(SettingsField::BackgroundOpacity));
+            assert!(state.enabled(SettingsField::BackgroundImage));
+            assert!(state.enabled(SettingsField::BackgroundBlur));
+            let opacities: Vec<&str> = state.choices[&SettingsField::BackgroundOpacity]
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect();
+            assert_eq!(opacities[0], "Theme default");
+            assert_eq!(opacities[1], "100% (Opaque)");
+            assert_eq!(opacities.last().copied(), Some("50%"));
+        });
+
+        // Selecting Image reveals the file picker and blur selector immediately.
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.request(
+                    SettingsField::WindowBackdrop,
+                    SettingsValue::Text("image".into()),
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(window
+            .debug_bounds("settings-control-appearance.backgroundImage")
+            .is_some());
+        assert!(window
+            .debug_bounds("settings-choose-background-image")
+            .is_some());
+        assert!(window
+            .debug_bounds("settings-control-appearance.backgroundBlur")
+            .is_some());
+        window.update(|_, cx| {
+            assert_eq!(
+                view.read(cx)
+                    .status(SettingsField::BackgroundImage)
+                    .as_deref(),
+                Some("Choose a PNG, JPEG or WebP file")
+            );
+        });
+
+        // Loading an image snapshot keeps the image row visible and displays its file name.
+        show(
+            &view,
+            window,
+            settings_snapshot_with_terminal(
+                owner,
+                2,
+                serde_json::json!({}),
+                serde_json::json!({
+                    "windowBackdrop": "image",
+                    "backgroundImage": "/tmp/custom-wallpaper.webp",
+                    "backgroundBlur": "high"
+                }),
+            ),
+        );
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            assert_eq!(state.status(SettingsField::BackgroundImage), None);
+            assert_eq!(
+                super::display_value(
+                    SettingsField::BackgroundImage,
+                    &SettingsValue::Text("/tmp/custom-wallpaper.webp".into())
+                ),
+                "custom-wallpaper.webp"
+            );
+        });
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_backdrop_image_error(
+                    Some("Background image file could not be opened.".into()),
+                    cx,
+                );
+            });
+            assert_eq!(
+                view.read(cx)
+                    .status(SettingsField::BackgroundImage)
+                    .as_deref(),
+                Some("Background image file could not be opened.")
+            );
         });
     }
 }

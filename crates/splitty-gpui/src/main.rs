@@ -58,6 +58,9 @@ struct RootView {
     startup_window_decoration: WindowDecoration,
     requested_decoration: Option<WindowDecorations>,
     requested_background: Option<WindowBackgroundAppearance>,
+    backdrop_image_key: Option<(String, appearance::BackgroundBlur)>,
+    backdrop_image: Option<Arc<RenderImage>>,
+    backdrop_image_task: Option<Task<()>>,
     gnome: bool,
     system_font: SystemFont,
     _desktop_observers: Vec<Subscription>,
@@ -221,6 +224,9 @@ impl RootView {
             startup_window_decoration: window_decoration,
             requested_decoration: None,
             requested_background: None,
+            backdrop_image_key: None,
+            backdrop_image: None,
+            backdrop_image_task: None,
             gnome,
             system_font,
             _desktop_observers: desktop_observers,
@@ -287,6 +293,81 @@ impl RootView {
         resolved
     }
 
+    fn sync_backdrop_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let desired = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .and_then(|workspace| {
+                let a = workspace.read(cx).appearance();
+                (a.window_background == appearance::WindowBackdrop::Image)
+                    .then(|| a.background_image.clone())
+                    .flatten()
+                    .map(|path| (path, a.background_blur))
+            });
+        if self.backdrop_image_key == desired {
+            return;
+        }
+        self.backdrop_image_key = desired.clone();
+        self.backdrop_image_task = None;
+        let workspace = self.workspace.clone();
+        match desired {
+            None => {
+                if let Some(previous) = self.backdrop_image.take() {
+                    let _ = window.drop_image(previous);
+                }
+                if let Some(workspace) = workspace {
+                    cx.defer(move |cx| {
+                        let _ =
+                            workspace.update(cx, |ws, cx| ws.set_backdrop_image_error(None, cx));
+                    });
+                }
+            }
+            Some((path, blur)) => {
+                let expected = (path.clone(), blur);
+                self.backdrop_image_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    let load_path = path.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            appearance::backdrop_image::load(std::path::Path::new(&load_path), blur)
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.backdrop_image_key.as_ref() != Some(&expected) {
+                            if let Ok(stale) = result {
+                                let _ = window.drop_image(stale);
+                            }
+                            return;
+                        }
+                        match result {
+                            Ok(image) => {
+                                if let Some(previous) = this.backdrop_image.replace(image) {
+                                    let _ = window.drop_image(previous);
+                                }
+                                if let Some(workspace) = &workspace {
+                                    let _ = workspace
+                                        .update(cx, |ws, cx| ws.set_backdrop_image_error(None, cx));
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(previous) = this.backdrop_image.take() {
+                                    let _ = window.drop_image(previous);
+                                }
+                                if let Some(workspace) = &workspace {
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.set_backdrop_image_error(Some(error), cx)
+                                    });
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
     fn title_bar(&self, window: &Window, cx: &App) -> AnyElement {
         let workspace = self.workspace.clone();
         chrome::WindowChrome {
@@ -320,6 +401,7 @@ impl Render for RootView {
                 self.requested_background = Some(background);
             }
         }
+        self.sync_backdrop_image(window, cx);
         if cfg!(target_os = "linux") && self.workspace.is_some() {
             let decoration = self
                 .workspace
@@ -354,10 +436,38 @@ impl Render for RootView {
             && (self.custom_titlebar
                 || (self.workspace.is_some()
                     && matches!(window.window_decorations(), Decorations::Client { .. })));
+        let (image_mode, fallback_surface) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .map(|w| {
+                let a = w.read(cx).appearance();
+                (
+                    a.window_background == appearance::WindowBackdrop::Image,
+                    a.surface,
+                )
+            })
+            .unwrap_or((false, 0x18191c));
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .when(image_mode, |view| {
+                view.bg(rgb(fallback_surface)).when_some(
+                    self.backdrop_image.clone(),
+                    |view, image| {
+                        view.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .overflow_hidden()
+                                .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                        )
+                    },
+                )
+            })
             .when(show_titlebar, |view| view.child(self.title_bar(window, cx)))
             .child(
                 div()

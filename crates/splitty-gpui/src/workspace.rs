@@ -1527,6 +1527,16 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn set_backdrop_image_error(
+        &mut self,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.update(cx, |settings, cx| {
+            settings.set_backdrop_image_error(error, cx);
+        });
+    }
+
     fn selected_model(&self) -> Option<&SourceWorkspace> {
         let window = self.model.as_ref()?;
         window.source(window.shown_key()?.source_id())

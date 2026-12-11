@@ -196,6 +196,19 @@ fn valid_font_family(family: &str) -> bool {
     family.len() <= MAX_FONT_FAMILY_BYTES && !family.chars().any(char::is_control)
 }
 
+/// The longest background image path a setting holds.
+const MAX_BACKGROUND_IMAGE_BYTES: usize = 4096;
+
+/// A local background image path a setting can hold: empty, or bounded without
+/// control characters. The native client checks the file itself on load.
+fn valid_background_image(path: &str) -> bool {
+    path.len() <= MAX_BACKGROUND_IMAGE_BYTES && !path.chars().any(char::is_control)
+}
+
+/// Offered background opacity percentages: `0` follows the UI theme's own
+/// translucency; `50..=100` overrides it.
+pub const BACKGROUND_OPACITY_LEVELS: [i32; 12] = [0, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
@@ -212,6 +225,21 @@ pub struct AppearanceSettings {
     pub theme_mode: String,
     pub theme_dark: String,
     pub theme_light: String,
+    /// Optional window backdrop override: `theme` follows the UI theme, else
+    /// `opaque`, `blurred`, `mica`, `mica-alt`, `transparent` or `image`.
+    #[serde(default = "default_window_backdrop")]
+    pub window_backdrop: String,
+    /// Optional background opacity percentage: `0` follows the UI theme, else
+    /// `50..=100`.
+    #[serde(default)]
+    pub background_opacity: i32,
+    /// Local path to a background image used when `window_backdrop` is `image`;
+    /// empty when none is chosen.
+    #[serde(default)]
+    pub background_image: String,
+    /// Blur strength applied to `background_image`: `none`, `low`, `medium` or `high`.
+    #[serde(default = "default_background_blur")]
+    pub background_blur: String,
     pub border_radius: i32,
     pub font_size: i32,
     pub font_family: String,
@@ -366,6 +394,14 @@ fn default_title_bar_style() -> String {
     "theme".into()
 }
 
+fn default_window_backdrop() -> String {
+    "theme".into()
+}
+
+fn default_background_blur() -> String {
+    "medium".into()
+}
+
 /// The UI themes of settings that name none: the dark one also for a fixed
 /// theme, the light one for a light system preference.
 pub const DEFAULT_THEME_DARK: &str = "splitty-glass";
@@ -382,6 +418,10 @@ impl Default for AppearanceSettings {
             theme_mode: "fixed".into(),
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
+            window_backdrop: default_window_backdrop(),
+            background_opacity: 0,
+            background_image: String::new(),
+            background_blur: default_background_blur(),
             border_radius: 1,
             font_size: 0,
             font_family: String::new(),
@@ -473,6 +513,26 @@ impl HomeConfig {
         if self.appearance.theme_light.is_empty() {
             self.appearance.theme_light = DEFAULT_THEME_LIGHT.into();
         }
+        if !matches!(
+            self.appearance.window_backdrop.as_str(),
+            "theme" | "opaque" | "blurred" | "mica" | "mica-alt" | "transparent" | "image"
+        ) {
+            self.appearance.window_backdrop = default_window_backdrop();
+        }
+        if self.appearance.background_opacity != 0
+            && !(50..=100).contains(&self.appearance.background_opacity)
+        {
+            self.appearance.background_opacity = 0;
+        }
+        if !valid_background_image(&self.appearance.background_image) {
+            self.appearance.background_image.clear();
+        }
+        if !matches!(
+            self.appearance.background_blur.as_str(),
+            "none" | "low" | "medium" | "high"
+        ) {
+            self.appearance.background_blur = default_background_blur();
+        }
         if !(0..=20).contains(&self.appearance.border_radius) {
             self.appearance.border_radius = 1;
         }
@@ -536,6 +596,9 @@ fn settings_limits() -> Value {
             "appearance.windowDecoration": {"values": ["system", "splitty"]},
             "appearance.windowButtons": {"values": ["system", "all"]},
             "appearance.titleBarStyle": {"values": ["system", "theme"]},
+            "appearance.windowBackdrop": {"values": ["theme", "opaque", "blurred", "mica", "mica-alt", "transparent", "image"]},
+            "appearance.backgroundOpacity": {"min": 0, "max": 100, "step": 5, "values": BACKGROUND_OPACITY_LEVELS},
+            "appearance.backgroundBlur": {"values": ["none", "low", "medium", "high"]},
             "appearance.borderRadius": {"min": 0, "max": 20, "step": 1},
             "appearance.fontSize": {"min": 0, "max": 24, "step": 1, "values": [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]},
             "appearance.zoom": {"min": ZOOM_LEVELS[0], "max": ZOOM_LEVELS[ZOOM_LEVELS.len() - 1], "values": ZOOM_LEVELS},
@@ -586,6 +649,10 @@ fn validate_patch(patch: &Value, defaults: &HomeConfig) -> Result<(), ConfigErro
                 } else if field == "terminal.fontFamily" {
                     if !child.as_str().is_some_and(valid_font_family) {
                         return Err(invalid(&field, "expected a font family"));
+                    }
+                } else if field == "appearance.backgroundImage" {
+                    if !child.as_str().is_some_and(valid_background_image) {
+                        return Err(invalid(&field, "expected an image file path"));
                     }
                 } else if field == "shells" { /* Shell profiles have their own update validation. */
                 } else {
@@ -1730,5 +1797,89 @@ resizable = true
             assert!(saved["terminal"].get(key).is_none(), "{key}");
         }
         assert!(saved["drawer"].get("resizable").is_none());
+    }
+
+    #[test]
+    fn backdrop_settings_default_roundtrip_and_reject_invalid_values() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let defaults = load_from(&path);
+        assert_eq!(defaults.appearance.window_backdrop, "theme");
+        assert_eq!(defaults.appearance.background_opacity, 0);
+        assert_eq!(defaults.appearance.background_image, "");
+        assert_eq!(defaults.appearance.background_blur, "medium");
+
+        let updated = update_at(
+            &path,
+            serde_json::json!({
+                "appearance": {
+                    "windowBackdrop": "image",
+                    "backgroundOpacity": 85,
+                    "backgroundImage": "/tmp/wallpaper.png",
+                    "backgroundBlur": "high",
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(updated.appearance.window_backdrop, "image");
+        assert_eq!(updated.appearance.background_opacity, 85);
+        assert_eq!(updated.appearance.background_image, "/tmp/wallpaper.png");
+        assert_eq!(updated.appearance.background_blur, "high");
+
+        let reloaded = load_from(&path);
+        assert_eq!(reloaded.appearance.window_backdrop, "image");
+        assert_eq!(reloaded.appearance.background_opacity, 85);
+        assert_eq!(reloaded.appearance.background_image, "/tmp/wallpaper.png");
+        assert_eq!(reloaded.appearance.background_blur, "high");
+
+        let saved = fs::read(&path).unwrap();
+        for (patch, field) in [
+            (
+                serde_json::json!({"appearance": {"windowBackdrop": "acrylic"}}),
+                "appearance.windowBackdrop",
+            ),
+            (
+                serde_json::json!({"appearance": {"backgroundOpacity": 45}}),
+                "appearance.backgroundOpacity",
+            ),
+            (
+                serde_json::json!({"appearance": {"backgroundOpacity": 83}}),
+                "appearance.backgroundOpacity",
+            ),
+            (
+                serde_json::json!({"appearance": {"backgroundImage": "bad\u{7}.png"}}),
+                "appearance.backgroundImage",
+            ),
+            (
+                serde_json::json!({"appearance": {"backgroundBlur": "extreme"}}),
+                "appearance.backgroundBlur",
+            ),
+        ] {
+            let err = update_at(&path, patch).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidField { field: actual, .. } if actual == field),
+                "expected invalid {field}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), saved);
+        }
+
+        // Invalid on-disk values fall back to safe defaults on load.
+        fs::write(
+            &path,
+            r#"
+[appearance]
+window_backdrop = "bogus"
+background_opacity = 42
+background_image = "bad\u0007path.png"
+background_blur = "extreme"
+"#,
+        )
+        .unwrap();
+        let clamped = load_from(&path);
+        assert_eq!(clamped.appearance.window_backdrop, "theme");
+        assert_eq!(clamped.appearance.background_opacity, 0);
+        assert_eq!(clamped.appearance.background_image, "");
+        assert_eq!(clamped.appearance.background_blur, "medium");
     }
 }

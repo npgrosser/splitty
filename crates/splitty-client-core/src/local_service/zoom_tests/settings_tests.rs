@@ -58,6 +58,10 @@ fn edit(field: F) -> SettingsEdit {
             | F::TerminalTheme
             | F::TerminalThemeDark
             | F::TerminalThemeLight => V::Text("splitty-light".into()),
+            F::WindowBackdrop => V::Text("blurred".into()),
+            F::BackgroundOpacity => V::Number(85.0),
+            F::BackgroundImage => V::Text("/tmp/backdrop.png".into()),
+            F::BackgroundBlur => V::Text("high".into()),
             F::FontSize => V::Number(18.0),
             F::FontFamily => V::Text("Owned Test Font".into()),
             F::TerminalFontFamily => V::Text("Owned Test Mono".into()),

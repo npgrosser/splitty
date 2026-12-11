@@ -30,6 +30,15 @@ pub struct RememberedAppearance {
     pub theme: String,
     pub theme_dark: String,
     pub theme_light: String,
+    #[serde(default = "default_window_backdrop")]
+    pub window_backdrop: String,
+    /// 0 for the theme's opacity.
+    #[serde(default)]
+    pub background_opacity: i32,
+    #[serde(default)]
+    pub background_image: String,
+    #[serde(default = "default_background_blur")]
+    pub background_blur: String,
     /// 0 for the theme's size.
     pub font_size: i32,
     /// Empty for the theme's family.
@@ -61,6 +70,14 @@ fn default_title_bar_style() -> String {
     "theme".into()
 }
 
+fn default_window_backdrop() -> String {
+    "theme".into()
+}
+
+fn default_background_blur() -> String {
+    "medium".into()
+}
+
 impl RememberedAppearance {
     pub fn from_snapshot(snapshot: &AppearanceSnapshot) -> Self {
         let settings = snapshot.settings();
@@ -74,6 +91,10 @@ impl RememberedAppearance {
             theme: settings.theme.clone(),
             theme_dark: settings.theme_dark.clone(),
             theme_light: settings.theme_light.clone(),
+            window_backdrop: settings.window_backdrop.clone(),
+            background_opacity: settings.background_opacity,
+            background_image: settings.background_image.clone(),
+            background_blur: settings.background_blur.clone(),
             font_size: settings.font_size,
             font_family: settings.font_family.clone(),
             zoom: settings.zoom,
@@ -171,6 +192,10 @@ mod tests {
             theme: "splitty-dark".into(),
             theme_dark: "tokyo-night".into(),
             theme_light: "splitty-light".into(),
+            window_backdrop: "theme".into(),
+            background_opacity: 0,
+            background_image: String::new(),
+            background_blur: "medium".into(),
             font_size: 14,
             font_family: "Inter".into(),
             zoom: 1.25,
@@ -235,6 +260,34 @@ mod tests {
         assert_eq!(restored.terminal_font_family, "");
         assert_eq!(restored.terminal_font_size, 14);
         assert_eq!(restored.theme_dark, appearance().theme_dark);
+    }
+
+    #[test]
+    fn backdrop_settings_survive_cache_and_old_caches_take_defaults() {
+        let mut selection = appearance();
+        selection.window_backdrop = "image".into();
+        selection.background_opacity = 85;
+        selection.background_image = "/tmp/bg.webp".into();
+        selection.background_blur = "high".into();
+        let value = serde_json::to_value(&selection).unwrap();
+        assert_eq!(
+            serde_json::from_value::<RememberedAppearance>(value.clone()).unwrap(),
+            selection
+        );
+        let mut old = value;
+        for key in [
+            "windowBackdrop",
+            "backgroundOpacity",
+            "backgroundImage",
+            "backgroundBlur",
+        ] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        let restored = serde_json::from_value::<RememberedAppearance>(old).unwrap();
+        assert_eq!(restored.window_backdrop, "theme");
+        assert_eq!(restored.background_opacity, 0);
+        assert_eq!(restored.background_image, "");
+        assert_eq!(restored.background_blur, "medium");
     }
 
     #[test]

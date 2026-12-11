@@ -22,6 +22,7 @@ use splitty_client_core::zoom::{Zoom, ZoomSteps};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+pub mod backdrop_image;
 mod catalog;
 pub mod edges;
 mod palette;
@@ -87,6 +88,8 @@ pub enum WindowBackdrop {
     Blurred,
     Mica,
     MicaAlt,
+    /// Opaque OS window painted over a user-chosen background image inside Splitty.
+    Image,
 }
 
 impl WindowBackdrop {
@@ -96,7 +99,7 @@ impl WindowBackdrop {
 
     pub fn gpui(self) -> WindowBackgroundAppearance {
         match self {
-            Self::Opaque => WindowBackgroundAppearance::Opaque,
+            Self::Opaque | Self::Image => WindowBackgroundAppearance::Opaque,
             Self::Transparent => WindowBackgroundAppearance::Transparent,
             Self::Blurred => WindowBackgroundAppearance::Blurred,
             #[cfg(target_os = "windows")]
@@ -105,6 +108,37 @@ impl WindowBackdrop {
             Self::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
             #[cfg(not(target_os = "windows"))]
             Self::Mica | Self::MicaAlt => WindowBackgroundAppearance::Blurred,
+        }
+    }
+}
+
+/// Blur strength applied to a custom background image behind translucent chrome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackgroundBlur {
+    None,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl BackgroundBlur {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "none" => Self::None,
+            "low" => Self::Low,
+            "high" => Self::High,
+            _ => Self::Medium,
+        }
+    }
+
+    /// Blur radius in pixels for a ~1920 px working image.
+    pub fn radius(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Low => 6,
+            Self::Medium => 16,
+            Self::High => 32,
         }
     }
 }
@@ -187,6 +221,10 @@ pub struct NativeAppearance {
     pub window_buttons: titlebar::WindowButtons,
     pub title_bar_style: titlebar::TitleBarStyle,
     pub window_background: WindowBackdrop,
+    /// Local background image path active when `window_background` is [`WindowBackdrop::Image`].
+    pub background_image: Option<String>,
+    /// Blur strength applied to `background_image`.
+    pub background_blur: BackgroundBlur,
     pub surface: u32,
     pub raised: u32,
     pub overlay: u32,
@@ -284,6 +322,14 @@ pub struct ThemeSelection<'a> {
     pub terminal_font_family: &'a str,
     /// Pixels before zoom.
     pub terminal_font_size: u32,
+    /// Backdrop override (`"theme"` follows the UI theme).
+    pub window_backdrop: &'a str,
+    /// Opacity override percentage (`0` follows the UI theme, `50..=100` overrides it).
+    pub background_opacity: i32,
+    /// Local background image path (`""` when unset).
+    pub background_image: &'a str,
+    /// Blur level for `background_image` (`"none"`, `"low"`, `"medium"`, `"high"`).
+    pub background_blur: &'a str,
 }
 
 const DEFAULT_FONT_SIZE: f32 = 12.;
@@ -436,6 +482,8 @@ impl NativeAppearance {
             return;
         }
         self.window_background = WindowBackdrop::Opaque;
+        self.background_image = None;
+        self.background_blur = BackgroundBlur::default();
         self.terminal_opacity = 1.;
         self.tab_style = TabStyle::Flat;
         self.tab_bar_border = None;
@@ -460,6 +508,8 @@ impl NativeAppearance {
             window_buttons: titlebar::WindowButtons::All,
             title_bar_style: titlebar::TitleBarStyle::Theme,
             window_background: WindowBackdrop::Opaque,
+            background_image: None,
+            background_blur: BackgroundBlur::default(),
             surface: 0x10151c,
             raised: 0x18232f,
             overlay: 0x293b4d,
@@ -523,6 +573,10 @@ impl NativeAppearance {
                 | F::Theme
                 | F::ThemeDark
                 | F::ThemeLight
+                | F::WindowBackdrop
+                | F::BackgroundOpacity
+                | F::BackgroundImage
+                | F::BackgroundBlur
                 | F::TerminalTheme
                 | F::TerminalThemeDark
                 | F::TerminalThemeLight
@@ -572,6 +626,12 @@ impl NativeAppearance {
                 terminal_font_family: text(F::TerminalFontFamily, terminal.font_family()),
                 terminal_font_size: chosen_size(choices, F::TerminalFontSize)
                     .unwrap_or(terminal.font_size()),
+                window_backdrop: text(F::WindowBackdrop, &settings.window_backdrop),
+                background_opacity: chosen_size(choices, F::BackgroundOpacity)
+                    .and_then(|pct| i32::try_from(pct).ok())
+                    .unwrap_or(settings.background_opacity),
+                background_image: text(F::BackgroundImage, &settings.background_image),
+                background_blur: text(F::BackgroundBlur, &settings.background_blur),
             },
             catalog,
             available_fonts,
@@ -616,6 +676,10 @@ impl NativeAppearance {
                 font_family: &remembered.font_family,
                 terminal_font_family: &remembered.terminal_font_family,
                 terminal_font_size: remembered.terminal_font_size,
+                window_backdrop: &remembered.window_backdrop,
+                background_opacity: remembered.background_opacity,
+                background_image: &remembered.background_image,
+                background_blur: &remembered.background_blur,
             },
             catalog,
             available_fonts,
@@ -673,6 +737,7 @@ impl NativeAppearance {
                 theme.name
             ));
         }
+        result.apply_backdrop_overrides(selection);
         // Primary text is kept readable on the surface, while secondary and
         // muted text keep the theme's values: their low contrast is how a
         // theme subdues idle entries against running and selected ones.
@@ -762,6 +827,8 @@ impl NativeAppearance {
         self.shadow = if dark { 0x00000073 } else { 0x00000033 };
         self.drag_over_border = None;
         self.window_background = WindowBackdrop::Opaque;
+        self.background_image = None;
+        self.background_blur = BackgroundBlur::default();
         self.card_border = None;
         self.tab_height = 32.;
         self.tab_font_size = 12.;
@@ -1161,6 +1228,88 @@ impl NativeAppearance {
         )
     }
 
+    /// Apply user backdrop, opacity, custom background image and blur overrides
+    /// over the theme's own defaults.
+    fn apply_backdrop_overrides(&mut self, selection: &ThemeSelection) {
+        let requested_backdrop = match selection.window_backdrop {
+            "opaque" => Some(WindowBackdrop::Opaque),
+            "blurred" => Some(WindowBackdrop::Blurred),
+            "mica" => Some(WindowBackdrop::Mica),
+            "mica-alt" => Some(WindowBackdrop::MicaAlt),
+            "transparent" => Some(WindowBackdrop::Transparent),
+            "image" => Some(WindowBackdrop::Image),
+            _ => None,
+        };
+        let explicit_opacity = (50..=100)
+            .contains(&selection.background_opacity)
+            .then_some(selection.background_opacity);
+
+        if explicit_opacity == Some(100) {
+            self.window_background = WindowBackdrop::Opaque;
+        } else if let Some(backdrop) = requested_backdrop {
+            self.window_background = backdrop;
+        } else if explicit_opacity.is_some_and(|pct| pct < 100)
+            && !self.window_background.is_translucent()
+        {
+            // Setting a translucent opacity on an opaque theme activates frosted glass automatically.
+            self.window_background = WindowBackdrop::Blurred;
+        }
+
+        let solidify_bar = |fill: Option<BarFill>| {
+            fill.map(|fill| match fill {
+                BarFill::Translucent(color) => BarFill::Solid(color >> 8),
+                other => other,
+            })
+        };
+        let translucify_bar = |fill: Option<BarFill>, alpha: f32| {
+            fill.map(|fill| match fill {
+                BarFill::Solid(color) => BarFill::Translucent(pack_rgba(color, alpha)),
+                BarFill::Translucent(color) => BarFill::Translucent(pack_rgba(color >> 8, alpha)),
+                gradient @ BarFill::Gradient { .. } => gradient,
+            })
+        };
+
+        if !self.window_background.is_translucent() || explicit_opacity == Some(100) {
+            self.alpha.surface = None;
+            self.alpha.raised = None;
+            self.alpha.overlay = None;
+            self.terminal_opacity = 1.;
+            self.title_bar.background = solidify_bar(self.title_bar.background);
+            self.title_bar.inactive_background = solidify_bar(self.title_bar.inactive_background);
+        } else {
+            let apply_alpha = if let Some(pct) = explicit_opacity {
+                Some(pct as f32 / 100.)
+            } else if self.terminal_opacity >= 1. && self.alpha.surface.is_none() {
+                // Opaque theme given a translucent backdrop with "Theme default" opacity.
+                Some(if self.scheme == ColorScheme::Dark {
+                    0.85
+                } else {
+                    0.88
+                })
+            } else {
+                None
+            };
+            if let Some(base) = apply_alpha {
+                let raised_alpha = (base + (1. - base) * 0.25).min(0.97);
+                let overlay_alpha = (base + (1. - base) * 0.35).clamp(0.80, 0.96);
+                self.terminal_opacity = base;
+                self.alpha.surface = Some(pack_rgba(self.surface, base));
+                self.alpha.raised = Some(pack_rgba(self.raised, raised_alpha));
+                self.alpha.overlay = Some(pack_rgba(self.overlay, overlay_alpha));
+                self.title_bar.background =
+                    translucify_bar(self.title_bar.background, raised_alpha);
+                self.title_bar.inactive_background =
+                    translucify_bar(self.title_bar.inactive_background, raised_alpha);
+            }
+        }
+
+        self.background_blur = BackgroundBlur::from_setting(selection.background_blur);
+        let trimmed = selection.background_image.trim();
+        self.background_image = (self.window_background == WindowBackdrop::Image
+            && !trimmed.is_empty())
+        .then(|| trimmed.to_owned());
+    }
+
     /// Give the components the toolkit theme, with the chrome's font.
     pub fn apply_component_theme(&self, cx: &mut App) {
         Theme::change(
@@ -1193,6 +1342,15 @@ impl NativeAppearance {
                 dark_shadow: rgb(bevel.dark_shadow).into(),
             });
             theme.field = self.field_bg().map(Into::into);
+            if self.is_translucent() {
+                theme.sidebar = self.raised_bg().into();
+                theme.background = self.surface_bg().into();
+                theme.popover = self.overlay_bg().into();
+            } else {
+                theme.sidebar.a = 1.;
+                theme.background.a = 1.;
+                theme.popover.a = 1.;
+            }
             // The chrome's corners bound the components' too.
             theme.radius = theme.radius.min(px(self.control_radius));
             theme.radius_lg = theme.radius_lg.min(px(self.radius));
@@ -1279,6 +1437,12 @@ fn mix(from: u32, to: u32, amount: f32) -> u32 {
         packed |= ((a + (b - a) * amount).round() as u32) << shift;
     }
     packed
+}
+
+/// Packs `0xRRGGBB` and an alpha in `0.0..=1.0` into `0xRRGGBBAA`.
+fn pack_rgba(rgb: u32, alpha: f32) -> u32 {
+    let a = (alpha.clamp(0., 1.) * 255.).round() as u32;
+    ((rgb & 0x00ff_ffff) << 8) | (a & 0xff)
 }
 
 fn blend(background: Hsla, foreground: Hsla, amount: f32) -> Hsla {
@@ -1496,6 +1660,10 @@ mod tests {
             font_family: "",
             terminal_font_family: "",
             terminal_font_size: 14,
+            window_backdrop: "theme",
+            background_opacity: 0,
+            background_image: "",
+            background_blur: "medium",
         }
     }
     fn resolve(selection: &ThemeSelection, catalog: &ThemeCatalog) -> NativeAppearance {
@@ -1672,6 +1840,10 @@ mod tests {
             theme: "splitty-glass".into(),
             theme_dark: "splitty-glass".into(),
             theme_light: "splitty-glass-light".into(),
+            window_backdrop: "theme".into(),
+            background_opacity: 0,
+            background_image: String::new(),
+            background_blur: "medium".into(),
             font_size: 15,
             font_family: String::new(),
             zoom: 1.25,
@@ -2416,6 +2588,75 @@ mod tests {
         assert_eq!(shown.terminal_opacity, 1.);
         assert_eq!(shown.card_border, None);
         assert_eq!(shown.tab_bar_border, None);
+        assert_eq!(shown.background_image, None);
+    }
+
+    #[test]
+    fn backdrop_and_opacity_overrides_compose_with_theme_defaults() {
+        let catalog = ThemeCatalog::load(None);
+
+        let glass_dark = resolve(&selection("splitty-glass"), &catalog);
+        assert_eq!(glass_dark.window_background, WindowBackdrop::Blurred);
+        assert!((glass_dark.terminal_opacity - 0.85).abs() < 1e-4);
+
+        let glass_light = resolve(&selection("splitty-glass-light"), &catalog);
+        assert_eq!(glass_light.window_background, WindowBackdrop::Blurred);
+        assert!((glass_light.terminal_opacity - 0.88).abs() < 1e-4);
+
+        // Forcing Opaque on a glass theme strips surface and overlay alpha.
+        let mut opaque_override = selection("splitty-glass");
+        opaque_override.window_backdrop = "opaque";
+        let opaque = resolve(&opaque_override, &catalog);
+        assert_eq!(opaque.window_background, WindowBackdrop::Opaque);
+        assert!(!opaque.is_translucent());
+        assert_eq!(opaque.terminal_opacity, 1.);
+        assert_eq!(opaque.surface_bg().a, 1.);
+        assert_eq!(opaque.overlay_bg().a, 1.);
+
+        // 100% opacity forces an opaque backdrop even when Image is selected.
+        let mut full_opacity = selection("splitty-glass");
+        full_opacity.window_backdrop = "image";
+        full_opacity.background_image = "/tmp/bg.png";
+        full_opacity.background_opacity = 100;
+        let full = resolve(&full_opacity, &catalog);
+        assert_eq!(full.window_background, WindowBackdrop::Opaque);
+        assert!(!full.is_translucent());
+        assert_eq!(full.terminal_opacity, 1.);
+        assert_eq!(full.background_image, None);
+
+        // Adjusting opacity on a glass theme scales terminal, surface, raised and overlay.
+        let mut denser = selection("splitty-glass");
+        denser.background_opacity = 90;
+        let dense = resolve(&denser, &catalog);
+        assert_eq!(dense.window_background, WindowBackdrop::Blurred);
+        assert!((dense.terminal_opacity - 0.90).abs() < 1e-4);
+        assert!((dense.surface_bg().a - 0.90).abs() < 0.01);
+        assert!(dense.raised_bg().a > dense.surface_bg().a);
+        assert!(dense.overlay_bg().a > dense.surface_bg().a);
+
+        // Lowering opacity on an opaque theme automatically enables frosted glass.
+        let mut frosted_tokyo = selection("tokyo-night");
+        frosted_tokyo.background_opacity = 85;
+        let tokyo_glass = resolve(&frosted_tokyo, &catalog);
+        assert_eq!(tokyo_glass.window_background, WindowBackdrop::Blurred);
+        assert!(tokyo_glass.is_translucent());
+        assert!((tokyo_glass.terminal_opacity - 0.85).abs() < 1e-4);
+
+        // Choosing Image on an opaque theme with Theme default opacity synthesizes a clean veil.
+        let mut image_tokyo = selection("tokyo-night");
+        image_tokyo.window_backdrop = "image";
+        image_tokyo.background_image = "/tmp/bg.png";
+        image_tokyo.background_blur = "high";
+        let tokyo_image = resolve(&image_tokyo, &catalog);
+        assert_eq!(tokyo_image.window_background, WindowBackdrop::Image);
+        assert!(tokyo_image.is_translucent());
+        assert_eq!(
+            tokyo_image.window_background.gpui(),
+            gpui_kit::WindowBackgroundAppearance::Opaque
+        );
+        assert!((tokyo_image.terminal_opacity - 0.85).abs() < 1e-4);
+        assert_eq!(tokyo_image.background_image.as_deref(), Some("/tmp/bg.png"));
+        assert_eq!(tokyo_image.background_blur, BackgroundBlur::High);
     }
 
     #[test]
