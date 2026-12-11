@@ -433,6 +433,18 @@ impl NativeAppearance {
         self.alpha.field.map(rgba).or_else(|| self.field.map(rgb))
     }
 
+    /// Background of a pane's docked scratchpad. Beveled themes keep their
+    /// sunken text-field surface, while flat and translucent themes use
+    /// `raised` so the scratchpad matches chrome panels and backdrop opacity
+    /// overrides instead of painting a low-alpha field tint over raw glass.
+    pub fn scratchpad_bg(&self) -> Rgba {
+        if self.bevel.is_some() {
+            self.field_bg().unwrap_or_else(|| self.raised_bg())
+        } else {
+            self.raised_bg()
+        }
+    }
+
     pub fn card_border_rgba(&self) -> Option<Rgba> {
         self.card_border.map(rgba)
     }
@@ -2657,6 +2669,38 @@ mod tests {
         assert!((tokyo_image.terminal_opacity - 0.85).abs() < 1e-4);
         assert_eq!(tokyo_image.background_image.as_deref(), Some("/tmp/bg.png"));
         assert_eq!(tokyo_image.background_blur, BackgroundBlur::High);
+    }
+
+    #[test]
+    fn scratchpad_bg_uses_raised_on_flat_and_glass_themes_and_field_on_bevel_themes() {
+        let catalog = ThemeCatalog::load(None);
+        for id in [
+            "splitty-glass",
+            "splitty-glass-light",
+            "splitty-mica",
+            "splitty-studio",
+            "splitty-salon",
+            "tokyo-night",
+        ] {
+            let shown = resolve(&selection(id), &catalog);
+            assert_eq!(shown.scratchpad_bg(), shown.raised_bg(), "{id}");
+            assert!(
+                shown.scratchpad_bg().a >= 0.85,
+                "{id} scratchpad should stay opaque/smoked, got alpha {}",
+                shown.scratchpad_bg().a
+            );
+        }
+
+        let classic = resolve(&selection("windows-classic"), &catalog);
+        assert!(classic.bevel.is_some());
+        assert_eq!(classic.scratchpad_bg(), classic.field_bg().unwrap());
+        assert_eq!(classic.scratchpad_bg(), rgb(0xffffff));
+
+        let mut opaque_glass = selection("splitty-glass");
+        opaque_glass.window_backdrop = "opaque";
+        let opaque = resolve(&opaque_glass, &catalog);
+        assert_eq!(opaque.scratchpad_bg(), opaque.raised_bg());
+        assert_eq!(opaque.scratchpad_bg().a, 1.);
     }
 
     #[test]
