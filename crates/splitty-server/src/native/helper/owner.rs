@@ -82,9 +82,46 @@ where
     );
     #[cfg(unix)]
     let control = crate::control::spawn_at(runtime.state.clone(), control_path);
+    let result = negotiated(read, write, context, runtime.state.clone(), shutdown, None).await;
+    let cleanup = runtime.close().await;
+    #[cfg(unix)]
+    control.shutdown();
+    cleanup.and(result)
+}
+
+#[cfg(unix)]
+pub(super) async fn attach_desktop(
+    stream: tokio::net::UnixStream,
+    state: Arc<crate::service::State>,
+    active: tokio::sync::oneshot::Sender<()>,
+) -> io::Result<()> {
+    let admission = admission::Admission::global();
+    let _carrier = admission.carrier().map_err(native::busy)?;
+    let context = queue::Context::default();
+    let (mut read, mut write) = stream.into_split();
+    negotiation::server(&mut read, &mut write, &context.budget).await?;
+    negotiated(
+        read,
+        write,
+        context,
+        state,
+        std::future::pending(),
+        Some(active),
+    )
+    .await
+}
+
+async fn negotiated(
+    mut read: impl AsyncRead + Unpin + Send + 'static,
+    mut write: impl AsyncWrite + Unpin + Send + 'static,
+    context: queue::Context,
+    state: Arc<crate::service::State>,
+    shutdown: impl std::future::Future<Output = ()>,
+    active: Option<tokio::sync::oneshot::Sender<()>>,
+) -> io::Result<()> {
     let ready = wire::Ready {
         generation: 1,
-        instance: runtime.state.instance.clone(),
+        instance: state.instance.clone(),
         mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
         purpose: wire::Purpose::Owner,
         limits: wire::Limits {
@@ -92,16 +129,12 @@ where
             ..wire::Limits::default()
         },
     };
-    let result = async {
-        negotiation::offer(&mut read, &mut write, &context.budget, &ready).await?;
-        let peer = Peer::start(read, write, &ready, context);
-        serve(peer, runtime.state.clone(), shutdown).await
+    negotiation::offer(&mut read, &mut write, &context.budget, &ready).await?;
+    let peer = Peer::start(read, write, &ready, context);
+    if let Some(active) = active {
+        let _ = active.send(());
     }
-    .await;
-    let cleanup = runtime.close().await;
-    #[cfg(unix)]
-    control.shutdown();
-    cleanup.and(result)
+    serve(peer, state, shutdown).await
 }
 
 async fn serve(

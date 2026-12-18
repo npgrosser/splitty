@@ -1,0 +1,563 @@
+//! Smoke tests for desktop Screen handoff. Only a separate launcher, helper
+//! and daemon can show which shells survive launcher death and a broker restart.
+#![cfg(target_os = "linux")]
+
+use nix::{
+    fcntl::{fcntl, FcntlArg, FdFlag, OFlag},
+    sys::signal::{kill, Signal},
+    unistd::Pid,
+};
+use serde_json::{json, Value};
+use splitty_remote::owner::{Connection, Owner};
+use splitty_server::client_session::codec::decode_binary_frame;
+use splitty_transport::wire::Kind;
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::{fd::AsRawFd, unix::fs::symlink},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::{
+    io::AsyncWriteExt,
+    net::UnixStream,
+    time::{sleep, timeout},
+};
+
+const LIMIT: Duration = Duration::from_secs(15);
+const BIN: &str = env!("CARGO_BIN_EXE_splitty");
+const WORK: &str = "retained-work";
+
+struct Sandbox {
+    home: TempDir,
+    config: PathBuf,
+    control: Option<PathBuf>,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let home = tempfile::Builder::new()
+            .prefix("sh")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let config = home.path().join("config");
+        splitty_core::config::ensure_private_dir(&config).unwrap();
+        symlink(BIN, home.path().join("splitty")).unwrap();
+        Self {
+            home,
+            config,
+            control: None,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        let home = self.home.path();
+        cmd.env_clear()
+            .current_dir(home)
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env("SHELL", "/bin/sh")
+            .env("LANG", "C.UTF-8")
+            .env("SPLITTY_CONFIG_DIR", &self.config)
+            .stdin(Stdio::null())
+            .args(args);
+        cmd
+    }
+
+    fn cli(&self, args: &[&str]) -> Vec<u8> {
+        let output = self.command(args).output().unwrap();
+        assert!(output.status.success(), "{args:?} failed: {output:?}");
+        output.stdout
+    }
+
+    fn list(&self) -> Value {
+        serde_json::from_slice(&self.cli(&["handoff", "list"])).unwrap()
+    }
+
+    fn assert_work(&self, instance: &str, shells: &[Shell]) {
+        let catalog = self.list();
+        assert_eq!(catalog.as_array().unwrap().len(), 1, "{catalog}");
+        let row = &catalog[0];
+        assert_eq!(row["instance"], instance);
+        assert_eq!(row["screen"], WORK);
+        assert_eq!(row["name"], WORK);
+        let sessions = row["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), shells.len());
+        for shell in shells {
+            assert!(sessions.contains(&json!(shell.session)), "{catalog}");
+            assert!(shell.alive());
+        }
+    }
+
+    fn daemon_instance(&self) -> String {
+        let discovery: Value =
+            serde_json::from_slice(&fs::read(self.config.join("daemon.json")).unwrap()).unwrap();
+        discovery["instance"].as_str().unwrap().to_owned()
+    }
+
+    async fn launch(&self, args: &[&str]) -> std::io::Result<Arc<Owner>> {
+        let launch = self.command(args);
+        // Opt in from inside WSL to exercise the Windows interop process
+        // and pipe lifetime. Keep both ends in the disposable test home.
+        let launch = if std::env::var_os("SPLITTY_TEST_WSL_LAUNCHER").is_some() {
+            let mut windows = Command::new("wsl.exe");
+            windows
+                .arg("--distribution")
+                .arg(std::env::var_os("WSL_DISTRO_NAME").unwrap())
+                .arg("--cd")
+                .arg(self.home.path())
+                .args(["--exec", "/usr/bin/env", "-i"]);
+            for (key, value) in launch.get_envs() {
+                let mut assignment = key.to_owned();
+                assignment.push("=");
+                assignment.push(value.unwrap());
+                windows.arg(assignment);
+            }
+            windows.arg(BIN).args(args);
+            windows
+        } else {
+            launch
+        };
+        Owner::spawn(launch.into(), splitty_core::protocol::PROTOCOL_VERSION).await
+    }
+
+    async fn start(&mut self) -> (Arc<Owner>, Connection) {
+        let owner = self.launch(&["desktop-handoff", "start"]).await.unwrap();
+        let client = connect(&owner).await;
+        let instance = &client.ready().instance;
+        assert_eq!(instance.len(), 32);
+        assert!(instance.bytes().all(|b| b.is_ascii_hexdigit()));
+        self.control = Some(self.config.join("run/d").join(instance).join("c"));
+        (owner, client)
+    }
+
+    // Run in the real interactive shell, including its original control
+    // environment. Use a completion file so terminal echo cannot pass a check.
+    async fn run(&self, client: &mut Connection, session: &str, line: &str) -> String {
+        let out = self.home.path().join("result");
+        let done = self.home.path().join("status");
+        let _ = fs::remove_file(&done);
+        let script = self.home.path().join("run.sh");
+        fs::write(
+            &script,
+            format!(
+                "{{ {line}; }} > {} 2>&1\necho $? > {}\n",
+                out.display(),
+                done.display()
+            ),
+        )
+        .unwrap();
+        request(
+            client,
+            "session.send",
+            json!({
+                "id":session, "body":{"data":format!(". {}\n", script.display())}
+            }),
+        )
+        .await;
+        wait("shell completion", || {
+            fs::read_to_string(&done).is_ok_and(|s| s.ends_with('\n'))
+        })
+        .await;
+        let result = fs::read_to_string(out).unwrap();
+        assert_eq!(fs::read_to_string(done).unwrap(), "0\n", "{line}: {result}");
+        result.trim().to_owned()
+    }
+
+    async fn handoff(&self, client: &mut Connection, shell: &Shell, action: &str) {
+        self.run(
+            client,
+            &shell.session,
+            &format!("{}/splitty handoff {action}", self.home.path().display()),
+        )
+        .await;
+    }
+
+    async fn spawn(&self, client: &mut Connection, screen: &str, op: Value) -> Shell {
+        let reply = request(
+            client,
+            "mux.op",
+            json!({"body":{"screenId":screen,"op":op}}),
+        )
+        .await;
+        let session = reply["created"][0]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let identity = self.run(client, &session, IDENTITY).await;
+        let (pid, socket) = identity.split_once(' ').unwrap();
+        assert_eq!(self.control.as_ref().unwrap().to_str().unwrap(), socket);
+        Shell {
+            session,
+            pid: Pid::from_raw(pid.parse().unwrap()),
+        }
+    }
+
+    async fn create(&self, client: &mut Connection, screen: &str) -> Shell {
+        self.spawn(
+            client,
+            screen,
+            json!({
+                "type":"create_screen", "screenId":screen, "name":screen, "newPaneId":screen
+            }),
+        )
+        .await
+    }
+
+    async fn lose_keep_reply(&self, instance: &str) {
+        let mut broker = UnixStream::connect(self.config.join("run/h/b"))
+            .await
+            .unwrap();
+        let keep =
+            serde_json::to_vec(&json!({"op":"keep","instance":instance,"screen":WORK})).unwrap();
+        broker
+            .write_u32(keep.len().try_into().unwrap())
+            .await
+            .unwrap();
+        broker.write_all(&keep).await.unwrap();
+        // Leave the entire reply unread. A separate client must be able to
+        // distinguish a committed keep from a request lost before admission.
+        drop(broker);
+        wait("keep after lost reply", || self.list()[0]["screen"] == WORK).await;
+    }
+
+    async fn attach(&self, instance: &str, shell: &Shell, permitted: bool) {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut master = File::from(pty.master);
+        fcntl(master.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        fcntl(master.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        let slave = File::from(pty.slave);
+        let mut cmd = self.command(&["handoff", "attach", instance, &shell.session]);
+        cmd.stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        let mut cli = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        if permitted {
+            let mut input = master.try_clone().unwrap();
+            let mut output = Vec::new();
+            let mut expect = |text: &str| {
+                let mut buf = [0; 4096];
+                match master.read(&mut buf) {
+                    Ok(n) => output.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("attach read: {e}: {}", String::from_utf8_lossy(&output)),
+                }
+                String::from_utf8_lossy(&output).contains(text)
+            };
+            wait("replay through broker", || expect("retained-42")).await;
+            input.write_all(b"echo from-attach-$$\r").unwrap();
+            let answer = format!("from-attach-{}", shell.pid);
+            wait("input reached the original shell", || expect(&answer)).await;
+            input.write_all(b"\x1c").unwrap();
+        }
+        let status = timeout(LIMIT, cli.wait())
+            .await
+            .expect("attach exit")
+            .unwrap();
+        assert!(status.code().is_some(), "attach: {status}");
+        assert_eq!(status.success(), permitted, "attach: {status}");
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // Even a failed assertion after keep must release the detached helper.
+        if let Some(path) = self.control.as_ref().filter(|path| path.exists()) {
+            let _ = self
+                .command(&["close-screen", "--screen", WORK])
+                .env("SPLITTY_SOCK", path)
+                .output();
+        }
+        if self.config.join("daemon.json").exists() {
+            let _ = self.command(&["daemon", "stop", "--end-sessions"]).output();
+        }
+    }
+}
+
+const IDENTITY: &str = r#"echo "$$ $SPLITTY_SOCK""#;
+struct Shell {
+    session: String,
+    pid: Pid,
+}
+
+impl Shell {
+    fn alive(&self) -> bool {
+        kill(self.pid, None).is_ok()
+    }
+}
+
+async fn wait(what: &str, mut ready: impl FnMut() -> bool) {
+    timeout(LIMIT, async {
+        while !ready() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+async fn connect(owner: &Owner) -> Connection {
+    owner
+        .open_context(None, false, Default::default(), |_| {})
+        .await
+        .unwrap()
+}
+
+async fn request(client: &mut Connection, operation: &str, args: Value) -> Value {
+    let reply = client
+        .request(
+            operation.into(),
+            args.as_object().unwrap().clone(),
+            Some(LIMIT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.status, 200, "{operation}: {}", reply.body);
+    serde_json::from_str(&reply.body).unwrap()
+}
+
+// Both sides of the launcher loss must be in the same terminal checkpoint.
+async fn assert_snapshot(owner: &Owner, shell: &Shell) {
+    let mut stream = connect(owner).await;
+    stream
+        .sender()
+        .json(
+            Kind::Text,
+            &json!({
+                "type":"attach", "id":shell.session, "terminalState":true
+            }),
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut revision = None;
+    loop {
+        let message = stream.recv().await.expect("terminal stream");
+        match message.frame.kind {
+            Kind::Binary => {
+                let (id, data) =
+                    decode_binary_frame(message.frame.application().unwrap().1).unwrap();
+                assert_eq!(id, shell.session);
+                assert!(revision.is_some(), "expected a snapshot before output");
+                bytes.extend_from_slice(data);
+            }
+            Kind::Text => {
+                let event: Value = message.frame.decode().unwrap();
+                match event["type"].as_str() {
+                    Some("terminal.snapshot") => revision = event["revision"].as_u64(),
+                    Some("terminal.ready") => {
+                        assert_eq!(revision, event["revision"].as_u64());
+                        break;
+                    }
+                    Some("attached" | "error") => panic!("missing snapshot: {event}"),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("retained-42"), "{text:?}");
+    assert!(
+        text.contains(&format!("from-attach-{}", shell.pid)),
+        "{text:?}"
+    );
+    stream.finish().await.unwrap();
+}
+
+async fn crash(owner: &Owner) {
+    // Owner::id is the launcher this test just spawned, never a PID from
+    // discovery, shell output or the detached helper.
+    let launcher = Pid::from_raw(owner.id().unwrap().try_into().unwrap());
+    assert!(launcher.as_raw() > 0 && !owner.is_closed());
+    kill(launcher, Signal::SIGKILL).unwrap();
+    timeout(LIMIT, owner.close()).await.expect("reap launcher");
+}
+
+#[tokio::test]
+async fn launcher_death_without_a_keep_releases_private_shells_offline() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let (owner, mut client) = sandbox.start().await;
+    let private = sandbox.create(&mut client, "private").await;
+    crash(&owner).await;
+    wait("private shell and control socket to end", || {
+        !private.alive() && !sandbox.control.as_ref().unwrap().exists()
+    })
+    .await;
+    assert!(!sandbox.config.join("daemon.json").exists());
+}
+
+#[tokio::test]
+async fn keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_takes_it_back() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let (first, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
+    let resume = ["desktop-handoff", "resume", &instance];
+    let shells = [
+        sandbox.create(&mut client, WORK).await,
+        sandbox
+            .spawn(
+                &mut client,
+                WORK,
+                json!({
+                    "type":"split_pane","paneId":WORK,"axis":"horizontal","newPaneId":"right"
+                }),
+            )
+            .await,
+        sandbox
+            .spawn(
+                &mut client,
+                WORK,
+                json!({
+                    "type":"new_tab","paneId":"right","newPaneId":"tab"
+                }),
+            )
+            .await,
+    ];
+    let private = sandbox.create(&mut client, "private").await;
+    let layout = request(&mut client, "mux.screen", json!({"id":WORK})).await;
+    assert!(!sandbox.config.join("daemon.json").exists());
+
+    sandbox.handoff(&mut client, &shells[0], "keep").await;
+    let daemon = sandbox.daemon_instance();
+    sandbox.assert_work(&instance, &shells);
+    assert!(
+        sandbox.launch(&resume).await.is_err(),
+        "two simultaneous owners"
+    );
+    sandbox.attach(&instance, &private, false).await;
+    sandbox.handoff(&mut client, &shells[0], "take").await;
+    assert_eq!(sandbox.list(), json!([]));
+    sandbox.lose_keep_reply(&instance).await;
+    sandbox.handoff(&mut client, &shells[0], "keep").await;
+    sandbox.assert_work(&instance, &shells);
+    request(
+        &mut client,
+        "session.send",
+        json!({
+            "id":shells[0].session, "body":{"data":"echo retained-$((40+2))\n"}
+        }),
+    )
+    .await;
+
+    crash(&first).await;
+    drop(client);
+    wait("private shell shutdown", || !private.alive()).await;
+    sandbox.assert_work(&instance, &shells);
+    sandbox.cli(&["daemon", "stop"]);
+    let state: Value =
+        serde_json::from_slice(&fs::read(sandbox.config.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["screens"], json!({}), "no daemon respawn record");
+    sandbox.cli(&["daemon", "start"]);
+    assert_ne!(sandbox.daemon_instance(), daemon);
+    sandbox.assert_work(&instance, &shells);
+    sandbox.attach(&instance, &shells[0], true).await;
+
+    let second = sandbox.launch(&resume).await.unwrap();
+    let mut resumed = connect(&second).await;
+    assert_eq!(resumed.ready().instance, instance);
+    assert_eq!(
+        request(&mut resumed, "mux.status", json!({})).await["screens"],
+        1
+    );
+    timeout(LIMIT, assert_snapshot(&second, &shells[0]))
+        .await
+        .expect("restored desktop snapshot");
+    let restored = request(&mut resumed, "mux.screen", json!({"id":WORK})).await;
+    assert_eq!(restored["root"], layout["root"]);
+    for (pane, shell) in [WORK, "right", "tab"].into_iter().zip(&shells) {
+        assert_eq!(restored["panes"][pane]["sessionId"], shell.session);
+        assert_eq!(
+            sandbox.run(&mut resumed, &shell.session, IDENTITY).await,
+            format!(
+                "{} {}",
+                shell.pid,
+                sandbox.control.as_ref().unwrap().display()
+            )
+        );
+    }
+    let screens = sandbox
+        .run(
+            &mut resumed,
+            &shells[0].session,
+            &format!(
+                "{}/splitty list-screens --json",
+                sandbox.home.path().display()
+            ),
+        )
+        .await;
+    let screens: Value = serde_json::from_str(&screens).unwrap();
+    assert_eq!(screens.as_array().unwrap().len(), 1);
+    assert_eq!(screens[0]["id"], WORK);
+    sandbox.handoff(&mut resumed, &shells[0], "take").await;
+    assert_eq!(sandbox.list(), json!([]));
+    sandbox.attach(&instance, &shells[0], false).await;
+    resumed.finish().await.unwrap();
+    timeout(LIMIT, second.close_result())
+        .await
+        .unwrap()
+        .unwrap();
+    wait("returned shells and helper control socket to end", || {
+        shells.iter().all(|s| !s.alive()) && !sandbox.control.as_ref().unwrap().exists()
+    })
+    .await;
+    assert!(
+        sandbox.launch(&resume).await.is_err(),
+        "stale instance resumed"
+    );
+}
+
+#[tokio::test]
+async fn graceful_quit_retains_work_until_the_last_screen_is_explicitly_closed() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let (owner, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
+    let shell = sandbox.create(&mut client, WORK).await;
+    let private = sandbox.create(&mut client, "private").await;
+    let socket = sandbox.control.as_ref().unwrap();
+    let rejected = sandbox
+        .command(&["handoff", "keep", "--screen", WORK])
+        .env("SPLITTY_SOCK", socket)
+        .env("SPLITTY_AGENT_SOCK", socket)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(!sandbox.config.join("daemon.json").exists());
+    sandbox.handoff(&mut client, &shell, "keep").await;
+    client.finish().await.unwrap();
+    timeout(LIMIT, owner.close_result()).await.unwrap().unwrap();
+    wait("private shell on orderly exit", || !private.alive()).await;
+    let rejected = sandbox
+        .command(&["handoff", "take", "--screen", WORK])
+        .env("SPLITTY_SOCK", socket)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    sandbox.assert_work(&instance, std::slice::from_ref(&shell));
+    let closed = sandbox
+        .command(&["close-screen", "--screen", WORK])
+        .env("SPLITTY_SOCK", socket)
+        .output()
+        .unwrap();
+    assert!(closed.status.success(), "{closed:?}");
+    wait("last handed screen and helper", || {
+        !shell.alive() && !socket.exists()
+    })
+    .await;
+    assert_eq!(sandbox.list(), json!([]));
+}

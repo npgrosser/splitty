@@ -69,8 +69,53 @@ impl RemovedArgs {
     }
 }
 
+#[cfg(unix)]
+use splitty_server::native::helper::handoff;
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum DesktopAction {
+    Start,
+    Resume {
+        instance: String,
+    },
+    #[command(hide = true)]
+    Worker,
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum HandoffAction {
+    /// Retain the current desktop Screen and start the daemon if necessary
+    Keep {
+        #[arg(long)]
+        screen: Option<String>,
+    },
+    /// Return the Screen to its connected desktop
+    Take {
+        #[arg(long)]
+        screen: Option<String>,
+    },
+    /// Print the broker's live Screen catalog as JSON
+    List,
+    /// Attach to one retained terminal (Ctrl+\ to detach)
+    Attach { instance: String, session: String },
+}
+
 #[derive(Subcommand)]
 enum Commands {
+    #[cfg(unix)]
+    #[command(hide = true)]
+    DesktopHandoff {
+        #[command(subcommand)]
+        action: DesktopAction,
+    },
+    /// Retain, list or access Screens of a --handoff desktop
+    #[cfg(unix)]
+    Handoff {
+        #[command(subcommand)]
+        action: HandoffAction,
+    },
     #[command(flatten)]
     JobControl(cli::jobs::Commands),
     /// Own a desktop backend over inherited native pipes (internal)
@@ -524,9 +569,12 @@ fn grant_command_allowed(command: &Commands) -> bool {
 }
 
 async fn async_main() {
-    let framed_stdio = std::env::args()
-        .nth(1)
-        .is_some_and(|command| matches!(command.as_str(), "desktop-backend" | "remote-bridge"));
+    let framed_stdio = std::env::args().nth(1).is_some_and(|command| {
+        matches!(
+            command.as_str(),
+            "desktop-backend" | "desktop-handoff" | "remote-bridge"
+        )
+    });
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -568,18 +616,27 @@ async fn async_main() {
         }
     }
 
-    if matches!(
+    #[cfg(unix)]
+    let handoff_stdio = matches!(
         cli.command,
-        Commands::Daemon {
-            action: DaemonAction::Run { .. }
-        } | Commands::RemoteHosts { .. }
-            | Commands::JobControl(_)
-            | Commands::Attach { .. }
-            | Commands::DesktopBackend { .. }
-            | Commands::RemoteBridge { .. }
-            | Commands::RemoteHandshake { .. }
-            | Commands::RemoteMigrate { .. }
-    ) {
+        Commands::DesktopHandoff { .. } | Commands::Handoff { .. }
+    );
+    #[cfg(not(unix))]
+    let handoff_stdio = false;
+    if handoff_stdio
+        || matches!(
+            cli.command,
+            Commands::Daemon {
+                action: DaemonAction::Run { .. }
+            } | Commands::RemoteHosts { .. }
+                | Commands::JobControl(_)
+                | Commands::Attach { .. }
+                | Commands::DesktopBackend { .. }
+                | Commands::RemoteBridge { .. }
+                | Commands::RemoteHandshake { .. }
+                | Commands::RemoteMigrate { .. }
+        )
+    {
         // The daemon's stdout is its readiness handshake with `daemon start`;
         // its logs go to stderr, which `daemon start` points at daemon.log.
         // The stdout of `remote-hosts` is JSON only, and
@@ -593,6 +650,53 @@ async fn async_main() {
     }
 
     match cli.command {
+        #[cfg(unix)]
+        Commands::DesktopHandoff { action } => {
+            let result = match action {
+                DesktopAction::Start => handoff::launch(None).await,
+                DesktopAction::Resume { instance } => handoff::launch(Some(instance)).await,
+                DesktopAction::Worker => handoff::worker().await,
+            };
+            if let Err(e) = result {
+                eprintln!("desktop handoff: {e}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+        #[cfg(unix)]
+        Commands::Handoff { action } => {
+            let result = match action {
+                HandoffAction::Keep { screen } => {
+                    handoff::transfer(screen, true).await.map(|instance| {
+                        println!("Screen retained. Resume with --resume-desktop {instance}")
+                    })
+                }
+                HandoffAction::Take { screen } => handoff::transfer(screen, false)
+                    .await
+                    .map(|_| println!("Screen returned. It will close when the desktop quits.")),
+                HandoffAction::List => handoff::list().await.map(|catalog| println!("{catalog}")),
+                HandoffAction::Attach { instance, session } => {
+                    match handoff::attach(instance, session.clone()).await {
+                        Ok(stream) => {
+                            handle_ctl(async {
+                                let outcome = cli::attach::handoff(stream, session).await?;
+                                if let Some(note) = outcome.note() {
+                                    eprint!("\r\n{note}\n");
+                                }
+                                Ok(())
+                            })
+                            .await;
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            if let Err(e) = result {
+                eprintln!("handoff: {e}");
+                std::process::exit(1);
+            }
+        }
         Commands::DesktopBackend { owner, .. } => {
             let result = if owner {
                 splitty_server::native::helper::owner::embedded(
@@ -1804,6 +1908,9 @@ async fn run_daemon(lock_fd: i32) {
         ));
     }
 
+    let broker = handoff::start_broker()
+        .await
+        .map_err(|error| tracing::warn!(%error,"desktop handoff unavailable"));
     emit_line!("{DAEMON_READY} pid={}", std::process::id());
     let _ = nix::unistd::dup2(2, 1);
     tracing::info!("splitty daemon serving {}", client_path.display());
@@ -1813,6 +1920,10 @@ async fn run_daemon(lock_fd: i32) {
     };
     if let Err(error) = splitty_server::native::listen(bound.listener, service, shutdown).await {
         tracing::error!(%error, "native daemon listener ended");
+    }
+    if let Ok(broker) = broker {
+        broker.abort();
+        let _ = broker.await;
     }
     jobs.release().await;
 

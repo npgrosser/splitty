@@ -693,23 +693,27 @@ fn main() -> anyhow::Result<()> {
     )?;
     if help {
         println!(
-            "splitty-gpui [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs. On Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there; the three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture; --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split; the tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature; native Linux capture remains unavailable.\n\n{}",
+            "splitty-gpui [--handoff | --resume-desktop INSTANCE] [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\n--handoff starts a private desktop helper. Only Screens explicitly handed to the daemon survive quitting the app.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
             key_help(splitty_client_core::keymap::Platform::current())
         );
         return Ok(());
     }
+    let handoff = backend.handoff();
     // Started without a WSL target, the Windows workspace chooses a
     // distribution and installs the backend that ships beside the executable.
     // That starts now, on a thread of its own, so WSL boots while the window
     // opens; the window shows its phases and a failure.
     #[cfg(target_os = "windows")]
     let backend = match backend {
-        splitty_client_core::owned_service::LocalBackend::Embedded if !probe => {
+        splitty_client_core::owned_service::LocalBackend::Embedded
+        | splitty_client_core::owned_service::LocalBackend::Handoff(_)
+            if !probe =>
+        {
             splitty_client_core::owned_service::LocalBackend::Preparing(
-                splitty_client_core::owned_service::WslPreparation::spawn(|progress| {
+                splitty_client_core::owned_service::WslPreparation::spawn(move |progress| {
                     let launch = startup::wsl::prepare(progress)?;
                     startup::set_wsl_distro(launch.distro());
-                    Ok(launch)
+                    Ok(launch.with_handoff(handoff))
                 })?,
             )
         }
@@ -747,6 +751,9 @@ fn main() -> anyhow::Result<()> {
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
+        if handoff.is_some() {
+            cx.set_global(workspace::HandoffDesktop);
+        }
         cx.set_global(DesktopAppearance::detect(cx));
         cx.set_global(WindowLook {
             title_bar_style: startup_title_bar_style,

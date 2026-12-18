@@ -1,5 +1,5 @@
 //! Process startup configuration, parsed before creating a window.
-use splitty_client_core::owned_service::{LocalBackend, WslLaunch};
+use splitty_client_core::owned_service::{DesktopHandoff, LocalBackend, WslLaunch};
 use std::path::PathBuf;
 
 pub struct Options {
@@ -76,6 +76,7 @@ impl Options {
         let mut distro = None;
         let mut backend = None;
         let mut config = None;
+        let mut handoff = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -85,6 +86,17 @@ impl Options {
                 }
                 "--probe" => result.probe = true,
                 "--workspace-smoke" => result.workspace_smoke = true,
+                "--handoff" | "--resume-desktop" => {
+                    anyhow::ensure!(
+                        handoff.is_none(),
+                        "Specify --handoff or --resume-desktop only once"
+                    );
+                    handoff = Some(if argument == "--handoff" {
+                        DesktopHandoff::Start
+                    } else {
+                        DesktopHandoff::resume(&value(&mut arguments, &argument)?)?
+                    });
+                }
                 "--web-spike" => {
                     result.web = true;
                     result.probe = true;
@@ -111,6 +123,14 @@ impl Options {
         if result.workspace_smoke && result.probe {
             anyhow::bail!("--workspace-smoke cannot be combined with probe flags");
         }
+        if handoff.is_some() && result.probe {
+            anyhow::bail!(
+                "Desktop handoff requires the workspace and cannot be combined with probe flags"
+            );
+        }
+        if result.workspace_smoke && matches!(handoff, Some(DesktopHandoff::Resume(_))) {
+            anyhow::bail!("--workspace-smoke cannot run against a resumed desktop");
+        }
         if result.screenshot.is_some() && (!result.smoke || !capture_enabled) {
             anyhow::bail!("--screenshot requires --smoke and a build with --features capture");
         }
@@ -119,14 +139,18 @@ impl Options {
             anyhow::bail!("WSL options are supported only by the Windows workspace");
         }
         // Without WSL options the Windows workspace chooses a distribution and
-        // installs its backend (`wsl::prepare`); the backend stays `Embedded` here.
+        // installs its backend (`wsl::prepare`) before launching either mode.
         if configured {
             let (Some(distro), Some(backend), Some(config)) = (distro, backend, config) else {
                 anyhow::bail!(
                     "An explicit WSL target requires --wsl-distro NAME --wsl-backend /absolute/path/to/splitty --wsl-config-dir /absolute/config"
                 );
             };
-            result.backend = LocalBackend::Wsl(WslLaunch::new(distro, backend, Some(config))?);
+            result.backend = LocalBackend::Wsl(
+                WslLaunch::new(distro, backend, Some(config))?.with_handoff(handoff),
+            );
+        } else if let Some(request) = handoff {
+            result.backend = LocalBackend::Handoff(request);
         }
         Ok(result)
     }
@@ -149,7 +173,7 @@ fn assign(target: &mut Option<String>, value: String, flag: &str) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::{stale_askpass_call, Options};
-    use splitty_client_core::owned_service::LocalBackend;
+    use splitty_client_core::owned_service::{DesktopHandoff, LocalBackend};
 
     #[test]
     fn an_askpass_call_of_an_earlier_version_is_recognised() {
@@ -173,6 +197,66 @@ mod tests {
 
     fn parse(args: &[&str], windows: bool) -> anyhow::Result<Options> {
         Options::parse(args.iter().map(|arg| (*arg).to_owned()), windows, false)
+    }
+
+    #[test]
+    fn handoff_is_opt_in_for_native_and_wsl_workspaces() {
+        let instance = "0123456789abcdef0123456789abcdef";
+        let resume = DesktopHandoff::resume(instance).unwrap();
+        for windows in [false, true] {
+            assert_eq!(parse(&[], windows).unwrap().backend.handoff(), None);
+            assert_eq!(
+                parse(&["--handoff"], windows).unwrap().backend.handoff(),
+                Some(DesktopHandoff::Start)
+            );
+            assert_eq!(
+                parse(&["--resume-desktop", instance], windows)
+                    .unwrap()
+                    .backend
+                    .handoff(),
+                Some(resume)
+            );
+        }
+        let explicit = parse(
+            &[
+                "--resume-desktop",
+                instance,
+                "--wsl-distro",
+                "Test Linux",
+                "--wsl-backend",
+                "/opt/splitty",
+                "--wsl-config-dir",
+                "/tmp/settings",
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(explicit.backend.handoff(), Some(resume));
+        assert!(
+            matches!(explicit.backend, LocalBackend::Wsl(launch) if launch.distro() == "Test Linux")
+        );
+    }
+
+    #[test]
+    fn handoff_rejects_ambiguous_instances_and_fixture_work_on_a_resumed_desktop() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for args in [
+            vec!["--resume-desktop"],
+            vec!["--resume-desktop", ""],
+            vec!["--resume-desktop", &id[1..]],
+            vec!["--resume-desktop", "0123456789ABCDEF0123456789ABCDEF"],
+            vec!["--resume-desktop", "0123456789abcdef0123456789abcdeg"],
+            vec!["--resume-desktop", "01234567-89ab-cdef-0123-456789abcdef"],
+            vec!["--resume-desktop", id, "--resume-desktop", id],
+            vec!["--handoff", "--handoff"],
+            vec!["--handoff", "--resume-desktop", id],
+            vec!["--resume-desktop", id, "--handoff"],
+            vec!["--resume-desktop", id, "--workspace-smoke"],
+            vec!["--handoff", "--probe"],
+            vec!["--smoke", "--resume-desktop", id],
+        ] {
+            assert!(parse(&args, false).is_err(), "{args:?}");
+        }
     }
 
     #[test]

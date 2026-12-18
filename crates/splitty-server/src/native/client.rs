@@ -429,6 +429,30 @@ impl Connector {
         attach_service(result, service).await
     }
 
+    /// The handoff broker already authenticated and selected one terminal.
+    /// No discovery or fallback to a general-purpose endpoint on this path.
+    #[cfg(unix)]
+    pub(crate) async fn handoff(&self, stream: tokio::net::UnixStream) -> io::Result<Client> {
+        let Pending {
+            carrier,
+            opening,
+            context,
+        } = self.admit()?;
+        self.negotiate(
+            stream.into_split(),
+            negotiation::Expected {
+                instance: None,
+                purpose: &wire::Purpose::Direct,
+                mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
+                preparation: wire::HANDSHAKE_TIMEOUT,
+            },
+            &mut Some((carrier, opening)),
+            context,
+            |_| {},
+        )
+        .await
+    }
+
     #[cfg(unix)]
     pub async fn local(&self, info: &splitty_core::daemon::DaemonInfo) -> io::Result<Client> {
         self.local_open(info, self.admit()?, |_| {}).await

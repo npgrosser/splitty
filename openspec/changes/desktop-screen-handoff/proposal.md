@@ -1,10 +1,14 @@
 # Proposal
 
-> Draft for [roadmap item 130](../../../roadmap/README.md), 2026-12-18. Design questions remain open. No implementation or change to current guarantees.
+> [Roadmap item 130](../../../roadmap/README.md), 2026-12-19. First delivery covers explicit local handoff and return in an opt-in desktop. The remaining product direction below includes later work.
 
 ## Why
 
 A Screen of running terminals can turn into work that needs to continue from another device. Today the desktop owns its local PTYs until exit. A separate daemon on the same machine can keep its own sessions alive but cannot take over that Screen. Reopening its commands would lose the processes and could repeat side effects.
+
+## Delivery boundary
+
+Implement the first round trip on the private helper. Support an explicit desktop launch, in-pane commands, a real daemon broker, access to handed terminals over the CLI and resumption in another desktop after exit. Defer GUI drawer integration, transferring between simultaneously active desktop instances, and SSH discovery of private desktops without a prior handoff. No change to ordinary embedded startup.
 
 ## What Changes
 

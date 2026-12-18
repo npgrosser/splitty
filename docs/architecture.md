@@ -1172,6 +1172,12 @@ The native annotation implementation is described under Native functions added a
 
 ## Server Modes
 
+### Opt-in desktop handoff
+
+The [handoff desktop](desktop-handoff.md) uses an embedded runtime in a detached helper. The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect. A change to Screen lifetime is serialized with owner departure and checked under the mux lock. A transition guard prevents new terminals entering a held Screen, moving a held terminal elsewhere or inheriting a previous grant after closure.
+
+The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. On owner loss the helper revokes job grants, closes private Screens and waits for an explicit resume if any retained Screen remains. A daemon restart leaves the helper running. A helper crash ends its terminals.
+
 ### Managed-job restore
 
 The workspace's `jobs` map stores direct launch metadata and terminal outcomes, while job panes and
@@ -1185,7 +1191,7 @@ Output and live agent authority are not persisted. Before downgrading to a binar
 stop managed processes and back up/reset the newer workspace; an older server cannot interpret these
 panes safely.
 
-Persistence is a server-mode property, not per-screen:
+Ordinary embedded and daemon startup use the following lifetime rules.
 
 | Mode | `serverMode` | Behavior |
 |------|-------------|----------|

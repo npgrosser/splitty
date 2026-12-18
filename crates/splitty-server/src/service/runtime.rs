@@ -20,6 +20,22 @@ pub fn build(
     terminals: Arc<dyn splitty_core::pty::terminal::TerminalFactory>,
     control_socket: &Path,
 ) -> Runtime {
+    build_for_instance(
+        server_mode,
+        initial_state,
+        terminals,
+        control_socket,
+        super::new_instance(),
+    )
+}
+
+pub(crate) fn build_for_instance(
+    server_mode: &str,
+    initial_state: Option<splitty_core::mux::WorkspaceState>,
+    terminals: Arc<dyn splitty_core::pty::terminal::TerminalFactory>,
+    control_socket: &Path,
+    instance: String,
+) -> Runtime {
     let config = splitty_core::config::load();
     let themes_dir = splitty_core::config::themes_dir();
     let template_store = match splitty_core::template::FileStore::new_default() {
@@ -36,6 +52,7 @@ pub fn build(
         initial_state,
         terminals,
         control_socket,
+        instance,
         Stores {
             config,
             config_path: splitty_core::config::config_path(),
@@ -72,6 +89,7 @@ pub fn build_in(
         initial_state,
         terminals,
         control_socket,
+        super::new_instance(),
         Stores {
             config: splitty_core::config::load_from(&config_path),
             config_path,
@@ -98,6 +116,7 @@ fn assemble(
     initial_state: Option<splitty_core::mux::WorkspaceState>,
     terminals: Arc<dyn splitty_core::pty::terminal::TerminalFactory>,
     control_socket: &Path,
+    instance: String,
     stores: Stores,
 ) -> Runtime {
     if let Ok(program) = std::env::current_exe() {
@@ -202,7 +221,7 @@ fn assemble(
     );
 
     let state = Arc::new(super::State {
-        instance: super::new_instance(),
+        instance,
         owner_shutdown: Arc::new(tokio::sync::Notify::new()),
         hub,
         mux_store,

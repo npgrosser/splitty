@@ -17,6 +17,49 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Explicit opt-in for a desktop backed by a private helper. A resume
+/// always names a specific existing instance, never the latest one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopHandoff {
+    Start,
+    Resume(Uuid),
+}
+
+impl DesktopHandoff {
+    pub fn resume(instance: &str) -> io::Result<Self> {
+        Uuid::parse_str(instance)
+            .ok()
+            .filter(|id| id.simple().to_string() == instance)
+            .map(Self::Resume)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--resume-desktop requires an instance ID of 32 lowercase hexadecimal digits",
+                )
+            })
+    }
+
+    fn arguments(self) -> Vec<String> {
+        match self {
+            Self::Start => vec!["desktop-handoff".into(), "start".into()],
+            Self::Resume(id) => vec![
+                "desktop-handoff".into(),
+                "resume".into(),
+                id.simple().to_string(),
+            ],
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn command(self, executable: &std::path::Path) -> tokio::process::Command {
+        // Both native packages put the CLI beside the resolved application.
+        // Never search PATH for the process receiving the owner connection.
+        let mut command = tokio::process::Command::new(executable.with_file_name("splitty"));
+        command.args(self.arguments());
+        command
+    }
+}
+
 /// Startup target of the Windows workspace. Paths are Linux paths in this
 /// distro, never host paths or shell fragments. Without a configuration
 /// directory the backend keeps the distribution's default one.
@@ -25,6 +68,7 @@ pub struct WslLaunch {
     distro: String,
     backend: String,
     config_dir: Option<String>,
+    handoff: Option<DesktopHandoff>,
 }
 impl WslLaunch {
     pub fn new(distro: String, backend: String, config_dir: Option<String>) -> io::Result<Self> {
@@ -45,7 +89,12 @@ impl WslLaunch {
             distro,
             backend,
             config_dir,
+            handoff: None,
         })
+    }
+    pub fn with_handoff(mut self, handoff: Option<DesktopHandoff>) -> Self {
+        self.handoff = handoff;
+        self
     }
     pub fn distro(&self) -> &str {
         &self.distro
@@ -62,18 +111,22 @@ impl WslLaunch {
         if let Some(config_dir) = &self.config_dir {
             arguments.push(format!("SPLITTY_CONFIG_DIR={config_dir}"));
         }
-        arguments.extend(
-            [
-                self.backend.as_str(),
-                "desktop-backend",
-                "--transport",
-                "native-v1",
-                "--backend",
-                "embedded",
-                "--owner",
-            ]
-            .map(String::from),
-        );
+        arguments.push(self.backend.clone());
+        if let Some(handoff) = self.handoff {
+            arguments.extend(handoff.arguments());
+        } else {
+            arguments.extend(
+                [
+                    "desktop-backend",
+                    "--transport",
+                    "native-v1",
+                    "--backend",
+                    "embedded",
+                    "--owner",
+                ]
+                .map(String::from),
+            );
+        }
         arguments
     }
 }
@@ -83,9 +136,22 @@ pub enum LocalBackend {
     /// Existing Unix default. Windows must supply WSL explicitly.
     #[default]
     Embedded,
+    /// Starts the sibling CLI on Unix. On Windows startup first resolves
+    /// this into a WSL launch in the selected distribution.
+    Handoff(DesktopHandoff),
     Wsl(WslLaunch),
     /// A WSL target still being prepared on its own thread.
     Preparing(WslPreparation),
+}
+
+impl LocalBackend {
+    pub fn handoff(&self) -> Option<DesktopHandoff> {
+        match self {
+            Self::Handoff(request) => Some(*request),
+            Self::Wsl(launch) => launch.handoff,
+            Self::Embedded | Self::Preparing(_) => None,
+        }
+    }
 }
 
 /// A phase of a window's start before its workspace is ready, in their order.
@@ -229,7 +295,10 @@ impl Drop for WslPreparation {
 pub(crate) enum OwnedService {
     #[cfg(not(target_os = "windows"))]
     Embedded(crate::EmbeddedService),
-    Owned(Arc<Owner>),
+    Owned {
+        owner: Arc<Owner>,
+        handoff: bool,
+    },
 }
 #[cfg(not(target_os = "windows"))]
 impl From<crate::EmbeddedService> for OwnedService {
@@ -238,6 +307,12 @@ impl From<crate::EmbeddedService> for OwnedService {
     }
 }
 impl OwnedService {
+    /// A handoff desktop projects only the helper's workspace on startup.
+    /// Its remote tabs must not overwrite those of the ordinary desktop.
+    pub fn remembers_screens(&self) -> bool {
+        !matches!(self, Self::Owned { handoff: true, .. })
+    }
+
     pub async fn start(backend: LocalBackend, stop: &AtomicBool) -> io::Result<Self> {
         match backend {
             LocalBackend::Preparing(_) => Err(io::Error::new(
@@ -246,8 +321,13 @@ impl OwnedService {
             )),
             #[cfg(not(target_os = "windows"))]
             LocalBackend::Embedded => Ok(crate::EmbeddedService::start().into()),
+            #[cfg(not(target_os = "windows"))]
+            LocalBackend::Handoff(request) => {
+                let command = request.command(&std::env::current_exe()?);
+                Self::start_owner(command, true, stop).await
+            }
             #[cfg(target_os = "windows")]
-            LocalBackend::Embedded => Err(io::Error::new(
+            LocalBackend::Embedded | LocalBackend::Handoff(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Windows workspace requires a WSL backend",
             )),
@@ -257,11 +337,15 @@ impl OwnedService {
                 #[cfg(target_os = "windows")]
                 command.creation_flags(0x08000000); // CREATE_NO_WINDOW, no extra console
                 command.args(arguments);
-                Self::start_owner(command, stop).await
+                Self::start_owner(command, launch.handoff.is_some(), stop).await
             }
         }
     }
-    async fn start_owner(command: tokio::process::Command, stop: &AtomicBool) -> io::Result<Self> {
+    async fn start_owner(
+        command: tokio::process::Command,
+        handoff: bool,
+        stop: &AtomicBool,
+    ) -> io::Result<Self> {
         let context = queue::Context::default();
         if stop.load(Ordering::Acquire) {
             context.close();
@@ -282,7 +366,7 @@ impl OwnedService {
                         owner.close_result().await?;
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "workspace startup cancelled"));
                     }
-                    return Ok(Self::Owned(owner));
+                    return Ok(Self::Owned { owner, handoff });
                 }
                 _ = tokio::time::sleep(Duration::from_millis(16)) => {
                     if stop.load(Ordering::Acquire) { context.close(); }
@@ -294,7 +378,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.connect().await,
-            Self::Owned(owner) => owner
+            Self::Owned { owner, .. } => owner
                 .open_context(None, false, queue::Context::default(), |_| {})
                 .await
                 .map(Client::from_owned),
@@ -310,7 +394,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.host_stream(target, update, context, progress).await,
-            Self::Owned(owner) => owner
+            Self::Owned { owner, .. } => owner
                 .open_context(Some(target), update, context, progress)
                 .await
                 .map(Client::from_owned),
@@ -338,7 +422,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.api_stream_with_context(context).await,
-            Self::Owned(owner) => owner
+            Self::Owned { owner, .. } => owner
                 .open_context(None, false, context, |_| {})
                 .await
                 .map(ApiStream::Owned),
@@ -348,7 +432,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.close().await,
-            Self::Owned(owner) => owner.close_result().await,
+            Self::Owned { owner, .. } => owner.close_result().await,
         }
     }
 }
@@ -356,6 +440,63 @@ impl OwnedService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn handoff_uses_only_the_packaged_cli_beside_the_app() {
+        let application = std::path::Path::new("/test package/bin/splitty-gpui");
+        for (request, expected) in [
+            (DesktopHandoff::Start, vec!["desktop-handoff", "start"]),
+            (
+                DesktopHandoff::resume(INSTANCE).unwrap(),
+                vec!["desktop-handoff", "resume", INSTANCE],
+            ),
+        ] {
+            let command = request.command(application);
+            assert_eq!(command.as_std().get_program(), "/test package/bin/splitty");
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn handoff_preserves_selected_and_explicit_wsl_launch_targets() {
+        let selected = sample_launch().with_handoff(Some(DesktopHandoff::Start));
+        assert_eq!(
+            selected.arguments(),
+            [
+                "-d",
+                "Ubuntu",
+                "--exec",
+                "env",
+                "/home/a/splitty",
+                "desktop-handoff",
+                "start",
+            ]
+        );
+        let explicit = WslLaunch::new(
+            "Test Linux".into(),
+            "/opt/cli $x/splitty".into(),
+            Some("/tmp/custom configuration".into()),
+        )
+        .unwrap()
+        .with_handoff(Some(DesktopHandoff::resume(INSTANCE).unwrap()));
+        assert_eq!(
+            explicit.arguments(),
+            [
+                "-d",
+                "Test Linux",
+                "--exec",
+                "env",
+                "SPLITTY_CONFIG_DIR=/tmp/custom configuration",
+                "/opt/cli $x/splitty",
+                "desktop-handoff",
+                "resume",
+                INSTANCE,
+            ]
+        );
+    }
+
     #[test]
     fn explicit_arguments_preserve_values_without_shell_interpolation() {
         let launch = WslLaunch::new(
@@ -497,7 +638,7 @@ mod tests {
         });
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            OwnedService::start_owner(command, &stop),
+            OwnedService::start_owner(command, false, &stop),
         )
         .await
         .unwrap();

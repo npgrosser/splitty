@@ -8,6 +8,8 @@
 //! session keeper of this machine directly, until a starting daemon takes it
 //! over and the attach continues through the daemon.
 
+#[cfg(unix)]
+mod handoff;
 mod input;
 #[cfg(unix)]
 mod keeper;
@@ -16,6 +18,8 @@ mod target;
 #[cfg(unix)]
 mod terminal;
 
+#[cfg(unix)]
+pub use handoff::handoff;
 pub use input::DetachKey;
 
 use super::CliError;

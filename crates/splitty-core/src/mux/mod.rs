@@ -66,6 +66,8 @@ use crate::ids::*;
 /// Errors from mux operations.
 #[derive(Debug, Error)]
 pub enum MuxError {
+    #[error("operation conflicts with a retained screen or a detached desktop")]
+    RetainedScreen,
     #[error("invalid template: {0}")]
     InvalidTemplate(String),
     #[error("pane {0} not found")]

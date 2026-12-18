@@ -2142,7 +2142,9 @@ async fn run_service_with_presence(
                                 publish(&updates,Update::HostDirectory(HubUpdate { connection_id:local.client.connection_id(),generation:1,state:HostDirectoryState::Loading {previous:None} }),&stop).await?;
                             } else {publish(&updates,Update::HostDirectory(HubUpdate::unavailable(local.client.connection_id())),&stop).await?;}
                             ports=Some(PortsClient::new(&service,window.lifecycle_token(),supports_hub));
-                            if supports_hub {remembered=Some(remembered::RuntimeRemembered::new(&service,host_state));}
+                            if supports_hub && service.remembers_screens() {
+                                remembered=Some(remembered::RuntimeRemembered::new(&service,host_state));
+                            }
                             host_reports=host_catalog::HostCatalogReports::new(host_state);
                             if supports_hub {shares=Some(shares::RuntimeShares::new(&service));}
                             // Only a local hub runs `ssh`, so only one asks.

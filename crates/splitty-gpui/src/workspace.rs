@@ -377,6 +377,10 @@ impl TabPrefs {
 struct FocusVisible(bool);
 impl Global for FocusVisible {}
 
+/// All windows belong to the same helper and share its shutdown policy.
+pub(crate) struct HandoffDesktop;
+impl Global for HandoffDesktop {}
+
 fn focus_visible(cx: &App) -> bool {
     cx.try_global::<FocusVisible>()
         .is_some_and(|visible| visible.0)
@@ -3359,6 +3363,11 @@ impl Workspace {
                 .map(|a| impact_extras(a, false))
                 .unwrap_or_default();
             format!("{ends} on {}.{busy}{extra}", hosts::display(host))
+        } else if target == CloseTarget::Window && cx.try_global::<HandoffDesktop>().is_some() {
+            format!(
+                "Only Screens handed to the daemon stay running. All other local terminal sessions end.{}",
+                assessment.map(|a| impact_extras(a, false)).unwrap_or_default()
+            )
         } else if target == CloseTarget::Window {
             format!(
                 "Ends all local terminal sessions.{}",

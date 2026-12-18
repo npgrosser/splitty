@@ -275,6 +275,22 @@ pub struct EndpointGuard {
     inode: nix::libc::ino_t,
     pub lock: InstanceLock,
 }
+impl EndpointGuard {
+    /// Only for an unrepeatable, random helper directory. Never unlink
+    /// the stable daemon lock, which must serialize future launches.
+    pub(super) fn release_ephemeral(self) {
+        let name = OsStr::new(LOCK_NAME);
+        let dir = &self.lock.directory;
+        if let (Ok(held), Ok(current)) = (self.lock.file.metadata(), dir.metadata(name)) {
+            if held.dev() as nix::libc::dev_t == current.st_dev
+                && held.ino() as nix::libc::ino_t == current.st_ino
+            {
+                let _ = dir.remove_file(name);
+            }
+        }
+    }
+}
+
 impl Drop for EndpointGuard {
     fn drop(&mut self) {
         if self.lock.directory.metadata(&self.name).is_ok_and(|meta| {

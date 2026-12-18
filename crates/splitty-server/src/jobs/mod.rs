@@ -962,6 +962,13 @@ impl Jobs {
         }
     }
 
+    /// A handoff helper has finished revoking the previous owner's grants
+    /// and has negotiated a new desktop carrier.
+    #[cfg(unix)]
+    pub(crate) fn resume_desktop(&self) {
+        self.closing.store(false, Ordering::SeqCst);
+    }
+
     pub async fn shutdown(&self) {
         {
             let _admission = self.registry.lock().expect("jobs");

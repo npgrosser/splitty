@@ -9,7 +9,7 @@ model {
 
 
     main = component 'main' {
-      description 'Entry point and composition root of the splitty binary (main.rs): the clap command line, daemon start/stop (--end-sessions)/restart/status and the internal daemon run with the adoption of kept sessions, the session-keeper subcommand before the runtime starts, remote-hosts, and control commands with safely rendered process metadata, including confirmed client editor requests and file downloads to a window. Wires the PTY manager, dispatcher, notification engine, effect runner, store, the native service and control socket.'
+      description 'Entry point and composition root of the splitty binary (main.rs): the clap command line, daemon start/stop (--end-sessions)/restart/status and the internal daemon run with the adoption of kept sessions, the session-keeper subcommand before the runtime starts, remote-hosts, and control commands with safely rendered process metadata, including confirmed client editor requests and file downloads to a window. Dispatches desktop-handoff and handoff commands, starts the private broker with the daemon. Wires the PTY manager, dispatcher, notification engine, effect runner, store, the native service and control socket.'
       metadata {
         module 'splitty'
       }
@@ -22,7 +22,7 @@ model {
       metadata { module 'splitty_server::service' spec 'control-api' }
     }
     native = component 'native' {
-      description 'Verified native carrier and fixed-role service dispatcher; request generations, bounded concurrent operations, cancellation and shared session identity. Private native sockets bind/connect through a pinned directory; the child validates the inherited instance lock and binds its own listener before readiness. The inherited embedded owner pipe keeps one runtime across bounded document/Hub substreams without a client listener.'
+      description 'Verified native carrier and fixed-role service dispatcher; request generations, bounded concurrent operations, cancellation and shared session identity. Private native sockets bind/connect through a pinned directory; the child validates the inherited instance lock and binds its own listener before readiness. The inherited embedded owner pipe keeps one runtime across bounded document/Hub substreams without a client listener. The opt-in desktop helper keeps the runtime behind replaceable owner connections. A private daemon broker routes requests to held terminals.'
       metadata { module 'splitty_server::native' spec 'mux-protocol' }
     }
 
@@ -44,6 +44,8 @@ model {
     native -> splitty.core.protocol 'Independent mux protocol version'
     native -> splitty.core.config 'Configured private run directory and unsupported mount paths'
     native -> splitty.core.daemon 'Validated native discovery with legacy diagnosis and no TCP fallback'
+    native -> splitty.core.ids 'Desktop Screen and terminal identities'
+    native -> splitty.core.mux 'Validate handoff eligibility and guard retained Screens during workspace transitions'
     native -> splitty.core.pty 'Owned embedded terminals for desktop child pipes'
     native -> control 'Optional owner control for an embedded child service'
     native -> splitty.transport.budget 'Keep received frame leases through CLI consumption'
