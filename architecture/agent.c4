@@ -10,10 +10,10 @@ model {
       metadata { module 'splitty_agent::bridge' }
     }
 
-    agent_api -> agent_host 'Start the shared Linux worker'
+    agent_api -> agent_bridge 'Expose the private adapter entry point'
     agent_host -> agent_api 'Produce observations and consume explicit requests'
     agent_bridge -> agent_api 'Carry typed subscriptions over bounded WSL pipes'
   }
-  splitty.gpui.gpui_workspace -> splitty.agent.agent_api 'Observe local agents and submit explicit messages'
+  splitty.client_core.client_root -> splitty.agent.agent_api 'Observe local agents and submit explicit messages'
   splitty.server.main -> splitty.agent.agent_api 'Run the local WSL adapter'
 }

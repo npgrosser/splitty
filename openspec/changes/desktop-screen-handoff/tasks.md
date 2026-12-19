@@ -8,7 +8,7 @@
 - [x] 2.3 Fix the [listener failures](../../../docs/issues/openspec-baseline-findings.md#desktop-handoff-listener-failures). Extend the process smoke test to verify survival and recovery after transient accept errors in the helper and broker.
 - [x] 2.4 Publish local-only handoff operations and document the protocol. Exercise stale target rejection and CLI interoperation in the process smoke test.
 - [x] 2.5 Add the local Screen menu, confirmed state and Windows shortcut. Cover routing and availability in client unit and GPUI view tests.
-- [ ] 2.6 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 2.6 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
 - [ ] 2.7 Run the final checks in AGENTS.md after corrections, including GPUI UI tests and strict validation of this change.
 
 ## Review evidence
@@ -17,4 +17,14 @@ The initial checks passed on `42964d70`. A separate reviewer from the same model
 family reproduced shell loss during owner negotiation. The lead confirmed the loss
 after desktop exit with a retained Screen. Both listeners now retry. A process smoke test verified recovery and unchanged shell identities after each failure.
 Keep the [intermittent WSL timeout](../../../docs/issues/openspec-baseline-findings.md#flaky-tests)
-in the backlog. The cross-family review remains open.
+in the backlog.
+
+## Integrated review
+
+A non-builder from a different model family reviewed the combined changes
+from `3063ca36` through `8cf3d11c`. No new blocker was confirmed.
+The reviewer ran `handoff list` in a fresh temporary home without a broker.
+The command failed without output, files or sockets. Inspection confirmed
+held-only discovery, stale request guards and private shutdown. The lead
+verified private exit and retained PIDs with real launchers on Linux and WSL.
+The listener regression passed on both paths.

@@ -26,6 +26,9 @@ pub use document::{Document, DocumentRead};
 #[cfg(not(target_os = "windows"))]
 pub use embedded::EmbeddedService;
 pub use local_service::LocalServiceClient;
+/// Local agent observations and requests for an attached terminal.
+#[cfg(any(target_os = "linux", windows))]
+pub use splitty_agent as agent;
 /// The `type` of a message from a server, shared with the server.
 pub use splitty_core::protocol::message_type::MessageType;
 pub use workspace::{SessionRoute, SourceWorkspace, WindowWorkspace, WorkspaceDelta};

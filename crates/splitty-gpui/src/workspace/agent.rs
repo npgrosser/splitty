@@ -12,7 +12,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 pub(super) use menu::Agents;
-use splitty_agent as worker;
+use splitty_client_core::agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use worker::Request as TestRequest;

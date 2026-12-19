@@ -49,7 +49,7 @@ views {
 
   view agent of splitty.agent {
     title 'Local agent access'
-    include splitty.agent.*, splitty.gpui.* -> splitty.agent.*, splitty.server.* -> splitty.agent.*
+    include splitty.agent.*, splitty.client_core.* -> splitty.agent.*, splitty.server.* -> splitty.agent.*
   }
 
   view gpui of splitty.gpui {

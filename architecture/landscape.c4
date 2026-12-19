@@ -57,7 +57,7 @@ model {
 
     gpui = container 'splitty-gpui' {
       technology 'Rust, GPUI, crates/splitty-gpui'
-      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses splitty-client-core and splitty-agent; a separate offscreen web-engine experiment stays behind a feature.'
+      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses only splitty-client-core among the workspace crates; a separate offscreen web-engine experiment stays behind a feature.'
     }
 
     mcp = container 'MCP server' {
@@ -81,7 +81,7 @@ model {
   agent -> splitty.mcp 'reads terminals, drives the workspace' {
     technology 'MCP'
   }
-  splitty.gpui -> splitty.agent 'uses local observations and explicit sends'
+  splitty.client_core -> splitty.agent 'uses local observations and explicit sends'
   splitty.server -> splitty.agent 'runs the private WSL adapter in the Windows payload'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'

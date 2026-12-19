@@ -34,7 +34,19 @@
 
 ## 8. Local Windows integration
 
-- [ ] 8.1 Run the agent worker in the selected WSL distribution through private pipes. Verify route isolation, disconnection and delivery with unit and in-process tests.
-- [ ] 8.2 Smoke-test launcher, unattended output and recovery after desktop exit. Only separate processes demonstrate independent lifetime.
-- [ ] 8.3 Independently review the integrated feature across model families, record the probe and decisions and recheck blockers.
+- [x] 8.1 Run the agent worker in the selected WSL distribution through private pipes. Verify route isolation, disconnection and delivery with unit and in-process tests.
+- [x] 8.2 Smoke-test launcher, unattended output and recovery after desktop exit. Only separate processes demonstrate independent lifetime.
+- [x] 8.3 Independently review the integrated feature across model families, record the probe and decisions and recheck blockers.
 - [ ] 8.4 Run final workspace, UI, architecture and OpenSpec checks.
+
+## Integrated review
+
+A non-builder from a different model family reviewed the combined changes
+from `3063ca36` through `8cf3d11c`. No new blocker was confirmed.
+The reviewer inspected local WSL pipe isolation, serial checks, target binding
+and the confirmation path. A lost acknowledgement closed delivery without
+a retry in the focused test. The independent empty-home discovery probe
+also confirmed no implicit broker startup. The lead retained private pipes
+and routed the adapter through the client facade after the architecture check.
+The desktop exit smoke test preserved one interactive agent and one copy
+of its unattended output on both Linux and WSL.

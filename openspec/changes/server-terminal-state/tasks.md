@@ -11,5 +11,17 @@
 ## 2. Verification
 
 - [x] 2.1 Run targeted unit and in-process tests for the changed paths.
-- [ ] 2.2 Independently review the integrated result across model families. Record the probe and decisions and recheck blockers.
+- [x] 2.2 Independently review the integrated result across model families. Record the probe and decisions and recheck blockers.
 - [ ] 2.3 Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, cargo test -p splitty-gpui --features ui-test-support and openspec validate --specs.
+
+## Integrated review
+
+A non-builder from a different model family reviewed the combined changes
+from `3063ca36` through `8cf3d11c`. No new blocker was confirmed.
+The reviewer traced resize capability selection, successful resize ordering,
+legacy fallback and rejection of capability loss on reconnect. An independent
+empty-home discovery probe verified fail-closed behavior outside a desktop.
+The lead verified unattended output after a real desktop exit and resume
+with no manual resize on Linux and WSL. Keep the existing
+[timeout and saved autowrap cases](../../../docs/issues/openspec-baseline-findings.md#terminal-sessions)
+in the backlog.

@@ -9,6 +9,7 @@ publish = false
 default = []
 # Opt-in constructors for selected-backend UI integration tests.
 ui-test-support = []
+agent-test-support = ["splitty-agent/test-util"]
 
 [dependencies]
 anyhow = "1"
@@ -22,6 +23,9 @@ uuid = { workspace = true }
 base64 = "0.22"
 dirs = "6"
 url = "2.5.8"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+splitty-agent = { path = "../splitty-agent" }
 
 # The embedded service on Linux and macOS.
 [target.'cfg(not(target_os = "windows"))'.dependencies]
