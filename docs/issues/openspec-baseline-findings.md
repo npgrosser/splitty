@@ -104,6 +104,21 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ### server-modes
 
+#### Desktop handoff listener failures
+
+- **Open blocker (2026-12-19, `desktop-screen-handoff`, `42964d70`).** A temporary
+  `EMFILE` on the helper's listener propagates out of `serve` in
+  `native/helper/handoff/lifetime.rs`. Runtime shutdown kills even retained shells.
+  Reproduced with an isolated helper after `keep` and desktop exit. Verify the shell
+  and catalog, temporarily lower only that helper's soft descriptor limit, connect
+  once to its private listener and restore the limit. The shell died and the catalog
+  emptied. A regression test should verify the same PID and successful resume.
+- **Fix alongside (2026-12-19, `desktop-screen-handoff`).** The daemon broker's
+  accept loop in `native/helper/handoff/broker.rs` also exits on a single error.
+  Code inspection predicts loss of broker access until restart. Inject a transient
+  failure in the isolated broker and verify that listing and attaching recover
+  without restarting the daemon.
+
 - **Resolved by removal (2026-11-15, `remove-browser-access`).** Historical: `serve` panics via `unwrap` on a bind failure instead of printing a clean error (`main.rs:496`).
 - Because session status never becomes "exited" (see workspace-model), restore respawns sessions whose process had
   already exited while the pane stayed open (`daemon/mod.rs:108`).
@@ -553,6 +568,11 @@ that area touches them.
   `crates/splitty-gpui/src/startup/wsl.rs` only; the dialog itself has not been checked on such a machine.
 
 ## Flaky tests
+
+- **2026-12-19, `desktop-screen-handoff`.** Two early `screen_handoff` runs through
+  `wsl.exe` exceeded the five-second handshake deadline on start or resume. Later
+  runs passed. The cause remains unconfirmed. Compare cold and warm runs with
+  `SPLITTY_TEST_WSL_LAUNCHER=1` and measure time to the first native frame.
 
 - Seen on 2026-11-22 in a local full run on Fedora: `the_hub_relays_a_host_through_real_ssh`
   (`crates/splitty-server/tests/remote_connect.rs`) fails with "SSH terminal ended before" the pick list of
