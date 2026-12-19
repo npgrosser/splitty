@@ -14,6 +14,10 @@ Launch a detached private helper with a transient foreground relay. The helper o
 
 Use exact helper and Screen identities. Bind and connect through verified private sockets. Prevent a scoped job from managing the handoff. Limit terminal access to the named retained session. The original controller never changes, so an input queue cannot race a keeper takeover. Avoid replaying client writes after disconnection.
 
+The local Screen menu reads retention status from the helper without starting a daemon. Only the local main connection may request an update. The helper supplies the instance and verifies the revision and a session from the selected Screen at the decision point. Both CLI and UI use the same broker decision. On Windows the installer offers a separate Handoff shortcut, preserving the default launch.
+
+Transient listener failures delay acceptance and leave the owner, active connections and existing terminals running. The retry deadline survives other work in the event loop.
+
 ## Risks / Trade-offs
 
 A helper crash affects all its Screens. Old helpers must stay executable across updates. A full distribution shutdown still ends its processes. This design retains the trusted same-account boundary and does not provide isolation against arbitrary code running as that user.

@@ -3,6 +3,7 @@ mod capability_gate;
 mod editor_uri;
 mod editors;
 mod files;
+mod handoff;
 mod host_catalog;
 mod outbox;
 mod presence;
@@ -41,6 +42,7 @@ pub use editors::{
     PathKind,
 };
 pub use files::{file_route, quote_path, wsl_file, FileRoute, FileUpdate, StoreItem, WslFile};
+pub use handoff::{HandoffAction, HandoffState};
 use outbox::{publish, publish_model, publish_routed, publish_to, Outbox};
 pub use presence::{
     PtySize, SizePolicy, WindowPresence, WindowPresenceCell, WindowPresences, ACTIVITY_INTERVAL,
@@ -186,6 +188,7 @@ pub enum CommandKind {
         request_id: uuid::Uuid,
     },
     RefreshBackendVersion,
+    Handoff(HandoffAction),
     ManageForward {
         request_id: uuid::Uuid,
         request: ForwardRequest,
@@ -504,6 +507,8 @@ pub enum CommandKind {
     },
 }
 pub enum Update {
+    Handoff(HandoffState),
+    HandoffNotice(String),
     /// An update for a window other than the first. The worker writes one
     /// ordered stream for all windows; an update outside this variant is the
     /// first window's.
@@ -1715,6 +1720,7 @@ async fn run_service_with_presence(
     let mut ports = None::<PortsClient<'_>>;
     let mut hub = None::<RuntimeHub<'_>>;
     let mut remembered = None::<remembered::RuntimeRemembered<'_>>;
+    let mut handoff = None::<handoff::Runtime<'_>>;
     let mut host_reports = host_catalog::HostCatalogReports::default();
     let mut shares = None::<shares::RuntimeShares<'_>>;
     let mut prompts = None::<ssh_prompts::RuntimeSshPrompts<'_>>;
@@ -1730,6 +1736,7 @@ async fn run_service_with_presence(
             Settings(std::io::Result<crate::local_service::LocalServiceUpdate>),
             Hub(HubEvent),
             Remembered(Arc<crate::hub::RememberedScreens>),
+            Handoff(handoff::Report),
             Shares(Arc<crate::hub::SharesSnapshot>),
             SshPrompts(Arc<Vec<SshPrompt>>),
             Ports(PortsEvent),
@@ -1743,6 +1750,7 @@ async fn run_service_with_presence(
                 result = async { match &mut settings { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::Settings(result),
                 update = async { match &mut hub { Some(reader)=>reader.next_event().await, None=>std::future::pending().await } } => Next::Hub(update),
                 list = async { match &mut remembered { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::Remembered(list),
+                report = async { match &mut handoff { Some(runtime)=>runtime.next(&window).await, None=>std::future::pending().await } } => Next::Handoff(report),
                 list = async { match &mut shares { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::Shares(list),
                 list = async { match &mut prompts { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::SshPrompts(list),
                 event = async { match &mut ports { Some(ports)=>ports.next_event().await,None=>std::future::pending().await } } => Next::Ports(event),
@@ -1777,6 +1785,12 @@ async fn run_service_with_presence(
             let owner = window.lifecycle_token();
             match next {
                 Next::Remembered(list) => publish(&updates,Update::RememberedScreens(list),&stop).await?,
+                Next::Handoff(report) => {
+                    publish(&updates,Update::Handoff(report.state),&stop).await?;
+                    if let Some((sender,message))=report.notice {
+                        publish_to(&updates,sender,Update::HandoffNotice(message),&stop).await?;
+                    }
+                }
                 Next::Shares(list) => publish(&updates,Update::Shares(list),&stop).await?,
                 Next::SshPrompts(list) => publish(&updates,Update::SshPrompts(list),&stop).await?,
                 Next::Ports(event) => {
@@ -1868,6 +1882,12 @@ async fn run_service_with_presence(
                     }
                     if let Err(error) = validate_worker_command_source(&window, &command) {
                         publish(&updates,rejected_command(command.source,&command.kind,error.to_string()),&stop).await?;
+                        continue;
+                    }
+                    if matches!(command.kind,CommandKind::RequestClose { .. })
+                        && command.source == Some(owner)
+                        && handoff.as_ref().is_some_and(|runtime| runtime.state.pending().is_some()) {
+                        publish(&updates,rejected_command(command.source,&command.kind,"Wait for the Screen handoff to finish before closing.".into()),&stop).await?;
                         continue;
                     }
                     let lifecycle=match &command.kind {
@@ -1977,6 +1997,17 @@ async fn run_service_with_presence(
                             }
                         }
                         CommandKind::DismissHostUpdate {request_id} => remotes.dismiss_update(request_id),
+                        CommandKind::Handoff(action) => {
+                            let update=match handoff.as_mut() {
+                                Some(runtime) if !local.has_pending_close()=>match runtime.submit(&window,action) {
+                                    Ok(())=>Update::Handoff(runtime.state.clone()),
+                                    Err(error)=>Update::HandoffNotice(error.to_string()),
+                                },
+                                Some(_)=>Update::HandoffNotice("Wait for the close to finish before changing Screen ownership.".into()),
+                                None=>Update::HandoffNotice("Desktop handoff is not available.".into()),
+                            };
+                            publish(&updates,update,&stop).await?;
+                        }
                         CommandKind::RefreshBackendVersion => {
                             if let Some(settings) = &mut settings {
                                 if let Err(error) = settings.refresh_backend_version(owner.connection_id()) { publish(&updates,Update::Status(error.to_string()),&stop).await?; }
@@ -2142,7 +2173,9 @@ async fn run_service_with_presence(
                                 publish(&updates,Update::HostDirectory(HubUpdate { connection_id:local.client.connection_id(),generation:1,state:HostDirectoryState::Loading {previous:None} }),&stop).await?;
                             } else {publish(&updates,Update::HostDirectory(HubUpdate::unavailable(local.client.connection_id())),&stop).await?;}
                             ports=Some(PortsClient::new(&service,window.lifecycle_token(),supports_hub));
-                            if supports_hub && service.remembers_screens() {
+                            if service.is_handoff() {
+                                handoff=Some(handoff::Runtime::new(&service,owner));
+                            } else if supports_hub {
                                 remembered=Some(remembered::RuntimeRemembered::new(&service,host_state));
                             }
                             host_reports=host_catalog::HostCatalogReports::new(host_state);
@@ -2178,6 +2211,10 @@ async fn run_service_with_presence(
         }
         Ok::<(),anyhow::Error>(())
     }.await;
+    let handoff_cleanup = match handoff.take() {
+        Some(runtime) => runtime.finish().await.map_err(anyhow::Error::from),
+        None => Ok(()),
+    };
     let shares_cleanup = match shares.take() {
         Some(shares) => shares.finish().await.map_err(anyhow::Error::from),
         None => Ok(()),
@@ -2240,6 +2277,7 @@ async fn run_service_with_presence(
     drop(settings);
     drop(hub);
     drop(remembered);
+    drop(handoff);
     drop(shares);
     drop(prompts);
     finish_owned_run(
@@ -2251,6 +2289,7 @@ async fn run_service_with_presence(
             .and(remote_cleanup)
             .and(ports_cleanup)
             .and(remembered_cleanup)
+            .and(handoff_cleanup)
             .and(shares_cleanup)
             .and(prompts_cleanup),
         &cleanup_complete,
@@ -2285,6 +2324,7 @@ fn local_command(kind: &CommandKind) -> bool {
             | CommandKind::ConfirmHostUpdate { .. }
             | CommandKind::DismissHostUpdate { .. }
             | CommandKind::RefreshBackendVersion
+            | CommandKind::Handoff(_)
             | CommandKind::ManageForward { .. }
             | CommandKind::RefreshForwards
             | CommandKind::ManageShare { .. }

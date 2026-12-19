@@ -40,6 +40,45 @@
  */
 type OwnershipMode = "client-owned" | "server-owned";
 
+/**
+ * Opt-in desktop helper. Local main connections only. The instance is
+ * assigned at launch. Host relays and control/grant sockets have no such API.
+ * desktopHandoff.get takes no arguments. desktopHandoff.update takes the
+ * body below. Both return the current retained IDs on this helper.
+ */
+interface DesktopHandoffStatus {
+  instance: string;
+  screens: string[];
+}
+
+interface DesktopHandoffUpdate {
+  screen: string;
+  /** A session on the Screen when the menu opened. */
+  session: string;
+  revision: number;
+  keep: boolean;
+}
+
+/**
+ * Private same-account Unix sockets. A 4-byte big-endian byte count precedes
+ * each JSON request (up to 4096 bytes) and reply (up to 1 MiB).
+ * The daemon broker run/h/b rejects resume. The launcher connects to the
+ * exact helper at run/d/<instance>/s to resume. After success, attach uses
+ * the scoped terminal protocol and resume uses the desktop owner protocol.
+ * No daemon restore record is created. Query list after a lost response.
+ */
+type HandoffRequest =
+  | { op: "list" }
+  | { op: "keep" | "take"; instance: string; screen: string; origin?: string | null; revision?: number }
+  | { op: "attach"; instance: string; session: string }
+  | { op: "resume"; instance: string };
+
+interface HandoffReply {
+  instance: string | null;
+  error: string | null;
+  screens: Array<{ instance: string; screen: string; name: string | null; sessions: string[] }>;
+}
+
 // --- Layout Tree ---
 
 /**

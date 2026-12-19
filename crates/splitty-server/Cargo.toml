@@ -14,6 +14,7 @@ name = "splitty"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = { workspace = true }
 splitty-core = { path = "../splitty-core" }
 splitty-transport = { path = "../splitty-transport" }
 splitty-remote = { path = "../splitty-remote" }
@@ -54,7 +55,6 @@ dirs = "6"
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }
-async-trait = { workspace = true }
 splitty-core = { path = "../splitty-core", features = ["testing"] }
 splitty-remote = { path = "../splitty-remote", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }

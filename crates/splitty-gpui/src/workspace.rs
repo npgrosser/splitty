@@ -64,8 +64,8 @@ use splitty_client_core::appearance::{
 };
 use splitty_client_core::keymap::{self, Command as KeyCommand, Direction};
 use splitty_client_core::native_workspace::{
-    Command as WorkerCommand, CommandKind as Command, PtySize, SnapshotPart, Update,
-    WindowPresenceCell, Worker,
+    Command as WorkerCommand, CommandKind as Command, HandoffAction, HandoffState, PtySize,
+    SnapshotPart, Update, WindowPresenceCell, Worker,
 };
 use splitty_client_core::notifications::NotificationCenter;
 use splitty_client_core::shell_profiles::ShellProfilesSnapshot;
@@ -1467,6 +1467,8 @@ pub struct Workspace {
     /// The host group whose caption the pointer is over.
     drawer_host_hovered: Option<SourceId>,
     drawer_screen_menu: Option<ScreenKey>,
+    handoff: Option<HandoffState>,
+    handoff_notice: Option<(String, Instant)>,
     drawer_pane_hovered: Option<(ScreenKey, String)>,
     /// The Drawer Screen drag in progress or its held drop.
     drawer_drag: Option<ScreenDragSession>,
@@ -2065,6 +2067,8 @@ impl Workspace {
             drawer_hovered: None,
             drawer_host_hovered: None,
             drawer_screen_menu: None,
+            handoff: None,
+            handoff_notice: None,
             drawer_pane_hovered: None,
             drawer_drag: None,
             drawer_host_drag: None,
@@ -5132,6 +5136,22 @@ impl Workspace {
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
                 Update::ViewerReview(update) => self.viewer_reviewed(update, window, cx),
                 Update::Editor(update) => self.editor_update(update, cx),
+                Update::Handoff(state) => {
+                    if cx.try_global::<HandoffDesktop>().is_some()
+                        && self
+                            .lifecycle_token()
+                            .is_none_or(|owner| owner == state.owner())
+                    {
+                        // Never change a menu's action under the pointer when
+                        // the CLI or another window changes the retained list.
+                        if self.drawer_popover_is("handoff-screen") {
+                            self.close_drawer_popover(window, cx);
+                        }
+                        self.handoff = Some(state);
+                        cx.notify();
+                    }
+                }
+                Update::HandoffNotice(message) => self.show_handoff_notice(message, cx),
                 Update::Shares(list) => {
                     self.shares = Some(list);
                     cx.notify();
@@ -5463,13 +5483,14 @@ impl Workspace {
         if self.smoke {
             self.smoke_tick(window, cx);
         }
-        if self
-            .zoom_feedback
-            .as_ref()
-            .is_some_and(|(_, until)| Instant::now() >= *until)
-        {
-            self.zoom_feedback = None;
-            cx.notify();
+        for feedback in [&mut self.zoom_feedback, &mut self.handoff_notice] {
+            if feedback
+                .as_ref()
+                .is_some_and(|(_, until)| Instant::now() >= *until)
+            {
+                *feedback = None;
+                cx.notify();
+            }
         }
         self.expire_file_notices(cx);
         self.sync_viewers(cx);
@@ -7619,6 +7640,9 @@ impl Render for Workspace {
             }
         }
         if let Some((message, _)) = &self.zoom_feedback {
+            messages.push(message.clone());
+        }
+        if let Some((message, _)) = &self.handoff_notice {
             messages.push(message.clone());
         }
         if let Some(error) = &self.appearance_error {

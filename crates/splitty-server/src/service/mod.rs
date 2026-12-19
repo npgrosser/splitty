@@ -14,11 +14,29 @@ pub mod runtime;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+/// Installed only by an opt-in desktop helper. The local UI never selects
+/// the target instance or connects to an arbitrary control endpoint.
+#[async_trait::async_trait]
+pub trait DesktopHandoff: Send + Sync {
+    fn retained(&self) -> Vec<String>;
+    async fn update(&self, action: HandoffUpdate) -> std::io::Result<()>;
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffUpdate {
+    pub screen: String,
+    pub session: String,
+    pub revision: u64,
+    pub keep: bool,
+}
+
 /// State of one terminal service, shared by independent native connections
 /// and the local control router.
 #[derive(Clone)]
 pub struct State {
     pub instance: String,
+    pub desktop_handoff: Arc<std::sync::OnceLock<Box<dyn DesktopHandoff>>>,
     /// Triggered only by the owner socket after an exact daemon instance check.
     pub owner_shutdown: Arc<tokio::sync::Notify>,
     pub mux_store: Arc<splitty_core::mux::Store>,

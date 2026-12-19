@@ -21,11 +21,15 @@ pub(super) enum Request {
         instance: String,
         screen: String,
         origin: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Take {
         instance: String,
         screen: String,
         origin: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     List {},
     Attach {
@@ -182,12 +186,12 @@ pub async fn start_broker() -> io::Result<JoinHandle<()>> {
     let bound = endpoint::bind(&socket()).await?;
     Ok(tokio::spawn(async move {
         let _guard = bound.guard;
+        let mut retry = None;
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
                 Some(_) = tasks.join_next() => {},
-                pair = bound.listener.accept(), if tasks.len() < 64 => {
-                    let Ok((stream, _)) = pair else { break };
+                stream = accept(&bound.listener, &mut retry), if tasks.len() < 64 => {
                     tasks.spawn(forward(stream));
                 }
             }

@@ -22,7 +22,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
     time::{sleep, timeout},
 };
@@ -371,6 +371,118 @@ async fn assert_snapshot(owner: &Owner, shell: &Shell) {
     stream.finish().await.unwrap();
 }
 
+/// Only the peer of a socket in this disposable home is affected. Restore
+/// its original limit even if the request times out or the test panics.
+struct DescriptorLimit {
+    pid: i32,
+    original: nix::libc::rlimit,
+    process: File,
+}
+
+impl DescriptorLimit {
+    fn exhaust(socket: &UnixStream) -> Self {
+        let peer = socket.peer_cred().unwrap();
+        let pid = peer.pid().unwrap();
+        assert_eq!(peer.uid(), nix::unistd::geteuid().as_raw());
+        assert!(pid > 1 && pid != Pid::this().as_raw());
+        let process = File::open(format!("/proc/{pid}")).unwrap();
+        assert_eq!(
+            fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+            fs::canonicalize(BIN).unwrap()
+        );
+        let mut original = nix::libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the kernel writes the fixture peer's limits to a live value.
+        let result = unsafe {
+            nix::libc::prlimit(
+                pid,
+                nix::libc::RLIMIT_NOFILE,
+                std::ptr::null(),
+                &mut original,
+            )
+        };
+        assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+        let guard = Self {
+            pid,
+            original,
+            process,
+        };
+        guard.set(0).unwrap();
+        guard
+    }
+
+    fn set(&self, soft: nix::libc::rlim_t) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        // The open proc directory identifies this process even after a crash.
+        // Never restore a limit onto an unrelated process that reused its PID.
+        if self.process.metadata()?.ino() != fs::metadata(format!("/proc/{}", self.pid))?.ino() {
+            return Err(std::io::Error::other("listener process changed"));
+        }
+        let limit = nix::libc::rlimit {
+            rlim_cur: soft,
+            rlim_max: self.original.rlim_max,
+        };
+        // SAFETY: the initialized limit stays live for the syscall. Only the
+        // selected process's soft limit changes, never the hard limit.
+        let result = unsafe {
+            nix::libc::prlimit(
+                self.pid,
+                nix::libc::RLIMIT_NOFILE,
+                &limit,
+                std::ptr::null_mut(),
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for DescriptorLimit {
+    fn drop(&mut self) {
+        let _ = self.set(self.original.rlim_cur);
+    }
+}
+
+/// A real connection queued during EMFILE must complete on the original
+/// listener after the limit is restored. A fresh client alone could miss
+/// a restarted broker or replaced socket.
+async fn exhaust_listener(path: PathBuf, instance: &str) {
+    let probe = UnixStream::connect(&path).await.unwrap();
+    let limit = DescriptorLimit::exhaust(&probe);
+    let mut pending = UnixStream::connect(&path).await.unwrap();
+    assert_eq!(pending.peer_cred().unwrap().pid(), Some(limit.pid));
+    let list = br#"{"op":"list"}"#;
+    pending
+        .write_u32(list.len().try_into().unwrap())
+        .await
+        .unwrap();
+    pending.write_all(list).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(250), pending.readable())
+            .await
+            .is_err(),
+        "the queued request must remain open and unanswered during descriptor exhaustion"
+    );
+    drop(limit);
+    drop(probe);
+    let reply: Value = timeout(LIMIT, async {
+        let size = pending.read_u32().await.unwrap() as usize;
+        assert!(size <= 1024 * 1024);
+        let mut bytes = vec![0; size];
+        pending.read_exact(&mut bytes).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    })
+    .await
+    .expect("same listener to recover after EMFILE");
+    assert_eq!(reply["screens"][0]["instance"], instance, "{reply}");
+    assert_eq!(reply["screens"][0]["screen"], WORK, "{reply}");
+}
+
 async fn crash(owner: &Owner) {
     // Owner::id is the launcher this test just spawned, never a PID from
     // discovery, shell output or the detached helper.
@@ -461,7 +573,17 @@ async fn keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_take
         serde_json::from_slice(&fs::read(sandbox.config.join("state.json")).unwrap()).unwrap();
     assert_eq!(state["screens"], json!({}), "no daemon respawn record");
     sandbox.cli(&["daemon", "start"]);
-    assert_ne!(sandbox.daemon_instance(), daemon);
+    let restarted = sandbox.daemon_instance();
+    assert_ne!(restarted, daemon);
+    sandbox.assert_work(&instance, &shells);
+    exhaust_listener(
+        sandbox.config.join("run/d").join(&instance).join("s"),
+        &instance,
+    )
+    .await;
+    sandbox.assert_work(&instance, &shells);
+    exhaust_listener(sandbox.config.join("run/h/b"), &instance).await;
+    assert_eq!(sandbox.daemon_instance(), restarted);
     sandbox.assert_work(&instance, &shells);
     sandbox.attach(&instance, &shells[0], true).await;
 
@@ -560,4 +682,72 @@ async fn graceful_quit_retains_work_until_the_last_screen_is_explicitly_closed()
     })
     .await;
     assert_eq!(sandbox.list(), json!([]));
+}
+
+#[tokio::test]
+async fn local_desktop_menu_and_cli_share_one_decision_and_reject_stale_targets() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let (owner, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
+    let shell = sandbox.create(&mut client, WORK).await;
+    let get = "desktopHandoff.get";
+    let update = "desktopHandoff.update";
+    let private = json!({"instance":instance, "screens":[]});
+    let held = json!({"instance":instance, "screens":[WORK]});
+    assert_eq!(request(&mut client, get, json!({})).await, private);
+    assert!(
+        !sandbox.config.join("daemon.json").exists(),
+        "reading menu state must not start a daemon"
+    );
+
+    let rev = request(&mut client, "mux.screen", json!({"id":WORK})).await["revision"]
+        .as_u64()
+        .unwrap();
+    let change = |keep: bool, revision: u64, session: &str| {
+        json!({
+            "body":{"screen":WORK, "keep":keep, "revision":revision, "session":session}
+        })
+    };
+    for stale in [
+        change(true, u64::MAX, &shell.session),
+        change(true, rev, "unrelated"),
+    ] {
+        let reply = client
+            .request(
+                update.into(),
+                stale.as_object().unwrap().clone(),
+                Some(LIMIT),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert!(reply.body.contains("Screen changed"), "{}", reply.body);
+        assert_eq!(request(&mut client, get, json!({})).await, private);
+    }
+    let rev = request(&mut client, "mux.screen", json!({"id":WORK})).await["revision"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        request(&mut client, update, change(true, rev, &shell.session)).await,
+        held
+    );
+    sandbox.assert_work(&instance, std::slice::from_ref(&shell));
+    sandbox.handoff(&mut client, &shell, "take").await;
+    assert_eq!(request(&mut client, get, json!({})).await, private);
+    sandbox.handoff(&mut client, &shell, "keep").await;
+    assert_eq!(request(&mut client, get, json!({})).await, held);
+    let rev = request(&mut client, "mux.screen", json!({"id":WORK})).await["revision"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        request(&mut client, update, change(false, rev, &shell.session)).await,
+        private
+    );
+    assert_eq!(sandbox.list(), json!([]));
+    client.finish().await.unwrap();
+    owner.close_result().await.unwrap();
+    wait("returned menu shell to exit", || !shell.alive()).await;
 }

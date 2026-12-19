@@ -261,7 +261,10 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-test-support"))]
 mod view_tests {
-    use super::{Command, Destination, DropTarget, Workspace};
+    use super::{
+        Command, Destination, DropTarget, HandoffDesktop, HandoffState, ScreenKey, WorkerCommand,
+        Workspace,
+    };
     use gpui_kit::{
         point, px, size, AppContext, Entity, Focusable, Modifiers, MouseButton, MouseDownEvent,
         MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
@@ -1197,6 +1200,105 @@ mod view_tests {
                 [slots[2], slots[0], slots[1]],
                 "an unanswered drop returns to the model's order",
             );
+        });
+    }
+
+    #[test]
+    fn handoff_menu_requires_local_confirmed_state_and_rechecks_after_prompt() {
+        with_view(|window, view| {
+            let mut model = WindowWorkspace::new(Uuid::new_v4());
+            let key = model
+                .ui_test_local_screens_fixture(&["work"])
+                .unwrap()
+                .remove(0);
+            let remote = model
+                .ui_test_screen_order_fixture(&[("work", "remote")], Some("example.test"))
+                .unwrap()
+                .remove(0);
+            let owner = model.lifecycle_token();
+            model.select(owner, &key).unwrap();
+            let (commands, mut receiver) = mpsc::channel(16);
+            window.update(|window, cx| {
+                view.update(cx, |workspace, _| {
+                    workspace.commands = commands.into();
+                    workspace.model = Some(model);
+                    workspace.destination = Destination::Screens;
+                });
+                window.draw(cx).clear(cx);
+            });
+            let open = |window: &mut VisualTestContext, key: &ScreenKey| {
+                let selector: &'static str =
+                    Box::leak(format!("drawer-select-{key}").into_boxed_str());
+                redraw(window);
+                let bounds = window.debug_bounds(selector).unwrap();
+                mouse_click(window, bounds.center(), MouseButton::Right, 1);
+                redraw(window);
+            };
+            let click = |window: &mut VisualTestContext, selector: &'static str| {
+                let bounds = window.debug_bounds(selector).expect(selector);
+                mouse_click(window, bounds.center(), MouseButton::Left, 1);
+                window.run_until_parked();
+            };
+            open(window, &key);
+            assert!(window.debug_bounds("popover-handoff-unavailable").is_none());
+            assert!(window.debug_bounds("popover-handoff-keep").is_none());
+            window.simulate_keystrokes("escape");
+            window.update(|_, cx| cx.set_global(HandoffDesktop));
+            open(window, &key);
+            assert!(window.debug_bounds("popover-handoff-unavailable").is_some());
+            assert!(window.debug_bounds("popover-handoff-keep").is_none());
+            window.simulate_keystrokes("escape");
+            let set = |window: &mut VisualTestContext, screens| {
+                window.update(|_, cx| {
+                    view.update(cx, |workspace, cx| {
+                        workspace.handoff = Some(HandoffState::ui_test(owner, screens));
+                        cx.notify();
+                    })
+                });
+            };
+            set(window, Some(vec![]));
+            open(window, &remote);
+            assert!(window.debug_bounds("popover-handoff-keep").is_none());
+            window.simulate_keystrokes("escape");
+            open(window, &key);
+            click(window, "popover-handoff-keep");
+            let next_action = |receiver: &mut mpsc::Receiver<WorkerCommand>| {
+                std::iter::from_fn(|| receiver.try_recv().ok()).find_map(|command| {
+                    match command.kind() {
+                        Command::Handoff(action) => Some(action.clone()),
+                        _ => None,
+                    }
+                })
+            };
+            let keep = next_action(&mut receiver).unwrap();
+            assert!(keep.keep());
+            assert_eq!(keep.screen(), &key);
+            let badge: &'static str =
+                Box::leak(format!("drawer-state-{key}-Kept").into_boxed_str());
+            assert!(window.debug_bounds(badge).is_none());
+            set(window, Some(vec!["work".into()]));
+            open(window, &key);
+            assert!(window.debug_bounds(badge).is_some());
+            click(window, "popover-handoff-copy-id");
+            window.update(|_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text(),
+                    Some("a".repeat(32))
+                );
+            });
+            open(window, &key);
+            click(window, "popover-handoff-take");
+            assert!(window.pending_prompt().is_some());
+            set(window, None);
+            window.simulate_prompt_answer("Return to Desktop");
+            window.run_until_parked();
+            assert!(next_action(&mut receiver).is_none());
+            set(window, Some(vec!["work".into()]));
+            open(window, &key);
+            click(window, "popover-handoff-take");
+            window.simulate_prompt_answer("Return to Desktop");
+            window.run_until_parked();
+            assert!(!next_action(&mut receiver).unwrap().keep());
         });
     }
 
@@ -2494,6 +2596,106 @@ impl Workspace {
         }
     }
 
+    pub(super) fn show_handoff_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        // Unlike the connection status, a result should survive incoming
+        // Screen snapshots while a command is producing output.
+        self.handoff_notice = Some((message, Instant::now() + Duration::from_secs(8)));
+        cx.notify();
+    }
+
+    fn held_desktop_id(&self, key: &ScreenKey) -> Option<&str> {
+        let state = self.handoff.as_ref()?;
+        let model = self.model.as_ref()?;
+        if state.owner() != model.lifecycle_token()
+            || model.holder(key) != Some(model.window())
+            || state.pending() == Some(key)
+            || state.kept(key) != Some(true)
+        {
+            return None;
+        }
+        state.desktop_id()
+    }
+
+    fn handoff_menu_entry(&self, model: &WindowWorkspace, key: &ScreenKey) -> MenuEntry {
+        let Some(action) = self
+            .handoff
+            .as_ref()
+            .and_then(|state| state.action(model, key))
+        else {
+            let detail = match &self.handoff {
+                None => "Waiting for the local helper",
+                Some(state) if state.pending().is_some() => "A Screen handoff is pending",
+                Some(state) if state.desktop_id().is_none() => {
+                    "Cannot read helper status. Retrying…"
+                }
+                Some(_) => "Requires a local Screen with a terminal",
+            };
+            return MenuEntry::new("handoff-unavailable", "Handoff unavailable", |_, _, _| {})
+                .detail(detail)
+                .enabled(false);
+        };
+        if action.keep() {
+            MenuEntry::new(
+                "handoff-keep",
+                "Keep Running After Quit",
+                move |this, _, cx| this.submit_handoff(action.clone(), cx),
+            )
+            .detail("Keep this Screen in the local daemon")
+        } else {
+            MenuEntry::new(
+                "handoff-take",
+                "Return to Desktop…",
+                move |this, window, cx| this.confirm_handoff_take(action.clone(), window, cx),
+            )
+            .detail("End its terminals when Splitty quits")
+        }
+    }
+
+    fn confirm_handoff_take(
+        &mut self,
+        action: HandoffAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        prompt::set_theme(&self.appearance, cx);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Return this Screen to the desktop?",
+            Some("This removes it from the local daemon. Its terminals will end when you quit Splitty."),
+            &["Cancel", "Return to Desktop"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = answer.await.ok() == Some(1);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if confirmed {
+                    this.submit_handoff(action, cx);
+                }
+                this.focus_current(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn submit_handoff(&mut self, action: HandoffAction, cx: &mut Context<Self>) {
+        let current = self
+            .handoff
+            .as_ref()
+            .zip(self.model.as_ref())
+            .filter(|_| self.pending_close.is_none() && cx.try_global::<HandoffDesktop>().is_some())
+            .filter(|(state, model)| {
+                state.action(model, action.screen()).as_ref() == Some(&action)
+            });
+        if let Some((state, _)) = current {
+            self.send_captured(state.owner(), Command::Handoff(action), cx);
+        } else {
+            self.show_handoff_notice(
+                "Screen or handoff state changed. Reopen its menu.".into(),
+                cx,
+            );
+        }
+    }
+
     /// A Screen's commands, the same from its row and its More button.
     fn screen_menu_entries(&self, key: &ScreenKey, cx: &App) -> Vec<MenuEntry> {
         let Some(model) = self.model.as_ref() else {
@@ -2554,6 +2756,26 @@ impl Workspace {
                     format!("move-to-window-{index}"),
                     format!("Move to Window \u{201c}{title}\u{201d}"),
                     move |this, _, cx| this.move_screen_to_window(screen.clone(), target, cx),
+                ));
+            }
+        }
+        if !remote && cx.try_global::<HandoffDesktop>().is_some() {
+            entries.push(self.handoff_menu_entry(model, key).separated());
+            if let Some(id) = self.held_desktop_id(key).map(str::to_owned) {
+                let screen = key.clone();
+                entries.push(MenuEntry::new(
+                    "handoff-copy-id",
+                    "Copy Desktop ID",
+                    move |this, _, cx| {
+                        if this.held_desktop_id(&screen) == Some(id.as_str()) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                            this.show_handoff_notice(
+                                "Desktop ID copied. Use it with --resume-desktop after quitting."
+                                    .into(),
+                                cx,
+                            );
+                        }
+                    },
                 ));
             }
         }
@@ -2620,6 +2842,13 @@ impl Workspace {
             window,
             cx,
         );
+        if cx.try_global::<HandoffDesktop>().is_some()
+            && self
+                .lifecycle_token()
+                .is_some_and(|owner| owner.source_id() == key.source_id())
+        {
+            self.tag_drawer_popover("handoff-screen");
+        }
     }
 
     fn can_place_screen(
@@ -3022,7 +3251,19 @@ impl Workspace {
                 });
                 let unread_summary = self.screen_unread_summary(&key);
                 let state = match entry.state() {
-                    splitty_client_core::workspace::OpenedScreenState::Ready => None,
+                    splitty_client_core::workspace::OpenedScreenState::Ready => self
+                        .handoff
+                        .as_ref()
+                        .filter(|status| {
+                            !remote && status.owner() == window_model.lifecycle_token()
+                        })
+                        .and_then(|status| {
+                            if status.pending() == Some(&key) {
+                                Some("Updating…")
+                            } else {
+                                (status.kept(&key) == Some(true)).then_some("Kept")
+                            }
+                        }),
                     splitty_client_core::workspace::OpenedScreenState::Loading => Some("Loading"),
                     splitty_client_core::workspace::OpenedScreenState::Missing => Some("Missing"),
                     splitty_client_core::workspace::OpenedScreenState::Reconnecting => {

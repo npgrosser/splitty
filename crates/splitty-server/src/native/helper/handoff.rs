@@ -19,6 +19,37 @@ use tokio::{
     net::UnixStream,
 };
 
+/// Accept failures, including temporary descriptor exhaustion, say nothing
+/// about the lifetime of retained PTYs or the broker. Keep the retry timer
+/// inside this select branch so owners and existing connections stay live.
+/// The caller keeps the deadline across cancellations by other branches.
+async fn accept(
+    listener: &tokio::net::UnixListener,
+    retry: &mut Option<tokio::time::Instant>,
+) -> UnixStream {
+    loop {
+        if let Some(deadline) = *retry {
+            tokio::time::sleep_until(deadline).await;
+        }
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                *retry = None;
+                return stream;
+            }
+            Err(error) => {
+                let Some(delay) = splitty_transport::admission::accept_backoff(&error) else {
+                    tokio::task::yield_now().await;
+                    continue;
+                };
+                if retry.is_none() {
+                    tracing::warn!(%error, "handoff listener could not accept a connection, retrying");
+                }
+                *retry = Some(tokio::time::Instant::now() + delay);
+            }
+        }
+    }
+}
+
 fn valid_instance(id: &str) -> bool {
     id.len() == 32
         && id
@@ -55,21 +86,34 @@ pub async fn transfer(screen: Option<String>, keep: bool) -> io::Result<String> 
         .filter(|s| !s.is_empty())
         .ok_or_else(missing)?;
     let instance = id.to_owned();
+    change_retention(instance, screen, origin, None, keep).await?;
+    Ok(id.to_owned())
+}
+
+async fn change_retention(
+    instance: String,
+    screen: String,
+    origin: Option<String>,
+    revision: Option<u64>,
+    keep: bool,
+) -> io::Result<()> {
     broker::call(if keep {
         Request::Keep {
             instance,
             screen,
             origin,
+            revision,
         }
     } else {
         Request::Take {
             instance,
             screen,
             origin,
+            revision,
         }
     })
     .await?;
-    Ok(id.to_owned())
+    Ok(())
 }
 
 pub async fn list() -> io::Result<String> {

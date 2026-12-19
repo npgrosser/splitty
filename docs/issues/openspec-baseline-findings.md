@@ -106,18 +106,17 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 #### Desktop handoff listener failures
 
-- **Open blocker (2026-12-19, `desktop-screen-handoff`, `42964d70`).** A temporary
+- **Fixed (2026-12-19, `desktop-screen-handoff`, found on `42964d70`).** A temporary
   `EMFILE` on the helper's listener propagates out of `serve` in
   `native/helper/handoff/lifetime.rs`. Runtime shutdown kills even retained shells.
   Reproduced with an isolated helper after `keep` and desktop exit. Verify the shell
   and catalog, temporarily lower only that helper's soft descriptor limit, connect
   once to its private listener and restore the limit. The shell died and the catalog
-  emptied. A regression test should verify the same PID and successful resume.
-- **Fix alongside (2026-12-19, `desktop-screen-handoff`).** The daemon broker's
-  accept loop in `native/helper/handoff/broker.rs` also exits on a single error.
-  Code inspection predicts loss of broker access until restart. Inject a transient
-  failure in the isolated broker and verify that listing and attaching recover
-  without restarting the daemon.
+  emptied. The helper now retries. The regression test verifies the same PID and successful resume.
+- **Fixed alongside (2026-12-19, `desktop-screen-handoff`).** The daemon broker's
+  accept loop in `native/helper/handoff/broker.rs` also exited on a single error.
+  It now retries. The process test forces descriptor exhaustion on the broker and
+  confirms that listing and attaching recover without a restart.
 
 - **Resolved by removal (2026-11-15, `remove-browser-access`).** Historical: `serve` panics via `unwrap` on a bind failure instead of printing a clean error (`main.rs:496`).
 - Because session status never becomes "exited" (see workspace-model), restore respawns sessions whose process had

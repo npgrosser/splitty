@@ -77,6 +77,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${MAIN_BINARY}"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT} Handoff.lnk" "$INSTDIR\${MAIN_BINARY}" "--handoff"
   ; A desktop shortcut of the earlier app keeps working.
   IfFileExists "$DESKTOP\${PRODUCT}.lnk" 0 +2
     CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${MAIN_BINARY}"
@@ -107,6 +108,7 @@ Section "Uninstall"
   ; Only when empty: other tools keep caches below this directory.
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT} Handoff.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${INSTALL_KEY}"

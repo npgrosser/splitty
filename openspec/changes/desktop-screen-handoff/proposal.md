@@ -8,7 +8,7 @@ A Screen of running terminals can turn into work that needs to continue from ano
 
 ## Delivery boundary
 
-Implement the first round trip on the private helper. Support an explicit desktop launch, in-pane commands, a real daemon broker, access to handed terminals over the CLI and resumption in another desktop after exit. Defer GUI drawer integration, transferring between simultaneously active desktop instances, and SSH discovery of private desktops without a prior handoff. No change to ordinary embedded startup.
+Implement the first round trip on the private helper. Support an explicit desktop launch, a local Screen menu, in-pane commands, a real daemon broker, access to handed terminals over the CLI and resumption in another desktop after exit. Defer transferring between simultaneously active desktop instances and SSH discovery of private desktops without a prior handoff. No change to ordinary embedded startup.
 
 ## What Changes
 

@@ -95,6 +95,7 @@ fn fixture_with_path(
         .with_hub(hub.clone()),
     );
     let state = Arc::new(State {
+        desktop_handoff: Default::default(),
         instance: splitty_server::service::new_instance(),
         owner_shutdown: Arc::new(Notify::new()),
         mux_store: store,

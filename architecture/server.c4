@@ -18,7 +18,7 @@ model {
 
 
     service = component 'service' {
-      description 'Transport-independent UI operations: an explicit native operation catalog, fixed backend and local-hub roles, request validation, size limits and cancellation policy. Its mux control entry point decodes strict relative Screen placement and dispatches the shared reducer against current order, publishing a screenless nudge only when that order changes. Owns unattended mux session metadata and close-on-exit observation through trusted reducer operations, and ends a session\'s working, blocked and idle program status records when it stops being busy. The mux state replies carry each session\'s root program status record. Owner/grant administration is separate.'
+      description 'Transport-independent UI operations: an explicit native operation catalog, fixed backend and local-hub roles, request validation, size limits and cancellation policy. Its mux control entry point decodes strict relative Screen placement and dispatches the shared reducer against current order, publishing a screenless nudge only when that order changes. Owns unattended mux session metadata and close-on-exit observation through trusted reducer operations, and ends a session\'s working, blocked and idle program status records when it stops being busy. The mux state replies carry each session\'s root program status record. Local desktop handoff operations delegate to the opted-in helper. Owner/grant administration is separate.'
       metadata { module 'splitty_server::service' spec 'control-api' }
     }
     native = component 'native' {

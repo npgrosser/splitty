@@ -222,6 +222,7 @@ fn assemble(
 
     let state = Arc::new(super::State {
         instance,
+        desktop_handoff: Default::default(),
         owner_shutdown: Arc::new(tokio::sync::Notify::new()),
         hub,
         mux_store,

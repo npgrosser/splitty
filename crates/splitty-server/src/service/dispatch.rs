@@ -95,6 +95,25 @@ impl State {
             };
         }
         match request.operation {
+            Operation::DesktopHandoffGet | Operation::DesktopHandoffUpdate => {
+                let Some(desktop) = self.desktop_handoff.get() else {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Payload(json!({"error":"Desktop handoff is not enabled"})),
+                    )
+                        .into_reply();
+                };
+                if request.operation == Operation::DesktopHandoffUpdate {
+                    if let Err(error) = desktop.update(body!()).await {
+                        return (
+                            StatusCode::CONFLICT,
+                            Payload(json!({"error":error.to_string()})),
+                        )
+                            .into_reply();
+                    }
+                }
+                Payload(json!({"instance":self.instance,"screens":desktop.retained()})).into_reply()
+            }
             Operation::HomeGet => op::get_home_settings(self).await.into_reply(),
             Operation::HomeMetadata => op::get_home_metadata().into_reply(),
             Operation::HomeUpdate => op::patch_home_settings(self, body).await,

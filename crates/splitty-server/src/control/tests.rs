@@ -104,6 +104,7 @@ fn state_on(
     TestState {
         service: Arc::new(crate::service::State {
             instance: crate::service::new_instance(),
+            desktop_handoff: Default::default(),
             owner_shutdown: Arc::new(tokio::sync::Notify::new()),
             // Hosts and their remembered Screens stay in the test's directory.
             hub: Arc::new(Hub::new(

@@ -309,8 +309,8 @@ impl From<crate::EmbeddedService> for OwnedService {
 impl OwnedService {
     /// A handoff desktop projects only the helper's workspace on startup.
     /// Its remote tabs must not overwrite those of the ordinary desktop.
-    pub fn remembers_screens(&self) -> bool {
-        !matches!(self, Self::Owned { handoff: true, .. })
+    pub fn is_handoff(&self) -> bool {
+        matches!(self, Self::Owned { handoff: true, .. })
     }
 
     pub async fn start(backend: LocalBackend, stop: &AtomicBool) -> io::Result<Self> {

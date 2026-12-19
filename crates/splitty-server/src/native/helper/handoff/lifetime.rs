@@ -21,6 +21,38 @@ struct Lifetime {
     attached: HashMap<SessionId, ScreenId>,
 }
 
+struct Desktop {
+    instance: String,
+    policy: Arc<Mutex<Lifetime>>,
+}
+
+#[async_trait::async_trait]
+impl service::DesktopHandoff for Desktop {
+    fn retained(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .policy
+            .lock()
+            .unwrap()
+            .held
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn update(&self, action: service::HandoffUpdate) -> io::Result<()> {
+        change_retention(
+            self.instance.clone(),
+            action.screen,
+            Some(action.session),
+            Some(action.revision),
+            action.keep,
+        )
+        .await
+    }
+}
+
 fn eligible(s: &ScreenState) -> bool {
     !s.panes.is_empty()
         && s.panes.len() == s.sessions.len()
@@ -105,27 +137,34 @@ impl Lifetime {
                 instance: target,
                 screen,
                 origin,
+                revision,
             }
             | Request::Take {
                 instance: target,
                 screen,
                 origin,
+                revision,
             } if target == instance && active => {
                 let id = ScreenId::from(screen.as_str());
                 let s = ws
                     .screens
                     .get(&id)
                     .ok_or_else(|| invalid("unknown desktop screen"))?;
+                if revision.is_some_and(|seen| seen != s.revision) {
+                    return Err(invalid("Screen changed. Reopen the menu and try again."));
+                }
                 if origin.as_ref().is_some_and(|session| {
                     !s.sessions.contains_key(&SessionId::from(session.as_str()))
                 }) {
-                    return Err(invalid(
-                        "pane has moved, specify the current Screen with --screen",
-                    ));
+                    return Err(invalid(if revision.is_some() {
+                        "Screen changed. Reopen the menu and try again."
+                    } else {
+                        "pane has moved, specify the current Screen with --screen"
+                    }));
                 }
                 if matches!(request, Request::Keep { .. }) {
                     if !eligible(s) {
-                        return Err(invalid("only ordinary terminal screens can be handed off"));
+                        return Err(invalid("Only ordinary terminal Screens can be handed off. Managed jobs and viewers are unsupported."));
                     }
                     self.held.insert(id);
                 } else {
@@ -203,6 +242,13 @@ pub(super) async fn run(first: UnixStream) -> io::Result<()> {
         return Err(invalid("cannot bind desktop control socket"));
     }
     let policy = Arc::new(Mutex::new(Lifetime::default()));
+    state
+        .desktop_handoff
+        .set(Box::new(Desktop {
+            instance: state.instance.clone(),
+            policy: policy.clone(),
+        }))
+        .map_err(|_| invalid("desktop handoff already registered"))?;
     let guard = policy.clone();
     state
         .mux_store
@@ -221,6 +267,7 @@ async fn serve(
     state: Arc<State>,
     policy: Arc<Mutex<Lifetime>>,
 ) -> io::Result<()> {
+    let mut retry = None;
     let mut requests = JoinSet::new();
     let mut attachments = JoinSet::new();
     let mut responses = JoinSet::new();
@@ -283,8 +330,8 @@ async fn serve(
                     }
                 }
             }
-            accepted = listener.accept(), if requests.len() + responses.len() + attachments.len() < 64 => {
-                requests.spawn(broker::receive(accepted?.0));
+            stream = accept(&listener, &mut retry), if requests.len() + responses.len() + attachments.len() < 64 => {
+                requests.spawn(broker::receive(stream));
             }
             _ = changes.changed() => {}
         }
@@ -309,7 +356,7 @@ fn decide(
                         .is_none_or(|pty| pty.is_managed() || *pty.done().borrow())
                 }) {
                     return Err(invalid(
-                        "cannot hand off a screen with unavailable terminals",
+                        "Cannot hand off managed jobs or unavailable terminals.",
                     ));
                 }
             }
@@ -371,6 +418,7 @@ mod tests {
             instance: "helper".into(),
             screen: "a".into(),
             origin: None,
+            revision: None,
         }
     }
 
@@ -387,6 +435,7 @@ mod tests {
             instance: "helper".into(),
             screen: "a".into(),
             origin: Some("moved".into()),
+            revision: None,
         };
         assert!(policy.decide(&ws, "helper", &stale, true).is_err());
         assert!(policy.decide(&ws, "helper", &keep(), false).is_err());
@@ -425,6 +474,7 @@ mod tests {
             instance: "helper".into(),
             screen: "a".into(),
             origin: None,
+            revision: None,
         };
         assert!(policy.decide(&ws, "helper", &attach, true).is_err());
         policy.decide(&ws, "helper", &keep(), true).unwrap();
