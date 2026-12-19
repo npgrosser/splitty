@@ -101,7 +101,7 @@ impl WslLaunch {
     }
     /// The backend asks its SSH questions through its own connection, so it
     /// needs no askpass program from Windows.
-    fn arguments(&self) -> Vec<String> {
+    fn prefix(&self) -> Vec<String> {
         let mut arguments = vec![
             "-d".into(),
             self.distro.clone(),
@@ -112,6 +112,27 @@ impl WslLaunch {
             arguments.push(format!("SPLITTY_CONFIG_DIR={config_dir}"));
         }
         arguments.push(self.backend.clone());
+        arguments
+    }
+    fn command(args: Vec<String>) -> std::process::Command {
+        let mut command = std::process::Command::new("wsl.exe");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        command.args(args);
+        command
+    }
+    /// Run the local agent adapter in the same distribution as the PTYs.
+    /// This pipe never owns or resumes a desktop.
+    pub fn agent_command(&self) -> std::process::Command {
+        let mut args = self.prefix();
+        args.push("desktop-agents".into());
+        Self::command(args)
+    }
+    fn arguments(&self) -> Vec<String> {
+        let mut arguments = self.prefix();
         if let Some(handoff) = self.handoff {
             arguments.extend(handoff.arguments());
         } else {
@@ -332,11 +353,7 @@ impl OwnedService {
                 "Windows workspace requires a WSL backend",
             )),
             LocalBackend::Wsl(launch) => {
-                let arguments = launch.arguments();
-                let mut command = tokio::process::Command::new("wsl.exe");
-                #[cfg(target_os = "windows")]
-                command.creation_flags(0x08000000); // CREATE_NO_WINDOW, no extra console
-                command.args(arguments);
+                let command = WslLaunch::command(launch.arguments()).into();
                 Self::start_owner(command, launch.handoff.is_some(), stop).await
             }
         }
@@ -481,6 +498,18 @@ mod tests {
         )
         .unwrap()
         .with_handoff(Some(DesktopHandoff::resume(INSTANCE).unwrap()));
+        assert_eq!(
+            explicit.agent_command().get_args().collect::<Vec<_>>(),
+            [
+                "-d",
+                "Test Linux",
+                "--exec",
+                "env",
+                "SPLITTY_CONFIG_DIR=/tmp/custom configuration",
+                "/opt/cli $x/splitty",
+                "desktop-agents",
+            ]
+        );
         assert_eq!(
             explicit.arguments(),
             [
