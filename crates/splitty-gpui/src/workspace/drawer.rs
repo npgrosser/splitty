@@ -4402,7 +4402,7 @@ impl Workspace {
                     .pb(chrome_rems(NAV_PADDING[2]))
                     .edged_subtle(&self.appearance, Relief::Etched, Sides::TOP)
                     .map(|nav| {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", windows))]
                         let nav = nav.child(self.agents_navigation(window, cx));
                         nav
                     })

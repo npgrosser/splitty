@@ -107,6 +107,12 @@ fi
 mkdir -p "$cargo_target_dir" "$output_dir"
 rustup target add "$target"
 
+# Only the Windows desktop's local Linux payload needs the agent adapters.
+# Preserve the pure Rust cross-builds for remote-only payloads.
+set --
+if [ "$build_kernel" = Linux ] && [ "$arch" = x86_64 ]; then
+    set -- --features wsl-agents
+fi
 echo "Building $arch server (target cache: $cargo_target_dir)"
 SPLITTY_COMMIT=$commit \
 SPLITTY_BUILD_TIME=$build_time \
@@ -116,7 +122,7 @@ CARGO_TARGET_DIR=$cargo_target_dir \
         --locked \
         --release \
         --package splitty-server \
-        --target "$target"
+        --target "$target" "$@"
 
 backend=$cargo_target_dir/$target/release/splitty
 if [ ! -x "$backend" ]; then

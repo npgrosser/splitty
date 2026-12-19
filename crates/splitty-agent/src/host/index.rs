@@ -1,38 +1,5 @@
-//! Only terminal bindings supplied by this window can become navigation rows.
 use super::*;
-use splitty_client_core::workspace::TerminalToken;
 use std::collections::{HashMap, HashSet};
-
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::workspace::agent) struct Tab {
-    pub route: TerminalToken,
-    pub shell: Option<u32>,
-    pub link: Option<Target>,
-    pub picker: bool,
-}
-
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(in crate::workspace::agent) struct Query {
-    pub open: bool,
-    pub tabs: Vec<Tab>,
-}
-
-#[derive(Clone, PartialEq)]
-pub(in crate::workspace::agent) struct Row {
-    pub tab: Tab,
-    pub backend: String,
-    pub session: Option<Session>,
-    pub preview: Option<String>,
-    pub at: Option<String>,
-}
-
-#[derive(Default, PartialEq)]
-pub(in crate::workspace::agent) struct Index {
-    pub ready: bool,
-    pub failed: bool,
-    pub rows: Vec<Row>,
-}
-
 fn cli(command: &str) -> Option<&'static str> {
     match command {
         "codex" | "codex-x86_64-un" | "codex-aarch64-u" => Some("codex"),
@@ -121,7 +88,7 @@ fn linked<'a>(
 async fn collect(
     tabs: &[Tab],
     sessions: &[Session],
-    identities: &mut HashMap<TerminalToken, Identity>,
+    identities: &mut HashMap<String, Identity>,
 ) -> Vec<Row> {
     let agents = candidates(sessions).await;
     identities.retain(|route, _| tabs.iter().any(|t| &t.route == route));

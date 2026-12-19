@@ -10,7 +10,9 @@ enum Choice {
 }
 
 fn installed(snapshot: &ShellProfilesSnapshot) -> impl Iterator<Item = AgentCli> + '_ {
-    snapshot.agents().filter(|_| cfg!(target_os = "linux"))
+    snapshot
+        .agents()
+        .filter(|_| cfg!(any(target_os = "linux", windows)))
 }
 
 fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
@@ -567,7 +569,7 @@ impl Workspace {
         self.close_profile_picker(window, cx);
         match self.commands.try_send(WorkerCommand::new(source, command)) {
             Ok(()) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 self.expect_agent_tab(source, screen, new_pane, launch);
             }
             Err(error) => {

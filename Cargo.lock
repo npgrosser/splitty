@@ -7045,6 +7045,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "splitty-agent"
+version = "0.7.2"
+dependencies = [
+ "agentctl-protocol",
+ "chrono",
+ "futures",
+ "libagentctl",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "splitty-architecture"
 version = "0.7.2"
 dependencies = [
@@ -7116,13 +7131,13 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-platform",
  "image",
- "libagentctl",
  "linkify",
  "percent-encoding",
  "raw-window-handle",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "splitty-agent",
  "splitty-client-core",
  "syntect",
  "tempfile",
@@ -7173,6 +7188,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "splitty-agent",
  "splitty-core",
  "splitty-remote",
  "splitty-transport",

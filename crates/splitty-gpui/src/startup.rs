@@ -25,17 +25,25 @@ pub fn stale_askpass_call(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> b
     var("SPLITTY_SSH_ASKPASS").is_some_and(|value| value == "1")
 }
 
-static WSL_DISTRO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static WSL_LAUNCH: std::sync::OnceLock<WslLaunch> = std::sync::OnceLock::new();
 
-/// Records the WSL distribution the local backend runs in.
-pub fn set_wsl_distro(distro: &str) {
-    let _ = WSL_DISTRO.set(distro.to_owned());
+/// Keep the running backend target independent of settings for the next start.
+pub fn set_wsl_launch(launch: &WslLaunch) {
+    let _ = WSL_LAUNCH.set(launch.clone());
 }
 
 /// The WSL distribution of the local backend, when it runs in one; local
 /// paths are then paths of that distribution.
 pub fn wsl_distro() -> Option<&'static str> {
-    WSL_DISTRO.get().map(String::as_str)
+    WSL_LAUNCH.get().map(WslLaunch::distro)
+}
+
+#[cfg(all(windows, not(test)))]
+pub fn agent_command() -> std::process::Command {
+    WSL_LAUNCH
+        .get()
+        .expect("local terminals require a prepared WSL backend")
+        .agent_command()
 }
 
 /// The WSL distributions the settings offer for local terminals. Blocks on

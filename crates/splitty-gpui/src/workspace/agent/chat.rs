@@ -1094,9 +1094,11 @@ impl Render for Panel {
             }
             root = root.child(centered(strip));
         }
-        if let Some(problem) = self.problem.or(self.frame.problem) {
+        if let Some(problem) = self.problem.or(self.frame.problem.as_deref()) {
             root = root.child(centered(
-                div().text_color(cx.theme().warning).child(problem),
+                div()
+                    .text_color(cx.theme().warning)
+                    .child(problem.to_owned()),
             ));
         }
         if let Some(s) = session {

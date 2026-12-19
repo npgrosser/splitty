@@ -1,21 +1,11 @@
-//! Shared local watches for status and chat, with bounded subscriptions.
-//! No terminal commands, hooks or approval handling cross this boundary.
-use agentctl_protocol::*;
-use libagentctl::{process, AgentCtl, Backend, ReadQuery, Sender, WatchItem};
-#[cfg(not(test))]
-use libagentctl::{AgyBackend, ClaudeBackend, CodexBackend, OpenCodeBackend};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, oneshot, watch};
-
+use super::*;
+use libagentctl::{
+    process, AgentCtl, AgyBackend, Backend, ClaudeBackend, CodexBackend, OpenCodeBackend,
+    ReadQuery, Sender, WatchItem,
+};
+use std::{collections::BTreeMap, time::Duration};
 mod index;
 mod receipts;
-pub(super) use index::{Index, Query, Row, Tab};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Identity {
-    pid: u32,
-    start: u64,
-}
 
 async fn ancestry(pid: u32) -> Vec<Identity> {
     process::inspect(pid)
@@ -33,72 +23,6 @@ async fn ancestry(pid: u32) -> Vec<Identity> {
         })
         .unwrap_or_default()
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) struct Target {
-    pub address: Address,
-    process: Option<Identity>,
-}
-impl Target {
-    pub fn manual(address: Address) -> Self {
-        Self {
-            address,
-            process: None,
-        }
-    }
-    pub fn automatic(&self) -> bool {
-        self.process.is_some()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct DeliveryRow {
-    pub label: String,
-    matched: Option<String>,
-}
-
-#[derive(Default, Clone, PartialEq)]
-pub(super) struct Frame {
-    pub sessions: Vec<Session>,
-    pub target: Option<Target>,
-    pub entries: Vec<Entry>,
-    pub tools: Vec<Activity>,
-    pub usage: Option<String>,
-    pub delivery: Vec<DeliveryRow>,
-    pub problem: Option<&'static str>,
-    pub ready: bool,
-}
-
-impl Frame {
-    pub fn sent_here(&self, entry: &Entry) -> bool {
-        self.delivery
-            .iter()
-            .any(|r| r.matched.as_deref() == Some(&entry.id))
-    }
-    pub fn selected(&self) -> Option<&Session> {
-        let addr = &self.target.as_ref()?.address;
-        self.sessions.iter().find(|s| s.address == *addr)
-    }
-}
-
-pub(in crate::workspace) enum Request {
-    Choose(Option<Address>),
-    Details(bool),
-    Suspend(oneshot::Receiver<()>),
-    Send(Target, String, oneshot::Sender<Result<(), &'static str>>),
-}
-
-struct Client {
-    shell: Option<u32>,
-    requests: mpsc::Receiver<Request>,
-    frames: watch::Sender<Arc<Frame>>,
-}
-
-enum Subscriber {
-    Panel(Client),
-    Index(watch::Receiver<Query>, watch::Sender<Arc<Index>>),
-}
-pub(super) struct Hub(mpsc::Sender<Subscriber>);
 
 struct Host {
     ctl: AgentCtl,
@@ -143,67 +67,29 @@ impl Host {
 }
 impl Hub {
     pub fn start() -> Self {
-        let (tx, mut rx) = mpsc::channel::<Subscriber>(16);
-        let _ = std::thread::Builder::new()
-            .name("agent-view".into())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                runtime.block_on(async move {
-                    #[cfg(not(test))]
-                    let adapters: Vec<Arc<dyn Backend>> = vec![
-                        Arc::new(ClaudeBackend::new(Default::default())),
-                        Arc::new(CodexBackend::new(Default::default())),
-                        Arc::new(AgyBackend::new(Default::default())),
-                        Arc::new(OpenCodeBackend::new(Default::default())),
-                    ];
-                    #[cfg(test)]
-                    let adapters: Vec<Arc<dyn Backend>> = vec![Arc::new(
-                        libagentctl::backends::fake::FakeBackend::new("fake"),
-                    )];
-                    let Ok(host) = Host::new(adapters, receipts::Store::local()) else {
-                        return;
-                    };
-                    let host = Arc::new(host);
-                    while let Some(client) = rx.recv().await {
-                        match client {
-                            Subscriber::Panel(client) => {
-                                let events = host.subscribe(true).await;
-                                tokio::spawn(panel(client, host.clone(), events));
-                            }
-                            Subscriber::Index(query, results) => {
-                                tokio::spawn(index::run(query, results, host.clone()));
-                            }
-                        }
+        Self::run(|mut rx| async move {
+            let adapters: Vec<Arc<dyn Backend>> = vec![
+                Arc::new(ClaudeBackend::new(Default::default())),
+                Arc::new(CodexBackend::new(Default::default())),
+                Arc::new(AgyBackend::new(Default::default())),
+                Arc::new(OpenCodeBackend::new(Default::default())),
+            ];
+            let Ok(host) = Host::new(adapters, receipts::Store::local()) else {
+                return;
+            };
+            let host = Arc::new(host);
+            while let Some(client) = rx.recv().await {
+                match client {
+                    Subscriber::Panel(client) => {
+                        let events = host.subscribe(true).await;
+                        tokio::spawn(panel(client, host.clone(), events));
                     }
-                });
-            });
-        Self(tx)
-    }
-
-    pub fn index(&self, query: Query) -> (watch::Sender<Query>, watch::Receiver<Arc<Index>>) {
-        let (tx, requests) = watch::channel(query);
-        let (results, rx) = watch::channel(Arc::default());
-        let _ = self.0.try_send(Subscriber::Index(requests, results));
-        (tx, rx)
-    }
-
-    pub fn connect(
-        &self,
-        shell: Option<u32>,
-    ) -> (mpsc::Sender<Request>, watch::Receiver<Arc<Frame>>) {
-        let (tx, requests) = mpsc::channel(4);
-        let (frames, rx) = watch::channel(Arc::default());
-        let _ = self.0.try_send(Subscriber::Panel(Client {
-            shell,
-            requests,
-            frames,
-        }));
-        (tx, rx)
+                    Subscriber::Index(query, results) => {
+                        tokio::spawn(index::run(query, results, host.clone()));
+                    }
+                }
+            }
+        })
     }
 }
 
@@ -270,26 +156,6 @@ async fn observe(ctl: AgentCtl, catalog: watch::Sender<Catalog>, history: bool) 
             _=tokio::time::sleep(Duration::from_secs(3))=>{catalog.send_replace(Catalog::default());}
         }
     }
-}
-
-fn root(s: &Session) -> bool {
-    s.parent.is_none()
-        && s.state.status != Status::Offline
-        && s.state.stale != Some(true)
-        && s.ext.get("kind").and_then(|v| v.as_str()) != Some("background")
-}
-
-pub(super) fn mode(s: &Session) -> Option<ReceiveMode> {
-    if !root(s)
-        || !s.can_receive
-        || s.state.waiting_for.is_some()
-        || !matches!(s.state.status, Status::Busy | Status::Idle)
-        || s.state.source == Some(StateSource::Cached)
-    {
-        return None;
-    }
-    s.receive_mode
-        .filter(|m| matches!(m, ReceiveMode::Queue | ReceiveMode::Inbox))
 }
 
 async fn candidates(sessions: &[Session]) -> Vec<(&Session, Vec<Identity>)> {
@@ -411,7 +277,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool) {
         return;
     };
     if !s.can_read {
-        frame.problem = Some("History unavailable");
+        frame.problem = Some("History unavailable".into());
         return;
     }
     let Some(backend) = host.adapter(&s.backend) else {
@@ -423,7 +289,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool) {
     query.last = Some(100);
     query.include_activity = true;
     let Ok(page) = backend.read(&s, &query).await else {
-        frame.problem = Some("History unavailable");
+        frame.problem = Some("History unavailable".into());
         return;
     };
     let records = page.entries.len() + page.activities.len();
@@ -492,7 +358,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             frame.ready = cat.ready;
             frame.sessions = cat.sessions.values().cloned().collect();
             if cat.failed {
-                frame.problem = Some("Agent service unavailable. Retrying…");
+                frame.problem = Some("Agent service unavailable. Retrying…".into());
             }
         }
         if frame.ready {
@@ -503,7 +369,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             }
             if let Some(target) = frame.target.clone() {
                 if frame.selected().is_none() {
-                    frame.problem = Some("Session no longer available");
+                    frame.problem = Some("Session no longer available".into());
                 }
                 // Status and waits must not wait for transcript parsing or inspection.
                 if frame.selected() != last.selected() || frame.target != last.target {

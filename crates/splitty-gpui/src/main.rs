@@ -712,7 +712,7 @@ fn main() -> anyhow::Result<()> {
             splitty_client_core::owned_service::LocalBackend::Preparing(
                 splitty_client_core::owned_service::WslPreparation::spawn(move |progress| {
                     let launch = startup::wsl::prepare(progress)?;
-                    startup::set_wsl_distro(launch.distro());
+                    startup::set_wsl_launch(&launch);
                     Ok(launch.with_handoff(handoff))
                 })?,
             )
@@ -720,7 +720,7 @@ fn main() -> anyhow::Result<()> {
         backend => backend,
     };
     if let splitty_client_core::owned_service::LocalBackend::Wsl(launch) = &backend {
-        startup::set_wsl_distro(launch.distro());
+        startup::set_wsl_launch(launch);
     }
     let remembers = !probe && !workspace_smoke && workspace::remembers_for(&backend);
     let (startup_title_bar_style, startup_window_decoration) = if remembers {

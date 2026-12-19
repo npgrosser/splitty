@@ -122,7 +122,7 @@ impl Workspace {
             .and_then(|p| p.frame.target.clone())
             .filter(|t| view.show_agent || !t.automatic());
         Some(Tab {
-            route: route.clone(),
+            route: view.agent_route.clone(),
             shell: local.local_shell_pid(route),
             picker: view.show_agent && panel.is_some_and(|p| p.frame.ready && link.is_none()),
             link,
@@ -136,7 +136,7 @@ impl Workspace {
             .filter_map(|p| self.agent_tab(p, cx))
             .filter(|t| t.shell.is_some() || t.link.is_some() || self.agents.open)
             .collect::<Vec<_>>();
-        tabs.sort_by(|a, b| a.route.pane_id().cmp(b.route.pane_id()));
+        tabs.sort_by(|a, b| a.route.cmp(&b.route));
         Query {
             open: self.agents.open,
             tabs,
@@ -155,10 +155,7 @@ impl Workspace {
                 }
             });
         } else if !query.tabs.is_empty() {
-            if !cx.has_global::<Hub>() {
-                cx.set_global(Hub::start());
-            }
-            let (query, mut updates) = cx.global::<Hub>().index(query);
+            let (query, mut updates) = cx.default_global::<Hub>().0.index(query);
             self.agents.query = Some(query);
             self.agents.reader = Some(cx.spawn(async move |owner, cx| {
                 while updates.changed().await.is_ok() {
@@ -244,11 +241,18 @@ impl Workspace {
         )
     }
 
-    fn current_agent_row(&self, tab: &Tab, cx: &App) -> Option<(ScreenKey, String, String)> {
+    fn current_agent_row(
+        &self,
+        tab: &Tab,
+        cx: &App,
+    ) -> Option<(ScreenKey, TerminalToken, String, String)> {
         let model = self.model.as_ref()?;
         let local = model.local_source();
-        let route = &tab.route;
-        let view = self.panes.get(&route.pane_key())?;
+        let view = self
+            .panes
+            .values()
+            .find(|view| view.agent_route == tab.route)?;
+        let route = &view.route;
         if self.agent_tab(view, cx).as_ref() != Some(tab) {
             return None;
         }
@@ -269,7 +273,12 @@ impl Workspace {
             .title
             .as_deref()
             .unwrap_or("Terminal");
-        Some((key, hosts::display(&label), hosts::display(title)))
+        Some((
+            key,
+            route.clone(),
+            hosts::display(&label),
+            hosts::display(title),
+        ))
     }
 
     fn jump_agent(
@@ -280,7 +289,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((screen, _, _)) = self.current_agent_row(tab, cx) else {
+        let Some((screen, route, _, _)) = self.current_agent_row(tab, cx) else {
             return;
         };
         let Some(row) = self
@@ -293,7 +302,6 @@ impl Workspace {
             return;
         };
         let chat = !terminal && row.session.as_ref().is_some_and(|s| !waiting(s));
-        let route = &tab.route;
         if self.execution_token(screen.source_id()) != Some(route.source_token())
             || self.pending_close.is_some()
         {
@@ -309,7 +317,7 @@ impl Workspace {
             .get(&route.pane_key())
             .is_some_and(|v| v.show_agent != chat)
         {
-            self.toggle_agent_surface(route, window, cx);
+            self.toggle_agent_surface(&route, window, cx);
         }
         if self.current_screen_key().as_ref() == Some(&screen) {
             self.select(route.pane_id(), window, cx);
@@ -338,7 +346,7 @@ impl Workspace {
             .rows
             .iter()
             .filter_map(|r| {
-                let (_, screen, title) = self.current_agent_row(&r.tab, cx)?;
+                let (_, _, screen, title) = self.current_agent_row(&r.tab, cx)?;
                 Some((r, screen, title))
             })
             .collect::<Vec<_>>();
@@ -490,23 +498,20 @@ impl Workspace {
                 if let Some(preview) = row.preview.as_ref() {
                     body = body.child(div().truncate().child(preview.clone()));
                 }
-                let primary = Button::new(SharedString::from(format!(
-                    "agents-row-{}",
-                    tab.route.pane_key()
-                )))
-                .debug_selector(|| "agents-jump".into())
-                .ghost()
-                .flex_1()
-                .min_w_0()
-                .h(chrome_rems(if row.preview.is_some() { 82. } else { 60. }))
-                .px_2()
-                .accessibility_label(format!("{tip} · {agent} · {title}"))
-                .tooltip(tip)
-                .child(body)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.jump_agent(&tab, address.as_ref(), terminal, window, cx);
-                }));
+                let primary = Button::new(SharedString::from(format!("agents-row-{}", tab.route)))
+                    .debug_selector(|| "agents-jump".into())
+                    .ghost()
+                    .flex_1()
+                    .min_w_0()
+                    .h(chrome_rems(if row.preview.is_some() { 82. } else { 60. }))
+                    .px_2()
+                    .accessibility_label(format!("{tip} · {agent} · {title}"))
+                    .tooltip(tip)
+                    .child(body)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.jump_agent(&tab, address.as_ref(), terminal, window, cx);
+                    }));
                 let tab = row.tab.clone();
                 let address = row.session.as_ref().map(|s| s.address.clone());
                 list = list.child(
@@ -520,7 +525,7 @@ impl Workspace {
                         .child(
                             Button::new(SharedString::from(format!(
                                 "agents-terminal-{}",
-                                tab.route.pane_key()
+                                tab.route
                             )))
                             .ghost()
                             .small()

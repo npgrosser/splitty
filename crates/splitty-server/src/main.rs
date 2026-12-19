@@ -104,6 +104,10 @@ enum HandoffAction {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Local agent adapter for the Windows desktop's private pipes.
+    #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+    #[command(hide = true)]
+    DesktopAgents,
     #[cfg(unix)]
     #[command(hide = true)]
     DesktopHandoff {
@@ -572,7 +576,7 @@ async fn async_main() {
     let framed_stdio = std::env::args().nth(1).is_some_and(|command| {
         matches!(
             command.as_str(),
-            "desktop-backend" | "desktop-handoff" | "remote-bridge"
+            "desktop-backend" | "desktop-agents" | "desktop-handoff" | "remote-bridge"
         )
     });
     let cli = match Cli::try_parse() {
@@ -623,7 +627,8 @@ async fn async_main() {
     );
     #[cfg(not(unix))]
     let handoff_stdio = false;
-    if handoff_stdio
+    if framed_stdio
+        || handoff_stdio
         || matches!(
             cli.command,
             Commands::Daemon {
@@ -631,8 +636,6 @@ async fn async_main() {
             } | Commands::RemoteHosts { .. }
                 | Commands::JobControl(_)
                 | Commands::Attach { .. }
-                | Commands::DesktopBackend { .. }
-                | Commands::RemoteBridge { .. }
                 | Commands::RemoteHandshake { .. }
                 | Commands::RemoteMigrate { .. }
         )
@@ -694,6 +697,13 @@ async fn async_main() {
             };
             if let Err(e) = result {
                 eprintln!("handoff: {e}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+        Commands::DesktopAgents => {
+            if splitty_agent::serve_stdio().await.is_err() {
+                eprintln!("Local agent connection closed unexpectedly");
                 std::process::exit(1);
             }
         }
@@ -2037,6 +2047,8 @@ mod editor_cli_tests {
             vec!["remote-bridge", "--transport", "native-v1"],
             vec!["remote-handshake", "--json"],
             vec!["remote-migrate", "--expected", "invalid"],
+            #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+            vec!["desktop-agents"],
             vec!["session-keeper"],
             vec!["daemon", "start"],
             vec!["attach"],

@@ -2,8 +2,6 @@
 //! terminal entity remain owned by PaneView in both modes.
 mod chat;
 mod menu;
-pub(super) use menu::Agents;
-mod worker;
 use super::*;
 use agentctl_protocol::{
     ActivityStatus, Address, AuthorKind, ConversationRole, Entry, Phase, ReceiveMode, Session,
@@ -13,12 +11,27 @@ use chrono::{DateTime, Local};
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
+pub(super) use menu::Agents;
+use splitty_agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use worker::Request as TestRequest;
-use worker::{Frame, Hub, Request};
+use worker::{waiting, Frame, Request};
 
+struct Hub(worker::Hub);
 impl Global for Hub {}
+
+impl Default for Hub {
+    fn default() -> Self {
+        #[cfg(test)]
+        let hub = worker::Hub::start_fake();
+        #[cfg(all(target_os = "linux", not(test)))]
+        let hub = worker::Hub::start();
+        #[cfg(all(windows, not(test)))]
+        let hub = worker::Hub::start_wsl(crate::startup::agent_command());
+        Self(hub)
+    }
+}
 
 fn mode_switch(
     owner: WeakEntity<Workspace>,
@@ -189,10 +202,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        if !cx.has_global::<Hub>() {
-            cx.set_global(Hub::start())
-        }
-        let (requests, mut frames) = cx.global::<Hub>().connect(pid);
+        let (requests, mut frames) = cx.default_global::<Hub>().0.connect(pid);
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Find sessions or recent messages"));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -593,10 +603,6 @@ fn timestamp(raw: Option<&str>) -> Option<DateTime<Local>> {
     DateTime::parse_from_rfc3339(raw?)
         .ok()
         .map(|t| t.with_timezone(&Local))
-}
-
-fn waiting(s: &Session) -> bool {
-    s.state.status == Status::Waiting || s.state.waiting_for.is_some()
 }
 
 fn status(s: &Session, since: Option<Instant>) -> String {

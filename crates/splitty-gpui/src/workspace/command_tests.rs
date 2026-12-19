@@ -603,7 +603,7 @@ fn quit_closes_the_window_after_its_assessment() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
     use super::chrome::view_tests::click;
@@ -665,7 +665,7 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
     use super::agent::TestRequest;
@@ -737,7 +737,7 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
     use super::chrome::view_tests::click;
@@ -753,6 +753,19 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
         let mut receiver = setup(window, &view, model);
         update(window, &view, |workspace, _, cx| {
             workspace.drawer_visible = true;
+            workspace.fixture_agents_menu("p1", true, cx);
+            // The same pane now hosts a replacement terminal. Ignore the old index.
+            workspace
+                .panes
+                .values_mut()
+                .find(|p| p.route.pane_id() == "p1")
+                .unwrap()
+                .agent_route = Uuid::new_v4().to_string();
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agents-jump").is_none());
+        update(window, &view, |workspace, _, cx| {
             workspace.fixture_agents_menu("p1", true, cx);
         });
         window.update(|window, cx| window.draw(cx).clear(cx));

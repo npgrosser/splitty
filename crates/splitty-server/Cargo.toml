@@ -13,6 +13,12 @@ path = "src/lib.rs"
 name = "splitty"
 path = "src/main.rs"
 
+[features]
+wsl-agents = ["dep:splitty-agent"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+splitty-agent = { path = "../splitty-agent", optional = true }
+
 [dependencies]
 async-trait = { workspace = true }
 splitty-core = { path = "../splitty-core" }

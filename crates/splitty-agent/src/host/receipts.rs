@@ -120,7 +120,9 @@ impl Store {
             if &receipt.to != to || receipt.message_id != id {
                 continue;
             }
-            let label = super::super::timestamp(Some(&receipt.sent_at))
+            let label = chrono::DateTime::parse_from_rfc3339(&receipt.sent_at)
+                .ok()
+                .map(|t| t.with_timezone(&chrono::Local))
                 .map(|t| t.format("%H:%M:%S").to_string())
                 .unwrap_or_default();
             let transport = receipt.transport;

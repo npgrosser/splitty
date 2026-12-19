@@ -1,0 +1,25 @@
+[package]
+name = "splitty-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+test-util = []
+
+[dependencies]
+agentctl-protocol = { path = "../../vendor/agentctl/crates/agentctl-protocol" }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libagentctl = { path = "../../vendor/agentctl/crates/libagentctl" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sha2 = "0.10"
+futures = "0.3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3"
+libagentctl = { path = "../../vendor/agentctl/crates/libagentctl", features = ["test-util"] }
