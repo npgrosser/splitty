@@ -324,14 +324,14 @@ async fn request(client: &mut Connection, operation: &str, args: Value) -> Value
 }
 
 // Both sides of the launcher loss must be in the same terminal checkpoint.
-async fn assert_snapshot(owner: &Owner, shell: &Shell) {
+async fn snapshot(owner: &Owner, session: &str) -> Vec<u8> {
     let mut stream = connect(owner).await;
     stream
         .sender()
         .json(
             Kind::Text,
             &json!({
-                "type":"attach", "id":shell.session, "terminalState":true
+                "type":"attach", "id":session, "terminalState":true
             }),
         )
         .unwrap();
@@ -343,7 +343,7 @@ async fn assert_snapshot(owner: &Owner, shell: &Shell) {
             Kind::Binary => {
                 let (id, data) =
                     decode_binary_frame(message.frame.application().unwrap().1).unwrap();
-                assert_eq!(id, shell.session);
+                assert_eq!(id, session);
                 assert!(revision.is_some(), "expected a snapshot before output");
                 bytes.extend_from_slice(data);
             }
@@ -362,13 +362,18 @@ async fn assert_snapshot(owner: &Owner, shell: &Shell) {
             _ => {}
         }
     }
+    stream.finish().await.unwrap();
+    bytes
+}
+
+async fn assert_snapshot(owner: &Owner, shell: &Shell) {
+    let bytes = snapshot(owner, &shell.session).await;
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("retained-42"), "{text:?}");
     assert!(
         text.contains(&format!("from-attach-{}", shell.pid)),
         "{text:?}"
     );
-    stream.finish().await.unwrap();
 }
 
 /// Only the peer of a socket in this disposable home is affected. Restore
@@ -750,4 +755,93 @@ async fn local_desktop_menu_and_cli_share_one_decision_and_reject_stale_targets(
     client.finish().await.unwrap();
     owner.close_result().await.unwrap();
     wait("returned menu shell to exit", || !shell.alive()).await;
+}
+
+// A standalone executable keeps this test independent of accounts and network.
+// The agent is an interactive PTY root. Startup must be a one-time event even
+// when the desktop goes away while the agent is writing.
+#[tokio::test]
+async fn an_interactive_agent_tab_survives_handoff_and_replays_its_unattended_output_once() {
+    use std::os::unix::fs::PermissionsExt;
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let program = sandbox.home.path().join("codex");
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 0 ]
+echo "$$ $SPLITTY_SESSION_ID" >> "$HOME/agent-started"
+while [ ! -f "$HOME/owner-gone" ]; do sleep 0.05; done
+printf 'finished-while-away-%s\r\n' "$$"
+echo ready > "$HOME/agent-done"
+while read -r line; do printf '%s\n' "$line"; done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let (owner, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
+    let shell = sandbox.create(&mut client, WORK).await;
+    client
+        .sender()
+        .json(
+            Kind::Text,
+            &json!({
+                "type":"mux.op","screenId":WORK,"op":{
+                    "type":"new_agent_tab","paneId":WORK,"sourceSessionId":shell.session,
+                    "newPaneId":"agent","launch":{"cli":"codex","expert":false}
+                }
+            }),
+        )
+        .unwrap();
+    let start = sandbox.home.path().join("agent-started");
+    wait("interactive agent launch", || {
+        fs::read_to_string(&start).is_ok_and(|s| s.ends_with('\n'))
+    })
+    .await;
+    let identity = fs::read_to_string(&start).unwrap();
+    let (pid, session) = identity.trim().split_once(' ').unwrap();
+    let agent = Shell {
+        session: session.to_owned(),
+        pid: Pid::from_raw(pid.parse().unwrap()),
+    };
+    let private = sandbox.create(&mut client, "private").await;
+    sandbox.handoff(&mut client, &shell, "keep").await;
+    client.finish().await.unwrap();
+    owner.close_result().await.unwrap();
+    wait("desktop departure", || !private.alive()).await;
+    fs::write(sandbox.home.path().join("owner-gone"), b"").unwrap();
+    wait("unattended agent output", || {
+        sandbox.home.path().join("agent-done").exists()
+    })
+    .await;
+    sandbox.assert_work(&instance, &[shell, agent]);
+    let second = sandbox
+        .launch(&["desktop-handoff", "resume", &instance])
+        .await
+        .unwrap();
+    let mut resumed = connect(&second).await;
+    let restored = request(&mut resumed, "mux.screen", json!({"id":WORK})).await;
+    assert_eq!(restored["panes"]["agent"]["sessionId"], session);
+    let bytes = timeout(LIMIT, snapshot(&second, session))
+        .await
+        .expect("agent snapshot");
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(
+        text.matches(&format!("finished-while-away-{pid}")).count(),
+        1,
+        "{text:?}"
+    );
+    assert_eq!(fs::read_to_string(start).unwrap(), identity);
+    let change = json!({"body":{"screen":WORK,"keep":false,"revision":restored["revision"],"session":session}});
+    request(&mut resumed, "desktopHandoff.update", change).await;
+    resumed.finish().await.unwrap();
+    second.close_result().await.unwrap();
+    wait("returned agent and helper exit", || {
+        !sandbox.control.as_ref().unwrap().exists()
+    })
+    .await;
 }

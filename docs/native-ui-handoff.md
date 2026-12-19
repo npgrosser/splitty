@@ -8,11 +8,11 @@ individual features are in the [GPUI runbook](gpui-spike.md).
 
 ## Local agent sessions
 
-On Linux recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
+On Linux and Windows with WSL, recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
 The local tab picker also starts advertised CLIs in Chat. Keep the optional
 expert confirmation single-use and separate from profile inheritance.
 The drawer's Agents overview also finds ordinary CLI tabs without opening chat.
-The view and native host adapter live under `workspace/agent`. Keep source
+The view lives under `workspace/agent`, the native adapter in `splitty-agent`. Keep source
 and terminal checks in place when changing focus or moving panes between
 windows. Receipts persist independently of terminal and window lifetime.
 

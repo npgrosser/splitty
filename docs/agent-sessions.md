@@ -1,6 +1,6 @@
 # Agent sessions
 
-On the Linux desktop, start an agent as usual in an attached local terminal.
+On Linux or Windows with WSL, start an agent as usual in an attached local terminal.
 When Splitty recognizes it, a strip above the terminal shows the agent name,
 available status and a **Terminal / Chat** switch. Select **Chat** to view
 the conversation or choose a session. If the strip is absent, use the chat
@@ -8,7 +8,14 @@ icon on the active tab to open the picker.
 
 The original terminal stays alive. **Terminal** returns to the same pane,
 including output produced while reading. No launcher or agent hooks are
-required. Hosts, the Windows desktop with WSL and macOS have no switch yet.
+required. Remote Hosts and macOS have no switch yet.
+
+On Windows the adapter runs inside the WSL distribution selected at startup.
+Install agents there. A separate private pipe connects the desktop to the
+bundled adapter. There is no daemon to configure. A manually selected older
+backend may lack this adapter. If the connection fails, use **Terminal**.
+Check the native conversation before manually retrying an unconfirmed send.
+Restart the desktop to establish a new adapter connection.
 
 ## Start in Chat
 
@@ -110,7 +117,7 @@ If delivery is uncertain, Splitty keeps the draft. Check the terminal in
 that case or after an invalid history cursor before manually sending anything
 again. Splitty never resubmits automatically.
 
-The Linux desktop writes text-free receipts under
+The Linux adapter writes text-free receipts under
 `$XDG_STATE_HOME/splitty/agent-receipts` (default
 `~/.local/state/splitty/agent-receipts`). They contain session identifiers,
 timestamps and opaque cursors. The three newest attempts per address are

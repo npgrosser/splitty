@@ -50,9 +50,14 @@ model {
       description 'UI-free native client of the native desktop app: connection-scoped session delivery, the local and host workspace model, settings, viewer document and annotation state. On Linux and macOS it starts the server in-process (the embedded service) and talks to it over the same framed pipe and handshake a remote client uses; on Windows it starts the server in WSL 2 and does not link it.'
     }
 
+    agent = container 'splitty-agent' {
+      technology 'Rust library, crates/splitty-agent'
+      description 'Local agent session observations and explicit delivery over shared watches in Linux or the local WSL distribution.'
+    }
+
     gpui = container 'splitty-gpui' {
       technology 'Rust, GPUI, crates/splitty-gpui'
-      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses only splitty-client-core among the workspace crates; a separate offscreen web-engine experiment stays behind a feature.'
+      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses splitty-client-core and splitty-agent; a separate offscreen web-engine experiment stays behind a feature.'
     }
 
     mcp = container 'MCP server' {
@@ -76,6 +81,8 @@ model {
   agent -> splitty.mcp 'reads terminals, drives the workspace' {
     technology 'MCP'
   }
+  splitty.gpui -> splitty.agent 'uses local observations and explicit sends'
+  splitty.server -> splitty.agent 'runs the private WSL adapter in the Windows payload'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
   splitty.client_core -> splitty.server 'links the server and starts it in-process on Linux and macOS (the embedded service), then connects over its native framed pipe'

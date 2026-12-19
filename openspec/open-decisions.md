@@ -9,7 +9,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 ## Points
 
 - **`agent-session-view` ASV-2** (2026-12-19, provisional, tbd, design.md) Resolve installed CLIs once per Linux service and run the selected program as the PTY root. This avoids shell injection and stale input, at the cost of shell aliases and a prompt after exit. Alt+Shift-click opens a single-use bypass confirmation.
-- **`agent-session-view` ASV-1** (2026-12-19, provisional, tbd, design.md) Start with Linux local desktop access and a vendored library snapshot. A negotiated host service could extend access to remote terminals.
+- **`agent-session-view` ASV-1** (2026-12-19, provisional, tbd, design.md) Start with local Linux access, including the selected WSL distribution and a vendored library snapshot. A negotiated host service could extend access to remote terminals.
 - **`desktop-screen-handoff` DSH-1** (2026-12-19, provisional, tbd, design.md) Opt in explicitly and resume a helper in a dedicated desktop instance. Alternative: combine multiple backends in an open window.
 
 - **`server-terminal-state` STS-1** (2026-12-18, provisional, tbd, design.md) Use a portable Rust emulator, negotiated VT snapshots and ordered live bytes. Alternatives include a shared native emulator or a cell-difference protocol.

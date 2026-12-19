@@ -11,4 +11,5 @@
 ## 2. Verification
 
 - [x] 2.1 Run targeted unit and in-process tests for the changed paths.
-- [x] 2.2 Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, cargo test -p splitty-gpui --features ui-test-support and openspec validate --specs.
+- [ ] 2.2 Independently review the integrated result across model families. Record the probe and decisions and recheck blockers.
+- [ ] 2.3 Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, cargo test -p splitty-gpui --features ui-test-support and openspec validate --specs.

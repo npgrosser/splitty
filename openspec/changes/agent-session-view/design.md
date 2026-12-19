@@ -16,15 +16,24 @@ Use lazy shared local watches with bounded publication and selected history read
 
 ## Architecture impact
 
-Existing core protocol to PTY, client native_workspace to client_workspace and gpui_workspace to client_workspace relationships carry attachment evidence. The desktop workspace owns a nested local adapter. Update the attachment and desktop sections of docs/architecture.md. No new internal component edge.
+Existing core protocol to PTY, client native_workspace to client_workspace and gpui_workspace to client_workspace relationships carry attachment evidence. The desktop workspace subscribes to splitty-agent. Linux embeds the worker.
+On Windows the desktop starts one matching desktop-agents child through
+wsl.exe with the prepared distribution, backend path and configuration.
+This puts process identity checks, native adapters and receipt storage in the
+same Linux environment as the PTY. The worker has no listening socket or
+access through the public host protocol. It exits with its private pipes.
+A version handshake precedes bounded, length-prefixed messages. Window
+routes are opaque and the UI checks their current attachment before acting.
+A broken or mismatched stream closes subscriptions without replaying sends.
+The terminal and any retained Screen have independent lifetimes.
 
 ## Risks / Trade-offs
 
-Native history flushes can lag. Process exit and PID reuse invalidate evidence. Explicit manual associations are user assertions. An outage must disable delivery. Exercise failure paths with isolated fake sessions and view tests. Desktop-only access precludes remote and WSL agents for now.
+Native history flushes can lag. Process exit and PID reuse invalidate evidence. Explicit manual associations are user assertions. An outage must disable delivery. Exercise failure paths with isolated fake sessions and view tests. The Windows package must ship the matching worker. Older explicit backends can still run terminals without an agent connection.
 
 ## Provisional decisions
 
-- ASV-1 (provisional, tbd) Start with Linux local desktop access and a vendored library snapshot until a published revision is available. The alternative is a negotiated host service supporting remote terminals.
+- ASV-1 (provisional, tbd) Start with local Linux access, including the selected WSL distribution and a vendored library snapshot until a published revision is available. The alternative is a negotiated host service supporting remote terminals.
 
 ## Conversation layout
 

@@ -47,6 +47,11 @@ views {
     include splitty.client_core.*, splitty.client_core.* -> splitty.core.*, splitty.client_core.* -> splitty.server.*, splitty.client_core.* -> splitty.transport.*, splitty.client_core.* -> splitty.remote.*
   }
 
+  view agent of splitty.agent {
+    title 'Local agent access'
+    include splitty.agent.*, splitty.gpui.* -> splitty.agent.*, splitty.server.* -> splitty.agent.*
+  }
+
   view gpui of splitty.gpui {
     title 'splitty-gpui components'
     description 'The native desktop app and the client core it uses.'

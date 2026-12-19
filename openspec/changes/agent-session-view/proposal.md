@@ -6,7 +6,7 @@ Reading the last prompt and answer in a busy terminal requires scrolling through
 
 ## What Changes
 
-Add a local Linux desktop Agents overview and session view, a shell identity hint on attachment, explicit session selection where evidence is incomplete, and tracked native message sends. Allow one-shot starts of installed agents in local terminal tabs with an optional confirmed bypass. Exclude remote agent access, terminal scraping, approval automation, token streaming and automatic retries.
+Add an Agents overview for local Linux and Windows/WSL terminals and session view, a shell identity hint on attachment, explicit session selection where evidence is incomplete, and tracked native message sends. Allow one-shot starts of installed agents in local terminal tabs with an optional confirmed bypass. Exclude remote agent access, terminal scraping, approval automation, token streaming and automatic retries.
 
 ## Capabilities
 
@@ -20,4 +20,4 @@ An additive local tab operation is gated on the shell-profile response. The opti
 
 ## Impact
 
-Desktop, native client attachment state and server attachment events. An optional session marker distinguishes an agent PTY root during adoption. No agent configuration or restart commands are stored.
+Desktop, native client attachment state, server attachment events and a private agent worker in the Windows WSL payload. An optional session marker distinguishes an agent PTY root during adoption. No agent configuration or restart commands are stored.

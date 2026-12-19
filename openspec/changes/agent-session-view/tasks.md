@@ -31,3 +31,10 @@
 
 - [x] 7.1 Discover installed CLIs and launch the selected program once in a new interactive PTY with no stored command. Cover detection, argv and inheritance in unit tests.
 - [x] 7.2 Open Chat on attachment and guard the optional bypass with a separate confirmation. Exercise the picker, cancellation and tab routing in view tests and an isolated desktop.
+
+## 8. Local Windows integration
+
+- [ ] 8.1 Run the agent worker in the selected WSL distribution through private pipes. Verify route isolation, disconnection and delivery with unit and in-process tests.
+- [ ] 8.2 Smoke-test launcher, unattended output and recovery after desktop exit. Only separate processes demonstrate independent lifetime.
+- [ ] 8.3 Independently review the integrated feature across model families, record the probe and decisions and recheck blockers.
+- [ ] 8.4 Run final workspace, UI, architecture and OpenSpec checks.

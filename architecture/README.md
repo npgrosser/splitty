@@ -19,6 +19,7 @@ into operating-system processes.
 | `core.c4` | The components of `splitty-core` and their relationships |
 | `transport.c4` | Platform-neutral native framing, negotiation and resource accounting |
 | `client-core.c4` | The UI-free native client of the native app, its local workspace model and its dependencies on the service crates |
+| `agent.c4` | Local agent watches, delivery and the private WSL adapter |
 | `gpui.c4` | The native desktop app (GPUI): window, workspace, terminal engine and startup |
 | `server.c4` | The components of `splitty-server` (the `splitty` binary) and their relationships, also into the core |
 | `remote.c4` | The components of `splitty-remote` (SSH, install, handshake, bridge, tunnel, known hosts) and their relationships |
@@ -65,7 +66,7 @@ finds the components of a capability.
 ## Conventions
 
 **Containers are the crates.** `splitty-core`, `splitty-server`,
-`splitty-client-core` and `splitty-gpui` are containers,
+`splitty-client-core`, `splitty-agent` and `splitty-gpui` are containers,
 next to the stores. The core is a container of its own,
 although it is only ever linked into the `splitty` binary and the native desktop app. That way each
 crate's components sit in one place, and a relationship into the core reads as the use of a

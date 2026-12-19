@@ -1,0 +1,19 @@
+model {
+  extend splitty.agent {
+    agent_api = component 'Subscriptions' {
+      metadata { module 'splitty_agent' }
+    }
+    agent_host = component 'Linux adapters, session evidence and receipts' {
+      metadata { module 'splitty_agent::host' }
+    }
+    agent_bridge = component 'Private desktop pipes' {
+      metadata { module 'splitty_agent::bridge' }
+    }
+
+    agent_api -> agent_host 'Start the shared Linux worker'
+    agent_host -> agent_api 'Produce observations and consume explicit requests'
+    agent_bridge -> agent_api 'Carry typed subscriptions over bounded WSL pipes'
+  }
+  splitty.gpui.gpui_workspace -> splitty.agent.agent_api 'Observe local agents and submit explicit messages'
+  splitty.server.main -> splitty.agent.agent_api 'Run the local WSL adapter'
+}

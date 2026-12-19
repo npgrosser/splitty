@@ -67,16 +67,21 @@ Once an attached view is wired, it measures its pane again and reports that size
 
 An optional `shellPid` on `attached` belongs to the current terminal binding.
 The client carries it through catalog refreshes for unchanged routes. The
-Linux desktop checks local source ownership and attachment readiness before
+desktop checks local source ownership and attachment readiness before
 exposing it to the agent adapter. A remote PID has no local meaning.
 
 The terminal stays subscribed while its pane displays the [agent session
 view](agent-sessions.md). Each pane retains its editor and selected address.
-The desktop shares two lazy agentctl watches on a separate Tokio runtime.
+The `splitty-agent` worker shares two lazy agentctl watches. Linux embeds
+it directly. The Windows app runs the adapter in the prepared local WSL
+distribution through the bundled backend’s hidden `desktop-agents` command.
+A versioned private pipe carries bounded queries, observations and explicit
+sends. Disconnect ends the subscriptions without retrying any sends. It does
+not affect the terminal owner. There is no SSH or daemon endpoint for chat.
 Chat panels subscribe to history events. The Agents menu subscribes to
 status on local attachment. Foreground CLI names can reveal the switch
 without authorizing transcript reads or delivery.
-The index is per window and keeps terminal tokens for route revalidation.
+The index uses opaque pane IDs. Each window revalidates the terminal binding.
 Bounded channels deliver the newest snapshot to each panel. History comes
 from native adapter reads. The terminal stream never drives message parsing.
 A prompt goes through an explicit exact-address send and receipt inspection.

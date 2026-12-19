@@ -6,7 +6,7 @@ Offer a compact view and safe native messaging for an existing local terminal ag
 
 ### Requirement: Preserve terminal identity
 
-Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to local Linux panes and invalidate the view on binding replacement.
+Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to local Linux panes (including the selected WSL distribution on Windows) and invalidate the view on binding replacement.
 
 #### Scenario: An agent needs approval
 - **WHEN** a bound agent reports a wait
@@ -55,7 +55,7 @@ SHALL NOT authorize session association, transcript access or delivery.
 - **THEN** the terminal offers the switch directly without requiring a launcher or prior chat visit
 
 ### Requirement: One-shot local agent tabs
-The Linux desktop SHALL offer installed Claude Code, Codex and Antigravity launchers advertised by the local service. A launch SHALL create one interactive terminal tab and open its session view using the usual binding rules. A permission bypass SHALL require a separate expert gesture and explicit confirmation for each launch.
+For local Linux and WSL terminals the desktop SHALL offer installed Claude Code, Codex and Antigravity launchers advertised by the local service. A launch SHALL create one interactive terminal tab and open its session view using the usual binding rules. A permission bypass SHALL require a separate expert gesture and explicit confirmation for each launch.
 
 #### Scenario: An installed agent is selected
 - **WHEN** a local terminal's new tab menu starts an advertised agent
@@ -68,3 +68,11 @@ The Linux desktop SHALL offer installed Claude Code, Codex and Antigravity launc
 #### Scenario: A window connects to an older service
 - **WHEN** the profile response omits launchers
 - **THEN** ordinary shell tabs remain available without agent launch choices
+
+### Requirement: Private Windows agent access
+
+The Windows desktop SHALL use the prepared local WSL target for agent access. An incompatible or disconnected adapter SHALL leave terminal control available and SHALL NOT retry a message.
+
+#### Scenario: Losing contact during a send
+- **WHEN** the worker connection ends before the desktop sees a send acknowledgement
+- **THEN** the terminal remains usable and opening a new view does not resubmit the message
