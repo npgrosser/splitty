@@ -8,7 +8,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,6 +23,9 @@ use crate::pty::{ProcessResult, PtyError};
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a running keeper may take to say hello or confirm a claim.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// A resize is synchronous in the size policy. Bound the wait even if a
+/// live keeper stops making progress on the socket.
+const RESIZE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Input per frame; larger writes go in several.
 const MAX_INPUT_FRAME: usize = 512 * 1024;
 const RECONNECT_ATTEMPTS: u32 = 5;
@@ -155,6 +158,12 @@ pub struct KeptTerminal {
     shared: Arc<Shared>,
 }
 
+struct PendingResize {
+    cols: u16,
+    rows: u16,
+    reply: mpsc::Sender<io::Result<()>>,
+}
+
 struct Shared {
     session_id: String,
     socket: PathBuf,
@@ -162,6 +171,8 @@ struct Shared {
     /// The size the keeper's terminal had when it said hello; zeros from a
     /// keeper that does not tell.
     size: (u16, u16),
+    checked_resize: bool,
+    resizes: Mutex<HashMap<u32, PendingResize>>,
     /// The connection frames go out on; replaced after a reconnect.
     stream: Mutex<Option<UnixStream>>,
     next_seq: AtomicU32,
@@ -244,12 +255,20 @@ impl KeptTerminal {
         again_end: u64,
         feed: Arc<dyn Feed>,
     ) -> io::Result<Self> {
+        // A stalled keeper must not leave the writer locked indefinitely,
+        // even if an input frame fills the socket just before a resize.
+        stream.set_write_timeout(Some(RESIZE_TIMEOUT))?;
         let reader = stream.try_clone()?;
         let shared = Arc::new(Shared {
             session_id: hello.session_id.clone(),
             socket,
             pid: hello.pid,
             size: (hello.cols, hello.rows),
+            checked_resize: hello
+                .capabilities
+                .iter()
+                .any(|cap| cap == wire::RESIZE_RESULT),
+            resizes: Mutex::default(),
             stream: Mutex::new(Some(stream)),
             next_seq: AtomicU32::new(1),
             pending: Mutex::new(HashMap::new()),
@@ -258,13 +277,10 @@ impl KeptTerminal {
             // for the session from the start; its `exited` frame follows.
             done_tx: watch::channel(hello.exited.is_some()).0,
             result: Mutex::new(hello.exited.clone().map(ProcessResult::from)),
-            state: Mutex::new(ClientState {
-                offset,
-                again_end,
-                ..ClientState::default()
-            }),
+            state: Mutex::default(),
             feed,
         });
+        shared.resumed(offset, again_end, &hello);
         let reading = Arc::clone(&shared);
         std::thread::Builder::new()
             .name(format!("keeper-client-{}", hello.session_id))
@@ -274,9 +290,35 @@ impl KeptTerminal {
 }
 
 impl Shared {
+    /// Called before reading any output, on first adoption and on reconnect.
+    /// A truncated ring may start inside an escape sequence or UTF-8 character.
+    fn resumed(&self, offset: u64, again_end: u64, hello: &Hello) {
+        let gap = {
+            let mut state = self.state.lock().expect("keeper client");
+            let gap = offset > state.offset;
+            state.offset = state.offset.max(offset);
+            state.again_end = state.again_end.max(again_end);
+            gap
+        };
+        if gap {
+            self.feed.discontinuity();
+        }
+        if hello.cols > 0 && hello.rows > 0 {
+            self.feed.resized(hello.cols, hello.rows);
+        }
+    }
+
+    fn write_connected(stream: &mut UnixStream, frame: &Frame) -> io::Result<()> {
+        wire::write_frame(stream, frame).inspect_err(|_| {
+            // A timeout may leave a partial frame. Make the reader open a
+            // fresh connection before any more commands go to the keeper.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        })
+    }
+
     fn send(&self, frame: &Frame) -> io::Result<()> {
         match self.stream.lock().expect("keeper stream").as_mut() {
-            Some(stream) => wire::write_frame(stream, frame),
+            Some(stream) => Self::write_connected(stream, frame),
             None => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "the keeper connection is closed",
@@ -295,6 +337,10 @@ impl Shared {
                     Ok(None) | Err(_) => break false,
                 }
             };
+            // Stop admitting requests on the old connection before failing
+            // its waiters. Replies never migrate to the next connection.
+            self.stream.lock().expect("keeper stream").take();
+            self.resizes.lock().expect("keeper resizes").clear();
             {
                 let state = self.state.lock().expect("keeper client");
                 if state.released || state.acknowledged {
@@ -320,12 +366,13 @@ impl Shared {
     fn handle(&self, frame: Frame) {
         match frame {
             Frame::Output { offset, data } => {
-                let (skip, split) = {
+                let (gap, skip, split) = {
                     let mut state = self.state.lock().expect("keeper client");
                     let end = offset + u64::try_from(data.len()).unwrap_or(0);
                     if end <= state.offset {
                         return;
                     }
+                    let gap = offset > state.offset;
                     let start = offset.max(state.offset);
                     let skip = usize::try_from(start - offset).unwrap_or(0).min(data.len());
                     state.offset = end;
@@ -333,8 +380,11 @@ impl Shared {
                     let again = usize::try_from(state.again_end.saturating_sub(start))
                         .unwrap_or(usize::MAX)
                         .min(data.len() - skip);
-                    (skip, skip + again)
+                    (gap, skip, skip + again)
                 };
+                if gap {
+                    self.feed.discontinuity();
+                }
                 if split > skip {
                     self.feed.record_again(&data[skip..split]);
                 }
@@ -368,6 +418,19 @@ impl Shared {
                     });
                 }
             }
+            Frame::ResizeResult { seq, error } => {
+                let pending = self.resizes.lock().expect("keeper resizes").remove(&seq);
+                if let Some(resize) = pending {
+                    let result = match error {
+                        Some(error) => Err(io::Error::other(error)),
+                        None => {
+                            self.feed.resized(resize.cols, resize.rows);
+                            Ok(())
+                        }
+                    };
+                    let _ = resize.reply.send(result);
+                }
+            }
             Frame::Foreground { pid } => {
                 self.foreground.store(pid.unwrap_or(0), Ordering::Relaxed);
             }
@@ -394,46 +457,33 @@ impl Shared {
                 continue;
             };
             let from = self.state.lock().expect("keeper client").offset;
-            if stream.set_read_timeout(Some(ANSWER_TIMEOUT)).is_err() {
+            if stream.set_read_timeout(Some(ANSWER_TIMEOUT)).is_err()
+                || stream.set_write_timeout(Some(RESIZE_TIMEOUT)).is_err()
+            {
                 continue;
             }
-            let Ok(Some(Frame::Hello(hello))) = wire::read_frame(&mut stream) else {
+            let Ok(Some(Frame::Hello(mut hello))) = wire::read_frame(&mut stream) else {
                 continue;
             };
-            let claim = Frame::Claim {
-                takeover: true,
-                from: Some(from),
+            if hello.session_id != self.session_id
+                || hello.protocol != PROTOCOL
+                || (self.checked_resize
+                    && !hello
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == wire::RESIZE_RESULT))
+            {
+                continue;
+            }
+            let Ok(resumed) =
+                Found::claim_with_hello(&mut stream, true, Some(from), Some(&mut hello))
+            else {
+                continue;
             };
-            if wire::write_frame(&mut stream, &claim).is_err() {
-                continue;
-            }
-            match wire::read_frame(&mut stream) {
-                Ok(Some(Frame::Claimed {
-                    lost,
-                    from: resumed,
-                })) => {
-                    if lost {
-                        tracing::warn!(
-                            session = %self.session_id,
-                            "output the keeper no longer held was lost ({} bytes)",
-                            resumed.saturating_sub(from)
-                        );
-                    }
-                }
-                _ => continue,
-            }
-            if stream.set_read_timeout(None).is_err() {
-                continue;
-            }
             let Ok(writer) = stream.try_clone() else {
                 continue;
             };
-            // What the keeper buffered while this process was not connected
-            // is read again, as at an adoption.
-            {
-                let mut state = self.state.lock().expect("keeper client");
-                state.again_end = state.again_end.max(hello.buffer_end);
-            }
+            self.resumed(resumed, hello.buffer_end, &hello);
             *self.stream.lock().expect("keeper stream") = Some(writer);
             return Some(stream);
         }
@@ -510,7 +560,64 @@ impl Terminal for KeptTerminal {
     }
 
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        self.shared.send(&Frame::Resize { cols, rows })
+        if !self.reports_resize() {
+            return self.shared.send(&Frame::Resize { cols, rows });
+        }
+        let seq = self.shared.next_seq.fetch_add(1, Ordering::Relaxed);
+        let (reply, result) = mpsc::channel();
+        {
+            let mut writer = self.shared.stream.lock().expect("keeper stream");
+            let stream = writer.as_mut().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "the keeper connection is closed")
+            })?;
+            self.shared
+                .resizes
+                .lock()
+                .expect("keeper resizes")
+                .insert(seq, PendingResize { cols, rows, reply });
+            if let Err(error) =
+                Shared::write_connected(stream, &Frame::ResizeChecked { seq, cols, rows })
+            {
+                self.shared
+                    .resizes
+                    .lock()
+                    .expect("keeper resizes")
+                    .remove(&seq);
+                return Err(error);
+            }
+        }
+        match result.recv_timeout(RESIZE_TIMEOUT) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "keeper disconnected during resize",
+            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // This PTY might already have changed size. Reconnect for
+                // its actual size if the acknowledgement is still missing.
+                let writer = self.shared.stream.lock().expect("keeper stream");
+                if self
+                    .shared
+                    .resizes
+                    .lock()
+                    .expect("keeper resizes")
+                    .remove(&seq)
+                    .is_some()
+                {
+                    if let Some(stream) = writer.as_ref() {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    }
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "keeper resize timed out",
+                ))
+            }
+        }
+    }
+
+    fn reports_resize(&self) -> bool {
+        self.shared.checked_resize
     }
 
     fn initial_size(&self) -> Option<(u16, u16)> {
@@ -640,11 +747,11 @@ impl Found {
     /// session runs on it.
     pub fn take_over(self) -> io::Result<Adoption> {
         let Found {
-            hello,
+            mut hello,
             socket,
             mut stream,
         } = self;
-        let from = Self::claim(&mut stream, true, None)?;
+        let from = Self::claim_with_hello(&mut stream, true, None, Some(&mut hello))?;
         Ok(Adoption {
             hello,
             socket,
@@ -667,14 +774,41 @@ impl Found {
 
     /// Claim the keeper; the offset its output resumes from.
     pub fn claim(stream: &mut UnixStream, takeover: bool, from: Option<u64>) -> io::Result<u64> {
+        Self::claim_with_hello(stream, takeover, from, None)
+    }
+
+    fn claim_with_hello(
+        stream: &mut UnixStream,
+        takeover: bool,
+        from: Option<u64>,
+        hello: Option<&mut Hello>,
+    ) -> io::Result<u64> {
         // Before the claim: a keeper that refuses hangs up, and macOS refuses
         // socket options on a connection whose other end has closed.
         stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         wire::write_frame(stream, &Frame::Claim { takeover, from })?;
         let claimed = wire::read_frame(stream)?;
-        let _ = stream.set_read_timeout(None);
         match claimed {
-            Some(Frame::Claimed { from, .. }) => Ok(from),
+            Some(Frame::Claimed {
+                from: resumed,
+                lost,
+                size,
+            }) => {
+                stream.set_read_timeout(None)?;
+                if let Some(hello) = hello {
+                    if let Some(size) = size {
+                        (hello.cols, hello.rows) = size;
+                    }
+                    if lost {
+                        tracing::warn!(
+                            session = %hello.session_id,
+                            "output the keeper no longer held was lost ({} bytes)",
+                            resumed.saturating_sub(from.unwrap_or(0))
+                        );
+                    }
+                }
+                Ok(resumed)
+            }
             Some(Frame::Busy) => Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 "another client controls the session",

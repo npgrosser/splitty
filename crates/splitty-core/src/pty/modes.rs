@@ -21,7 +21,8 @@
 //!   the retained output, the replay's pushes and pops start from an empty
 //!   stack.
 //!
-//! Synchronized output (`?2026`) belongs to one frame and is not followed.
+//! Synchronized output (`?2026`) delays a checkpoint until the frame
+//! completes. It is never restored as a persistent terminal mode.
 //! Where terminals differ, the tracker follows xterm: its soft reset, and a
 //! reset of a mouse encoding that is not in effect, which changes nothing.
 //!
@@ -80,7 +81,16 @@ enum State {
         start: u64,
     },
     /// In a CSI sequence too long to change a mode, up to its final byte.
-    CsiIgnore,
+    CsiIgnore {
+        possible_conceal: bool,
+    },
+    /// DCS parameters and intermediates, before the final byte.
+    Dcs,
+    /// The first byte after the APC introducer.
+    Apc,
+    /// Header of a Kitty graphics command. Reuse the bounded CSI buffer
+    /// to distinguish capability queries from image transfers.
+    Kitty,
     /// In an OSC (`osc`, which BEL also ends), DCS, APC, PM or SOS string.
     String {
         osc: bool,
@@ -268,6 +278,12 @@ pub struct ModeTracker {
     cursor_style: Tracked<u32>,
     /// `CSI > 4 ; Pv m`.
     modify_other_keys: Tracked<u32>,
+    /// Text snapshots cannot reproduce sixel or Kitty image placements.
+    graphics: bool,
+    /// SGR 28 ends concealment for new text only. Existing cells may
+    /// remain hidden on either screen or in scrollback until a reset.
+    concealed: bool,
+    pub(super) synchronized: bool,
 }
 
 impl Default for ModeTracker {
@@ -289,6 +305,9 @@ impl ModeTracker {
             encoding: Tracked::default(),
             cursor_style: Tracked::default(),
             modify_other_keys: Tracked::default(),
+            graphics: false,
+            concealed: false,
+            synchronized: false,
         }
     }
 
@@ -329,6 +348,48 @@ impl ModeTracker {
             csi(&mut out, &format!("?{mode}h"));
             self.keyboard[1].restore(oldest, &mut out);
         }
+        self.restore_modes(oldest, &mut out);
+        out
+    }
+
+    /// A snapshot paints both screens itself. The primary keyboard stack
+    /// precedes the painting and the active screen's modes follow it.
+    pub(super) fn snapshot_prefix(&self, out: &mut Vec<u8>) {
+        self.keyboard[0].restore(self.position, out);
+    }
+
+    pub(super) fn snapshot_suffix(&self, out: &mut Vec<u8>, alternate: bool) -> Option<()> {
+        if self.graphics
+            || self.concealed
+            || self.synchronized
+            || self.screens.current().is_some() != alternate
+        {
+            return None;
+        }
+        if alternate {
+            self.keyboard[1].restore(self.position, out);
+        }
+        self.restore_modes(self.position, out);
+        // The next live bytes can finish a split CSI. Never regenerate an
+        // incomplete string such as an OSC clipboard write or an image.
+        match self.state {
+            State::Ground => {}
+            State::Escape { .. } => out.push(ESC),
+            State::Csi { .. } => {
+                out.extend_from_slice(b"\x1b[");
+                out.extend_from_slice(&self.csi);
+            }
+            State::EscapeIntermediate
+            | State::CsiIgnore { .. }
+            | State::String { .. }
+            | State::Dcs
+            | State::Kitty
+            | State::Apc => return None,
+        }
+        Some(())
+    }
+
+    fn restore_modes(&self, oldest: u64, out: &mut Vec<u8>) {
         for (flag, &(mode, fresh)) in self.flags.iter().zip(FLAGS.iter()) {
             let Some(Some(on)) = flag.restored(oldest, fresh) else {
                 continue;
@@ -336,22 +397,21 @@ impl ModeTracker {
             match (mode, on) {
                 (66, true) => out.extend_from_slice(b"\x1b="),
                 (66, false) => out.extend_from_slice(b"\x1b>"),
-                (_, true) => csi(&mut out, &format!("?{mode}h")),
-                (_, false) => csi(&mut out, &format!("?{mode}l")),
+                (_, true) => csi(out, &format!("?{mode}h")),
+                (_, false) => csi(out, &format!("?{mode}l")),
             }
         }
         if let Some(style) = self.cursor_style.restored(oldest, 0) {
-            csi(&mut out, &format!("{style} q"));
+            csi(out, &format!("{style} q"));
         }
         for tracked in [self.mouse, self.encoding] {
             if let Some(Some(mode)) = tracked.restored(oldest, None) {
-                csi(&mut out, &format!("?{mode}h"));
+                csi(out, &format!("?{mode}h"));
             }
         }
         if let Some(level) = self.modify_other_keys.restored(oldest, 0) {
-            csi(&mut out, &format!(">4;{level}m"));
+            csi(out, &format!(">4;{level}m"));
         }
-        out
     }
 
     fn step(&mut self, byte: u8, at: u64) {
@@ -362,6 +422,9 @@ impl ModeTracker {
                 return;
             }
             ESC => {
+                if self.state == State::Kitty {
+                    self.finish_kitty_header();
+                }
                 self.state = State::Escape { start: at };
                 return;
             }
@@ -375,7 +438,9 @@ impl ModeTracker {
                     self.state = State::Csi { start };
                 }
                 b']' => self.state = State::String { osc: true },
-                b'P' | b'X' | b'^' | b'_' => self.state = State::String { osc: false },
+                b'P' => self.state = State::Dcs,
+                b'_' => self.state = State::Apc,
+                b'X' | b'^' => self.state = State::String { osc: false },
                 0x20..=0x2f => self.state = State::EscapeIntermediate,
                 0x30..=0x7e => {
                     self.state = State::Ground;
@@ -392,7 +457,11 @@ impl ModeTracker {
             }
             State::Csi { start } => match byte {
                 0x20..=0x3f if self.csi.len() < CSI_MAX => self.csi.push(byte),
-                0x20..=0x3f => self.state = State::CsiIgnore,
+                0x20..=0x3f => {
+                    self.state = State::CsiIgnore {
+                        possible_conceal: self.csi.contains(&b'8') || byte == b'8',
+                    }
+                }
                 0x40..=0x7e => {
                     self.state = State::Ground;
                     let body = std::mem::take(&mut self.csi);
@@ -402,9 +471,42 @@ impl ModeTracker {
                 0x80..=0xff => self.state = State::Ground,
                 _ => {}
             },
-            State::CsiIgnore => {
+            State::CsiIgnore { possible_conceal } => {
                 if matches!(byte, 0x40..=0x7e | 0x80..=0xff) {
+                    // Fail closed on an overlong SGR that may contain 8.
+                    self.concealed |= byte == b'm' && possible_conceal;
                     self.state = State::Ground;
+                } else if byte == b'8' {
+                    self.state = State::CsiIgnore {
+                        possible_conceal: true,
+                    };
+                }
+            }
+            State::Dcs => {
+                // A sixel introducer has numeric parameters only. In
+                // particular, DECRQSS (DCS $ q) is a query.
+                if !matches!(byte, b'0'..=b'9' | b';') {
+                    self.graphics |= byte == b'q';
+                    self.state = State::String { osc: false };
+                }
+            }
+            State::Apc => {
+                if byte == b'G' {
+                    self.csi.clear();
+                    self.state = State::Kitty;
+                } else {
+                    self.state = State::String { osc: false };
+                }
+            }
+            State::Kitty => {
+                if byte == b';' {
+                    self.finish_kitty_header();
+                    self.state = State::String { osc: false };
+                } else if self.csi.len() == CSI_MAX {
+                    self.graphics = true;
+                    self.state = State::String { osc: false };
+                } else {
+                    self.csi.push(byte);
                 }
             }
             State::String { osc } => {
@@ -413,6 +515,10 @@ impl ModeTracker {
                 }
             }
         }
+    }
+
+    fn finish_kitty_header(&mut self) {
+        self.graphics |= !self.csi.split(|&byte| byte == b',').any(|p| p == b"a=q");
     }
 
     /// `ESC` followed by the final byte `last`.
@@ -448,6 +554,25 @@ impl ModeTracker {
         }
         let mut values = params.split(|&byte| byte == b';').map(parameter);
         match (marker, intermediates, last) {
+            (None, b"", b'm') if !self.concealed => {
+                // avt drops SGR 8. Never synthesize visible cells from
+                // hidden ones. Color components with value 8 are common.
+                while let Some(value) = values.next() {
+                    match value {
+                        Some(8) => {
+                            self.concealed = true;
+                            break;
+                        }
+                        Some(38 | 48 | 58) => {
+                            if matches!(values.clone().next(), Some(Some(2 | 5))) {
+                                let components = if values.next() == Some(Some(2)) { 3 } else { 1 };
+                                values.nth(components - 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             (Some(b'?'), b"", b'h' | b'l') => {
                 for mode in values.flatten() {
                     self.dec_mode(mode, last == b'h', at);
@@ -489,6 +614,7 @@ impl ModeTracker {
     /// `CSI ? mode h` (`on`) or `CSI ? mode l`.
     fn dec_mode(&mut self, mode: u32, on: bool, at: u64) {
         match mode {
+            2026 => self.synchronized = on,
             47 | 1047 | 1049 => self.screens.switch(on.then_some(mode), at),
             // Resetting any tracking mode turns mouse tracking off.
             9 | 1000 | 1002 | 1003 => self.mouse.change(on.then_some(mode), at),
@@ -517,6 +643,9 @@ impl ModeTracker {
 
     /// `ESC c`: every mode as in a fresh terminal, on the normal screen.
     fn full_reset(&mut self, at: u64) {
+        self.graphics = false;
+        self.concealed = false;
+        self.synchronized = false;
         self.screens.switch(None, at);
         for stack in &mut self.keyboard {
             stack.reset(at);

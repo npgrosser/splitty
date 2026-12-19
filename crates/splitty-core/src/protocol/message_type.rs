@@ -17,6 +17,10 @@ pub enum MessageType {
     SettingsChanged,
     #[serde(rename = "attached")]
     Attached,
+    #[serde(rename = "terminal.snapshot")]
+    TerminalSnapshot,
+    #[serde(rename = "terminal.ready")]
+    TerminalReady,
     #[serde(rename = "closed")]
     Closed,
     #[serde(rename = "error")]
@@ -148,6 +152,8 @@ mod tests {
         match kind {
             SettingsChanged => event(ServerEvent::settings_changed(json!({}))),
             Attached => event(ServerEvent::session_attached("s1", None, None, None)),
+            TerminalSnapshot => event(ServerEvent::terminal_snapshot("s1", 1, 80, 24)),
+            TerminalReady => event(ServerEvent::terminal_ready("s1", 1)),
             Closed => event(ServerEvent::session_closed("s1", Some(0))),
             Error => event(ServerEvent::error(Some("s1".into()), "gone")),
             Bell => event(ServerEvent::bell("s1")),
@@ -237,6 +243,8 @@ mod tests {
         let all = [
             SettingsChanged,
             Attached,
+            TerminalSnapshot,
+            TerminalReady,
             Closed,
             Error,
             Bell,

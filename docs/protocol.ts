@@ -404,14 +404,24 @@ interface JobControlError {
 // - Mux messages: Layout operations (split, move, etc.)
 // ============================================================================
 
-// --- Session Messages (existing, unchanged) ---
+// --- Session Messages ---
 
 /** Attach to an existing PTY session (resubscribe to output). */
 interface SessionAttach {
   type: "attach";
+  /** Opt into ordered sizes and snapshots if welcome includes terminal-state-v1.
+   * Without a snapshot before attached, treat the initial bytes as legacy replay. */
+  terminalState?: boolean;
   id: string;
   cols?: number;
   rows?: number;
+}
+
+/** Request replacement on an opted-in stream. No resize or new attached event.
+ * When state cannot be represented the existing stream simply continues. */
+interface TerminalResync {
+  type: "terminal.resync";
+  id: string;
 }
 
 /** Detach from a PTY session (stop receiving output, keep session alive). */
@@ -452,7 +462,7 @@ interface SessionResize {
   cols: number;
   rows: number;
   /**
-   * "pty-size-v1": the first report after an attach. When the PTY size does not
+   * "pty-size-v1": the first report after byte replay. Omit after a snapshot. When the PTY size does not
    * change, the server resizes the PTY by one row and back, so its processes
    * redraw after the replay (older servers: the client sends both resizes).
    */
@@ -647,6 +657,7 @@ interface MuxWorkspaceResync {
 type ClientMessage =
   | PortCatalogRequest
   | SessionAttach
+  | TerminalResync
   | SessionDetach
   | SessionInput
   | SessionInputBytes
@@ -701,6 +712,23 @@ interface SessionEvent extends ServerEvent {
 }
 
 // --- Session Lifecycle Events ---
+
+/** Begin a replacement for this session only. Feed intervening binary
+ * payloads (up to 32 KiB each) to a fresh terminal at this size in replay
+ * mode, suppressing effects and replies. The revision is session-local. */
+interface TerminalSnapshot extends SessionEvent {
+  type: "terminal.snapshot";
+  revision: number;
+  cols: number;
+  rows: number;
+}
+
+/** Commit only the matching snapshot. Subsequent payloads are live once
+ * attached. On initial attach this marker precedes attached. */
+interface TerminalReady extends SessionEvent {
+  type: "terminal.ready";
+  revision: number;
+}
 
 /** Reattached to an existing PTY session. */
 interface SessionAttached extends SessionEvent {
@@ -792,6 +820,8 @@ interface Bell extends SessionEvent {
  * is reconfigured, on attach before the replay, and in answer
  * to each of a connection's resizes (also when unchanged). Clients show the
  * session at this size and ignore one outside 1–1000 columns or 1–500 rows.
+ * Opted-in streams receive applied sizes in capture order with output,
+ * including intermediate sizes during a redraw requested by another viewer.
  */
 interface SessionSize extends SessionEvent {
   type: "size";
@@ -890,7 +920,7 @@ interface MuxWelcome extends ServerEvent {
    * remove_replies and mark_sent, viewer.review_answer, and the endpoints
    * under /api/viewer; a window offers none of them without it.
    */
-  capabilities?: string[]; // includes "workspace-catalog-v1", "screen-placement-v1", "hub-host-decisions-v1", "ssh-prompts-v1", "hub-auto-forward-v1" and "hub-host-state-v1" (local main connections only), "server-templates-v1", "managed-jobs-v1", "editor-open-v1", "file-offer-v1", "upload-control-v1", "pty-size-v1", "terminal-input-bytes-v1", "layout-arrange-v1", "tab-select-v1", "tab-placement-v1", "viewer-v1", "viewer-annotations-v1", "program-status-v1", "close-assessment-v1", "notification-notices-v1", "screen-names-v1", "template-names-v1", "scratchpad-versions-v1", "viewer-reviews-v1", "tab-group-transfer-v1" and "port-catalog-v1"; absent on old servers
+  capabilities?: string[]; // includes "workspace-catalog-v1", "screen-placement-v1", "hub-host-decisions-v1", "ssh-prompts-v1", "hub-auto-forward-v1" and "hub-host-state-v1" (local main connections only), "server-templates-v1", "managed-jobs-v1", "editor-open-v1", "file-offer-v1", "upload-control-v1", "pty-size-v1", "terminal-state-v1", "terminal-input-bytes-v1", "layout-arrange-v1", "tab-select-v1", "tab-placement-v1", "viewer-v1", "viewer-annotations-v1", "program-status-v1", "close-assessment-v1", "notification-notices-v1", "screen-names-v1", "template-names-v1", "scratchpad-versions-v1", "viewer-reviews-v1", "tab-group-transfer-v1" and "port-catalog-v1"; absent on old servers
 }
 
 /** Summary of a screen in the ordered workspace snapshot. */
@@ -1101,6 +1131,8 @@ type ServerMessage =
   | SettingsChanged
   // Session lifecycle
   | SessionAttached
+  | TerminalSnapshot
+  | TerminalReady
   | SessionOutput
   | SessionClosed
   | SessionError

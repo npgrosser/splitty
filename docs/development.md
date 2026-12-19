@@ -3,8 +3,8 @@
 How to build, run and release Splitty from a checkout. How it is built inside
 is in [`architecture.md`](architecture.md) and the module map in
 [`architecture/`](../architecture/README.md); what the system guarantees is in
-[`openspec/specs/`](../openspec/specs/). The checks to run before a merge are
-listed in [`CLAUDE.md`](../CLAUDE.md#checks).
+[`openspec/specs/`](../openspec/specs/). See [Working together](working-together.md)
+for collaboration and review, and [AGENTS.md](../AGENTS.md#checks) for pre-merge checks.
 
 ## Tech stack
 

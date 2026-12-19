@@ -33,6 +33,13 @@ struct ShownByWindow {
     /// The tab groups, as (Screen, slot), of those panes.
     slots: HashSet<(String, String)>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Exposure {
+    Hidden,
+    Visible,
+    Focused,
+}
+
 pub(super) struct SourceRuntime {
     pub client: Client,
     owner: SourceToken,
@@ -54,10 +61,12 @@ pub(super) struct SourceRuntime {
     closed_sessions: HashSet<String>,
     pending_hide: HashSet<String>,
     pending_resize: HashSet<String>,
-    /// Sessions whose next size report follows their attach: only that
-    /// report asks the server to redraw at an unchanged size. Any later one
-    /// would make full-screen programs repaint for a layout change elsewhere.
+    /// Sessions whose attach fell back to byte replay. Only their first
+    /// size report asks the server to redraw at an unchanged size.
     redraw_pending: HashSet<String>,
+    /// Sessions that changed while another Screen, tab or window had the
+    /// user's attention. One request covers the whole background interval.
+    background_changes: HashMap<String, Exposure>,
     /// What this connection's server still has to hear for its size policy.
     presence: presence::ConnectionPresence,
     /// The windows' presence, read when a welcome is greeted.
@@ -107,6 +116,7 @@ impl SourceRuntime {
             pending_hide: HashSet::new(),
             pending_resize: HashSet::new(),
             redraw_pending: HashSet::new(),
+            background_changes: HashMap::new(),
             presence: presence::ConnectionPresence::default(),
             window_presence: presence::WindowPresences::default(),
             pty_sizes: HashMap::new(),
@@ -143,6 +153,68 @@ impl SourceRuntime {
     }
     pub fn id(&self) -> SourceId {
         self.owner.source_id()
+    }
+
+    fn terminal_state_supported(&self) -> bool {
+        self.presence.supported()
+            && self
+                .capabilities
+                .iter()
+                .any(|name| name == capability::TERMINAL_STATE)
+    }
+
+    fn exposure(&self, pane: &str) -> Exposure {
+        let Some((id, _)) = self
+            .shown_by
+            .iter()
+            .find(|(_, shown)| shown.panes.contains(pane))
+        else {
+            return Exposure::Hidden;
+        };
+        let presence = self.window_presence.get(*id);
+        if presence.in_use() {
+            Exposure::Focused
+        } else if presence.visible {
+            Exposure::Visible
+        } else {
+            Exposure::Hidden
+        }
+    }
+
+    /// Both worker transports bypass JSON processing for PTY frames.
+    /// Observe the bytes here before handing their delivery charge to the UI.
+    pub(super) fn binary_event(&mut self, window: &WindowWorkspace, event: Box<Event>) -> Update {
+        if let Some(output) = event.output().filter(|output| !output.replay) {
+            if let Some(model) = window.source(self.id()).filter(|model| {
+                event.connection_id == self.owner.connection_id()
+                    && model.source_token() == self.owner
+            }) {
+                self.note_background_change(model, output.session_id);
+            }
+        }
+        Update::Event {
+            source: self.owner,
+            event,
+        }
+    }
+
+    fn note_background_change(&mut self, model: &SourceWorkspace, session: &str) {
+        if self.background_changes.get(session) == Some(&Exposure::Hidden)
+            || !self.attached.contains(session)
+            || !self.terminal_state_supported()
+        {
+            return;
+        }
+        let Some(pane) = model.pane_for(session) else {
+            return;
+        };
+        let exposure = self.exposure(pane);
+        if exposure != Exposure::Focused {
+            self.background_changes
+                .entry(session.to_owned())
+                .and_modify(|previous| *previous = (*previous).min(exposure))
+                .or_insert(exposure);
+        }
     }
     /// Window `window` no longer shows what it reported.
     pub fn withdraw_visibility(&mut self, window: WindowId) {
@@ -1217,6 +1289,10 @@ impl SourceRuntime {
         {
             return Ok(out);
         }
+        if event.json().is_none() {
+            out.push(self.binary_event(window, event));
+            return Ok(out);
+        }
         let local = window
             .source(self.id())
             .is_some_and(|source| source.kind() == SourceKind::Local);
@@ -1497,7 +1573,9 @@ impl SourceRuntime {
                             model.observe_attached(event.connection_id, session)
                         }) {
                             self.attached.insert(session.to_owned());
-                            self.redraw_pending.insert(session.to_owned());
+                            if !self.client.restored_terminal(session) {
+                                self.redraw_pending.insert(session.to_owned());
+                            }
                             self.reported.remove(session);
                             if model
                                 .as_ref()
@@ -1524,6 +1602,9 @@ impl SourceRuntime {
                     {
                         if let Some(size) = presence::PtySize::from_event(json) {
                             if self.pty_sizes.insert(session.to_owned(), size) != Some(size) {
+                                if let Some(model) = &model {
+                                    self.note_background_change(model, session);
+                                }
                                 out.push(Update::PtySize {
                                     source,
                                     session: session.to_owned(),
@@ -1538,6 +1619,7 @@ impl SourceRuntime {
                         self.attached.remove(session);
                         self.pty_sizes.remove(session);
                         self.redraw_pending.remove(session);
+                        self.background_changes.remove(session);
                         self.reported.remove(session);
                         self.editors.session_closed(
                             &self.client,
@@ -1882,6 +1964,8 @@ impl SourceRuntime {
                 .retain(|session| desired_sessions.contains(session));
             self.redraw_pending
                 .retain(|session| desired_sessions.contains(session));
+            self.background_changes
+                .retain(|session, _| desired_sessions.contains(session));
             self.pty_sizes
                 .retain(|session, _| desired_sessions.contains(session));
             self.reported
@@ -1936,7 +2020,10 @@ impl SourceRuntime {
             let attach_ready = self.presence.attach_ready();
             for session in missing {
                 if attach_ready && !self.closed_sessions.contains(&session) {
-                    match self.client.attach(&session) {
+                    match self
+                        .client
+                        .attach_terminal(&session, self.terminal_state_supported())
+                    {
                         Ok(()) => {
                             self.owned_sessions.insert(session);
                         }
@@ -2033,6 +2120,28 @@ impl SourceRuntime {
                     }
                     Err(error) => {
                         pending_error.get_or_insert_with(|| format!("Resize pending: {error}"));
+                    }
+                }
+            }
+            // Report the pane geometry first. Restore from the same ordered
+            // stream without detaching, changing activity or nudging the PTY.
+            for pane in &self.desired_visible {
+                let Some(session) = model.session_for(pane) else {
+                    continue;
+                };
+                let Some(&previous) = self.background_changes.get(session) else {
+                    continue;
+                };
+                if self.exposure(pane) <= previous || !self.reported.contains_key(session) {
+                    continue;
+                }
+                match self.client.resync_terminal(session) {
+                    Ok(()) => {
+                        self.background_changes.remove(session);
+                    }
+                    Err(error) => {
+                        pending_error
+                            .get_or_insert_with(|| format!("Terminal resync pending: {error}"));
                     }
                 }
             }
@@ -3265,6 +3374,7 @@ mod tests {
         output: HashMap<String, Vec<u8>>,
         /// Every `Update::PtySize` the source published, in order.
         sizes: Vec<(String, presence::PtySize)>,
+        snapshots: Vec<String>,
     }
 
     impl ShownWindow {
@@ -3303,6 +3413,7 @@ mod tests {
                 pane_size,
                 output: HashMap::new(),
                 sizes: Vec::new(),
+                snapshots: Vec::new(),
             };
             shown
                 .pump("the host catalog", |this| {
@@ -3359,6 +3470,11 @@ mod tests {
                         break;
                     }
                     let event = self.source.client.next_event().await.unwrap().unwrap();
+                    if let Some(part) = event.terminal_output() {
+                        if part.snapshot == Some(crate::connection::SnapshotPart::Ready) {
+                            self.snapshots.push(part.session_id.to_owned());
+                        }
+                    }
                     if let Some(chunk) = event.output() {
                         self.output
                             .entry(chunk.session_id.to_owned())
@@ -3685,6 +3801,135 @@ mod tests {
 
         drop(other);
         window.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn terminal_snapshot_is_not_requested_without_an_offer() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let initial = client.create_screen("Screen 1").unwrap();
+        let mut shown = ShownWindow::open(client, &initial.screen_id, in_use(), (50, 15)).await;
+        shown
+            .source
+            .capabilities
+            .retain(|name| name != capability::TERMINAL_STATE);
+        shown.open_tab((50, 15)).await;
+        let session = shown.session.clone();
+        assert!(!shown.source.client.restored_terminal(&session));
+        assert!(!shown.snapshots.contains(&session));
+        shown.presence.set(presence::WindowPresence::default());
+        assert_eq!(shown.stty_settled("LEGACY", (50, 15)).await, (50, 15));
+        assert!(!shown.source.background_changes.contains_key(&session));
+        shown.presence.set(in_use());
+        assert_eq!(shown.stty("LIVE").await, (50, 15));
+        assert!(!shown.snapshots.contains(&session));
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn terminal_snapshot_unavailable_leaves_live_output_and_legacy_replay() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let initial = client.create_screen("Screen 1").unwrap();
+        let mut shown = ShownWindow::open(client, &initial.screen_id, in_use(), (50, 15)).await;
+        shown.stty_settled("FIRST", (50, 15)).await;
+        let count = shown.snapshots.len();
+        assert!(count > 0);
+        shown.presence.set(presence::WindowPresence::default());
+        // A sixel image makes a text checkpoint unsafe. Wait for output
+        // behind it, then return and keep using the same live attachment.
+        shown
+            .source
+            .client
+            .input(&shown.session, "printf '\\033Pq~\\033\\\\'\n")
+            .unwrap();
+        shown.stty("GRAPHICS").await;
+        assert!(shown.source.background_changes.contains_key(&shown.session));
+        shown.presence.set(in_use());
+        shown.source.reconcile(&mut shown.window).unwrap();
+        assert!(!shown.source.background_changes.contains_key(&shown.session));
+        assert_eq!(shown.stty("AFTER").await, (50, 15));
+        assert_eq!(shown.snapshots.len(), count);
+        shown.source.client.finish().await.unwrap();
+
+        let client = service.connect().await.unwrap();
+        let mut again = ShownWindow::open(client, &initial.screen_id, in_use(), (50, 15)).await;
+        assert!(again.snapshots.is_empty());
+        assert!(again.output[&again.session]
+            .windows(4)
+            .any(|s| s == b"\x1bPq~"));
+        assert_eq!(again.stty_settled("REPLAY", (50, 15)).await, (50, 15));
+        again.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn terminal_snapshot_on_return_after_background_output_with_no_resize() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let initial = client.create_screen("Screen 1").unwrap();
+        let mut shown = ShownWindow::open(client, &initial.screen_id, in_use(), (50, 15)).await;
+        let session = shown.session.clone();
+        assert!(shown.source.client.restored_terminal(&session));
+        assert!(!shown.source.redraw_pending.contains(&session));
+        assert_eq!(shown.stty_settled("FIRST", (50, 15)).await, (50, 15));
+        let mut count = shown.snapshots.len();
+        let sizes = shown.sizes.len();
+        for (visible, marker) in [(true, "UNFOCUSED"), (false, "HIDDEN")] {
+            shown.presence.set(presence::WindowPresence {
+                visible,
+                focused: false,
+            });
+            assert_eq!(shown.stty(marker).await, (50, 15));
+            assert_eq!(shown.snapshots.len(), count, "no resync while away");
+            shown.presence.set(in_use());
+            count += 1;
+            shown
+                .pump("window resync", |this| this.snapshots.len() == count)
+                .await;
+        }
+        let owner = shown.window.lifecycle_token();
+        shown.window.select(owner, &shown.local).unwrap();
+        shown.source.reconcile(&mut shown.window).unwrap();
+        assert_eq!(shown.stty("OTHER_SCREEN").await, (50, 15));
+        assert_eq!(shown.snapshots.len(), count);
+        shown.window.select(owner, &shown.screen).unwrap();
+        shown.report();
+        count += 1;
+        shown
+            .pump("Screen resync", |this| this.snapshots.len() == count)
+            .await;
+        assert_eq!(shown.stty("LIVE").await, (50, 15));
+        assert_eq!(shown.snapshots.len(), count);
+        assert!(shown.snapshots.iter().all(|id| id == &session));
+        assert_eq!(shown.sizes.len(), sizes, "no PTY size nudge");
+        let (back, back_session) = shown.open_tab((50, 15)).await;
+        shown.stty_in(&back, &back_session, "OTHER_TAB").await;
+        let before = shown.snapshots.len();
+        shown.select_tab(&back, &back_session).await;
+        shown
+            .pump("tab resync", |this| {
+                this.snapshots[before..].contains(&back_session)
+            })
+            .await;
+        shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);
     }

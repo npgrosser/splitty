@@ -62,7 +62,8 @@ use splitty_client_core::appearance::{
 };
 use splitty_client_core::keymap::{self, Command as KeyCommand, Direction};
 use splitty_client_core::native_workspace::{
-    Command as WorkerCommand, CommandKind as Command, PtySize, Update, WindowPresenceCell, Worker,
+    Command as WorkerCommand, CommandKind as Command, PtySize, SnapshotPart, Update,
+    WindowPresenceCell, Worker,
 };
 use splitty_client_core::notifications::NotificationCenter;
 use splitty_client_core::shell_profiles::ShellProfilesSnapshot;
@@ -1868,7 +1869,7 @@ impl Workspace {
         .detach();
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             this.notification_window_active = window.is_window_active();
-            this.window_presence_changed(window);
+            this.window_presence_changed(window, cx);
             if window.is_window_active() {
                 this.user_acted();
                 crate::windows::Windows::activated(this.window_id, cx);
@@ -1889,7 +1890,7 @@ impl Workspace {
         let notification_visibility_subscription =
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.notification_window_visible = window.is_visible();
-                this.window_presence_changed(window);
+                this.window_presence_changed(window, cx);
                 this.refresh_notification_watch(cx);
             });
         let drawer_bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
@@ -5338,7 +5339,7 @@ impl Workspace {
                         continue;
                     }
                     self.observe_pane_command(source, &event, window, cx);
-                    if let Some(output) = event.output() {
+                    if let Some(output) = event.terminal_output() {
                         let route = self.model.as_ref().and_then(|model| {
                             model
                                 .route_for_session(source, output.session_id)
@@ -5370,9 +5371,21 @@ impl Workspace {
                                 if view.route != *route.terminal() {
                                     continue;
                                 }
-                                view.terminal.update(cx, |terminal, cx| {
-                                    terminal.feed(output.bytes, output.replay, cx)
-                                });
+                                view.terminal
+                                    .update(cx, |terminal, cx| match output.snapshot {
+                                        Some(SnapshotPart::Begin {
+                                            cols,
+                                            rows,
+                                            initial,
+                                        }) => terminal.begin_snapshot(cols, rows, initial),
+                                        Some(SnapshotPart::Chunk) => {
+                                            terminal.snapshot_chunk(output.bytes)
+                                        }
+                                        Some(SnapshotPart::Ready) => {
+                                            terminal.finish_snapshot(window, cx)
+                                        }
+                                        None => terminal.feed(output.bytes, output.replay, cx),
+                                    });
                                 if self.smoke {
                                     view.tail.push_str(&String::from_utf8_lossy(output.bytes));
                                     view.marker |= view.tail.contains(&format!(

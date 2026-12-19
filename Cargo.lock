@@ -584,6 +584,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "avt"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5388f4bc60842cc41e641528a61f70bf7c5c01ac5b9665704d87c1d495a6eedc"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6933,6 +6942,7 @@ name = "splitty-core"
 version = "0.7.2"
 dependencies = [
  "async-trait",
+ "avt",
  "base64 0.22.1",
  "dirs 6.0.0",
  "glob",
@@ -6951,6 +6961,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "tracing",
+ "unicode-width",
  "uuid",
  "vte",
 ]

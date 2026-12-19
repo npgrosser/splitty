@@ -1307,10 +1307,7 @@ fn host_event(
     }
     let source = host.source.as_mut().expect("event has a source driver");
     if event.json().is_none() {
-        out.updates.push(Update::Event {
-            source: source.owner(),
-            event,
-        });
+        out.updates.push(source.binary_event(window, event));
     } else {
         let first_welcome = !source.welcomed;
         out = source.event(window, event).map_err(io::Error::other)?;

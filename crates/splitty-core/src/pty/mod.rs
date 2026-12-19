@@ -36,6 +36,7 @@ pub mod status;
 pub mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod virtual_terminal;
 
 use async_trait::async_trait;
 use std::io;
@@ -302,6 +303,13 @@ pub trait SessionHandle: Send + Sync {
     /// A UI connection shares this context across all its PTY subscriptions,
     /// incoming messages and outbound buffers. Overflow ends only that client.
     fn subscribe_with(&self, context: splitty_transport::queue::Context) -> Subscription;
+    /// Capture the current view and subscribe at precisely the same boundary.
+    fn subscribe_terminal(
+        &self,
+        _context: splitty_transport::queue::Context,
+    ) -> Option<session::TerminalSubscription> {
+        None
+    }
     async fn write(&self, data: &[u8]) -> io::Result<()>;
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()>;
     /// The columns and rows the terminal was last resized to, when known.

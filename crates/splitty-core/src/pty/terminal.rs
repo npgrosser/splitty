@@ -19,6 +19,11 @@ const READ_CHUNK: usize = 32 * 1024;
 
 /// Where a terminal's output goes: the session's buffers and subscribers.
 pub trait Feed: Send + Sync {
+    /// Bytes were lost before the next record, including at a truncated
+    /// initial replay. A parser can no longer assume a complete history.
+    fn discontinuity(&self) {}
+    /// The PTY's initial size or a confirmed resize, ordered with output.
+    fn resized(&self, _cols: u16, _rows: u16) {}
     /// The next chunk of output.
     fn record(&self, data: &[u8]);
     /// The next chunk of output read again: output a session keeper had
@@ -59,6 +64,11 @@ pub trait Terminal: Send + Sync {
     /// Write input; the result says whether the terminal took it.
     async fn write(&self, data: &[u8]) -> io::Result<()>;
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()>;
+    /// True if the terminal itself calls `Feed::resized` before a successful
+    /// resize returns. The caller must let the feed run during that call.
+    fn reports_resize(&self) -> bool {
+        false
+    }
     /// The columns and rows the terminal had when the session took it, when
     /// it knows: a kept one's keeper tells its current size.
     fn initial_size(&self) -> Option<(u16, u16)> {
@@ -326,6 +336,7 @@ impl LocalTerminal {
             readiness,
         } = spawn_with_input(spec, true)?;
 
+        feed.resized(spec.cols, spec.rows);
         // Started before anything else, so not even the program's first bytes
         // can be missed. If the thread cannot start, the closure and with it
         // the reader are dropped and the PTY hangs up as usual.

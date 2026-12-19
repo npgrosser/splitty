@@ -30,6 +30,7 @@ impl CatalogPort {
 // Client → Server message types (used for request dispatching)
 // ---------------------------------------------------------------------------
 pub const MSG_ATTACH: &str = "attach";
+pub const MSG_TERMINAL_RESYNC: &str = "terminal.resync";
 pub const MSG_DETACH: &str = "detach";
 pub const MSG_INPUT: &str = "input";
 /// Standard base64 carrying terminal bytes that need not be UTF-8.
@@ -90,6 +91,8 @@ pub struct Request {
     pub takeover: bool,
     /// `resize`: redraw the session even if its PTY size does not change.
     pub redraw: bool,
+    /// Opt in per attachment, after seeing terminal-state-v1.
+    pub terminal_state: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +176,22 @@ pub enum ServerEvent {
         settings: serde_json::Value,
     },
     // -- Session lifecycle --------------------------------------------------
+    #[serde(rename = "terminal.snapshot", rename_all = "camelCase")]
+    TerminalSnapshot {
+        id: String,
+        timestamp: i64,
+        session_id: String,
+        revision: u64,
+        cols: u16,
+        rows: u16,
+    },
+    #[serde(rename = "terminal.ready", rename_all = "camelCase")]
+    TerminalReady {
+        id: String,
+        timestamp: i64,
+        session_id: String,
+        revision: u64,
+    },
     #[serde(rename = "attached", rename_all = "camelCase")]
     SessionAttached {
         id: String,
@@ -433,6 +452,26 @@ pub enum ServerEvent {
 
 /// Convenience constructors. Each generates a fresh `id` and `timestamp`.
 impl ServerEvent {
+    pub fn terminal_snapshot(session: &str, revision: u64, cols: u16, rows: u16) -> Self {
+        Self::TerminalSnapshot {
+            id: generate_event_id(),
+            timestamp: now_millis(),
+            session_id: session.into(),
+            revision,
+            cols,
+            rows,
+        }
+    }
+
+    pub fn terminal_ready(session: &str, revision: u64) -> Self {
+        Self::TerminalReady {
+            id: generate_event_id(),
+            timestamp: now_millis(),
+            session_id: session.into(),
+            revision,
+        }
+    }
+
     pub fn settings_changed(settings: serde_json::Value) -> Self {
         Self::SettingsChanged {
             id: generate_event_id(),

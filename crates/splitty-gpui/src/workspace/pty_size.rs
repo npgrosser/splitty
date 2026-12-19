@@ -10,11 +10,21 @@ use splitty_client_core::native_workspace::{PtySize, WindowPresence};
 
 impl Workspace {
     /// The window's visibility or focus may have changed.
-    pub(super) fn window_presence_changed(&self, window: &Window) {
-        self.presence.set(WindowPresence {
+    pub(super) fn window_presence_changed(&self, window: &Window, cx: &mut Context<Self>) {
+        let previous = self.presence.get();
+        let current = WindowPresence {
             visible: window.is_visible(),
             focused: window.is_window_active(),
-        });
+        };
+        self.presence.set(current);
+        // Also repaint on a return to a server without a usable checkpoint.
+        if current.visible && (!previous.visible || (current.focused && !previous.focused)) {
+            for pane in &self.visible {
+                if let Some(view) = self.panes.get(pane) {
+                    view.terminal.update(cx, |terminal, cx| terminal.redraw(cx));
+                }
+            }
+        }
     }
 
     /// The user acted in the window: a key, a pointer button, activating or

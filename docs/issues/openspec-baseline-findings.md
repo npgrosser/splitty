@@ -1,11 +1,10 @@
-# OpenSpec Baseline Findings (October 2026)
+# Splitty backlog and OpenSpec baseline findings
 
-While deriving the baseline specs in `openspec/specs/` from the code, a number of bugs, gaps and stale docs
-turned up. The specs only state guarantees the code keeps; everything below was deliberately **left out of
-the specs** so a baseline does not cement a bug. Each bug is a candidate for its own OpenSpec change
-(`/opsx:propose`), which then adds or modifies the matching requirement.
+This backlog began with the October 2026 baseline review. It also tracks deferred findings from
+later changes. Read the relevant area before starting work. Follow [Working together](../working-together.md#backlog)
+when recording a finding. Keep bugs out of the behavior guarantees in `openspec/specs/`.
 
-Line numbers refer to the tree at commit `b495e1c`.
+Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
@@ -142,6 +141,13 @@ Line numbers refer to the tree at commit `b495e1c`.
 
 ### terminal-sessions
 
+- **Open (2026-12-18, `server-terminal-state`). Keeper resize timeout.** If the keeper applies the
+  temporary redraw size but its acknowledgement times out, the resize policy may skip the restore
+  and leave the PTY one row short. Delay the acknowledgement and check the actual PTY size against
+  the policy after reconnecting.
+- **Open (2026-12-18, `server-terminal-state`). Saved autowrap.** After `CSI ?7l ESC 7 CSI ?7h ESC 8`,
+  output after a snapshot can overwrite the last column where uninterrupted Ghostty wraps.
+  Compare the next line on both paths with autowrap initially enabled and disabled.
 - **Resolved by removal (2026-11-15, `remove-browser-access`).** Historical: **Links in a terminal of the web client had to be copied by hand** (seen 2026-10-14). Found and fixed the
   same day: OSC 8 hyperlinks asked with `window.confirm` and a local pane's OSC 8 links took xterm's
   `window.open()`; the ghostty-web renderer gave local panes no links at all. All now go through
@@ -204,7 +210,7 @@ Line numbers refer to the tree at commit `b495e1c`.
   - **Fixed (2026-11-23, `reconnect-and-host-connect`): no `size` before the replay of a session the size
     arbiter forgot.** The PTY session remembers its last resize (`SessionHandle::size`) and an attach seeds the
     arbiter with it; a session adopted from a keeper after a daemon restart starts with the size
-    the keeper tells in its hello. Still open: a newly created session nobody resized yet has none.
+    the keeper tells in its hello. With `server-terminal-state` a new session also records its initial PTY size before reading output.
   - **Fixed (2026-11-23, `reconnect-and-host-connect`): the redraw after an attach redrew nothing in many
     programs.** It resized the PTY by one row and straight back, so a program that reads the size when it handles
     the signal found it unchanged. The two resizes are 300 ms apart now (`NUDGE` in `protocol/sizing.rs`). A
@@ -213,7 +219,7 @@ Line numbers refer to the tree at commit `b495e1c`.
   - **Open (2026-11-23): the first shared local port on a host whose daemon's own server is used uploads the
     client's server without a progress report** (`reverse_tunnel` in `hub/connector.rs`): the relay is the
     client's, and before `reconnect-and-host-connect` that server was always installed by then.
-  - **Size events are not ordered with the output.** The server resizes the PTY, publishes the size and streams
+  - **Legacy streams only (`server-terminal-state` orders applied sizes with output on opted-in streams).** The legacy server path resizes the PTY, publishes the size and streams
     output on separate tasks (`protocol/sizing.rs`, `watch_size` and `stream_output` in `protocol/dispatcher.rs`),
     and the `watch` channel coalesces sizes, so a client can parse a repaint at the old size or old output at the
     new one.

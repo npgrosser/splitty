@@ -287,7 +287,7 @@ impl Keeper {
     fn hello(&self, state: &State) -> Hello {
         Hello {
             protocol: PROTOCOL,
-            capabilities: Vec::new(),
+            capabilities: vec![wire::RESIZE_RESULT.into()],
             session_id: self.session_id.clone(),
             pane_id: self.pane_id.clone(),
             screen_id: self.screen_id.clone(),
@@ -363,6 +363,7 @@ impl Keeper {
             outbox.push(Frame::Claimed {
                 from: start,
                 lost: from < oldest,
+                size: Some(state.size),
             });
         }
         let mut position = start;
@@ -432,6 +433,37 @@ impl Keeper {
         state.controller.as_ref().is_some_and(|c| c.id == id)
     }
 
+    fn resize(&self, id: u64, cols: u16, rows: u16, seq: Option<u32>) {
+        // Record the result in the same order as output. In particular a
+        // redraw triggered by this ioctl cannot overtake the confirmation.
+        let mut state = self.state.lock().expect("keeper state");
+        if !Self::is_current(&state, id) {
+            return;
+        }
+        let error = if cols == 0 || rows == 0 {
+            Some("terminal dimensions must be nonzero".to_owned())
+        } else {
+            let size = portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            };
+            self.master
+                .lock()
+                .expect("keeper master")
+                .resize(size)
+                .err()
+                .map(|error| error.to_string())
+        };
+        if error.is_none() {
+            state.size = (cols, rows);
+        }
+        if let Some(seq) = seq {
+            Self::tell(&mut state, Frame::ResizeResult { seq, error });
+        }
+    }
+
     /// The frames of controller `id` until it lets go or its connection ends.
     fn serve_controller(self: Arc<Self>, id: u64, mut stream: UnixStream) {
         while let Ok(Some(frame)) = wire::read_frame(&mut stream) {
@@ -447,21 +479,8 @@ impl Keeper {
                     };
                     let _ = self.inputs.lock().expect("keeper inputs").send(job);
                 }
-                Frame::Resize { cols, rows } => {
-                    if cols > 0 && rows > 0 {
-                        let resized = self.master.lock().expect("keeper master").resize(
-                            portable_pty::PtySize {
-                                rows,
-                                cols,
-                                pixel_width: 0,
-                                pixel_height: 0,
-                            },
-                        );
-                        if resized.is_ok() {
-                            self.state.lock().expect("keeper state").size = (cols, rows);
-                        }
-                    }
-                }
+                Frame::Resize { cols, rows } => self.resize(id, cols, rows, None),
+                Frame::ResizeChecked { seq, cols, rows } => self.resize(id, cols, rows, Some(seq)),
                 Frame::Close => {
                     let _ = self.lifecycle.close(self.managed);
                     let mut state = self.state.lock().expect("keeper state");

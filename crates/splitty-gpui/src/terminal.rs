@@ -4,6 +4,7 @@ mod keyboard_tests;
 mod links;
 mod scrollbar;
 mod search;
+mod snapshot;
 pub(crate) use links::LinkOrigin;
 use splitty_client_core::external_links::WebUrl;
 
@@ -828,6 +829,7 @@ struct PendingAscii {
 
 pub struct Terminal {
     engine: Option<Engine>,
+    snapshot: Option<Box<snapshot::Staged>>,
     commands: Box<dyn Fn(Command) -> std::result::Result<(), String>>,
     command_error: Option<String>,
     focus: FocusHandle,
@@ -930,6 +932,7 @@ impl Terminal {
         };
         Self {
             engine,
+            snapshot: None,
             commands: Box::new(commands),
             command_error: None,
             focus: cx.focus_handle(),
@@ -1278,6 +1281,7 @@ impl Terminal {
     }
 
     pub fn reset(&mut self, generation: u64, cx: &mut Context<Self>) {
+        self.snapshot = None;
         self.cancel_pointer();
         self.geometry_ready = false;
         self.invalidate_presentation();
@@ -1320,6 +1324,11 @@ impl Terminal {
         self.geometry_ready = false;
         self.invalidate_presentation();
         self.size_report_pending = true;
+        self.redraw(cx);
+    }
+
+    pub(crate) fn redraw(&mut self, cx: &mut Context<Self>) {
+        self.row_cache.clear();
         self.content_revision = self.content_revision.wrapping_add(1);
         cx.notify();
     }
@@ -3889,6 +3898,59 @@ mod presentation_tests {
             window.draw(cx).clear(cx);
             presentation
         })
+    }
+
+    #[test]
+    fn terminal_snapshot_swaps_atomically_and_live_output_completes_the_parser() {
+        with_view(|window, view, commands| {
+            let sent = commands.borrow().len();
+            window.update(|window, cx| {
+                let terminal = view.read(cx).terminal.clone();
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("kept".into()));
+                terminal.update(cx, |terminal, cx| {
+                    terminal.set_clipboard_writes(true);
+                    let cursor = |terminal: &mut Terminal| {
+                        let cursor = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                        (cursor.col, cursor.row)
+                    };
+                    let before = cursor(terminal);
+                    terminal.begin_snapshot(80, 24, false);
+                    terminal.snapshot_chunk(b"new\x1b[6n\x1b]52;c;b25l\x07");
+                    terminal.snapshot_chunk(b"\x1b[3;");
+                    assert_eq!(cursor(terminal), before);
+                    terminal.finish_snapshot(window, cx);
+                    assert_eq!(cursor(terminal), (3, 0));
+                    terminal.feed(b"4HX", false, cx);
+                    assert_eq!(cursor(terminal), (4, 2));
+                });
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("kept")
+                );
+                assert_eq!(commands.borrow().len(), sent);
+            });
+        });
+    }
+
+    #[test]
+    fn terminal_snapshot_keeps_a_view_scrolled_back_during_reconstruction() {
+        with_view(|window, view, _| {
+            window.update(|window, cx| {
+                let terminal = view.read(cx).terminal.clone();
+                terminal.update(cx, |terminal, cx| {
+                    terminal.feed(&b"history\r\n".repeat(200), false, cx);
+                    terminal.begin_snapshot(80, 24, false);
+                    terminal.snapshot_chunk(b"new");
+                    terminal.engine.as_mut().unwrap().scroll(5).unwrap();
+                    assert_eq!(terminal.scrollback().unwrap().behind(), 5);
+                    terminal.finish_snapshot(window, cx);
+                    assert_eq!(terminal.scrollback().unwrap().behind(), 5);
+                    assert!(terminal.snapshot.is_none());
+                });
+            });
+        });
     }
 
     #[test]

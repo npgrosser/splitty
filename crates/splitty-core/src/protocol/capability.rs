@@ -51,6 +51,8 @@ pub const EDITOR_OPEN: &str = "editor-open-v1";
 pub const FILE_OFFER: &str = "file-offer-v1";
 /// The server arbitrates PTY sizes (`protocol::sizing`).
 pub const PTY_SIZE: &str = "pty-size-v1";
+/// Revisioned screen checkpoints and ordered size/output delivery.
+pub const TERMINAL_STATE: &str = "terminal-state-v1";
 /// Terminal input as bytes that need not be UTF-8 (`input_bytes`).
 pub const TERMINAL_INPUT_BYTES: &str = "terminal-input-bytes-v1";
 /// Upload destination selection and cancellation (`protocol::upload`).
@@ -99,7 +101,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 14] = [
+const SESSION: [&str; 15] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -114,6 +116,7 @@ const SESSION: [&str; 14] = [
     VIEWER_REVIEWS,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
+    TERMINAL_STATE,
 ];
 
 /// The capabilities of `mux.welcome`, in the order servers send them;

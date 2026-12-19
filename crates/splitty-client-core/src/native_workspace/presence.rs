@@ -24,10 +24,6 @@ use std::{
 /// At most one `activity` per connection in this time; servers wait minutes
 /// (`terminal.size_idle_seconds`, at least 10 s) before a client is idle.
 pub const ACTIVITY_INTERVAL: Duration = Duration::from_secs(5);
-/// The largest PTY size taken from a server. A host must not make a terminal
-/// allocate a huge buffer; a larger size is ignored.
-pub const MAX_PTY_COLS: u16 = 1000;
-pub const MAX_PTY_ROWS: u16 = 500;
 
 /// Whether the platform presents the window's frames, and whether it is the
 /// active window.
@@ -127,6 +123,13 @@ impl WindowPresences {
     pub fn any_visible(&self) -> bool {
         self.cells().iter().any(|(_, cell)| cell.get().visible)
     }
+    pub(super) fn get(&self, id: crate::workspace::WindowId) -> WindowPresence {
+        self.cells()
+            .iter()
+            .find(|(window, _)| *window == id)
+            .map(|(_, cell)| cell.get())
+            .unwrap_or_default()
+    }
     /// Whether a user is looking at one of `windows` and can act in it.
     pub fn in_use(&self, windows: &[crate::workspace::WindowId]) -> bool {
         self.cells()
@@ -176,15 +179,10 @@ impl PtySize {
     /// The size a `size` event carries, or `None` for one out of bounds, with
     /// an unknown policy or malformed.
     pub fn from_event(json: &Value) -> Option<Self> {
-        let dimension = |key: &str, max: u16| {
-            json[key]
-                .as_u64()
-                .and_then(|value| u16::try_from(value).ok())
-                .filter(|value| (1..=max).contains(value))
-        };
+        let (cols, rows) = crate::connection::terminal_dimensions(json)?;
         Some(Self {
-            cols: dimension("cols", MAX_PTY_COLS)?,
-            rows: dimension("rows", MAX_PTY_ROWS)?,
+            cols,
+            rows,
             policy: SizePolicy::parse(json["policy"].as_str()?)?,
         })
     }

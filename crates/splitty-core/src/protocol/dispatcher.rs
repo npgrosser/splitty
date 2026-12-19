@@ -21,7 +21,9 @@ use super::paste::{self, PasteError};
 use super::sizing::{self, ClientKey, PtySize, SizeArbiter, SizeConfig, SizeState};
 use super::upload::{self, Upload, UploadError};
 use super::{Sender, ServerEvent};
-use crate::pty::{Backend, SessionHandle, Subscription};
+use crate::pty::session::{TerminalInitial, TerminalRecord, TerminalRequests, TerminalSnapshot};
+use crate::pty::{Backend, SessionHandle};
+use splitty_transport::{budget::Charged, queue};
 
 /// Largest binary frame used to replay buffered output.
 const REPLAY_CHUNK: usize = 32 * 1024;
@@ -121,6 +123,7 @@ impl Dispatcher {
 
 /// Tracks a cancel token and join handle for a session's output stream.
 struct StreamEntry {
+    requests: Option<TerminalRequests>,
     cancel: CancellationToken,
     handle: JoinHandle<()>,
 }
@@ -178,6 +181,11 @@ impl Connection {
     pub async fn handle(&self, req: &Request) {
         match req.msg_type.as_str() {
             MSG_ATTACH => self.handle_attach(req).await,
+            MSG_TERMINAL_RESYNC => {
+                if let Some(requests) = self.terminal_requests(&req.id) {
+                    requests.resync();
+                }
+            }
             MSG_DETACH => self.handle_detach(req).await,
             MSG_INPUT => self.write_input(&req.id, &req.data).await,
             MSG_INPUT_BYTES => self.handle_input_bytes(req).await,
@@ -231,6 +239,15 @@ impl Connection {
         }
     }
 
+    fn terminal_requests(&self, session: &str) -> Option<TerminalRequests> {
+        self.streams
+            .lock()
+            .expect("session streams")
+            .get(session)?
+            .requests
+            .clone()
+    }
+
     async fn handle_attach(&self, req: &Request) {
         let session = match self.dispatcher.backend.get(&req.id) {
             Some(s) => s,
@@ -249,21 +266,41 @@ impl Connection {
         // remounted while its first attach was still in flight): the old
         // stream is stopped first, so none of its output follows this replay.
         self.stop_stream(&sid).await;
-        let mut subscription = session.subscribe_with(self.sender.delivery_context());
-
-        // The size first, so the client's terminal has it before the replay.
-        // A session whose size the arbiter forgot (no connection showed it
-        // meanwhile) still has the size of its PTY.
         let known = session.size().map(|(cols, rows)| PtySize { cols, rows });
-        let mut sizes = self.dispatcher.sizes.subscribe(&sid, known);
-        let size = *sizes.borrow_and_update();
-        if let Some(size) = size {
-            let _ = self.sender.send(&size_event(&sid, size));
-        }
-
-        // Replay what was buffered; live output waits in the receiver until
-        // the stream starts after `attached`.
-        self.send_snapshot(&sid, std::mem::take(&mut subscription.snapshot));
+        let sizes = self.dispatcher.sizes.subscribe(&sid, known);
+        let current = *sizes.borrow();
+        let policy = current.map_or_else(|| self.dispatcher.sizes.config().policy, |s| s.policy);
+        let context = self.sender.delivery_context();
+        let ordered = if req.terminal_state {
+            session.subscribe_terminal(context.clone())
+        } else {
+            None
+        };
+        let (stream, requests) = if let Some(sub) = ordered {
+            // The subscription took the size and checkpoint together. A
+            // concurrent resize is either in both or queued after them.
+            let (cols, rows) = sub.size;
+            let _ = self
+                .sender
+                .send(&ServerEvent::size(&sid, cols, rows, policy.as_str()));
+            match sub.initial {
+                TerminalInitial::Snapshot(snapshot) => {
+                    if !send_checkpoint(self.sender.as_ref(), &sid, &snapshot) {
+                        self.sender.close();
+                        return;
+                    }
+                }
+                TerminalInitial::Replay(bytes) => self.send_snapshot(&sid, bytes),
+            }
+            (OutputStream::Ordered(sub.receiver), Some(sub.requests))
+        } else {
+            let sub = session.subscribe_with(context);
+            if let Some(size) = current {
+                let _ = self.sender.send(&size_event(&sid, size));
+            }
+            self.send_snapshot(&sid, sub.snapshot);
+            (OutputStream::Bytes(sub.receiver), None)
+        };
 
         // Track in notification engine
         if let Some(ref notify) = self.dispatcher.notify {
@@ -280,8 +317,14 @@ impl Connection {
             Some(sem.command_count),
         ));
 
-        self.start_stream(&session, subscription, cancel.clone());
-        self.watch_size(&session, sizes, cancel.clone());
+        self.start_stream(
+            &session,
+            stream,
+            requests.clone(),
+            sizes.clone(),
+            cancel.clone(),
+        );
+        self.watch_size(&session, sizes, requests, policy, cancel.clone());
 
         if let Some(notify) = self.dispatcher.notify.clone() {
             let session_clone = Arc::clone(&session);
@@ -430,7 +473,11 @@ impl Connection {
         }
         let streamed = self.streams.lock().unwrap().contains_key(&req.id);
         if !reported.changed || !streamed {
-            let _ = self.sender.send(&size_event(&req.id, reported.state));
+            if let Some(requests) = self.terminal_requests(&req.id) {
+                requests.report_size();
+            } else {
+                let _ = self.sender.send(&size_event(&req.id, reported.state));
+            }
         }
     }
 
@@ -614,28 +661,35 @@ impl Connection {
         }
     }
 
-    /// Send the subscription's snapshot, if any is left, then forward its live
-    /// output until the session ends or the stream is cancelled. Replaces a
+    /// Forward live output until the session ends or the stream is cancelled. Replaces a
     /// stream this connection already had for the session.
     fn start_stream(
         &self,
         session: &Arc<dyn SessionHandle>,
-        mut subscription: Subscription,
+        stream: OutputStream,
+        requests: Option<TerminalRequests>,
+        sizes: tokio::sync::watch::Receiver<Option<SizeState>>,
         cancel: CancellationToken,
     ) {
         let sid = session.session_id().to_string();
-        self.send_snapshot(&sid, std::mem::take(&mut subscription.snapshot));
 
         let sender = Arc::clone(&self.sender);
         let notify = self.dispatcher.notify.clone();
         let session = Arc::clone(session);
         let task_cancel = cancel.clone();
         let handle = tokio::spawn(async move {
-            stream_output(session, subscription, sender, task_cancel, notify).await;
+            stream_output(session, stream, sizes, sender, task_cancel, notify).await;
         });
 
         let mut streams = self.streams.lock().unwrap();
-        if let Some(prev) = streams.insert(sid, StreamEntry { cancel, handle }) {
+        if let Some(prev) = streams.insert(
+            sid,
+            StreamEntry {
+                requests,
+                cancel,
+                handle,
+            },
+        ) {
             // Callers stop the previous stream before subscribing, and one
             // connection handles one message at a time; should one remain,
             // keep only the newer stream, or output would arrive twice.
@@ -649,6 +703,8 @@ impl Connection {
         &self,
         session: &Arc<dyn SessionHandle>,
         mut sizes: tokio::sync::watch::Receiver<Option<SizeState>>,
+        requests: Option<TerminalRequests>,
+        mut policy: sizing::SizePolicy,
         cancel: CancellationToken,
     ) {
         let sender = Arc::clone(&self.sender);
@@ -663,7 +719,16 @@ impl Connection {
                         if result.is_err() { break; }
                         let size = *sizes.borrow_and_update();
                         if let Some(size) = size {
-                            let _ = sender.send(&size_event(&sid, size));
+                            if let Some(requests) = &requests {
+                                // Physical changes already have a record. A policy
+                                // change alone still needs an ordered size report.
+                                if policy != size.policy {
+                                    policy = size.policy;
+                                    requests.report_size();
+                                }
+                            } else {
+                                let _ = sender.send(&size_event(&sid, size));
+                            }
                         }
                     }
                 }
@@ -681,6 +746,48 @@ fn size_event(session_id: &str, state: SizeState) -> ServerEvent {
     )
 }
 
+fn send_checkpoint(sender: &dyn Sender, sid: &str, snapshot: &TerminalSnapshot) -> bool {
+    sender
+        .send(&ServerEvent::terminal_snapshot(
+            sid,
+            snapshot.revision,
+            snapshot.cols,
+            snapshot.rows,
+        ))
+        .is_ok()
+        && snapshot
+            .bytes
+            .chunks(REPLAY_CHUNK)
+            .all(|chunk| sender.send_binary(sid, chunk).is_ok())
+        && sender
+            .send(&ServerEvent::terminal_ready(sid, snapshot.revision))
+            .is_ok()
+}
+
+enum OutputStream {
+    Bytes(queue::Receiver<Arc<[u8]>>),
+    Ordered(queue::Receiver<TerminalRecord>),
+}
+
+impl OutputStream {
+    async fn recv(&mut self) -> Option<Charged<TerminalRecord>> {
+        match self {
+            Self::Bytes(rx) => rx
+                .recv()
+                .await
+                .map(|chunk| chunk.map(TerminalRecord::Output)),
+            Self::Ordered(rx) => rx.recv().await,
+        }
+    }
+
+    fn context(&self) -> &queue::Context {
+        match self {
+            Self::Bytes(rx) => rx.context(),
+            Self::Ordered(rx) => rx.context(),
+        }
+    }
+}
+
 /// Background task that forwards a session's output subscription to the
 /// client and sends `closed` once the session has ended.
 ///
@@ -688,12 +795,13 @@ fn size_event(session_id: &str, state: SizeState) -> ServerEvent {
 /// this subscription; the session keeps reading its output.
 async fn stream_output(
     session: Arc<dyn SessionHandle>,
-    subscription: Subscription,
+    mut receiver: OutputStream,
+    sizes: tokio::sync::watch::Receiver<Option<SizeState>>,
     sender: Arc<dyn Sender>,
     cancel: CancellationToken,
     notify: Option<Arc<Mutex<NotificationEngine>>>,
 ) {
-    let mut receiver = subscription.receiver;
+    let sid = session.session_id();
     let mut done_rx = session.done();
     let mut output_ended = false;
     let mut exited = false;
@@ -704,7 +812,15 @@ async fn stream_output(
             _ = cancel.cancelled() => return,
             chunk = receiver.recv(), if !output_ended => match chunk {
                 Some(chunk) => {
-                    if sender.send_binary(session.session_id(), &chunk).is_err() { sender.close(); return; }
+                    let sent = match &chunk.value {
+                        TerminalRecord::Output(bytes) => sender.send_binary(sid, bytes).is_ok(),
+                        TerminalRecord::Size(cols, rows) => {
+                            let policy = sizes.borrow().map_or(sizing::SizePolicy::Active, |s| s.policy);
+                            sender.send(&ServerEvent::size(sid, *cols, *rows, policy.as_str())).is_ok()
+                        }
+                        TerminalRecord::Snapshot(snapshot) => send_checkpoint(sender.as_ref(), sid, snapshot),
+                    };
+                    if !sent { sender.close(); return; }
                 }
                 None => {
                     if receiver.context().is_closed() { sender.close(); return; }
@@ -829,6 +945,7 @@ async fn watch_bell(
 mod tests {
     use super::*;
     use crate::protocol::ServerEvent;
+    use crate::pty::Subscription;
     use crate::pty::{
         BellEvent, CreateSessionOpts, PtyError, SemanticEvent, SemanticState, SessionStats,
         TitleInfo,
@@ -2507,6 +2624,94 @@ mod tests {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    /// terminal-sessions, Authoritative terminal state and Background recovery.
+    /// A legacy viewer of the same session receives its normal raw replay.
+    #[tokio::test]
+    async fn terminal_state_opt_in_and_resync_have_ordered_wire_boundaries() {
+        if !pty_available() {
+            return;
+        }
+        let backend = Arc::new(PtyBackend {
+            settle_on: Some("painted"),
+            ..PtyBackend::new()
+        });
+        let session = backend
+            .create(sh_opts(
+                "state",
+                "printf 'erased\\r\\033[2Kpainted'; sleep 60",
+            ))
+            .await
+            .unwrap();
+        let sid = session.session_id();
+        let dispatcher = Arc::new(Dispatcher::new(backend.clone()));
+        let sender = Arc::new(MockSender::new());
+        let conn = dispatcher.new_connection(sender.clone());
+        let legacy = Arc::new(MockSender::new());
+        let old = dispatcher.new_connection(legacy.clone());
+        old.handle(&attach(sid)).await;
+        assert!(text(&legacy.output(sid)).contains("erased"));
+        conn.handle(&Request {
+            terminal_state: true,
+            ..attach(sid)
+        })
+        .await;
+        assert_eq!(
+            sender.order(),
+            [
+                "size",
+                "terminal.snapshot",
+                "binary",
+                "terminal.ready",
+                "attached"
+            ]
+        );
+        assert!(text(&sender.output(sid)).contains("painted"));
+        assert!(!text(&sender.output(sid)).contains("erased"));
+        conn.handle(&resize(sid, 117, 34)).await;
+        conn.handle(&resize(sid, 117, 34)).await;
+        let resync = Request {
+            msg_type: MSG_TERMINAL_RESYNC.into(),
+            ..attach(sid)
+        };
+        conn.handle(&resync).await;
+        old.handle(&resync).await;
+        assert!(
+            wait_until(Duration::from_secs(3), || sender
+                .events()
+                .iter()
+                .filter(|e| matches!(e, ServerEvent::TerminalReady { .. }))
+                .count()
+                == 2)
+            .await
+        );
+        assert_eq!(
+            &sender.order()[5..],
+            [
+                "size",
+                "size",
+                "terminal.snapshot",
+                "binary",
+                "terminal.ready"
+            ]
+        );
+        let events = sender.events();
+        let [.., ServerEvent::TerminalSnapshot {
+            cols: 117,
+            rows: 34,
+            revision,
+            ..
+        }, ServerEvent::TerminalReady { revision: end, .. }] = events.as_slice()
+        else {
+            panic!("wrong checkpoint geometry")
+        };
+        assert_eq!(revision, end);
+        assert!(!legacy.order().iter().any(|e| e.starts_with("terminal.")));
+        assert_eq!(session.size(), Some((117, 34)));
+        conn.close();
+        old.close();
+        backend.close_all();
+    }
+
     /// An attach replays output printed before it subscribed.
     #[tokio::test]
     async fn attach_replays_output_printed_before_subscribing() {
@@ -2698,7 +2903,15 @@ mod tests {
             sender
                 .send_binary(session.session_id(), &std::mem::take(&mut sub.snapshot))
                 .expect("replay");
-            stream_output(session, sub, sender.clone(), CancellationToken::new(), None).await;
+            stream_output(
+                session,
+                OutputStream::Bytes(sub.receiver),
+                watch::channel(None).1,
+                sender.clone(),
+                CancellationToken::new(),
+                None,
+            )
+            .await;
             assert!(text(&sender.output("direct-exit")).contains("final-output"));
             assert!(matches!(closed_events(&sender).as_slice(),
                 [ServerEvent::SessionClosed {exit_code: Some(actual), signal: None, ..}] if *actual == code));

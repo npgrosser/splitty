@@ -8,7 +8,7 @@ individual features are in the [GPUI runbook](gpui-spike.md).
 
 ## Working on it
 
-Read `CLAUDE.md`, this file, [architecture](architecture.md), the existing
+Read [AGENTS.md](../AGENTS.md), this file, [architecture](architecture.md), the existing
 `architecture/client-core.c4` and `architecture/gpui.c4` components, and the
 selected OpenSpec change before editing. Run `openspec list --json` from the
 checkout and confirm its reported root. Build prerequisites and platform setup

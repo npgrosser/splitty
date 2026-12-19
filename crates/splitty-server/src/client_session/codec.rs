@@ -66,6 +66,8 @@ pub struct JsonRequest {
     pub takeover: bool,
     #[serde(default)]
     pub redraw: bool,
+    #[serde(default)]
+    pub terminal_state: bool,
 }
 
 impl JsonRequest {
@@ -82,7 +84,7 @@ impl JsonRequest {
                     .is_some_and(|number| u16::try_from(number).is_ok()),
                 "size" => value.is_null() || value.as_u64().is_some(),
                 "offset" => value.as_u64().is_some(),
-                "takeover" | "redraw" => value.is_boolean(),
+                "takeover" | "redraw" | "terminalState" => value.is_boolean(),
                 _ => true,
             };
             if !valid {
@@ -113,6 +115,7 @@ pub fn decode_request(jr: JsonRequest) -> Request {
         offset: jr.offset,
         takeover: jr.takeover,
         redraw: jr.redraw,
+        terminal_state: jr.terminal_state,
     }
 }
 
@@ -186,6 +189,22 @@ mod tests {
     fn test_decode_binary_frame_truncated() {
         // id_len says 10 but only 3 bytes follow
         assert!(decode_binary_frame(&[10, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn terminal_state_is_an_explicit_boolean_opt_in() {
+        let request = |value| JsonRequest::from_value(value).map(decode_request);
+        assert!(
+            !request(serde_json::json!({"type":"attach"}))
+                .unwrap()
+                .terminal_state
+        );
+        assert!(
+            request(serde_json::json!({"type":"attach","terminalState":true}))
+                .unwrap()
+                .terminal_state
+        );
+        assert!(request(serde_json::json!({"type":"attach","terminalState":"true"})).is_err());
     }
 
     #[test]

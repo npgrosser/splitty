@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{find, Keepers, Launch};
+use crate::keeper::wire::{self, Frame};
 use crate::pty::manager::Manager;
+use crate::pty::terminal::{Feed, Terminal};
 use crate::pty::testing::{pty_available, sh_opts, wait_until};
 use crate::pty::{Backend, SessionHandle};
 use crate::shell_profiles::{state_from_settings, ShellSettings};
@@ -199,6 +201,13 @@ async fn released_keepers_are_adopted_with_their_output_and_process() {
         String::from_utf8_lossy(&session.scrollback())
     );
     let pid = session.shell_pid();
+    // Discovery races the old controller's last resize. The claim must
+    // supply the current size before the adopted session gets replay.
+    let discovered = find(&keepers).pop().expect("keeper before resize");
+    assert_ne!((discovered.hello.cols, discovered.hello.rows), (101, 35));
+    session.resize(101, 35).expect("keeper confirmed resize");
+    assert!(session.resize(0, 35).is_err());
+    assert_eq!(session.size(), Some((101, 35)));
     first.release_all();
     drop(session);
 
@@ -218,16 +227,16 @@ async fn released_keepers_are_adopted_with_their_output_and_process() {
     assert!(!found[0].hello.controlled, "released");
 
     let second = manager(&keepers);
-    let found = found.into_iter().next().expect("keeper");
     let adopted = second
-        .adopt("kept-adopt", found.hello.managed, |feed| {
-            found
+        .adopt("kept-adopt", discovered.hello.managed, |feed| {
+            discovered
                 .adopt(feed)
                 .map(|terminal| Box::new(terminal) as Box<dyn crate::pty::terminal::Terminal>)
                 .map_err(|e| crate::pty::PtyError::Other(e.to_string()))
         })
         .expect("adopted");
     assert_eq!(adopted.shell_pid(), pid, "the same process");
+    assert_eq!(adopted.size(), Some((101, 35)), "last confirmed size");
     assert!(
         wait_until(TIMEOUT, || shows(&adopted, "before")).await,
         "the replay"
@@ -273,6 +282,9 @@ async fn released_keepers_are_adopted_with_their_output_and_process() {
 struct Chunks(std::sync::Mutex<Vec<(bool, Vec<u8>)>>);
 
 impl crate::pty::terminal::Feed for Chunks {
+    fn discontinuity(&self) {
+        self.0.lock().unwrap().push((false, b"<gap>".to_vec()));
+    }
     fn record(&self, data: &[u8]) {
         self.0.lock().unwrap().push((false, data.to_vec()));
     }
@@ -280,6 +292,136 @@ impl crate::pty::terminal::Feed for Chunks {
         self.0.lock().unwrap().push((true, data.to_vec()));
     }
     fn end(&self) {}
+}
+
+#[test]
+fn adoption_and_reconnect_signal_a_missing_prefix_before_the_next_output() {
+    let (client, _keeper) = UnixStream::pair().unwrap();
+    let hello: wire::Hello = serde_json::from_str(r#"{"protocol":1,"sessionId":"gap"}"#).unwrap();
+    let feed = Arc::new(Chunks::default());
+    let terminal =
+        super::KeptTerminal::begin(PathBuf::new(), hello.clone(), client, 10, 11, feed.clone())
+            .unwrap();
+    let record = |offset, byte| {
+        terminal.shared.handle(Frame::Output {
+            offset,
+            data: vec![byte],
+        })
+    };
+    record(10, b'a');
+    terminal.shared.resumed(11, 12, &hello);
+    record(11, b'b');
+    terminal.shared.resumed(20, 21, &hello);
+    record(20, b'c');
+    assert_eq!(
+        *feed.0.lock().unwrap(),
+        [
+            (false, b"<gap>".to_vec()),
+            (true, b"a".to_vec()),
+            (true, b"b".to_vec()),
+            (false, b"<gap>".to_vec()),
+            (true, b"c".to_vec()),
+        ]
+    );
+    terminal.release();
+}
+
+/// Record resize and output callbacks in one log, independently of the
+/// terminal emulator and user input. This also covers a protocol-v1 keeper
+/// that predates resize results.
+#[test]
+fn confirmed_resizes_enter_the_feed_at_the_result_and_failures_leave_it_alone() {
+    #[derive(Default)]
+    struct Recording(std::sync::Mutex<Vec<String>>);
+    impl Feed for Recording {
+        fn record(&self, data: &[u8]) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(data).into_owned());
+        }
+        fn resized(&self, cols: u16, rows: u16) {
+            self.0.lock().unwrap().push(format!("{cols}x{rows}"));
+        }
+        fn end(&self) {}
+    }
+
+    for checked in [true, false] {
+        let (client, mut keeper) = UnixStream::pair().unwrap();
+        keeper.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut hello: wire::Hello =
+            serde_json::from_str(r#"{"protocol":1,"sessionId":"size","cols":80,"rows":24}"#)
+                .unwrap();
+        if checked {
+            hello.capabilities.push(wire::RESIZE_RESULT.into());
+        }
+        let feed = Arc::new(Recording::default());
+        let terminal =
+            super::KeptTerminal::begin(PathBuf::new(), hello, client, 0, 0, feed.clone()).unwrap();
+        assert_eq!(terminal.reports_resize(), checked);
+        if !checked {
+            terminal.resize(90, 30).unwrap();
+            assert_eq!(
+                wire::read_frame(&mut keeper).unwrap(),
+                Some(Frame::Resize { cols: 90, rows: 30 })
+            );
+            assert_eq!(*feed.0.lock().unwrap(), ["80x24"]);
+            terminal.release();
+            continue;
+        }
+
+        let keeper = std::thread::spawn(move || {
+            let Some(Frame::ResizeChecked {
+                seq,
+                cols: 90,
+                rows: 30,
+            }) = wire::read_frame(&mut keeper).unwrap()
+            else {
+                panic!("expected checked resize");
+            };
+            wire::write_frame(
+                &mut keeper,
+                &Frame::Output {
+                    offset: 0,
+                    data: b"old".to_vec(),
+                },
+            )
+            .unwrap();
+            wire::write_frame(&mut keeper, &Frame::ResizeResult { seq, error: None }).unwrap();
+            wire::write_frame(
+                &mut keeper,
+                &Frame::Output {
+                    offset: 3,
+                    data: b"new".to_vec(),
+                },
+            )
+            .unwrap();
+            let Some(Frame::ResizeChecked { seq, .. }) = wire::read_frame(&mut keeper).unwrap()
+            else {
+                panic!("second resize");
+            };
+            wire::write_frame(
+                &mut keeper,
+                &Frame::ResizeResult {
+                    seq,
+                    error: Some("refused".into()),
+                },
+            )
+            .unwrap();
+            keeper
+        });
+        terminal.resize(90, 30).unwrap();
+        assert_eq!(terminal.resize(100, 40).unwrap_err().to_string(), "refused");
+        // A live but stalled keeper must not leave the size policy waiting
+        // forever, or apply a size that has never been confirmed.
+        let _keeper = keeper.join().unwrap();
+        assert_eq!(
+            terminal.resize(110, 50).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert_eq!(*feed.0.lock().unwrap(), ["80x24", "old", "90x30", "new"]);
+        terminal.release();
+    }
 }
 
 /// program-status, Output Read Again After Adoption: a frame that straddles
@@ -294,6 +436,8 @@ fn a_frame_straddling_the_buffer_end_is_split_there() {
         socket: PathBuf::new(),
         pid: None,
         size: (0, 0),
+        checked_resize: false,
+        resizes: std::sync::Mutex::default(),
         stream: std::sync::Mutex::new(None),
         next_seq: std::sync::atomic::AtomicU32::new(1),
         pending: std::sync::Mutex::new(Default::default()),
@@ -320,6 +464,7 @@ fn a_frame_straddling_the_buffer_end_is_split_there() {
         vec![
             (true, b"buffered\x1b]".to_vec()),
             (false, b"7501;?\x07".to_vec()),
+            (false, b"<gap>".to_vec()),
             (false, b"live".to_vec()),
         ]
     );

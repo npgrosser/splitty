@@ -33,7 +33,7 @@ model {
     }
 
     terminal = component 'terminal' {
-      description 'Native terminal presentation with coherent zoom metrics, cached text shaping, local find editing and highlights, pointer geometry and admitted gesture lifetime with local context intent and shared clipboard/search actions, source-aware deliberate links routed through workspace ownership for remote loopback opening, and byte-preserving input bound to an immutable source and terminal route. Focused PTY key context retains Tab input without changing editor traversal. A fixed-geometry passive surface reuses the painter without input, resizing or activity claims. A replacement connection receives fresh emulation before replay; same-connection hidden views remain retained.'
+      description 'Native terminal presentation with coherent zoom metrics, cached text shaping, local find editing and highlights, pointer geometry and admitted gesture lifetime with local context intent and shared clipboard/search actions, source-aware deliberate links routed through workspace ownership for remote loopback opening, and byte-preserving input bound to an immutable source and terminal route. Focused PTY key context retains Tab input without changing editor traversal. A fixed-geometry passive surface reuses the painter without input, resizing or activity claims. A replacement connection receives fresh emulation before replay; same-connection hidden views remain retained and stage server snapshots in a fresh emulator until the matching end marker.'
       metadata { module 'splitty_gpui::terminal' }
     }
 

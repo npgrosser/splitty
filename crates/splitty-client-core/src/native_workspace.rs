@@ -12,6 +12,7 @@ mod shares;
 mod source;
 mod ssh_prompts;
 mod viewers;
+pub use crate::connection::{SnapshotPart, MAX_PTY_COLS, MAX_PTY_ROWS};
 use crate::{
     appearance::{AppearanceSnapshot, ColorScheme, DrawerVisibilityResult},
     hub::{
@@ -43,7 +44,6 @@ pub use files::{file_route, quote_path, wsl_file, FileRoute, FileUpdate, StoreIt
 use outbox::{publish, publish_model, publish_routed, publish_to, Outbox};
 pub use presence::{
     PtySize, SizePolicy, WindowPresence, WindowPresenceCell, WindowPresences, ACTIVITY_INTERVAL,
-    MAX_PTY_COLS, MAX_PTY_ROWS,
 };
 use splitty_core::protocol::capability;
 use splitty_core::protocol::message_type::MessageType;
@@ -2115,7 +2115,7 @@ async fn run_service_with_presence(
                     let event=Box::new(event?.ok_or_else(||anyhow::anyhow!("Local connection closed"))?);
                     if event.json().is_none() {
                         // Binary delivery remains charged and never clones navigation state.
-                        publish_routed(&updates,&window,Update::Event { source:local.owner(),event },&stop).await?;
+                        publish_routed(&updates,&window,local.binary_event(&window,event),&stop).await?;
                     } else {
                         let json=event.json().expect("JSON event");
                         let kind=MessageType::of(json);
@@ -2862,6 +2862,105 @@ mod close_tests {
         assert!(state.client_state.clients.lock().unwrap().is_empty());
         drop(updates);
         assert!(!path.exists());
+    }
+
+    /// Exercise the production binary route. Driving SourceRuntime::event
+    /// directly would miss the worker's fast path for live PTY bytes.
+    #[tokio::test]
+    async fn worker_restores_background_output_without_a_size_change() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (commands, receiver) = mpsc::channel(32);
+        let (sender, mut updates) = mpsc::channel(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let presence = WindowPresenceCell::default();
+        let focused = WindowPresence {
+            visible: true,
+            focused: true,
+        };
+        presence.set(focused);
+        let worker = tokio::spawn(run_service_with_presence(
+            crate::EmbeddedService::isolated(),
+            receiver,
+            sender,
+            stop.clone(),
+            Arc::new(AtomicBool::new(false)),
+            ColorScheme::Dark,
+            presence.clone(),
+        ));
+        let model = stable_model(&mut updates).await;
+        let source = model.source_token();
+        let route = model.routes().remove(0);
+        let session = &route.session_id;
+        let screen = model.screen_key(model.shown_screen_id().unwrap());
+        let token = TerminalToken::new(source, &route.pane_id, session);
+        for kind in [
+            CommandKind::ResizePane {
+                route_generation: model.route_generation(),
+                screen: screen.clone(),
+                route: token.clone(),
+                cols: 93,
+                rows: 27,
+            },
+            CommandKind::Visible {
+                route_generation: model.route_generation(),
+                screen: Some(screen),
+                panes: vec![route.pane_id],
+            },
+        ] {
+            commands.send(Command::new(source, kind)).await.unwrap();
+        }
+        loop {
+            if matches!(next_update(&mut updates).await, Update::PtySize {size, ..}
+                if (size.cols, size.rows) == (93, 27))
+            {
+                break;
+            }
+        }
+        presence.set(WindowPresence {
+            visible: true,
+            focused: false,
+        });
+        commands
+            .send(Command::new(
+                source,
+                CommandKind::Input {
+                    route: token,
+                    bytes: b"printf 'AWAY_%s\\n' \"$(stty size)\"\n".into(),
+                },
+            ))
+            .await
+            .unwrap();
+        output_contains(&mut updates, session, b"AWAY_27 93").await;
+        presence.set(focused);
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                match next_update(&mut updates).await {
+                    Update::PtySize { .. } => panic!("unexpected resize on return"),
+                    Update::Event { event, .. } => {
+                        let Some(output) =
+                            event.terminal_output().filter(|o| o.session_id == session)
+                        else {
+                            continue;
+                        };
+                        match output.snapshot {
+                            Some(SnapshotPart::Begin { initial, .. }) => assert!(!initial),
+                            Some(SnapshotPart::Chunk) => bytes.extend_from_slice(output.bytes),
+                            Some(SnapshotPart::Ready) => break,
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("snapshot after focus return");
+        assert!(String::from_utf8_lossy(&bytes).contains("AWAY_27 93"));
+        stop.store(true, Ordering::Release);
+        worker.await.unwrap().unwrap();
     }
 
     #[tokio::test]

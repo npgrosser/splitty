@@ -335,6 +335,7 @@ impl Request {
 /// and ordering; they cannot mint credentials or perform host administration.
 pub const SESSION_OPERATIONS: &[&str] = &[
     "attach",
+    "terminal.resync",
     "detach",
     "input",
     "input_bytes",

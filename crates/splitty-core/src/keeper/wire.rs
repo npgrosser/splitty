@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 /// The protocol version of this build's keepers and controllers.
 pub const PROTOCOL: u32 = 1;
 
+/// A checked resize receives its result in order with the keeper's output.
+pub const RESIZE_RESULT: &str = "resize-result-v1";
+
 /// A frame above this ends the connection.
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -136,6 +139,11 @@ pub enum Frame {
         cols: u16,
         rows: u16,
     },
+    ResizeChecked {
+        seq: u32,
+        cols: u16,
+        rows: u16,
+    },
     /// Hang up an ordinary session or stop a managed one, and end without
     /// waiting for an acknowledgement.
     Close,
@@ -159,6 +167,8 @@ pub enum Frame {
     Claimed {
         from: u64,
         lost: bool,
+        /// A previous controller could still resize after Hello.
+        size: Option<(u16, u16)>,
     },
     Busy,
     TakenOver,
@@ -167,6 +177,10 @@ pub enum Frame {
         data: Vec<u8>,
     },
     InputResult {
+        seq: u32,
+        error: Option<String>,
+    },
+    ResizeResult {
         seq: u32,
         error: Option<String>,
     },
@@ -191,6 +205,7 @@ mod kind {
     pub const STOP: u8 = 0x85;
     pub const EXIT_ACK: u8 = 0x86;
     pub const RELEASE: u8 = 0x87;
+    pub const RESIZE_CHECKED: u8 = 0x88;
 
     pub const HELLO: u8 = 0x01;
     pub const SPAWN_FAILED: u8 = 0x02;
@@ -202,6 +217,7 @@ mod kind {
     pub const FOREGROUND: u8 = 0x08;
     pub const EXITED: u8 = 0x09;
     pub const OUTPUT_ENDED: u8 = 0x0a;
+    pub const RESIZE_RESULT: u8 = 0x0b;
 }
 
 #[derive(Serialize, Deserialize)]
@@ -218,6 +234,13 @@ struct SizeBody {
 }
 
 #[derive(Serialize, Deserialize)]
+struct CheckedSizeBody {
+    seq: u32,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Serialize, Deserialize)]
 struct SpawnFailedBody {
     error: String,
     #[serde(default)]
@@ -228,10 +251,12 @@ struct SpawnFailedBody {
 struct ClaimedBody {
     from: u64,
     lost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<(u16, u16)>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct InputResultBody {
+struct ResultBody {
     seq: u32,
     #[serde(default)]
     error: Option<String>,
@@ -266,6 +291,14 @@ impl Frame {
                     rows: *rows,
                 })?,
             ),
+            Self::ResizeChecked { seq, cols, rows } => (
+                kind::RESIZE_CHECKED,
+                json(&CheckedSizeBody {
+                    seq: *seq,
+                    cols: *cols,
+                    rows: *rows,
+                })?,
+            ),
             Self::Close => (kind::CLOSE, Vec::new()),
             Self::Stop => (kind::STOP, Vec::new()),
             Self::ExitAck => (kind::EXIT_ACK, Vec::new()),
@@ -278,11 +311,12 @@ impl Frame {
                     program: *program,
                 })?,
             ),
-            Self::Claimed { from, lost } => (
+            Self::Claimed { from, lost, size } => (
                 kind::CLAIMED,
                 json(&ClaimedBody {
                     from: *from,
                     lost: *lost,
+                    size: *size,
                 })?,
             ),
             Self::Busy => (kind::BUSY, Vec::new()),
@@ -292,7 +326,14 @@ impl Frame {
             }
             Self::InputResult { seq, error } => (
                 kind::INPUT_RESULT,
-                json(&InputResultBody {
+                json(&ResultBody {
+                    seq: *seq,
+                    error: error.clone(),
+                })?,
+            ),
+            Self::ResizeResult { seq, error } => (
+                kind::RESIZE_RESULT,
+                json(&ResultBody {
                     seq: *seq,
                     error: error.clone(),
                 })?,
@@ -345,6 +386,10 @@ impl Frame {
                     rows: body.rows,
                 }
             }
+            kind::RESIZE_CHECKED => {
+                let CheckedSizeBody { seq, cols, rows } = json(payload)?;
+                Self::ResizeChecked { seq, cols, rows }
+            }
             kind::CLOSE => Self::Close,
             kind::STOP => Self::Stop,
             kind::EXIT_ACK => Self::ExitAck,
@@ -362,6 +407,7 @@ impl Frame {
                 Self::Claimed {
                     from: body.from,
                     lost: body.lost,
+                    size: body.size,
                 }
             }
             kind::BUSY => Self::Busy,
@@ -374,11 +420,15 @@ impl Frame {
                 }
             }
             kind::INPUT_RESULT => {
-                let body: InputResultBody = json(payload)?;
+                let body: ResultBody = json(payload)?;
                 Self::InputResult {
                     seq: body.seq,
                     error: body.error,
                 }
+            }
+            kind::RESIZE_RESULT => {
+                let ResultBody { seq, error } = json(payload)?;
+                Self::ResizeResult { seq, error }
             }
             kind::FOREGROUND => Self::Foreground {
                 pid: json::<ForegroundBody>(payload)?.pid,
@@ -477,6 +527,19 @@ mod tests {
                 cols: 100,
                 rows: 30,
             },
+            Frame::ResizeChecked {
+                seq: 10,
+                cols: 100,
+                rows: 30,
+            },
+            Frame::ResizeResult {
+                seq: 10,
+                error: None,
+            },
+            Frame::ResizeResult {
+                seq: 11,
+                error: Some("invalid size".into()),
+            },
             Frame::Close,
             Frame::Stop,
             Frame::ExitAck,
@@ -510,6 +573,12 @@ mod tests {
             Frame::Claimed {
                 from: 5,
                 lost: true,
+                size: Some((101, 34)),
+            },
+            Frame::Claimed {
+                from: 5,
+                lost: false,
+                size: None,
             },
             Frame::Busy,
             Frame::TakenOver,

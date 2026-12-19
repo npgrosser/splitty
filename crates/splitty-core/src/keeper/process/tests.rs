@@ -122,6 +122,59 @@ fn finished(running: &Running) -> bool {
 }
 
 #[test]
+fn checked_resize_reports_the_applied_size_before_the_program_redraws() {
+    let Some(mut running) = start(
+        "stty -echo; printf READY; read x; stty size; read y",
+        false,
+        1 << 20,
+        super::RETENTION,
+    ) else {
+        return;
+    };
+    assert!(running
+        .hello
+        .capabilities
+        .iter()
+        .any(|cap| cap == super::wire::RESIZE_RESULT));
+    let controller = &mut running.controller;
+    until(
+        controller,
+        |frame| matches!(frame, Frame::Output { data, .. } if shows(data, "READY")),
+    );
+    for (seq, cols) in [(1, 101), (2, 0)] {
+        write_frame(
+            controller,
+            &Frame::ResizeChecked {
+                seq,
+                cols,
+                rows: 35,
+            },
+        )
+        .unwrap();
+    }
+    write_frame(
+        controller,
+        &Frame::Input {
+            seq: 3,
+            data: b"\n".to_vec(),
+        },
+    )
+    .unwrap();
+    let (frames, _) = until(controller, |frame| matches!(frame, Frame::Output { .. }));
+    let results: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::ResizeResult { seq, error } => Some((*seq, error.is_none())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [(1, true), (2, false)]);
+    assert!(matches!(frames.last(), Some(Frame::Output { data, .. }) if shows(data, "35 101")));
+    write_frame(controller, &Frame::Close).unwrap();
+    assert!(finished(&running));
+}
+
+#[test]
 fn input_is_answered_and_an_exit_waits_for_nothing_but_its_acknowledgement() {
     let Some(mut running) = start(
         "printf ready; read x; printf \"got $x\"; exit 3",
@@ -259,7 +312,7 @@ fn a_second_claim_is_refused_and_a_takeover_moves_the_keeper() {
     assert_eq!(next(&mut refused), Frame::Busy);
 
     let (mut taker, _) = claim(&running.socket, true, None);
-    let Frame::Claimed { from, lost } = next(&mut taker) else {
+    let Frame::Claimed { from, lost, .. } = next(&mut taker) else {
         panic!("claimed");
     };
     assert_eq!((from, lost), (0, false));
@@ -325,7 +378,8 @@ fn a_resumed_controller_gets_every_byte_once_and_hears_of_loss() {
         next(&mut resumed),
         Frame::Claimed {
             from: seen,
-            lost: false
+            lost: false,
+            size: Some((80, 24)),
         }
     );
     let (frames, output) = until(
@@ -356,7 +410,8 @@ fn a_resumed_controller_gets_every_byte_once_and_hears_of_loss() {
         next(&mut late),
         Frame::Claimed {
             from: hello.buffer_start,
-            lost: true
+            lost: true,
+            size: Some((80, 24)),
         }
     );
     write_frame(&mut late, &Frame::Close).expect("close");

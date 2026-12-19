@@ -29,8 +29,9 @@ context: |
   openspec/specs/access-control holds security invariants hardened in 2026; SECURITY.md and
   docs/security/ explain the background. A change that weakens them needs an explicit REMOVED/MODIFIED
   delta with a reason, never an incidental side effect.
-  Known bugs, stale docs and test gaps found while writing the baseline specs are listed in
-  docs/issues/openspec-baseline-findings.md; specs state guarantees and deliberately leave those bugs out.
+  Follow AGENTS.md and docs/working-together.md for collaboration and review. Check the relevant
+  entries in docs/issues/openspec-baseline-findings.md before work. Keep deferred review findings
+  there so they survive local change archival. Specs state guarantees and leave known bugs out.
   roadmap/ holds strategy and ideas (German). A roadmap doc is input for a proposal, not truth about
   current behavior: the code and openspec/specs are.
 
@@ -52,14 +53,14 @@ rules:
     - Every new or modified scenario gets a test task
     - When the architecture impact is not "none", the tasks update architecture/*.c4 (and docs/architecture.md where a concept changes) in the same change
     - When the change touches the wire protocol, the tasks bring docs/protocol.ts in line for the touched messages
-    - Every test task names its level (unit, in-process, smoke as CLAUDE.md defines them) and extends an existing test where one fits; a new smoke test (a real splitty process) states why an in-process test cannot show it
-    - Every task list ends with targeted tests of what the change touched and then the one full check before the merge as CLAUDE.md lists it - cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace; and openspec validate --specs. cargo test runs the architecture check, which needs pnpm install --dir architecture once
+    - Every test task names its level (unit, in-process, smoke as AGENTS.md defines them) and extends an existing test where one fits; a new smoke test (a real splitty process) states why an in-process test cannot show it
+    - Every task list ends with targeted tests of what the change touched and then the one full check before the merge as AGENTS.md lists it - cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace; and openspec validate --specs. cargo test runs the architecture check, which needs pnpm install --dir architecture once
 
 operations:
   apply:
     guidance:
-      - During the work run only the targeted tests of what you touch; run the full check once, at the end (CLAUDE.md, Checks)
-      - 'Do not stop for decisions the maintainer has not made: decide, mark the decision "(provisional, tbd)" in the change and add a bullet to openspec/open-decisions.md'
+      - During the work run only the targeted tests of what you touch; run the full check once, at the end (AGENTS.md, Checks)
+      - 'Decide reversible implementation questions the maintainer has left open, mark the decision "(provisional, tbd)" in the change and add a bullet to openspec/open-decisions.md'
       - Look the components up in the architecture model (architecture/*.c4) before adding a crate, a top-level module or a dependency between components, and update the model in the same change; the failing architecture check names the missing relationship
       - Read the baseline specs the change modifies before touching code; a requirement the code turns out not to meet goes into docs/issues/openspec-baseline-findings.md or into this change, never silently around it
       - 'Lint suppressions name the lint and the reason as #[expect(<lint>, reason = "...")], not a bare #[allow]; a suppression, an unwrap() or an `as` cast is never added only to make the compiler or clippy pass'

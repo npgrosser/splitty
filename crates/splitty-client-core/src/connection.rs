@@ -15,6 +15,12 @@ use uuid::Uuid;
 
 pub(crate) const MAX_ATTACHMENTS: usize = 128;
 const MAX_ID_BYTES: usize = 128;
+/// Bound the emulator allocations requested by a host in either a size
+/// event or the header of a terminal snapshot.
+pub const MAX_PTY_COLS: u16 = 1000;
+pub const MAX_PTY_ROWS: u16 = 500;
+const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SNAPSHOT_CHUNK: usize = 32 * 1024;
 
 enum Backend {
     #[cfg(not(target_os = "windows"))]
@@ -33,7 +39,78 @@ pub struct Client {
 
 struct Attachment {
     replay: bool,
+    terminal_state: bool,
+    snapshot: Option<SnapshotProgress>,
+    restored: Option<u64>,
     _lease: Lease,
+}
+
+struct SnapshotProgress {
+    revision: u64,
+    bytes: usize,
+}
+
+/// A negotiated replacement of a terminal, delimited on the same stream
+/// as its live bytes. A resync never suspends input to the live session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotPart {
+    Begin { cols: u16, rows: u16, initial: bool },
+    Chunk,
+    Ready,
+}
+
+impl Attachment {
+    fn marker(&mut self, kind: MessageType, json: &Value) -> io::Result<SnapshotPart> {
+        let revision = json["revision"]
+            .as_u64()
+            .ok_or_else(|| invalid("invalid snapshot revision"))?;
+        if kind == MessageType::TerminalReady {
+            if self
+                .snapshot
+                .take()
+                .is_none_or(|snapshot| snapshot.revision != revision)
+            {
+                return Err(invalid("mismatched terminal snapshot"));
+            }
+            self.restored = Some(revision);
+            return Ok(SnapshotPart::Ready);
+        }
+        if self.snapshot.is_some() || self.restored.is_some_and(|last| revision < last) {
+            return Err(invalid("overlapping or stale terminal snapshot"));
+        }
+        let (cols, rows) =
+            terminal_dimensions(json).ok_or_else(|| invalid("invalid snapshot size"))?;
+        self.snapshot = Some(SnapshotProgress { revision, bytes: 0 });
+        Ok(SnapshotPart::Begin {
+            cols,
+            rows,
+            initial: self.replay,
+        })
+    }
+
+    fn chunk(&mut self, length: usize) -> io::Result<Option<SnapshotPart>> {
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return Ok(None);
+        };
+        snapshot.bytes = snapshot.bytes.saturating_add(length);
+        if length > MAX_SNAPSHOT_CHUNK || snapshot.bytes > MAX_SNAPSHOT_BYTES {
+            return Err(invalid("terminal snapshot too large"));
+        }
+        Ok(Some(SnapshotPart::Chunk))
+    }
+}
+
+pub(crate) fn terminal_dimensions(json: &Value) -> Option<(u16, u16)> {
+    let dimension = |key: &str, max: u16| {
+        json[key]
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|value| (1..=max).contains(value))
+    };
+    Some((
+        dimension("cols", MAX_PTY_COLS)?,
+        dimension("rows", MAX_PTY_ROWS)?,
+    ))
 }
 
 /// Both the received frame/credit and its decoded allocation survive until
@@ -43,6 +120,7 @@ pub struct Event {
     raw: Charged<Incoming>,
     json: Option<Charged<Value>>,
     replay: bool,
+    snapshot: Option<SnapshotPart>,
 }
 
 pub struct Output<'a> {
@@ -50,6 +128,7 @@ pub struct Output<'a> {
     pub bytes: &'a [u8],
     /// Suppress emulator-generated terminal replies and clipboard effects.
     pub replay: bool,
+    pub snapshot: Option<SnapshotPart>,
 }
 
 impl Event {
@@ -84,6 +163,7 @@ impl Event {
                 raw,
                 json: Some(json),
                 replay: false,
+                snapshot: None,
             })
         }
         .await;
@@ -107,6 +187,22 @@ impl Event {
             session_id,
             bytes,
             replay: self.replay,
+            snapshot: self.snapshot,
+        })
+    }
+
+    /// Includes the validated start and end markers of a snapshot. All
+    /// three parts follow the same route as the terminal's ordinary output.
+    pub fn terminal_output(&self) -> Option<Output<'_>> {
+        if self.raw.frame.kind == Kind::Binary {
+            return self.output();
+        }
+        let part = self.snapshot?;
+        Some(Output {
+            session_id: self.json()?["sessionId"].as_str()?,
+            bytes: &[],
+            replay: true,
+            snapshot: Some(part),
         })
     }
 }
@@ -224,6 +320,7 @@ impl Client {
             };
             let Some(raw) = raw else { return Ok(None) };
             let mut replay = false;
+            let mut snapshot = None;
             let decoded = match raw.frame.kind {
                 Kind::Text => {
                     let value = decode_event_json(&raw, &self.sender().context().budget)?;
@@ -232,20 +329,37 @@ impl Client {
                         self.byte_input =
                             capability::offered(&value, capability::TERMINAL_INPUT_BYTES);
                     }
-                    if let Some(session) = value["sessionId"].as_str() {
+                    if matches!(
+                        kind,
+                        MessageType::TerminalSnapshot | MessageType::TerminalReady
+                    ) {
+                        let session = value["sessionId"]
+                            .as_str()
+                            .ok_or_else(|| invalid("missing snapshot session"))?;
+                        let Some(attachment) = self
+                            .attachments
+                            .get_mut(session)
+                            .filter(|a| a.terminal_state)
+                        else {
+                            continue;
+                        };
+                        snapshot = Some(attachment.marker(kind, &value)?);
+                    } else if let Some(session) = value["sessionId"].as_str() {
                         observe_attachment(&mut self.attachments, session, kind);
                     }
                     Some(value)
                 }
                 Kind::Binary => {
                     let (_, bytes) = raw.frame.application()?;
-                    let (id, _) = binary(bytes).ok_or_else(|| invalid("invalid session output"))?;
-                    let Some(attachment) = self.attachments.get(id) else {
+                    let (id, data) =
+                        binary(bytes).ok_or_else(|| invalid("invalid session output"))?;
+                    let Some(attachment) = self.attachments.get_mut(id) else {
                         // Output already queued when a session was detached
                         // never reaches a new terminal or another connection.
                         continue;
                     };
-                    replay = attachment.replay;
+                    snapshot = attachment.chunk(data.len())?;
+                    replay = attachment.replay || snapshot.is_some();
                     None
                 }
                 _ => return Err(invalid("unexpected native session frame")),
@@ -255,6 +369,7 @@ impl Client {
                 raw,
                 json: decoded,
                 replay,
+                snapshot,
             }));
         }
     }
@@ -551,6 +666,14 @@ impl Client {
     /// Repeated local attachments coalesce: the service streams a session at
     /// most once per connection. A reconnect uses a fresh Client and identity.
     pub fn attach(&mut self, session_id: &str) -> io::Result<()> {
+        self.attach_terminal(session_id, false)
+    }
+
+    pub(crate) fn attach_terminal(
+        &mut self,
+        session_id: &str,
+        terminal_state: bool,
+    ) -> io::Result<()> {
         identifier(session_id)?;
         if self.attachments.contains_key(session_id) {
             return Ok(());
@@ -567,15 +690,35 @@ impl Client {
             .budget
             .reserve(512, false)
             .map_err(io::Error::other)?;
-        self.command(0, || json!({"type":"attach", "id":session_id}))?;
+        self.command(0, || {
+            let mut request = json!({"type":"attach", "id":session_id});
+            if terminal_state {
+                request["terminalState"] = json!(true);
+            }
+            request
+        })?;
         self.attachments.insert(
             session_id.into(),
             Attachment {
                 replay: true,
+                terminal_state,
+                snapshot: None,
+                restored: None,
                 _lease: lease,
             },
         );
         Ok(())
+    }
+
+    pub(crate) fn restored_terminal(&self, session_id: &str) -> bool {
+        self.attachments
+            .get(session_id)
+            .is_some_and(|a| a.restored.is_some())
+    }
+
+    pub(crate) fn resync_terminal(&self, session_id: &str) -> io::Result<()> {
+        self.live(session_id)?;
+        self.command(0, || json!({"type":"terminal.resync", "id":session_id}))
     }
 
     pub fn detach(&mut self, session_id: &str) -> io::Result<()> {
@@ -948,6 +1091,55 @@ mod tests {
     }
 
     #[test]
+    fn terminal_snapshot_framing_is_bounded_and_revision_scoped() {
+        let budget = ConnectionBudget::default();
+        let mut attachment = Attachment {
+            replay: true,
+            terminal_state: true,
+            snapshot: None,
+            restored: None,
+            _lease: budget.reserve(512, false).unwrap(),
+        };
+        let marker = |revision, cols| json!({"revision":revision, "cols":cols, "rows":20});
+        let begin = MessageType::TerminalSnapshot;
+        let ready = MessageType::TerminalReady;
+        assert!(attachment.marker(begin, &marker(1, 0)).is_err());
+        assert!(attachment.marker(begin, &marker(1, 1001)).is_err());
+        assert_eq!(
+            attachment.marker(begin, &marker(7, 80)).unwrap(),
+            SnapshotPart::Begin {
+                cols: 80,
+                rows: 20,
+                initial: true
+            },
+        );
+        assert!(attachment.marker(begin, &marker(8, 80)).is_err());
+        assert_eq!(attachment.chunk(32).unwrap(), Some(SnapshotPart::Chunk));
+        assert_eq!(
+            attachment.marker(ready, &marker(7, 80)).unwrap(),
+            SnapshotPart::Ready
+        );
+        attachment.replay = false;
+        assert_eq!(attachment.chunk(32).unwrap(), None);
+        assert!(attachment.marker(begin, &marker(6, 80)).is_err());
+        assert_eq!(
+            attachment.marker(begin, &marker(8, 80)).unwrap(),
+            SnapshotPart::Begin {
+                cols: 80,
+                rows: 20,
+                initial: false
+            },
+        );
+        assert!(attachment.marker(ready, &marker(9, 80)).is_err());
+        assert_eq!(attachment.restored, Some(7));
+        attachment.marker(begin, &marker(10, 80)).unwrap();
+        for _ in 0..MAX_SNAPSHOT_BYTES / MAX_SNAPSHOT_CHUNK {
+            attachment.chunk(MAX_SNAPSHOT_CHUNK).unwrap();
+        }
+        assert!(attachment.chunk(1).is_err());
+    }
+
+    #[test]
     fn operation_errors_preserve_live_output_but_failed_attaches_release_their_state() {
         let budget = ConnectionBudget::default();
         let mut attachments = HashMap::new();
@@ -956,6 +1148,9 @@ mod tests {
                 id.to_owned(),
                 Attachment {
                     replay,
+                    terminal_state: false,
+                    snapshot: None,
+                    restored: None,
                     _lease: budget.reserve(512, false).unwrap(),
                 },
             );
