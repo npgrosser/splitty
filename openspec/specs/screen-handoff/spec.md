@@ -1,8 +1,10 @@
+# screen-handoff Specification
+
 ## Purpose
 
 Carry ordinary terminal Screens across desktop exits by an explicit transfer of responsibility to a local daemon.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Explicit Screen retention
 In an opt-in handoff desktop an in-pane keep request SHALL transfer the entire eligible Screen to a compatible local daemon. The command SHALL start that daemon on demand. A repeat SHALL report the current state without creating another process for the Screen. Unsupported Screens and incompatible services SHALL fail without a partial transfer. Ordinary embedded startup SHALL remain independent.
