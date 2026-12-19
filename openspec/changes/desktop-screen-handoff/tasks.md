@@ -9,7 +9,7 @@
 - [x] 2.4 Publish local-only handoff operations and document the protocol. Exercise stale target rejection and CLI interoperation in the process smoke test.
 - [x] 2.5 Add the local Screen menu, confirmed state and Windows shortcut. Cover routing and availability in client unit and GPUI view tests.
 - [x] 2.6 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
-- [ ] 2.7 Run the final checks in AGENTS.md after corrections, including GPUI UI tests and strict validation of this change.
+- [x] 2.7 Run the final checks in AGENTS.md after corrections, including GPUI UI tests and strict validation of this change.
 
 ## Review evidence
 
@@ -28,3 +28,5 @@ The command failed without output, files or sockets. Inspection confirmed
 held-only discovery, stale request guards and private shutdown. The lead
 verified private exit and retained PIDs with real launchers on Linux and WSL.
 The listener regression passed on both paths.
+
+Final formatting, workspace Clippy with warnings denied, workspace tests, GPUI view tests and strict change validation passed.

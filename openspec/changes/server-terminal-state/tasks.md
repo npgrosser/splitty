@@ -12,7 +12,7 @@
 
 - [x] 2.1 Run targeted unit and in-process tests for the changed paths.
 - [x] 2.2 Independently review the integrated result across model families. Record the probe and decisions and recheck blockers.
-- [ ] 2.3 Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, cargo test -p splitty-gpui --features ui-test-support and openspec validate --specs.
+- [x] 2.3 Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, cargo test -p splitty-gpui --features ui-test-support and openspec validate --specs.
 
 ## Integrated review
 
@@ -25,3 +25,5 @@ The lead verified unattended output after a real desktop exit and resume
 with no manual resize on Linux and WSL. Keep the existing
 [timeout and saved autowrap cases](../../../docs/issues/openspec-baseline-findings.md#terminal-sessions)
 in the backlog.
+
+Final formatting, workspace Clippy with warnings denied, workspace tests, GPUI view tests and strict change validation passed.

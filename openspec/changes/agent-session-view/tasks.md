@@ -37,7 +37,7 @@
 - [x] 8.1 Run the agent worker in the selected WSL distribution through private pipes. Verify route isolation, disconnection and delivery with unit and in-process tests.
 - [x] 8.2 Smoke-test launcher, unattended output and recovery after desktop exit. Only separate processes demonstrate independent lifetime.
 - [x] 8.3 Independently review the integrated feature across model families, record the probe and decisions and recheck blockers.
-- [ ] 8.4 Run final workspace, UI, architecture and OpenSpec checks.
+- [x] 8.4 Run final workspace, UI, architecture and OpenSpec checks.
 
 ## Integrated review
 
@@ -50,3 +50,6 @@ also confirmed no implicit broker startup. The lead retained private pipes
 and routed the adapter through the client facade after the architecture check.
 The desktop exit smoke test preserved one interactive agent and one copy
 of its unattended output on both Linux and WSL.
+
+Final formatting, workspace Clippy with warnings denied, workspace tests, GPUI view tests and strict change validation passed.
+A real WSL launcher and a temporary foreground fixture verified recognition without a conversation link, route removal, clean pipe closure and version rejection.
