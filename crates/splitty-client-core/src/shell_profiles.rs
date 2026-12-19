@@ -5,12 +5,28 @@ use uuid::Uuid;
 
 pub(crate) const MAX_PROFILE_ID_BYTES: usize = 256;
 
+pub use splitty_core::mux::{AgentCli, AgentLaunch};
+
+#[derive(Debug, Clone)]
+pub enum TabProgram {
+    Shell(String),
+    Agent { launch: AgentLaunch, new_pane: Uuid },
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Choices {
+    #[serde(flatten)]
+    shells: ShellProfilesState,
+    #[serde(default, rename = "agentLaunchers")]
+    agents: Vec<String>,
+}
+
 /// Retain the typed decode's allocation lease while a picker holds its snapshot.
 #[derive(Debug)]
 pub struct ShellProfilesSnapshot {
     connection_id: Uuid,
     generation: u64,
-    state: Charged<ShellProfilesState>,
+    state: Charged<Choices>,
 }
 
 impl ShellProfilesSnapshot {
@@ -21,7 +37,12 @@ impl ShellProfilesSnapshot {
         self.generation
     }
     pub fn state(&self) -> &ShellProfilesState {
-        &self.state
+        &self.state.shells
+    }
+    pub fn agents(&self) -> impl Iterator<Item = AgentCli> + '_ {
+        AgentCli::ALL
+            .into_iter()
+            .filter(|cli| self.state.agents.iter().any(|id| id == cli.id()))
     }
 }
 
@@ -36,8 +57,11 @@ pub(crate) async fn read(
             serde_json::Map::new(),
         )
         .await?;
-    let state = crate::local_service::decode::<ShellProfilesState>(client, &reply)?;
-    if state.profiles.len() > 128
+    let choices = crate::local_service::decode::<Choices>(client, &reply)?;
+    let state = &choices.shells;
+    if choices.agents.len() > 32
+        || choices.agents.iter().any(|id| id.len() > 64)
+        || state.profiles.len() > 128
         || state.default_profile_id.len() > MAX_PROFILE_ID_BYTES
         || state.system_default_profile_id.len() > MAX_PROFILE_ID_BYTES
         || state.profiles.iter().any(|profile| {
@@ -57,6 +81,24 @@ pub(crate) async fn read(
     Ok(ShellProfilesSnapshot {
         connection_id,
         generation,
-        state,
+        state: choices,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_service_provides_shells_without_launcher_choices() {
+        let shells = ShellProfilesState::default();
+        let mut value = serde_json::to_value(&shells).unwrap();
+        let old: Choices = serde_json::from_value(value.clone()).unwrap();
+        assert!(old.agents.is_empty());
+        assert_eq!(old.shells, shells);
+        value["agentLaunchers"] = serde_json::json!(["codex", "future-agent"]);
+        let current: Choices = serde_json::from_value(value).unwrap();
+        assert_eq!(current.shells, shells);
+        assert_eq!(current.agents, ["codex", "future-agent"]);
+    }
 }

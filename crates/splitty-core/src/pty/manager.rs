@@ -148,12 +148,11 @@ impl Default for Manager {
     }
 }
 
-#[async_trait]
-impl Backend for Manager {
-    async fn create_program(
+impl Manager {
+    async fn create_resolved(
         &self,
         mut opts: CreateSessionOpts,
-        argv: Vec<String>,
+        managed_argv: Option<Vec<String>>,
     ) -> Result<Arc<dyn SessionHandle>, PtyError> {
         let _active = self.lifecycle.read().await;
         self.check_active()?;
@@ -167,12 +166,30 @@ impl Backend for Manager {
             }
         }
         let session: Arc<dyn SessionHandle> =
-            Session::start(opts, Some(argv), self.terminals.as_ref())?;
+            Session::start(opts, managed_argv, self.terminals.as_ref())?;
         self.sessions
             .lock()
             .unwrap()
             .insert(session.session_id().to_string(), Arc::clone(&session));
         Ok(session)
+    }
+}
+
+#[async_trait]
+impl Backend for Manager {
+    async fn create_program(
+        &self,
+        opts: CreateSessionOpts,
+        argv: Vec<String>,
+    ) -> Result<Arc<dyn SessionHandle>, PtyError> {
+        self.create_resolved(opts, Some(argv)).await
+    }
+
+    async fn create_interactive(
+        &self,
+        opts: CreateSessionOpts,
+    ) -> Result<Arc<dyn SessionHandle>, PtyError> {
+        self.create_resolved(opts, None).await
     }
 
     async fn create(

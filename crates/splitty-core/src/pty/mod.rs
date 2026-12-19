@@ -395,6 +395,15 @@ pub trait SessionHandle: Send + Sync {
 #[async_trait]
 pub trait Backend: Send + Sync {
     async fn create(&self, opts: CreateSessionOpts) -> Result<Arc<dyn SessionHandle>, PtyError>;
+    /// Start an already resolved interactive program as the terminal root.
+    async fn create_interactive(
+        &self,
+        _opts: CreateSessionOpts,
+    ) -> Result<Arc<dyn SessionHandle>, PtyError> {
+        Err(PtyError::Other(
+            "interactive program launch unsupported".into(),
+        ))
+    }
     /// Direct execution is optional for alternate backends; never emulate it by typing into a shell.
     async fn create_program(
         &self,

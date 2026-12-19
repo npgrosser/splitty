@@ -265,6 +265,8 @@ interface SessionState {
   id: string;
   jobId?: string;
   restartPolicy?: "shell" | "never";
+  /** An interactive agent owns the PTY root. Contains no restart instructions. */
+  agentRoot?: boolean;
   shellProfileId?: string;
   command?: string;
   cwd?: string;
@@ -733,6 +735,8 @@ interface TerminalReady extends SessionEvent {
 /** Reattached to an existing PTY session. */
 interface SessionAttached extends SessionEvent {
   type: "attached";
+  /** Optional process hint in the service host’s PID namespace. */
+  shellPid?: number;
   /** Current OSC 133 phase: "unknown" | "prompt" | "input" | "executing" | "idle". */
   semanticPhase?: string;
   /** Exit code from the last completed command (OSC 133 D). */
@@ -1224,6 +1228,15 @@ interface NewTabOp {
   shellProfileId?: string;
 }
 
+/** Local native session only. Available for IDs advertised by the shell profile response. */
+interface NewAgentTabOp {
+  type: "new_agent_tab";
+  paneId: string;
+  sourceSessionId: string;
+  newPaneId: string;
+  launch: { cli: "claude" | "codex" | "agy"; expert: boolean };
+}
+
 interface ResizeSplitOp {
   type: "resize_split";
   nodeId: string;
@@ -1371,6 +1384,8 @@ interface ShellProfile {
 }
 
 interface ShellProfilesState {
+  /** Runtime choices on the local service. Omitted on older services. */
+  agentLaunchers?: string[];
   /** The effective default profile. */
   defaultProfileId: string;
   profiles: ShellProfile[];
@@ -1626,6 +1641,7 @@ type Operation =
   | ApplyTemplateOp
   | SplitPaneOp
   | NewTabOp
+  | NewAgentTabOp
   | ClosePaneOp
   | ResizeSplitOp
   | SelectTabOp

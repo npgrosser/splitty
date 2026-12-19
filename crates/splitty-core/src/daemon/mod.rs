@@ -363,6 +363,7 @@ pub fn restore_effects(
             }
 
             effects.push(Effect::SpawnSession {
+                agent: None,
                 session_id,
                 pane_id: pane_id.clone(),
                 screen_id: screen.id.clone(),
@@ -399,6 +400,10 @@ pub fn restore_jobs(
     }
     for screen in state.screens.values_mut() {
         for session in screen.sessions.values_mut() {
+            if session.agent_root && !adopted.contains(session.id.as_str()) {
+                session.agent_root = false;
+                session.busy = false;
+            }
             if session.job_id.is_some()
                 || session.restart_policy == RestartPolicy::Never
                 || state.jobs.values().any(|job| job.session_id == session.id)
@@ -575,6 +580,39 @@ mod tests {
             panic!("a spawn effect");
         };
         let shell_session = session_id.to_string();
+        // An interactive agent is busy across adoption. Without a keeper
+        // the same entry becomes an ordinary shell and has no launch intent.
+        let mut agent_state = state.clone();
+        let marker = |state: &crate::mux::WorkspaceState| {
+            state
+                .screens
+                .values()
+                .find_map(|s| s.sessions.get(session_id))
+                .unwrap()
+                .agent_root
+        };
+        let entry = agent_state
+            .screens
+            .values_mut()
+            .find_map(|s| s.sessions.get_mut(session_id))
+            .unwrap();
+        entry.agent_root = true;
+        entry.busy = true;
+        restore_jobs(
+            &mut agent_state,
+            &[shell_session.clone()].into_iter().collect(),
+        );
+        assert!(marker(&agent_state));
+        restore_jobs(&mut agent_state, &Default::default());
+        assert!(!marker(&agent_state));
+        assert!(matches!(
+            restore_effects(&agent_state, |_| false).as_slice(),
+            [crate::mux::Effect::SpawnSession {
+                agent: None,
+                command: None,
+                ..
+            }]
+        ));
         assert!(
             restore_effects(&state, |id| id == shell_session).is_empty(),
             "Adopted shell is not respawned"

@@ -124,6 +124,7 @@ pub(super) fn reduce_create_job(
                 screen.sessions.insert(
                     session_id.clone(),
                     SessionEntry {
+                        agent_root: false,
                         display_title: None,
                         busy: false,
                         id: session_id,

@@ -1,5 +1,42 @@
 //! Presentation of service-owned local shell choices for one captured tab source.
 use super::*;
+use gpui_kit::Modifiers;
+use splitty_client_core::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Choice {
+    Shell(String),
+    Agent(AgentCli),
+}
+
+fn installed(snapshot: &ShellProfilesSnapshot) -> impl Iterator<Item = AgentCli> + '_ {
+    snapshot.agents().filter(|_| cfg!(target_os = "linux"))
+}
+
+fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
+    snapshot
+        .state()
+        .profiles
+        .iter()
+        .filter(|p| p.enabled && p.available)
+        .map(|p| Choice::Shell(p.id.clone()))
+        .chain(installed(snapshot).map(Choice::Agent))
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Confirmation {
+    cli: AgentCli,
+    nonce: Uuid,
+}
+
+fn agent_name(cli: AgentCli) -> &'static str {
+    match cli {
+        AgentCli::Claude => "Claude Code",
+        AgentCli::Codex => "Codex",
+        AgentCli::Agy => "Antigravity",
+    }
+}
 
 struct ProfileSource {
     route: TerminalToken,
@@ -128,6 +165,43 @@ mod view_tests {
             window.update(|_, cx| assert!(view.read(cx).profile_picker.is_some()));
             window.simulate_keystrokes("escape");
             window.update(|_, cx| assert!(view.read(cx).profile_picker.is_none()));
+            // The one-shot bypass has a separate, click-only confirmation.
+            click(window, left_arrow.center());
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace.profile_picker.as_mut().unwrap().confirmation =
+                        Some(super::Confirmation {
+                            cli: super::AgentCli::Codex,
+                            nonce: Uuid::new_v4(),
+                        });
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(window.debug_bounds("agent-confirmation").is_some());
+            window.simulate_keystrokes("enter down enter");
+            window.update(|_, cx| {
+                assert!(view
+                    .read(cx)
+                    .profile_picker
+                    .as_ref()
+                    .unwrap()
+                    .confirmation
+                    .is_some())
+            });
+            window.simulate_keystrokes("escape");
+            window.update(|_, cx| assert!(view.read(cx).profile_picker.is_none()));
+            click(window, left_arrow.center());
+            window.update(|_, cx| {
+                assert!(view
+                    .read(cx)
+                    .profile_picker
+                    .as_ref()
+                    .unwrap()
+                    .confirmation
+                    .is_none())
+            });
+            window.simulate_keystrokes("escape");
             window.simulate_resize(size(px(520.), px(380.)));
             window.update(|window, cx| window.draw(cx).clear(cx));
             let right_arrow = window.debug_bounds("shell-profile-trigger-right").unwrap();
@@ -145,7 +219,8 @@ mod view_tests {
 
 pub(super) struct ProfilePicker {
     source: ProfileSource,
-    selected: Option<String>,
+    selected: Option<Choice>,
+    confirmation: Option<Confirmation>,
     scroll: ScrollHandle,
     /// Opened by a key from the terminal, which takes the focus back when
     /// the picker closes.
@@ -178,20 +253,6 @@ fn source_matches_slot(screen: &ScreenModel, source: &ProfileSource, slot: &Layo
         && screen.session_for(source.route.pane_id()) == Some(source.route.session_id())
 }
 
-fn next_id<'a>(ids: &[&'a str], current: Option<&str>, down: bool) -> Option<&'a str> {
-    if ids.is_empty() {
-        return None;
-    }
-    let index = current.and_then(|id| ids.iter().position(|candidate| *candidate == id));
-    let next = match (index, down) {
-        (Some(index), true) => (index + 1).min(ids.len() - 1),
-        (Some(index), false) => index.saturating_sub(1),
-        (None, true) => 0,
-        (None, false) => ids.len() - 1,
-    };
-    ids.get(next).copied()
-}
-
 impl Workspace {
     pub(super) fn apply_profiles(
         &mut self,
@@ -206,19 +267,19 @@ impl Workspace {
             return;
         }
         if let Some(picker) = self.profile_picker.as_mut() {
-            let available: Vec<_> = snapshot
-                .state()
-                .profiles
-                .iter()
-                .filter(|profile| profile.enabled && profile.available)
-                .map(|profile| profile.id.as_str())
-                .collect();
+            let choices = available(&snapshot);
             if !picker
                 .selected
-                .as_deref()
-                .is_some_and(|id| available.contains(&id))
+                .as_ref()
+                .is_some_and(|id| choices.contains(id))
             {
-                picker.selected = available.first().map(|id| (*id).to_owned());
+                picker.selected = choices.first().cloned();
+            }
+            if picker
+                .confirmation
+                .is_some_and(|c| !choices.contains(&Choice::Agent(c.cli)))
+            {
+                picker.confirmation = None;
             }
         }
         self.profiles_generation = snapshot.generation();
@@ -342,7 +403,8 @@ impl Workspace {
                 route,
                 slot: model.screen_key(screen).layout_key(slot),
             },
-            selected,
+            selected: selected.map(Choice::Shell),
+            confirmation: None,
             scroll: ScrollHandle::new(),
             from_key: false,
         });
@@ -353,26 +415,33 @@ impl Workspace {
         let Some(snapshot) = self.profiles.as_ref() else {
             return;
         };
-        let ids: Vec<_> = snapshot
-            .state()
-            .profiles
-            .iter()
-            .filter(|profile| profile.enabled && profile.available)
-            .map(|profile| profile.id.as_str())
-            .collect();
+        let choices = available(snapshot);
         let Some(picker) = self.profile_picker.as_mut() else {
             return;
         };
-        picker.selected = next_id(&ids, picker.selected.as_deref(), down).map(str::to_owned);
-        if let Some(index) = picker.selected.as_deref().and_then(|id| {
-            snapshot
-                .state()
-                .profiles
-                .iter()
-                .filter(|profile| profile.enabled)
-                .position(|profile| profile.id == id)
-        }) {
-            picker.scroll.scroll_to_item(index);
+        if choices.is_empty() {
+            return;
+        }
+        let current = choices
+            .iter()
+            .position(|choice| Some(choice) == picker.selected.as_ref());
+        let index = match (current, down) {
+            (Some(i), true) => (i + 1).min(choices.len() - 1),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => choices.len() - 1,
+        };
+        let choice = &choices[index];
+        picker.selected = Some(choice.clone());
+        let mut shells = snapshot.state().profiles.iter().filter(|p| p.enabled);
+        let row = match choice {
+            Choice::Shell(id) => shells.position(|p| p.id == *id),
+            Choice::Agent(cli) => installed(snapshot)
+                .position(|a| a == *cli)
+                .map(|i| shells.count().max(1) + 2 + i),
+        };
+        if let Some(row) = row {
+            picker.scroll.scroll_to_item(row);
         }
         cx.notify();
     }
@@ -383,6 +452,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .profile_picker
+            .as_ref()
+            .is_some_and(|p| p.confirmation.is_some())
+            && key.key != "escape"
+        {
+            // Enter (including key repeat) must never approve a bypass.
+            cx.stop_propagation();
+            return;
+        }
         match key.key.to_ascii_lowercase().as_str() {
             // The anchored popover owns Escape so it can restore focus to its trigger.
             "escape" => return,
@@ -394,7 +473,10 @@ impl Workspace {
                     .as_ref()
                     .and_then(|picker| picker.selected.clone())
                 {
-                    self.choose_profile(&id, window, cx);
+                    match id {
+                        Choice::Shell(id) => self.choose_profile(&id, window, cx),
+                        Choice::Agent(cli) => self.choose_agent(cli, None, window, cx),
+                    }
                 }
             }
             _ => {}
@@ -407,6 +489,9 @@ impl Workspace {
         let Some(picker) = self.profile_picker.as_ref() else {
             return;
         };
+        if picker.confirmation.is_some() {
+            return;
+        }
         let Some(model) = self.local_model() else {
             return;
         };
@@ -432,10 +517,122 @@ impl Workspace {
             screen: picker.source.slot.screen().screen_id().to_owned(),
             pane: picker.source.route.pane_id().to_owned(),
             session: picker.source.route.session_id().to_owned(),
-            profile_id: id.to_owned(),
+            program: TabProgram::Shell(id.to_owned()),
         };
         self.send_captured(picker.source.route.source_token(), command, cx);
         self.close_profile_picker(window, cx);
+    }
+
+    fn choose_agent(
+        &mut self,
+        cli: AgentCli,
+        confirmed: Option<Confirmation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.profile_picker.as_ref() else {
+            return;
+        };
+        if picker.confirmation != confirmed || confirmed.is_some_and(|c| c.cli != cli) {
+            return;
+        }
+        let route = &picker.source.route;
+        let source = route.source_token();
+        if self.is_remote_selected()
+            || self.destination != Destination::Screens
+            || !self
+                .local_model()
+                .is_some_and(|model| picker.valid_for(model))
+            || !self.profiles.as_ref().is_some_and(|s| {
+                s.connection_id() == source.connection_id() && installed(s).any(|a| a == cli)
+            })
+        {
+            self.status = "Agent or terminal changed. Reopen the tab menu.".into();
+            self.close_profile_picker(window, cx);
+            return;
+        }
+        let new_pane = Uuid::new_v4();
+        let launch = AgentLaunch {
+            cli,
+            expert: confirmed.is_some(),
+        };
+        let screen = picker.source.slot.screen().screen_id().to_owned();
+        let command = Command::ProfileTab {
+            connection: source.connection_id(),
+            screen: screen.clone(),
+            pane: route.pane_id().to_owned(),
+            session: route.session_id().to_owned(),
+            program: TabProgram::Agent { launch, new_pane },
+        };
+        self.close_profile_picker(window, cx);
+        match self.commands.try_send(WorkerCommand::new(source, command)) {
+            Ok(()) => {
+                #[cfg(target_os = "linux")]
+                self.expect_agent_tab(source, screen, new_pane, launch);
+            }
+            Err(error) => {
+                self.status = format!("Action not sent: {error}");
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_agent(&self, confirm: Confirmation, cx: &mut Context<Self>) -> AnyElement {
+        let colors = &self.appearance;
+        let cli = confirm.cli;
+        let message = if cli == AgentCli::Codex {
+            "Codex can run commands without approval or sandbox protection. Only use this in an isolated environment."
+        } else {
+            "This skips permission prompts. The agent can run commands and modify files without asking. Only use this in an isolated environment."
+        };
+        menu_style::panel(colors)
+            .id("agent-confirmation")
+            .debug_selector(|| "agent-confirmation".into())
+            .w(chrome_rems(306.))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_color(rgb(colors.danger))
+                    .child(format!("Start {} in YOLO mode?", agent_name(cli))),
+            )
+            .child(div().whitespace_normal().text_sm().child(message))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-agent")
+                            .label("Cancel")
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_profile_picker(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("confirm-agent")
+                            .label("Start once")
+                            .danger()
+                            .small()
+                            .debug_selector(|| "confirm-agent".into())
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                if event.click_count() == 1
+                                    && event.modifiers() == Modifiers::default()
+                                {
+                                    this.choose_agent(cli, Some(confirm), window, cx);
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn profile_picker_content(
@@ -447,6 +644,9 @@ impl Workspace {
         let picker = self.profile_picker.as_ref()?;
         if picker.source.slot.node_id() != slot {
             return None;
+        }
+        if let Some(confirm) = picker.confirmation {
+            return Some(self.confirm_agent(confirm, cx));
         }
         let colors = &self.appearance;
         let mut entries = div()
@@ -471,7 +671,8 @@ impl Workspace {
                 count += 1;
                 let id = profile.id.clone();
                 let available = profile.available;
-                let selected = picker.selected.as_deref() == Some(id.as_str());
+                let selected =
+                    matches!(&picker.selected, Some(Choice::Shell(value)) if value == &id);
                 let default = profile.id == snapshot.state().default_profile_id;
                 let badge = match (default, profile.experimental) {
                     (true, true) => Some("Default · Experimental"),
@@ -538,6 +739,45 @@ impl Workspace {
                     "Loading shell profiles…"
                 },
             ));
+        }
+        if let Some(snapshot) = &self.profiles {
+            for (index, cli) in installed(snapshot).enumerate() {
+                if index == 0 {
+                    entries = entries
+                        .child(menu_style::separator(colors))
+                        .child(menu_style::caption(colors, "Agents"));
+                }
+                let selected = picker.selected == Some(Choice::Agent(cli));
+                entries = entries.child(
+                    menu_style::item(colors, selected, false)
+                        .id(SharedString::from(format!("launch-{}", cli.id())))
+                        .debug_selector(move || format!("launch-{}", cli.id()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::Sparkles).small())
+                                .child(agent_name(cli)),
+                        )
+                        .child(menu_style::detail(colors, "Chat", selected))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let mods = event.modifiers();
+                            if mods.alt && mods.shift {
+                                if let Some(picker) = &mut this.profile_picker {
+                                    picker.confirmation = Some(Confirmation {
+                                        cli,
+                                        nonce: Uuid::new_v4(),
+                                    });
+                                    cx.notify();
+                                }
+                            } else {
+                                this.choose_agent(cli, None, window, cx);
+                            }
+                        })),
+                );
+            }
         }
         let menu = menu_style::panel(colors)
             .id("shell-profile-picker")

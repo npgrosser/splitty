@@ -6,6 +6,16 @@ is the desktop client. The CLI uses the private control and native endpoints. Bu
 [development](development.md#the-native-app); the acceptance records of the
 individual features are in the [GPUI runbook](gpui-spike.md).
 
+## Local agent sessions
+
+On Linux recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
+The local tab picker also starts advertised CLIs in Chat. Keep the optional
+expert confirmation single-use and separate from profile inheritance.
+The drawer's Agents overview also finds ordinary CLI tabs without opening chat.
+The view and native host adapter live under `workspace/agent`. Keep source
+and terminal checks in place when changing focus or moving panes between
+windows. Receipts persist independently of terminal and window lifetime.
+
 ## Working on it
 
 Read [AGENTS.md](../AGENTS.md), this file, [architecture](architecture.md), the existing

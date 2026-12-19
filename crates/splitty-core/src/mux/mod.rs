@@ -37,7 +37,7 @@ pub use close_assessment::{
 };
 pub use effects::Effect;
 pub use grid::{find_neighbor, project_grid, PaneRect};
-pub use ops::{Arrangement, Direction, Op, ScreenOp, ViewerPlacement};
+pub use ops::{AgentCli, AgentLaunch, Arrangement, Direction, Op, ScreenOp, ViewerPlacement};
 pub use review::{
     anchors_in_list_order, build_review, is_pending, review_safe_text, AnchorState,
     AnnotationAnchor, RenderedPassage, Review, ReviewRequest, Verdict, RENDERED_PASSAGE_LIMIT,

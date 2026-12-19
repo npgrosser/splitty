@@ -1,0 +1,33 @@
+## 1. Attachment
+
+- [x] 1.1 Carry optional shell identity across attachment and verify compatibility in unit and in-process tests.
+
+## 2. Observation and delivery
+
+- [x] 2.1 Embed native adapters, bind by evidence and observe history, status and activity with unit tests.
+- [x] 2.2 Gate explicit messages and track receipts without replay, with isolated in-process tests.
+
+## 3. Desktop
+
+- [x] 3.1 Switch a pane, preserve focus and PTY output, display compact history, copy, search, activity and delivery controls.
+- [x] 3.2 Exercise the view, document limits and validate the integrated change.
+
+## 4. Conversation layout
+
+- [x] 4.1 Present chronological messages, local timestamps, prompt navigation and compact tool groups. Keep delivery evidence and terminal handoff accessible.
+- [x] 4.2 Cover grouping and navigation in unit and view tests. Exercise real desktop rendering at different widths.
+
+## 5. Agents navigation
+
+- [x] 5.1 Index attached local terminals independent of the chat surface. Separate process-only hints from native links. Bound preview reads to the open menu.
+- [x] 5.2 Add the Agents drawer item with status and guarded navigation. Exercise process hints, waiting sessions and terminal jumps in unit and in-process view tests, then verify the desktop.
+
+## 6. Discovery and prompt navigation
+
+- [x] 6.1 Detect local agents before the first menu visit and expose a shared switch on both surfaces. Retain the manual picker when discovery is unavailable.
+- [x] 6.2 Navigate prompts in context with controls, shortcuts, position, highlight and return to latest. Exercise input isolation and switching in GPUI view tests, process replacement in unit tests and the terminal experience in the native build.
+
+## 7. Local agent launcher
+
+- [x] 7.1 Discover installed CLIs and launch the selected program once in a new interactive PTY with no stored command. Cover detection, argv and inheritance in unit tests.
+- [x] 7.2 Open Chat on attachment and guard the optional bypass with a separate confirmation. Exercise the picker, cancellation and tab routing in view tests and an isolated desktop.

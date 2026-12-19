@@ -503,10 +503,15 @@ fn commit(
     ending: &Value,
 ) -> io::Result<WorkspaceDelta> {
     let old_routes = model.route_map();
-    let ready: HashSet<String> = model
+    let ready: HashMap<_, _> = model
         .models
         .values()
-        .flat_map(|screen| screen.ready_sessions.iter().cloned())
+        .flat_map(|screen| {
+            screen
+                .ready_sessions
+                .iter()
+                .map(|(session, pid)| (session.clone(), *pid))
+        })
         .collect();
     let mut next = model.clone();
     next.catalog_in_flight = Some(batch.generation);
@@ -525,8 +530,10 @@ fn commit(
         // arrived after this Screen's collected observation and still needs
         // one fresh read.
         for (pane, session) in &screen.pane_sessions {
-            if old_routes.get(pane) == Some(session) && ready.contains(session) {
-                screen.ready_sessions.insert(session.clone());
+            if old_routes.get(pane) == Some(session) {
+                if let Some(pid) = ready.get(session) {
+                    screen.ready_sessions.insert(session.clone(), *pid);
+                }
             }
         }
     }

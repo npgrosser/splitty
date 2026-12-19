@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/agentctl-protocol", "crates/libagentctl"]
+exclude = ["tools/codex-read-probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+agentctl-protocol = { path = "crates/agentctl-protocol" }
+libagentctl = { path = "crates/libagentctl", default-features = false }
+agentctl-monitor = { path = "crates/agentctl-monitor" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

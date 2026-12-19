@@ -63,6 +63,37 @@ Each connection streams a session at most once. `attach` subscribes to its outpu
 
 Once an attached view is wired, it measures its pane again and reports that size with `resize`, which accounts for layout changes during the attach. A server announcing `pty-size-v1` sends the session's `size` before the replay, so the emulator has the PTY's size before the buffered output is written, and the first report after legacy replay carries `redraw`: when the PTY size does not change, the server resizes the PTY by one row and back itself, so TUIs redraw after the replay. With an older server the view resizes the backend PTY by one row and back to its grid size, keeping the emulator's dimensions; using `resize` also works with servers that ignore dimensions on `attach`.
 
+### Agent session view
+
+An optional `shellPid` on `attached` belongs to the current terminal binding.
+The client carries it through catalog refreshes for unchanged routes. The
+Linux desktop checks local source ownership and attachment readiness before
+exposing it to the agent adapter. A remote PID has no local meaning.
+
+The terminal stays subscribed while its pane displays the [agent session
+view](agent-sessions.md). Each pane retains its editor and selected address.
+The desktop shares two lazy agentctl watches on a separate Tokio runtime.
+Chat panels subscribe to history events. The Agents menu subscribes to
+status on local attachment. Foreground CLI names can reveal the switch
+without authorizing transcript reads or delivery.
+The index is per window and keeps terminal tokens for route revalidation.
+Bounded channels deliver the newest snapshot to each panel. History comes
+from native adapter reads. The terminal stream never drives message parsing.
+A prompt goes through an explicit exact-address send and receipt inspection.
+Only process evidence can carry an automatic association across a native
+conversation change. The workspace service never handles the conversation.
+
+The local profile response advertises installed interactive CLIs. A
+`new_agent_tab` operation validates the captured session and names an exact
+destination pane. The spawn effect resolves service-owned arguments and
+uses a normal interactive PTY. The `agentRoot` session marker keeps close
+assessment conservative even when the foreground group is the PTY root.
+Template extraction omits foreground commands for these tabs. Keeper
+adoption retains the running process. Fresh restore clears the marker and
+starts only the inherited shell. The originating window opens Chat once for
+the attached destination. Neither launch intent nor cwd proves an agent
+session identity.
+
 ## PTY Size
 
 Several connections may show one session, and the PTY has one size. With `pty-size-v1`, `resize` is a report: the size at which the connection shows the session. `protocol::sizing::SizeArbiter`, owned by the dispatcher, keeps per session each connection's report and per connection its activity, and derives the PTY size with the server's `terminal.size_policy`: the smallest columns and rows of the active connections (`active`, the default; a connection is active within `terminal.size_idle_seconds` of its last `activity`, unless it sent `idle` since or another one took over), of the most recently active one (`latest`), or of all (`smallest`); with no active connection, the most recently active one decides. Computing the size, resizing the PTY and publishing the new size on the session's watch channel happen under one lock; legacy streams forward the watch value as a `size` event and negotiated terminal streams order the actual changes with output, and a one-second tick (spawned with the first connection, holding the dispatcher weakly) settles connections that became idle. Settings updates reconfigure the arbiter. A connection that never sent `activity` or `idle` is an older client: each of its reports counts as an activity.

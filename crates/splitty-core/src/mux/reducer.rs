@@ -126,6 +126,9 @@ pub fn reduce_workspace(
                 new_pane_id: Some(ref new_pane_id),
                 ..
             }
+            | ScreenOp::NewAgentTab {
+                ref new_pane_id, ..
+            }
             | ScreenOp::NewTab {
                 new_pane_id: Some(ref new_pane_id),
                 ..
@@ -199,6 +202,7 @@ pub fn reduce_workspace(
             screen.sessions.insert(
                 session_id.clone(),
                 SessionEntry {
+                    agent_root: false,
                     display_title: None,
                     busy: false,
                     id: session_id.clone(),
@@ -223,6 +227,7 @@ pub fn reduce_workspace(
             }
 
             let effects = vec![Effect::SpawnSession {
+                agent: None,
                 session_id,
                 pane_id,
                 screen_id: id.clone(),
@@ -740,7 +745,13 @@ pub fn reduce_screen(
             new_pane_id,
             cwd,
             shell_profile_id,
-        } => reduce_new_tab(state, pane_id, new_pane_id, cwd, shell_profile_id)?,
+        } => reduce_new_tab(state, pane_id, new_pane_id, cwd, shell_profile_id, None)?,
+        ScreenOp::NewAgentTab {
+            pane_id,
+            new_pane_id,
+            launch,
+            ..
+        } => reduce_new_tab(state, pane_id, Some(new_pane_id), None, None, Some(launch))?,
 
         ScreenOp::ClosePane {
             pane_id,
@@ -927,6 +938,7 @@ fn create_terminal_pane(
     state.sessions.insert(
         new_session_id.clone(),
         SessionEntry {
+            agent_root: false,
             display_title: None,
             busy: false,
             id: new_session_id.clone(),
@@ -945,6 +957,7 @@ fn create_terminal_pane(
     );
 
     Effect::SpawnSession {
+        agent: None,
         session_id: new_session_id,
         pane_id: new_pane_id.clone(),
         screen_id: state.id.clone(),
@@ -964,9 +977,25 @@ fn reduce_new_tab(
     new_pane_id: Option<PaneId>,
     cwd: Option<String>,
     shell_profile_id: Option<String>,
+    launch: Option<super::AgentLaunch>,
 ) -> Result<(ScreenState, Vec<Effect>), MuxError> {
     let new_pane_id = new_pane_id.unwrap_or_else(|| PaneId::with_prefix("pane"));
-    let effect = create_terminal_pane(&mut state, &pane_id, &new_pane_id, cwd, shell_profile_id);
+    let mut effect =
+        create_terminal_pane(&mut state, &pane_id, &new_pane_id, cwd, shell_profile_id);
+    if let Effect::SpawnSession {
+        session_id, agent, ..
+    } = &mut effect
+    {
+        *agent = launch;
+        if launch.is_some() {
+            let session = state
+                .sessions
+                .get_mut(session_id)
+                .expect("created terminal");
+            session.agent_root = true;
+            session.busy = true;
+        }
+    }
     push_tab(&mut state, &pane_id, &new_pane_id)?;
     Ok((state, vec![effect]))
 }
@@ -2206,6 +2235,7 @@ mod tests {
         sessions.insert(
             session_id.clone(),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: session_id,
@@ -2270,6 +2300,7 @@ mod tests {
         sessions.insert(
             s1.clone(),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: s1,
@@ -2289,6 +2320,7 @@ mod tests {
         sessions.insert(
             s2.clone(),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: s2,
@@ -2334,6 +2366,41 @@ mod tests {
             "type": "new_tab", "paneId": pane, "newPaneId": new_pane
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn agent_tab_requires_same_source_and_never_inherits_a_bypass() {
+        let mut state = single_pane_screen();
+        let source = state.sessions.get_mut(&SessionId::from("s1")).unwrap();
+        source.cwd = Some("/project".into());
+        source.shell_profile_id = Some("shell".into());
+        let start = |session: &str| {
+            serde_json::from_value(serde_json::json!({
+                "type":"new_agent_tab","paneId":"p1","sourceSessionId":session,"newPaneId":"p2",
+                "launch":{"cli":"codex","expert":true}
+            }))
+            .unwrap()
+        };
+        assert!(reduce_screen(state.clone(), start("stale")).is_err());
+        let (screen, effects) = reduce_screen(state, start("s1")).unwrap();
+        let [Effect::SpawnSession {
+            session_id,
+            agent: Some(launch),
+            cwd,
+            ..
+        }] = effects.as_slice()
+        else {
+            panic!()
+        };
+        assert!(launch.expert);
+        assert_eq!(cwd.as_deref(), Some("/project"));
+        let session = &screen.sessions[session_id];
+        assert!(session.agent_root && session.busy && session.command.is_none());
+        assert!(!serde_json::to_string(&screen).unwrap().contains("expert"));
+        let (_, effects) = reduce_screen(screen, new_tab("p2", "p3")).unwrap();
+        assert!(
+            matches!(effects.as_slice(), [Effect::SpawnSession {agent:None, shell_profile_id:Some(id), command:None, ..}] if id=="shell")
+        );
     }
 
     #[test]
@@ -3822,6 +3889,7 @@ mod tests {
         screen.sessions.insert(
             SessionId::from("s1"),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: SessionId::from("s1"),

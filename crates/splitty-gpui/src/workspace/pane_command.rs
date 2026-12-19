@@ -53,7 +53,7 @@ impl Workspace {
         let terminal = self
             .panes
             .get(&model.pane_key(&pane))
-            .map(|view| view.terminal.clone());
+            .and_then(PaneView::visible_terminal);
         let act = |action: LocalAction, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(terminal) = &terminal {
                 terminal.update(cx, |terminal, cx| terminal.local_action(action, window, cx));

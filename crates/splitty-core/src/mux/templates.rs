@@ -191,6 +191,7 @@ pub(super) fn apply_template(
         screen.sessions.insert(
             session_id.clone(),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: session_id.clone(),
@@ -208,6 +209,7 @@ pub(super) fn apply_template(
             },
         );
         effects.push(Effect::SpawnSession {
+            agent: None,
             session_id,
             pane_id,
             screen_id: id.clone(),

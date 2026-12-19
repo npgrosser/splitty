@@ -1,5 +1,7 @@
 //! Native projection of one authoritative local screen; no independent dock tree.
 use gpui_kit::base::FocusTrapElement as _;
+#[cfg(target_os = "linux")]
+mod agent;
 mod appearance_choices;
 mod arrange;
 mod chrome;
@@ -920,6 +922,10 @@ fn retry_pending_resize(
 }
 
 struct PaneView {
+    #[cfg(target_os = "linux")]
+    agent: Option<Entity<agent::Panel>>,
+    #[cfg(target_os = "linux")]
+    show_agent: bool,
     route: TerminalToken,
     capture: ResizeCapture,
     terminal: Entity<Terminal>,
@@ -931,6 +937,28 @@ struct PaneView {
     marker: bool,
     tail: String,
 }
+impl PaneView {
+    // Terminal subscriptions stay live while only the visible surface can
+    // receive focus and local clipboard or scrollback commands.
+    fn visible_terminal(&self) -> Option<Entity<Terminal>> {
+        #[cfg(target_os = "linux")]
+        if self.show_agent {
+            return None;
+        }
+        Some(self.terminal.clone())
+    }
+
+    fn focus_surface(&self, window: &mut Window, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        if let Some(panel) = self.agent.as_ref().filter(|_| self.show_agent) {
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+            return;
+        }
+        self.terminal
+            .update(cx, |terminal, cx| terminal.focus(window, cx));
+    }
+}
+
 /// Whether a start with this backend shows and keeps what the app's windows
 /// remember (the look before the service answers, the key bindings). An
 /// explicit WSL target is an isolated preview and leaves the user's own files
@@ -1362,6 +1390,8 @@ pub struct Workspace {
     port_trigger: FocusHandle,
     settings_trigger: FocusHandle,
     _settings_subscription: Subscription,
+    #[cfg(target_os = "linux")]
+    agents: agent::Agents,
     panes: HashMap<PaneKey, PaneView>,
     /// The window this view is, among the windows of the application.
     window_id: WindowId,
@@ -1978,6 +2008,8 @@ impl Workspace {
             port_trigger: cx.focus_handle(),
             settings_trigger: cx.focus_handle(),
             _settings_subscription: settings_subscription,
+            #[cfg(target_os = "linux")]
+            agents: Default::default(),
             panes: HashMap::new(),
             window_id,
             held_screens: false,
@@ -3861,6 +3893,10 @@ impl Workspace {
         self.panes.insert(
             key,
             PaneView {
+                #[cfg(target_os = "linux")]
+                agent: None,
+                #[cfg(target_os = "linux")]
+                show_agent: false,
                 route,
                 capture,
                 terminal,
@@ -4191,11 +4227,15 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
+        #[cfg(target_os = "linux")]
+        self.sync_agents(cx);
         self.reconcile_host_open(window, cx);
         self.reconcile_terminal_menu(window, cx);
         self.host_update_reconcile(window, cx);
         self.flush_scheme();
         self.sync_visible(cx);
+        #[cfg(target_os = "linux")]
+        self.open_agent_tabs(window, cx);
         if self.destination == Destination::Screens
             && self.rename.is_none()
             && !self
@@ -4397,8 +4437,7 @@ impl Workspace {
                     .and_then(|model| self.panes.get(&model.pane_key(pane)))
             })
         {
-            pane.terminal
-                .update(cx, |terminal, cx| terminal.focus(window, cx));
+            pane.focus_surface(window, cx);
         } else {
             self.focus.focus(window, cx);
         }
@@ -6893,6 +6932,17 @@ impl Workspace {
                                         })
                                     }),
                             )
+                            .when(ready && active && interactive, |tab| {
+                                #[cfg(target_os = "linux")]
+                                if !self.is_remote_selected() {
+                                    if let Some(view) = self.panes.get(&pane_key) {
+                                        if self.needs_agent_picker(view, cx) {
+                                            return tab.child(self.agent_toggle(view, cx));
+                                        }
+                                    }
+                                }
+                                tab
+                            })
                             .when(has_scratchpad, |tab| {
                                 tab.child(
                                     Button::new(SharedString::from(format!(
@@ -7066,6 +7116,18 @@ impl Workspace {
                         let focus = pane.to_owned();
                         let focus_source = identity;
                         let focus_screen = slot_key.screen().clone();
+                        #[cfg(target_os = "linux")]
+                        if ready && interactive && !self.is_remote_selected() {
+                            let compact = chrome::compact_group_actions(
+                                self.slot_bounds
+                                    .get(&slot_key)
+                                    .map(|bounds| bounds.size.width),
+                                chrome_scale,
+                            );
+                            if let Some(strip) = self.agent_strip(view, compact, cx) {
+                                slot = slot.child(strip);
+                            }
+                        }
                         slot = slot.child(
                             div()
                                 .flex_1()
@@ -7086,7 +7148,18 @@ impl Workspace {
                                         }
                                     },
                                 ))
-                                .child(view.terminal.clone()),
+                                .child({
+                                    #[cfg(target_os = "linux")]
+                                    if let Some(panel) =
+                                        view.agent.as_ref().filter(|_| view.show_agent)
+                                    {
+                                        panel.clone().into_any_element()
+                                    } else {
+                                        view.terminal.clone().into_any_element()
+                                    }
+                                    #[cfg(not(target_os = "linux"))]
+                                    view.terminal.clone()
+                                }),
                         );
                         if interactive {
                             if let Some(scratchpad) = self.render_scratchpad(pane, &slot_key, cx) {

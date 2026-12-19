@@ -1455,3 +1455,20 @@ fn a_remote_move_to_a_new_screen_holds_its_place_until_the_host_answers() {
         "a Screen the host never made leaves the window again"
     );
 }
+
+#[test]
+fn shell_hint_is_optional_and_scoped_to_the_current_attachment() {
+    let mut source = model(&["a"]);
+    let connection = source.connection_id();
+    source
+        .apply_snapshot(connection, &terminal_snapshot("a", "p", "s", false))
+        .unwrap();
+    let route = source.terminal_token("p").unwrap();
+    assert_eq!(source.local_shell_pid(&route), None);
+    assert!(!source.attach_with_pid(Uuid::new_v4(), "s", Some(5)));
+    assert!(source.attach_with_pid(connection, "s", Some(42)));
+    assert!(!source.attach_with_pid(connection, "s", Some(9)));
+    assert_eq!(source.local_shell_pid(&route), Some(42));
+    source.reset_connection(Uuid::new_v4());
+    assert_eq!(source.local_shell_pid(&route), None);
+}

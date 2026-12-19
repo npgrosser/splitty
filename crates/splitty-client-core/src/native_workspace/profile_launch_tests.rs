@@ -154,7 +154,7 @@ async fn captured_profile_launch_and_stale_choices_use_owned_service() {
                 screen,
                 pane,
                 session,
-                profile_id: "chosen".into(),
+                program: crate::shell_profiles::TabProgram::Shell("chosen".into()),
             },
         )
     };

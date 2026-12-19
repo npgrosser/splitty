@@ -250,6 +250,7 @@ mod tests {
 
     fn session(id: &str, status: SessionStatus, busy: bool) -> SessionEntry {
         SessionEntry {
+            agent_root: false,
             display_title: Some(format!("title-{id}")),
             busy,
             id: SessionId::from(id),

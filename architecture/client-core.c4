@@ -223,6 +223,7 @@ model {
     local_service -> splitty.transport.peer 'Script uncertainty and stream loss without a second client protocol'
     local_service -> splitty.transport.queue 'Own isolated fake-peer resource accounting'
     client_shell_profiles -> local_service 'Reuse bounded typed API response decoding'
+    client_shell_profiles -> splitty.core.mux 'Use the fixed interactive launcher identifiers and request'
     client_shell_profiles -> splitty.core.shell_profiles 'Present the existing service profile contract'
     client_shell_profiles -> splitty.transport.budget 'Keep profile data charged through presentation'
     appearance -> local_service 'Reuse bounded typed response decoding'

@@ -461,7 +461,10 @@ pub(crate) fn apply_home_settings(
 
 pub(crate) async fn get_shell_profiles(state: &ServiceState) -> Payload<Value> {
     let profiles = state.shell_profiles.read().unwrap();
-    Payload(serde_json::to_value(&*profiles).unwrap_or(json!({})))
+    let mut response = serde_json::to_value(&*profiles).unwrap_or(json!({}));
+    drop(profiles);
+    response["agentLaunchers"] = json!(splitty_core::mux::effect_runner::installed_agents());
+    Payload(response)
 }
 
 // ── Templates ───────────────────────────────────────────────────────────────
@@ -941,6 +944,13 @@ pub(crate) async fn post_mux_op(state: &ServiceState, req: MuxOpRequest) -> Repl
                         .into_reply();
                 }
             };
+            if matches!(screen_op, ScreenOp::NewAgentTab { .. }) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Payload(json!({"ok":false,"error":"agent launch requires a local window"})),
+                )
+                    .into_reply();
+            }
             if matches!(screen_op, ScreenOp::OpenViewer { .. }) {
                 let id = screen_id.clone();
                 state

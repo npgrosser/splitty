@@ -151,7 +151,7 @@ mod tests {
         use MessageType::*;
         match kind {
             SettingsChanged => event(ServerEvent::settings_changed(json!({}))),
-            Attached => event(ServerEvent::session_attached("s1", None, None, None)),
+            Attached => event(ServerEvent::session_attached("s1", None, None, None, None)),
             TerminalSnapshot => event(ServerEvent::terminal_snapshot("s1", 1, 80, 24)),
             TerminalReady => event(ServerEvent::terminal_ready("s1", 1)),
             Closed => event(ServerEvent::session_closed("s1", Some(0))),

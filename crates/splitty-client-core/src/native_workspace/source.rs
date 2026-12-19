@@ -1075,7 +1075,7 @@ impl SourceRuntime {
                 screen,
                 pane,
                 session,
-                profile_id,
+                program,
             } => {
                 if connection != model.connection_id()
                     || model.shown_screen_id() != Some(screen.as_str())
@@ -1089,7 +1089,7 @@ impl SourceRuntime {
                     ))
                 } else {
                     model
-                        .new_tab_with_profile(&self.client, &pane, &profile_id)
+                        .new_tab_with_profile(&self.client, &pane, &program)
                         .map(|_| ())
                 }
             }
@@ -1570,7 +1570,10 @@ impl SourceRuntime {
                 MessageType::Attached => {
                     if let Some(session) = json["sessionId"].as_str() {
                         if model.as_mut().is_some_and(|model| {
-                            model.observe_attached(event.connection_id, session)
+                            let pid = json["shellPid"]
+                                .as_u64()
+                                .and_then(|v| u32::try_from(v).ok());
+                            model.attach_with_pid(event.connection_id, session, pid)
                         }) {
                             self.attached.insert(session.to_owned());
                             if !self.client.restored_terminal(session) {

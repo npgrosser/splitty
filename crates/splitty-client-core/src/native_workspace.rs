@@ -398,7 +398,7 @@ pub enum CommandKind {
         screen: String,
         pane: String,
         session: String,
-        profile_id: String,
+        program: crate::shell_profiles::TabProgram,
     },
     NewTerminal {
         screen: String,

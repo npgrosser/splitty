@@ -25,6 +25,22 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
             resulting_sizes,
             ..
         } => validate_split_pane(state, pane_id, axis, resulting_sizes.as_deref()),
+        ScreenOp::NewAgentTab {
+            pane_id,
+            source_session_id,
+            ..
+        } => {
+            validate_located_pane(state, pane_id)?;
+            if state
+                .panes
+                .get(pane_id)
+                .and_then(|pane| pane.session_id.as_ref())
+                != Some(source_session_id)
+            {
+                return Err(MuxError::PaneNotFound(pane_id.clone()));
+            }
+            Ok(())
+        }
         ScreenOp::NewTab { pane_id, .. }
         | ScreenOp::ClosePane { pane_id, .. }
         | ScreenOp::SelectTab { pane_id } => validate_located_pane(state, pane_id),
@@ -973,6 +989,7 @@ mod tests {
         sessions.insert(
             session_id.clone(),
             SessionEntry {
+                agent_root: false,
                 display_title: None,
                 busy: false,
                 id: session_id,

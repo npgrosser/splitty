@@ -11,7 +11,7 @@ impl Workspace {
         let pane = model.focused_pane()?;
         self.panes
             .get(&model.pane_key(pane))
-            .map(|view| view.terminal.clone())
+            .and_then(PaneView::visible_terminal)
     }
 
     /// Run a terminal action on the focused pane, as its context menu does.

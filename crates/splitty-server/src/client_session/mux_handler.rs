@@ -207,6 +207,22 @@ impl MuxHandler {
         true
     }
 
+    fn discard_unstarted_agent(&self, session: &SessionId) {
+        // Only the fresh session UUID can be closed, even if a pane moved or
+        // was replaced. No PTY was registered, so no kill effect is needed.
+        if let Err(error) = self.store.dispatch(Op::UpdateSessionMetadata {
+            session_id: session.clone(),
+            display_title: String::new(),
+            cwd: String::new(),
+            busy: false,
+            exited: true,
+            exit_code: None,
+            close: true,
+        }) {
+            tracing::warn!("failed to remove unstarted agent tab: {error}");
+        }
+    }
+
     async fn handle_op(&self, msg: MuxOpMsg) {
         let _publication = self.effect_runner.publication.lock().await;
         let screen_id = ScreenId::from(msg.screen_id.as_str());
@@ -419,6 +435,21 @@ impl MuxHandler {
                     }
                 };
 
+                if let ScreenOp::NewAgentTab { launch, .. } = &screen_op {
+                    if !self.hub_decisions
+                        || !splitty_core::mux::effect_runner::installed_agents()
+                            .contains(&launch.cli)
+                    {
+                        self.send_event(&ServerEvent::mux_op_failed(
+                            op_type,
+                            Some(msg.screen_id),
+                            new_pane_id,
+                            "Agent is unavailable on this connection",
+                        ))
+                        .await;
+                        return;
+                    }
+                }
                 dispatch(Op::ModifyScreen {
                     screen_id: screen_id.clone(),
                     op: screen_op,
@@ -563,9 +594,16 @@ impl MuxHandler {
         for outcome in &errors {
             if let Err(error) = &outcome.result {
                 if let Effect::SpawnSession {
-                    pane_id, screen_id, ..
+                    pane_id,
+                    screen_id,
+                    session_id,
+                    agent,
+                    ..
                 } = &outcome.effect
                 {
+                    if agent.is_some() {
+                        self.discard_unstarted_agent(session_id);
+                    }
                     self.send_event(&ServerEvent::mux_op_failed(
                         op_type,
                         Some(screen_id.to_string()),
@@ -1596,6 +1634,45 @@ mod tests {
         assert_eq!(failure["op"], "close_screen");
         assert!(others.lock().expect("recorder").is_empty());
         assert_eq!(store.workspace_catalog().0.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_agent_launch_discards_only_its_fresh_session() {
+        let store = Arc::new(Store::new());
+        let screen = ScreenId::from("screen");
+        let source = PaneId::from("source");
+        store
+            .dispatch(Op::CreateScreen {
+                name: None,
+                screen_id: Some(screen.clone()),
+                new_pane_id: Some(source.clone()),
+                shell_profile_id: None,
+            })
+            .unwrap();
+        let before = store.get_screen(&screen).unwrap();
+        let session = before.panes[&source].session_id.clone().unwrap();
+        let (handler, _sent) = window(&store, "launcher", &Default::default());
+        let op = ScreenOp::NewAgentTab {
+            pane_id: source.clone(),
+            source_session_id: session.clone(),
+            new_pane_id: "new".into(),
+            launch: splitty_core::mux::AgentLaunch {
+                cli: splitty_core::mux::AgentCli::Claude,
+                expert: false,
+            },
+        };
+        let effects = store.dispatch_screen(&screen, op.clone()).unwrap();
+        let [Effect::SpawnSession { session_id, .. }] = effects.as_slice() else {
+            panic!()
+        };
+        handler.discard_unstarted_agent(session_id);
+        let after = store.get_screen(&screen).unwrap();
+        assert_eq!(after.panes.len(), 1);
+        assert_eq!(after.sessions.len(), 1);
+        assert!(after.sessions.contains_key(&session));
+        store.dispatch_screen(&screen, op).unwrap();
+        handler.discard_unstarted_agent(session_id);
+        assert_eq!(store.get_screen(&screen).unwrap().panes.len(), 2);
     }
 
     fn layout_store() -> Arc<Store> {

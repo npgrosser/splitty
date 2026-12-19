@@ -164,7 +164,7 @@ impl Observer {
                     false
                 };
                 let display_title = info.display_title(&osc, &home);
-                let busy = !exited && info.busy();
+                let busy = !exited && (entry.agent_root || info.busy());
                 if entry.busy && !busy {
                     // The shell is the foreground process again: the program
                     // that ran ended, and its working, blocked and idle status

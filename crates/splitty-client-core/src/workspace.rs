@@ -349,7 +349,7 @@ pub struct ScreenModel {
     pending_recreation: Option<String>,
     pane_sessions: HashMap<String, String>,
     session_panes: HashMap<String, String>,
-    ready_sessions: HashSet<String>,
+    ready_sessions: HashMap<String, Option<u32>>,
     resync_pending: bool,
     /// Only the session metadata of this Screen (a program's title, working
     /// directory or foreground process) changed on a host: one read of this
@@ -382,7 +382,7 @@ impl ScreenModel {
             pending_recreation: None,
             pane_sessions: HashMap::new(),
             session_panes: HashMap::new(),
-            ready_sessions: HashSet::new(),
+            ready_sessions: HashMap::new(),
             resync_pending: false,
             metadata_pending: false,
             review_waits: HashMap::new(),
@@ -623,13 +623,23 @@ impl ScreenModel {
     }
 
     pub fn session_ready(&self, session_id: &str) -> bool {
-        self.ready_sessions.contains(session_id)
+        self.ready_sessions.contains_key(session_id)
     }
 
     pub fn observe_attached(&mut self, connection_id: Uuid, session_id: &str) -> bool {
-        connection_id == self.connection_id
-            && self.session_panes.contains_key(session_id)
-            && self.ready_sessions.insert(session_id.to_owned())
+        self.attach_with_pid(connection_id, session_id, None)
+    }
+
+    fn attach_with_pid(&mut self, connection_id: Uuid, session_id: &str, pid: Option<u32>) -> bool {
+        if connection_id != self.connection_id
+            || !self.session_panes.contains_key(session_id)
+            || self.session_ready(session_id)
+        {
+            return false;
+        }
+        self.ready_sessions
+            .insert(session_id.to_owned(), pid.filter(|p| *p != 0));
+        true
     }
 
     /// Return this window's active tab for a canonical slot node.
@@ -1184,20 +1194,42 @@ impl ScreenModel {
         &mut self,
         client: &Client,
         pane_id: &str,
-        profile_id: Option<&str>,
+        program: Option<&crate::shell_profiles::TabProgram>,
     ) -> io::Result<String> {
-        if profile_id.is_some_and(|id| {
-            id.is_empty() || id.len() > crate::shell_profiles::MAX_PROFILE_ID_BYTES
-        }) {
-            return Err(invalid("shell profile identifier exceeds native limit"));
-        }
+        use crate::shell_profiles::TabProgram;
         self.admit_new_pane()?;
-        let new_pane_id = Uuid::new_v4().to_string();
-        let op = ScreenOp::NewTab {
-            pane_id: PaneId::from(pane_id),
-            new_pane_id: Some(PaneId::from(new_pane_id.clone())),
-            cwd: None,
-            shell_profile_id: profile_id.map(str::to_owned),
+        let (new_pane_id, op) = match program {
+            Some(TabProgram::Agent { launch, new_pane }) => {
+                let session = self
+                    .session_for(pane_id)
+                    .ok_or_else(|| invalid("agent launch source has gone"))?;
+                let id = new_pane.to_string();
+                let op = ScreenOp::NewAgentTab {
+                    pane_id: pane_id.into(),
+                    source_session_id: session.into(),
+                    new_pane_id: id.clone().into(),
+                    launch: *launch,
+                };
+                (id, op)
+            }
+            shell => {
+                let shell_profile_id = if let Some(TabProgram::Shell(id)) = shell {
+                    if id.is_empty() || id.len() > crate::shell_profiles::MAX_PROFILE_ID_BYTES {
+                        return Err(invalid("shell profile identifier exceeds native limit"));
+                    }
+                    Some(id.clone())
+                } else {
+                    None
+                };
+                let id = Uuid::new_v4().to_string();
+                let op = ScreenOp::NewTab {
+                    pane_id: pane_id.into(),
+                    new_pane_id: Some(id.clone().into()),
+                    cwd: None,
+                    shell_profile_id,
+                };
+                (id, op)
+            }
         };
         self.pending_panes.insert(new_pane_id.clone());
         if let Err(error) = self.send_op(client, &op) {
@@ -1372,7 +1404,7 @@ impl ScreenModel {
             .collect();
         self.pane_sessions = routes;
         self.ready_sessions
-            .retain(|session| self.session_panes.contains_key(session));
+            .retain(|session, _| self.session_panes.contains_key(session));
     }
 
     fn reconcile_selection(&mut self) {

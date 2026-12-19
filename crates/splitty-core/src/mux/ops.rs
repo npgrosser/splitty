@@ -14,6 +14,33 @@ use super::state::{
 };
 use crate::ids::*;
 
+/// Fixed interactive programs. The service alone resolves executable paths and flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentCli {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl AgentCli {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Agy];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLaunch {
+    pub cli: AgentCli,
+    pub expert: bool,
+}
+
 /// Direction for spatial navigation and move operations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,6 +222,15 @@ pub enum ScreenOp {
         cwd: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shell_profile_id: Option<String>,
+    },
+
+    /// One-shot interactive launch. Never part of shell inheritance or restore.
+    #[serde(rename_all = "camelCase")]
+    NewAgentTab {
+        pane_id: PaneId,
+        source_session_id: SessionId,
+        new_pane_id: PaneId,
+        launch: AgentLaunch,
     },
 
     /// Close a pane (and kill its session).

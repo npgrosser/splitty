@@ -174,7 +174,7 @@ pub(super) mod view_tests {
         run(window, view);
     }
 
-    fn click(window: &mut VisualTestContext, selector: &'static str) {
+    pub(in crate::workspace) fn click(window: &mut VisualTestContext, selector: &'static str) {
         let center = window.debug_bounds(selector).expect(selector).center();
         window.simulate_event(MouseDownEvent {
             button: MouseButton::Left,

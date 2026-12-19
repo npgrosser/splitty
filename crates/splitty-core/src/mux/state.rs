@@ -545,6 +545,9 @@ impl SentEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEntry {
+    /// An interactive program owns the PTY root. Never stores its launch arguments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_root: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_title: Option<String>,
     #[serde(default)]

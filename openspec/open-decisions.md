@@ -8,6 +8,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **`agent-session-view` ASV-2** (2026-12-19, provisional, tbd, design.md) Resolve installed CLIs once per Linux service and run the selected program as the PTY root. This avoids shell injection and stale input, at the cost of shell aliases and a prompt after exit. Alt+Shift-click opens a single-use bypass confirmation.
+- **`agent-session-view` ASV-1** (2026-12-19, provisional, tbd, design.md) Start with Linux local desktop access and a vendored library snapshot. A negotiated host service could extend access to remote terminals.
+
 - **`server-terminal-state` STS-1** (2026-12-18, provisional, tbd, design.md) Use a portable Rust emulator, negotiated VT snapshots and ordered live bytes. Alternatives include a shared native emulator or a cell-difference protocol.
 
 - **`move-screen-groups` MSG-1** (2026-11-23, provisional, tbd; recorded in the change's proposal, behavior in `desktop-windows`, Moving A Group Of Screens): a group move takes the Screens the window holds at that moment; a Screen of the same host opened later belongs to the window that opens it, so a host's group can stand in two windows. Alternative: a host belongs to one window, and its later Screens follow it.

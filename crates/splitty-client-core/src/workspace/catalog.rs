@@ -851,9 +851,32 @@ impl SourceWorkspace {
             .any(|screen| screen.session_ready(session))
     }
     pub fn observe_attached(&mut self, connection: Uuid, session: &str) -> bool {
+        self.attach_with_pid(connection, session, None)
+    }
+
+    pub(crate) fn attach_with_pid(
+        &mut self,
+        connection: Uuid,
+        session: &str,
+        pid: Option<u32>,
+    ) -> bool {
         self.models
             .values_mut()
-            .any(|screen| screen.observe_attached(connection, session))
+            .any(|screen| screen.attach_with_pid(connection, session, pid))
+    }
+
+    /// Only a local, current terminal can name a process in this PID namespace.
+    pub fn local_shell_pid(&self, route: &TerminalToken) -> Option<u32> {
+        if !matches!(self.policy, CatalogPolicy::Local) || !self.accepts_terminal(route) {
+            return None;
+        }
+        self.models.values().find_map(|screen| {
+            screen
+                .ready_sessions
+                .get(route.session_id())
+                .copied()
+                .flatten()
+        })
     }
 
     pub fn set_catalog_supported(&mut self, supported: bool) {
@@ -1468,14 +1491,14 @@ impl SourceWorkspace {
         &mut self,
         client: &Client,
         pane: &str,
-        profile_id: &str,
+        program: &crate::shell_profiles::TabProgram,
     ) -> io::Result<String> {
         self.require_local()?;
         self.require_routes_settled()?;
         self.admit_new_pane()?;
         let result = self
             .shown_mut()?
-            .new_tab_with_profile(client, pane, Some(profile_id));
+            .new_tab_with_profile(client, pane, Some(program));
         if result.is_ok() {
             self.cancel_placement_focus();
         }

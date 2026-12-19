@@ -599,7 +599,11 @@ that area touches them.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three
-  repeated runs of the crate passed all 151 tests. Not investigated.
+  repeated runs of the crate passed all 151 tests. On 2026-12-19 during `agent-session-view`
+  verification, the reverse test again lost the SSH classification (the test program could
+  not start, reporting entity not found). It passed alone and the same test binary passed
+  all 152 tests with four threads. Check the temporary executable at process creation if
+  this recurs under load.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`

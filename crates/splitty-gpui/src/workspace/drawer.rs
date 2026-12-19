@@ -4160,6 +4160,11 @@ impl Workspace {
                     .px(chrome_rems(NAV_PADDING[1]))
                     .pb(chrome_rems(NAV_PADDING[2]))
                     .edged_subtle(&self.appearance, Relief::Etched, Sides::TOP)
+                    .map(|nav| {
+                        #[cfg(target_os = "linux")]
+                        let nav = nav.child(self.agents_navigation(window, cx));
+                        nav
+                    })
                     .child(self.render_hosts_navigation(window, cx))
                     .child(templates)
                     .child(

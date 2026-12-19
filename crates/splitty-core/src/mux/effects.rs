@@ -12,6 +12,7 @@ pub enum Effect {
     SpawnJob { job: Box<super::jobs::JobRecord> },
     /// Request creation of a new PTY session.
     SpawnSession {
+        agent: Option<super::AgentLaunch>,
         session_id: SessionId,
         pane_id: PaneId,
         screen_id: ScreenId,

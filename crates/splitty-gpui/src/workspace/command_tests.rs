@@ -602,3 +602,172 @@ fn quit_closes_the_window_after_its_assessment() {
             .any(|command| matches!(command.kind(), Command::AssessClose { .. })));
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let owner = model.lifecycle_token();
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .observe_attached(owner.connection_id(), "s0");
+        let mut receiver = setup(window, &view, model);
+        let terminal = update(window, &view, |workspace, _, _| {
+            workspace.focused_terminal().unwrap()
+        });
+        click(window, "agent-toggle");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-panel").is_some());
+        assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
+        update(window, &view, |workspace, window, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "not for the PTY".into(),
+            ));
+            workspace.run_command(super::KeyCommand::Paste, window, cx);
+        });
+        let sent: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert!(inputs(&sent).is_empty(), "palette paste reached hidden PTY");
+        update(window, &view, |workspace, window, cx| {
+            workspace.focus_pane_terminal("p0", window, cx);
+            assert!(workspace.focused_terminal().is_none());
+            let panel = workspace
+                .panes
+                .values()
+                .find_map(|p| p.agent.clone())
+                .unwrap();
+            panel.update(cx, |panel, cx| panel.check_draft_isolation(window, cx));
+            assert!(workspace.panes.values().any(|pane| pane
+                .agent
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).has_focus(window, cx))));
+        });
+        window.update(|_, cx| {
+            terminal.update(cx, |terminal, cx| {
+                terminal.feed(&b"still running\r\n".repeat(200), false, cx)
+            })
+        });
+        click(window, "agent-back");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let state = terminal.read(cx).ui_test_scrollback().unwrap();
+            assert!(state.total > state.rows + 100);
+        });
+        assert!(window.debug_bounds("agent-panel").is_none());
+        assert_eq!(
+            terminal,
+            update(window, &view, |workspace, _, _| workspace
+                .focused_terminal()
+                .unwrap())
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
+    use super::agent::TestRequest;
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let owner = model.lifecycle_token();
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .observe_attached(owner.connection_id(), "s0");
+        let mut receiver = setup(window, &view, model);
+        update(window, &view, |workspace, _, cx| {
+            workspace.fixture_agents_menu("p0", false, cx)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-strip").is_some());
+        assert!(window.debug_bounds("agents-overview").is_none());
+        click(window, "agent-toggle");
+        let (panel, mut requests) = update(window, &view, |workspace, window, cx| {
+            let panel = workspace
+                .panes
+                .values()
+                .find_map(|p| p.agent.clone())
+                .unwrap();
+            let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
+            (panel, requests)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-prompts");
+        click(window, "agent-jump");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        click(window, "agent-latest");
+        window.update(|window, cx| {
+            assert_eq!(panel.read(cx).selected_message(), None);
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(inputs(&press(window, &mut receiver, "a alt-up")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("second")));
+        assert!(inputs(&press(window, &mut receiver, "alt-up alt-up")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("first")));
+        assert!(inputs(&press(window, &mut receiver, "alt-down")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("second")));
+        click(window, "agent-previous");
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("first")));
+        click(window, "agent-next");
+        window.update(|window, cx| {
+            assert_eq!(panel.read(cx).selected_message(), Some("second"));
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(inputs(&press(window, &mut receiver, "shift-enter b")).is_empty());
+        assert!(requests.try_recv().is_err());
+        assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
+        let TestRequest::Send(_, text, reply) = requests.try_recv().unwrap() else {
+            panic!("expected message")
+        };
+        assert_eq!(text, "a\nb");
+        reply.send(Err("Delivery uncertain")).unwrap();
+        window.run_until_parked();
+        assert!(inputs(&press(window, &mut receiver, "enter enter")).is_empty());
+        assert!(requests.try_recv().is_err());
+        click(window, "agent-send");
+        assert!(matches!(requests.try_recv(),Ok(TestRequest::Send(_,retry,_)) if retry == text));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut model = model(tabs(&["p0", "p1"], "p0"), no_floats(), &["p0", "p1"], "p0");
+        let owner = model.lifecycle_token();
+        for session in ["s0", "s1"] {
+            model
+                .source_mut(owner.source_id())
+                .unwrap()
+                .observe_attached(owner.connection_id(), session);
+        }
+        let mut receiver = setup(window, &view, model);
+        update(window, &view, |workspace, _, cx| {
+            workspace.drawer_visible = true;
+            workspace.fixture_agents_menu("p1", true, cx);
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agents-jump");
+        let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c.kind(),Command::Select{pane,..} if pane=="p1")));
+        assert!(inputs(&commands).is_empty());
+        update(window, &view, |workspace, _, _| {
+            assert!(workspace
+                .panes
+                .values()
+                .all(|v| !v.show_agent && v.agent.is_none()));
+        });
+    });
+}

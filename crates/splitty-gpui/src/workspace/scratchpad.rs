@@ -228,8 +228,7 @@ impl Workspace {
             .selected_model()
             .and_then(|model| self.panes.get(&model.pane_key(pane)))
         {
-            view.terminal
-                .update(cx, |terminal, cx| terminal.focus(window, cx));
+            view.focus_surface(window, cx);
         } else {
             self.focus.focus(window, cx);
         }

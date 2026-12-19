@@ -315,6 +315,7 @@ impl Connection {
             Some(sem.phase.as_str().to_string()),
             sem.last_exit_code,
             Some(sem.command_count),
+            session.shell_pid(),
         ));
 
         self.start_stream(
@@ -2741,6 +2742,10 @@ mod tests {
             .expect("attached");
         let attached = serde_json::to_value(attached).unwrap();
         assert!(attached.get("homeDir").is_none());
+        assert_eq!(
+            attached["shellPid"].as_u64(),
+            session.shell_pid().map(u64::from)
+        );
 
         conn.close();
         backend.close_all();

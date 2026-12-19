@@ -3,6 +3,8 @@
 //! The `EffectRunner` bridges the pure reducer world with the async PTY backend.
 //! It processes all effects in order, collecting errors without aborting early.
 
+mod agents;
+pub use agents::installed_agents;
 use std::sync::Arc;
 
 use crate::pty::{Backend, CreateSessionOpts, PtyError, SessionHandle};
@@ -118,7 +120,9 @@ impl EffectRunner {
                 pane.cwd = Some(title.cwd);
             }
             if let Some(session) = screen.sessions.get_mut(session_id) {
-                if !title.proc.is_empty() {
+                if session.agent_root {
+                    session.command = None;
+                } else if !title.proc.is_empty() {
                     session.command = if title.base_shell {
                         None
                     } else {
@@ -189,6 +193,7 @@ impl EffectRunner {
                 session_id,
                 pane_id,
                 screen_id,
+                agent,
                 command,
                 restore_mode,
                 cwd,
@@ -208,7 +213,7 @@ impl EffectRunner {
                     extra_env.push(format!("SPLITTY_SOCK={}", env.control_socket));
                 }
 
-                let opts = CreateSessionOpts {
+                let mut opts = CreateSessionOpts {
                     id: session_id.to_string(),
                     shell_profile_id: shell_profile_id.unwrap_or_default(),
                     shell: shell.unwrap_or_default(),
@@ -221,10 +226,12 @@ impl EffectRunner {
                     extra_env,
                 };
 
-                self.pty_backend
-                    .create(opts)
-                    .await
-                    .map_err(EffectError::Pty)?;
+                if let Some(launch) = agent {
+                    agents::configure(&mut opts, launch)?;
+                    self.pty_backend.create_interactive(opts).await?;
+                } else {
+                    self.pty_backend.create(opts).await?;
+                }
                 Ok(())
             }
             Effect::KillSession { session_id } => match self.pty_backend.close(session_id.as_str())
@@ -468,6 +475,12 @@ mod tests {
             .extract_template(screen.clone(), "Saved".into(), "/project")
             .unwrap();
         assert_eq!(template.panes["pane"].command, "editor file.rs");
+        let mut agent = screen.clone();
+        agent.sessions.values_mut().next().unwrap().agent_root = true;
+        let extracted = runner
+            .extract_template(agent, "Saved".into(), "/project")
+            .unwrap();
+        assert!(extracted.panes["pane"].command.is_empty());
         assert_eq!(template.panes["pane"].dir, "./src");
         assert_eq!(template.panes["pane"].restore_mode, "shell");
         assert_eq!(template.panes["pane"].shell_profile, "profile");
@@ -490,6 +503,7 @@ mod tests {
         let env = test_env();
 
         let effects = vec![Effect::SpawnSession {
+            agent: None,
             session_id: SessionId::from("sess-1"),
             pane_id: PaneId::from("pane-1"),
             screen_id: ScreenId::from("screen-1"),
@@ -586,6 +600,7 @@ mod tests {
 
         let effects = vec![
             Effect::SpawnSession {
+                agent: None,
                 session_id: SessionId::from("s1"),
                 pane_id: PaneId::from("p1"),
                 screen_id: ScreenId::from("sc1"),
@@ -619,6 +634,7 @@ mod tests {
 
         let effects = vec![
             Effect::SpawnSession {
+                agent: None,
                 session_id: SessionId::from("s-fail"),
                 pane_id: PaneId::from("p-fail"),
                 screen_id: ScreenId::from("sc-fail"),
@@ -632,6 +648,7 @@ mod tests {
                 session_id: SessionId::from("s-ok"),
             },
             Effect::SpawnSession {
+                agent: None,
                 session_id: "s-success".into(),
                 pane_id: "p-success".into(),
                 screen_id: "sc-fail".into(),

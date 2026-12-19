@@ -198,6 +198,8 @@ pub enum ServerEvent {
         timestamp: i64,
         session_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        shell_pid: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         semantic_phase: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         semantic_exit_code: Option<i32>,
@@ -484,11 +486,13 @@ impl ServerEvent {
         semantic_phase: Option<String>,
         semantic_exit_code: Option<i32>,
         semantic_command_count: Option<u32>,
+        shell_pid: Option<u32>,
     ) -> Self {
         Self::SessionAttached {
             id: generate_event_id(),
             timestamp: now_millis(),
             session_id: session_id.into(),
+            shell_pid: shell_pid.filter(|pid| *pid != 0),
             semantic_phase,
             semantic_exit_code,
             semantic_command_count,
@@ -797,7 +801,7 @@ mod tests {
     fn events_decode_tolerating_unknown_fields() {
         let events = [
             ServerEvent::settings_changed(serde_json::json!({"drawer":{"pinned":true}})),
-            ServerEvent::session_attached("s1", None, Some(1), Some(2)),
+            ServerEvent::session_attached("s1", None, Some(1), Some(2), None),
             ServerEvent::session_closed_result("s1", Some(1), Some("TERM".into())),
             ServerEvent::error(None, "gone"),
             ServerEvent::bell("s1"),
