@@ -1,8 +1,10 @@
+# agent-session-view Specification
+
 ## Purpose
 
 Offer a compact view and safe native messaging for an existing local terminal agent.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Preserve terminal identity
 
