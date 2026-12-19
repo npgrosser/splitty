@@ -26,6 +26,7 @@ A test task names its level and extends an existing test where one fits. A new s
 ## Checks
 
 - During the work: targeted tests of what you touch, for example `cargo test -p splitty-core pty::` or `cargo test -p splitty-server --test daemon_lifecycle`.
+- Before marking work complete, follow the [independent review rules](docs/working-together.md#review). Every OpenSpec task list needs a separate review checkbox before the final checks. A missing review or unresolved blocker keeps the change open.
 - Before a merge, once (the same as CI; `cargo test` runs the architecture check, which needs `pnpm install --dir architecture` once):
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`

@@ -54,11 +54,21 @@ rules:
     - When the architecture impact is not "none", the tasks update architecture/*.c4 (and docs/architecture.md where a concept changes) in the same change
     - When the change touches the wire protocol, the tasks bring docs/protocol.ts in line for the touched messages
     - Every test task names its level (unit, in-process, smoke as AGENTS.md defines them) and extends an existing test where one fits; a new smoke test (a real splitty process) states why an in-process test cannot show it
-    - Every task list ends with targeted tests of what the change touched and then the one full check before the merge as AGENTS.md lists it - cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace; and openspec validate --specs. cargo test runs the architecture check, which needs pnpm install --dir architecture once
+    - >-
+      After targeted tests and before the final checks, include this mandatory standalone
+      checkbox with the next task number in every schema, including light.
+      "- [ ] X.Y Independent review of the integrated change by a non-builder from a different model family.
+      Record the independent probe, result and lead decisions, then recheck confirmed blockers."
+      Follow docs/working-together.md#review for evidence and completion.
+    - End with one full check before merge as listed in AGENTS.md under Checks, including the GPUI UI tests when applicable
 
 operations:
   apply:
     guidance:
+      - >-
+        Restore a missing independent review checkbox before proceeding, even in an older task list.
+        Follow docs/working-together.md#review. Keep it open until the integrated review, independent
+        probe and lead decisions are recorded and confirmed blockers pass focused rechecks.
       - During the work run only the targeted tests of what you touch; run the full check once, at the end (AGENTS.md, Checks)
       - 'Decide reversible implementation questions the maintainer has left open, mark the decision "(provisional, tbd)" in the change and add a bullet to openspec/open-decisions.md'
       - Look the components up in the architecture model (architecture/*.c4) before adding a crate, a top-level module or a dependency between components, and update the model in the same change; the failing architecture check names the missing relationship
@@ -66,6 +76,7 @@ operations:
       - 'Lint suppressions name the lint and the reason as #[expect(<lint>, reason = "...")], not a bare #[allow]; a suppression, an unwrap() or an `as` cast is never added only to make the compiler or clippy pass'
   archive:
     guidance:
+      - Check tasks.md for the completed independent review and its evidence per docs/working-together.md#review. A missing review or unresolved blocker prevents archival.
       - Draft changes (proposal only, marked "Draft" in their first lines) are never archived; they have no deltas yet
       - After the change is archived and its specs are synced, commit right away without asking again, on the current branch; never push
       - 'Split the commits in this order - pending planning work outside the change (e.g. "docs(openspec): draft <other-change>"), then the implementation as "<type>(<scope>): <what it does>" (code, lockfiles, tests; type feat, fix, security etc. as in the git log), then "docs(openspec): archive <change> and sync its specs" (the new or updated main specs and the removed change folder; the archive folder is gitignored)'

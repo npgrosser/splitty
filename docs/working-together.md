@@ -39,11 +39,28 @@ OpenSpec workflow, test levels and checks.
 
 ## Review
 
-For substantial changes, review the integrated result once. Where possible, choose a
-reviewer who did not build it. Prefer a different model family when useful and permitted.
-Describe the intended behavior, deliberate exclusions and compatibility obligations.
-The reviewer checks the actual code and probes the smallest relevant failure case
-independently. Label a self-review as such.
+Every OpenSpec change and every substantial change outside OpenSpec requires one
+independent review of the integrated result before completion. For work delivered in
+pieces, review the whole feature after integration. Design challenges, component reviews,
+self-review and passing checks leave this step open.
+
+Use a reviewer who did not build the change and belongs to a different model family
+from the builders. A fresh session with the same model family does not qualify. If no
+permitted reviewer is available, report the gap and leave the task open. Only the
+maintainer can grant an exception. Record any exception and label self-review explicitly.
+
+Give the reviewer the intended behavior, exclusions and compatibility obligations.
+The reviewer inspects the actual result and independently chooses and runs the smallest
+probe of a relevant failure case. For workflow changes, exercise the workflow on a
+disposable example. Report the expected and observed behavior.
+
+Give this review its own unchecked item in `tasks.md`, after targeted tests and before
+the final checks. Add it when resuming an older change that lacks it. Record the reviewed
+revision or scope, reviewer independence, probe, result and lead decisions beside the
+task. Link deferred issues to the [backlog](#backlog). Check the item only after the
+evidence is present and all confirmed blockers have passed a focused recheck. Keep this
+record technical and omit personal details. For work without OpenSpec, report the same
+evidence in the handoff.
 
 The lead checks claimed blockers against the code, reproduces them where practical and
 decides each finding by impact, likelihood and recoverability. A severity label alone
