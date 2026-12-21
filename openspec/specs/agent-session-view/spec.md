@@ -98,3 +98,31 @@ The local observer SHALL resolve installed Claude Code and Codex programs using 
 #### Scenario: An agent is suspended behind another job
 - **WHEN** a terminal has a different foreground process group from a native agent below its shell
 - **THEN** the background agent cannot supply an automatic session link or authorize a send through a former automatic link
+
+### Requirement: Suggest without granting control
+
+A local chat MAY preview a single plausible live conversation using both foreground program and exact directory evidence. A suggestion SHALL confer no link or send permission. Ambiguous matches SHALL require selection.
+
+#### Scenario: An unverified thread is suggested
+- **WHEN** a local foreground CLI lacks a frontend identity and has exactly one plausible session
+- **THEN** chat may display the suggested conversation and requires explicit destination confirmation before delivery
+
+### Requirement: Display pending submissions
+
+The view SHALL show a local submission immediately, distinguish it from delivery evidence and preserve a subsequent draft. Reconciliation SHALL use identity within a session.
+
+#### Scenario: History is delayed
+- **WHEN** an accepted message appears later in native history
+- **THEN** the pending copy disappears without merging other messages with identical text
+
+### Requirement: Inspect native content
+
+Chat SHALL summarize available tool activity, retain paired input and output and indicate truncation. Image previews SHALL use bounded native user attachments, embedded agent results or explicitly selected draft images associated with that conversation.
+
+#### Scenario: Tool result arrives
+- **WHEN** a native result matches a call
+- **THEN** the user can inspect both available details without exposing reasoning
+
+#### Scenario: A message mentions an image
+- **WHEN** text contains a URL, a path or a placeholder without a supported attachment
+- **THEN** displaying it does not fetch or open the referenced resource
