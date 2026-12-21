@@ -6,11 +6,11 @@ Defines how the Splitty server runs and what outlives what: the embedded and dae
 ## Requirements
 
 ### Requirement: Desktop App Hosting On macOS And Linux
-On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. Its local workspace and jobs SHALL end when the app exits. The app SHALL NOT automatically connect to, start, restart or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
+On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. The runtime SHALL be hosted by a private helper. Private Screens and managed jobs SHALL end when the desktop exits. Retained Screens follow screen-handoff. The app SHALL NOT automatically connect to, start, restart or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
 
 #### Scenario: Daemon available
 - **WHEN** a compatible local daemon is already running
-- **THEN** the app starts its own empty embedded service and leaves the daemon and its sessions untouched
+- **THEN** the app starts its own private embedded workspace and leaves the daemon and its sessions untouched
 
 #### Scenario: No daemon
 - **WHEN** there is no daemon and no kept session
@@ -22,7 +22,7 @@ On macOS and Linux the desktop app SHALL always start an owned embedded local se
 
 #### Scenario: Daemon does not issue a code
 - **WHEN** an independent local daemon runs
-- **THEN** the desktop app starts its own embedded service in-process without requesting anything from the daemon or reading a credential file
+- **THEN** the desktop app starts its own embedded service through its helper without requesting anything from the daemon or reading a credential file
 
 #### Scenario: Stale daemon file
 - **WHEN** local daemon discovery is stale or corrupt
@@ -34,14 +34,14 @@ On macOS and Linux the desktop app SHALL always start an owned embedded local se
 
 #### Scenario: App exit closes only its local sessions
 - **WHEN** the desktop app exits while an independent local daemon and a remote daemon have sessions
-- **THEN** its embedded local sessions and jobs end, while the independent daemon and remote sessions keep running
+- **THEN** its private local sessions and jobs end, while the independent daemon and remote sessions keep running
 
 ### Requirement: Desktop App Hosting On Windows
-The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-backend --transport native-v1 --backend embedded --owner`. It SHALL need no localhost forwarding and discover no local daemon. On exit it SHALL close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
+The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-handoff open` for ordinary startup. It SHALL need no localhost forwarding and discover no local daemon. On exit it SHALL close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
 
 #### Scenario: App exit stops the backend
 - **WHEN** the Windows app quits
-- **THEN** pipe EOF shuts down its embedded sessions without requiring a TCP connection
+- **THEN** pipe EOF shuts down its private sessions and preserves explicitly retained Screens for reuse by a later desktop without requiring a TCP connection
 
 #### Scenario: Backend does not stop in time
 - **WHEN** the owned backend does not stop within 3 seconds
@@ -49,7 +49,7 @@ The native Windows app SHALL run its local embedded backend in the selected supp
 
 #### Scenario: Repeated start for the same distribution
 - **WHEN** the app is started a second time while an instance runs with the same distribution
-- **THEN** the second instance starts a backend of its own and leaves the first instance's backend and sessions running
+- **THEN** the second instance starts or resumes a backend of its own and leaves the first instance's backend and sessions running
 
 #### Scenario: Remote only
 - **WHEN** the Windows app starts on a machine without WSL
