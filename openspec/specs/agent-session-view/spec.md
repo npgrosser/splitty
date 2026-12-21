@@ -171,3 +171,31 @@ Entering Chat SHALL direct typing to the active composer once ready unless focus
 #### Scenario: Delayed conversation
 - **WHEN** association completes after entering Chat
 - **THEN** the active composer can receive typing without an additional click and an inactive pane cannot steal focus
+
+### Requirement: Addressed image drafts
+
+A writable conversation SHALL support staging, inspecting and removing supported raster images without transfer until explicit submission. Submission SHALL store the images on the selected source and deliver their paths through the existing agent transport, including when there is no accompanying text. A rejected transfer or changed destination SHALL prevent the message. An uncertain submission SHALL NOT be repeated automatically.
+
+#### Scenario: An image is sent without a caption
+- **WHEN** a user submits a staged image to a writable conversation and the same connection confirms storage
+- **THEN** the agent receives a single message identifying the stored image and the user can see its preview
+
+#### Scenario: The target changes during transfer
+- **WHEN** the connection, terminal, draft or conversation changes before storage completes
+- **THEN** no message is sent to a different target and no bytes are written to the terminal
+
+#### Scenario: Unsupported or removed media
+- **WHEN** a user removes an image or picks unsupported or oversized media
+- **THEN** the discarded media is not transferred
+
+### Requirement: Bounded agent image results
+
+The conversation MAY also display bounded raster data supplied explicitly as native assistant or tool output. Content in transcript text SHALL NOT cause a file read or network request.
+
+#### Scenario: Generated image data
+- **WHEN** a supported output contains valid embedded image data
+- **THEN** a preview can be inspected with the corresponding result
+
+#### Scenario: Missing or unsafe output
+- **WHEN** the result provides only a path, link, opaque file identity or invalid payload
+- **THEN** no resource is fetched and the rest of the conversation remains available
