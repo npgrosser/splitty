@@ -219,3 +219,77 @@ The conversation view SHALL distinguish native execution evidence, observed oper
 #### Scenario: Inspecting settings
 - **WHEN** only historical settings or last-call token counts are available
 - **THEN** the view identifies those as historical and can offer native controls without simulating terminal input or changing permissions
+
+### Requirement: Distinguish turn activity from availability
+
+The conversation SHALL distinguish a busy turn, a confirmed background wait, a terminal interaction and an idle agent. It SHALL show delivery availability independently and only identify goals as active with current positive evidence for the selected session.
+
+#### Scenario: An agent returns while its children run
+- **WHEN** the selected agent is idle and a child is busy
+- **THEN** the child remains visible without marking the parent busy
+
+#### Scenario: A busy turn waits for background work
+- **WHEN** an active wait is observed on a busy turn
+- **THEN** the conversation distinguishes the wait from foreground work without changing delivery authority
+
+#### Scenario: A goal expires or the selection changes
+- **WHEN** evidence for the selected goal expires or loses its binding
+- **THEN** the previous goal is no longer presented as active
+
+### Requirement: Assist native commands safely
+
+The conversation SHALL offer agent-specific completion without executing commands on selection. Skill discovery SHALL be bounded to available metadata on the session host. Control handoff SHALL require an explicit action and a matching terminal.
+
+#### Scenario: Complete a native action
+- **WHEN** a completion is chosen
+- **THEN** the draft can be edited before a deliberate handoff and completion alone never submits text or changes settings
+
+#### Scenario: A different agent takes the pane
+- **WHEN** the original binding changes or an older host omits metadata
+- **THEN** old skill suggestions and actions cannot be used for the replacement
+
+### Requirement: Read conversation content without side effects
+
+The conversation SHALL allow copying a selected passage and reading structured responses without opening embedded resources.
+
+#### Scenario: Read a formatted response
+- **WHEN** a response contains a table or markup with external resources
+- **THEN** its content remains readable and selectable with no automatic resource requests
+
+### Requirement: Revalidate a retained conversation on return
+
+The desktop MAY retain the last conversation while the terminal is visible. It SHALL require a fresh resolution before enabling delivery from a retained page.
+
+#### Scenario: An earlier wake arrives late
+- **WHEN** a terminal is reopened repeatedly while the selected thread changes
+- **THEN** an acknowledgement for a previous wake cannot authorize sending to the previous thread
+
+#### Scenario: A host lacks resume acknowledgements
+- **WHEN** the subscription does not support a resume sequence
+- **THEN** the desktop reopens without reusing a cached selection as authorization
+
+#### Scenario: An explicitly chosen thread has no native identity report
+- **WHEN** the view switches on the same terminal connection
+- **THEN** the choice stays manual and a newer verified thread or explicit clear supersedes it
+- **AND** a title match alone cannot create a link
+
+### Requirement: Keep prompt content and native image identity together
+
+The desktop SHALL disclose a shortened message at its visible boundary, preserve full message copy and distinguish a native image companion from a user prompt without opening source paths.
+
+#### Scenario: The agent logs image source metadata
+- **WHEN** a Claude prompt with numbered images has a separate marked image-only companion
+- **THEN** the conversation counts the prompt once and associates available numbered previews with it
+- **AND** ordinary text that quotes such a path remains readable
+
+### Requirement: Apply settings only to an explicit live target
+
+A capable host MAY advertise available model and reasoning pairs for the selected Codex thread. A change SHALL require an explicit action, a current live target and an available pair. A lost acknowledgement SHALL never cause automatic replay.
+
+#### Scenario: Apply a supported choice
+- **WHEN** the user applies a selected pair to the displayed thread
+- **THEN** the host revalidates the target and pair before requesting a thread-scoped change for subsequent turns
+
+#### Scenario: Unsupported or unconfirmed destination
+- **WHEN** model capability is absent, only a suggested destination is available or the target has changed
+- **THEN** the desktop cannot apply a setting to that target and no command is injected into the terminal
