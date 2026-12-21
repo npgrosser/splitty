@@ -617,3 +617,5 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-20, polish-agent-conversations C1 (provisional, tbd). Assist CLI control drafts with explicit clipboard handoff. Keep execution in the terminal and report goal state without including goal contents.
 
 - 2026-12-20, polish-agent-conversations C2 (provisional, tbd). Preserve a manual Codex pin on the same live client across view changes. Offer explicit model and effort changes for live Codex threads, with clipboard preparation on hosts lacking that capability. The alternatives are reselecting on every return and requiring CLI entry for all settings.
+
+- 2026-12-21, macos-agent-desktop MD1 (provisional, tbd). Use the in-process observer for local macOS terminals and the negotiated bridge for Linux SSH hosts. Remote macOS agent hosting stays outside this change.

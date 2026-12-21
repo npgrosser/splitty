@@ -2067,7 +2067,7 @@ mod tests {
                     ] {
                         assert!(!output.contains(marker), "leaked {marker}");
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     assert_eq!(output.contains("OSC7577_TOKEN="), !managed);
                     assert!(output.contains("SPLITTY_SESSION_ID=environment"));
                     assert!(output.contains("SPLITTY_PANE_ID=pane"));

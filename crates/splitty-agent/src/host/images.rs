@@ -23,10 +23,7 @@ fn source_bytes(source: &str) -> Option<Vec<u8>> {
         }
         return STANDARD.decode(data).ok().filter(|v| v.len() <= MAX_BYTES);
     }
-    let token = source
-        .strip_prefix("/tmp/codex-clipboard-")?
-        .strip_suffix(".png")?;
-    if !(6..=32).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !libagentctl::NativeImages::is_codex_clipboard_png(source) {
         return None;
     }
     let file = File::from(
@@ -134,6 +131,40 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_typed_clipboard_names_in_the_owning_temp_dir_are_accepted() {
+        let eligible = libagentctl::NativeImages::is_codex_clipboard_png;
+        assert!(eligible("/tmp/codex-clipboard-abcdef.png"));
+        for path in [
+            "/tmp/../tmp/codex-clipboard-abcdef.png",
+            "/tmp/codex-clipboard-abcdef.png/",
+            "/tmp/codex-clipboard-abc.png",
+            "/tmp/codex-clipboard-abcdef.jpg",
+            "/private/var/folders/other/T/codex-clipboard-abcdef.png",
+            "codex-clipboard-abcdef.png",
+        ] {
+            assert!(!eligible(path));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(eligible("/private/tmp/codex-clipboard-abcdef.png"));
+            assert!(!eligible("/private/tmp/../tmp/codex-clipboard-abcdef.png"));
+            let path = std::env::temp_dir();
+            let relative = path
+                .strip_prefix("/private")
+                .or_else(|_| path.strip_prefix("/"))
+                .unwrap();
+            if relative.starts_with("var/folders") {
+                for base in ["/", "/private"] {
+                    let file = std::path::Path::new(base)
+                        .join(relative)
+                        .join("codex-clipboard-abcdef.png");
+                    assert!(eligible(file.to_str().unwrap()));
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_native_bounded_rasters_can_reach_the_desktop() {
         for s in [

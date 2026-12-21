@@ -1,6 +1,10 @@
 //! Sample the worker on its own host. A terminal client, a shared app server
 //! and a worker are three different things, even when they share a directory.
+#[cfg(target_os = "macos")]
+use super::platform::current;
 use super::*;
+use libagentctl::process;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::time::Instant;
 
@@ -33,16 +37,22 @@ impl Sampler {
         }
         self.last = None;
         let owner = target.process.clone()?;
+        #[cfg(target_os = "linux")]
         let tree = process::sample_trees(vec![pid]).await.ok()?.pop()?;
         let session = session.clone();
-        let snapshot = tokio::task::spawn_blocking(move || project(&session, &owner, tree))
-            .await
-            .ok()??;
+        let snapshot = tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "macos")]
+            let tree = platform::sample_tree(&owner)?;
+            project(&session, &owner, tree)
+        })
+        .await
+        .ok()??;
         self.last = Some((target.clone(), pid, Instant::now(), snapshot.clone()));
         Some(snapshot)
     }
 }
 
+#[cfg(target_os = "linux")]
 fn current(p: &process::ProcessUsage) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", p.pid)) else {
         return false;
@@ -58,6 +68,7 @@ fn current(p: &process::ProcessUsage) -> bool {
 
 // This is an observation of the task output stream, not a file to open.
 // Match the native per-user, project and session layout, never a basename alone.
+#[cfg(target_os = "linux")]
 fn task_id<'a>(path: &'a Path, session: &str) -> Option<&'a str> {
     let tasks = path.parent()?;
     let root = tasks.parent()?;
@@ -85,6 +96,9 @@ fn project(s: &Session, owner: &Identity, tree: process::ProcessTree) -> Option<
         return None;
     }
     if background(s) {
+        #[cfg(target_os = "macos")]
+        return None;
+        #[cfg(target_os = "linux")]
         if !claude::registered(&worker, s) {
             return None;
         }
@@ -101,6 +115,9 @@ fn project(s: &Session, owner: &Identity, tree: process::ProcessTree) -> Option<
         if !alive.contains(&p.parent_pid) || p.start_ticks < worker.start {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        let shell: Option<String> = None;
+        #[cfg(target_os = "linux")]
         let shell = if s.backend == "claude" {
             [1, 2].into_iter().find_map(|fd| {
                 let path = std::fs::read_link(format!("/proc/{}/fd/{fd}", p.pid)).ok()?;

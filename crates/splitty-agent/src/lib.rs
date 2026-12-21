@@ -15,7 +15,7 @@ pub fn local_time(at: OffsetDateTime) -> OffsetDateTime {
 }
 
 mod bridge;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod host;
 pub use bridge::Remote;
 #[cfg(target_os = "linux")]
@@ -284,7 +284,7 @@ pub struct Index {
     pub rows: Vec<Row>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn background(s: &Session) -> bool {
     s.backend == "claude" && s.ext.get("kind").and_then(|v| v.as_str()) == Some("background")
 }
@@ -293,7 +293,7 @@ fn root_session(s: &Session) -> bool {
     s.parent.is_none() && s.state.status != Status::Offline && s.state.stale != Some(true)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn root(s: &Session) -> bool {
     root_session(s) && !background(s)
 }

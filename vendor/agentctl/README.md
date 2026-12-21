@@ -26,3 +26,10 @@ companions. The embedded Rust backend also includes the optional model
 catalog and thread-scoped setter from agentctl. Only the explicit setter
 opens an experimental Codex connection to change settings. Keep its
 provider checks, isolated connection and no-retry tests when updating.
+
+On macOS, keep the command-local interpreter search path in the Claude
+and Codex adapters. Finder launches the desktop without a login shell.
+The adapters can invoke an installed Node shim without modifying the parent
+environment or loading shell profiles.
+The typed clipboard image filter also recognizes the app’s own Darwin
+temporary folder. The host still checks each private file before decoding.

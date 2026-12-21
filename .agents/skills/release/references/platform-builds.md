@@ -54,21 +54,19 @@ export SOURCE_DATE_EPOCH=0
 export SPLITTY_BUILD_TIME=1970-01-01T00:00:00Z
 ```
 
-The native Linux and macOS executables build these archives in when the variables are set, and ship the matching static server as their `splitty` command. Unpack the one for the current machine (`splitty-wsl-x86_64.tar.gz` on Linux, `splitty-darwin-aarch64.tar.gz` on an Apple silicon Mac) into a fresh directory; it holds `splitty` and `shell-integration/`. The CI payloads provide the server binaries; build the desktop package on the current machine.
+Build the desktop package on the current machine. The sibling `splitty` command opens SSH connections and must be able to install a server for each supported host. On Linux, unpack `splitty-wsl-x86_64.tar.gz` into a fresh `$payload_dir/x86_64` directory for the static command and its shell integration. On macOS, build both desktop binaries with all four variables set. The standalone Darwin archives are for installation on remote hosts and contain no other server archives.
 
-If payload artifacts are unavailable, build them locally from the release commit with `packaging/windows/build-wsl-payload.sh`: `aarch64`, `darwin-aarch64`, `darwin-x86_64` first, then `x86_64` with the other three payload environment variables set. Report which source the payloads came from; never ship missing or older backends.
+If payload artifacts are unavailable, build them locally from the release commit with `packaging/windows/build-wsl-payload.sh`. Build `aarch64`, `darwin-aarch64` and `darwin-x86_64` with all four payload variables unset. Build `x86_64` with only the other three payload variables set. On a Mac the Linux targets also require Zig and `cargo-zigbuild`. Verify the archives and export all four variables before building the desktop package. Report which source the payloads came from and never ship missing or older backends.
 
 ## macOS
 
-Prerequisites: Xcode command-line tools, Rust (rustup), Python 3. On an Apple silicon Mac, from the checkout at `release_sha` with the payload environment above:
+Prerequisites: Xcode command-line tools, Rust (rustup), Python 3. On Apple silicon or Intel, from the checkout at `release_sha` with the payload environment above:
 
 ```sh
-packaging/macos/native/build.sh \
-  --cli "$payload_dir/darwin-aarch64/splitty" \
-  --shell-integration "$payload_dir/darwin-aarch64/shell-integration"
+packaging/macos/native/build.sh --check-host-updates release
 ```
 
-It builds the pinned terminal library (unless `GHOSTTY_VT_DIR` names a built prefix) and a release build of `splitty-gpui`, assembles the ad-hoc signed `Splitty.app`, verifies its signature and writes `build/native-macos/Splitty_<VERSION>_aarch64.dmg` (`--out DIR` chooses another directory). Without `--cli` it builds and ships this Mac's own `splitty` instead of the release's static server; say so if that was used. The app is built for the host's architecture: an Intel Mac produces `Splitty_<VERSION>_x64.dmg`, also published by the release.
+The script builds the pinned terminal library (unless `GHOSTTY_VT_DIR` names a built prefix), `splitty-gpui` and the matching `splitty` helper. It verifies the ad-hoc signature of `Splitty.app` and checks that the signed helper offers updates on all four simulated hosts without installing anything. It writes `build/native-macos/Splitty_<VERSION>_aarch64.dmg` on Apple silicon and `Splitty_<VERSION>_x64.dmg` on Intel. Use `--out DIR` to choose another directory.
 
 Inspect the app executable's architecture with `file`/`lipo -info`, verify the bundle version, and copy the DMG to the macOS Downloads folder. Do not install into `/Applications` or stop a running app merely to produce a download.
 

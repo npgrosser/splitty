@@ -402,10 +402,17 @@ jobs:
       # its verification, and hdiutil.
       - name: Pack native app disk image
         run: |
+          # The signed sibling is the SSH client. This check only negotiates
+          # update availability and never installs the inert archive.
+          fixture="$RUNNER_TEMP/server-fixture.tar.gz"
+          tar -czf "$fixture" Cargo.toml
+          export SPLITTY_REMOTE_PAYLOAD_X86_64="$fixture" SPLITTY_REMOTE_PAYLOAD_AARCH64="$fixture"
+          export SPLITTY_REMOTE_PAYLOAD_DARWIN_X86_64="$fixture" SPLITTY_REMOTE_PAYLOAD_DARWIN_AARCH64="$fixture"
           cargo build --locked -p splitty-server
           packaging/macos/native/build.sh \
             --executable target/debug/splitty-gpui \
             --cli target/debug/splitty \
+            --check-host-updates debug \
             --out "$RUNNER_TEMP/native-macos"
           hdiutil imageinfo "$RUNNER_TEMP"/native-macos/Splitty_*_aarch64.dmg > /dev/null
 
@@ -415,6 +422,12 @@ jobs:
         id: core_tests
         continue-on-error: true
         run: cargo test --locked -p splitty-core
+
+      - name: Verify the Mac agent observer, desktop switch and SSH routing
+        run: |
+          SPLITTY_TEST_REQUIRE_AGENT_PTY=1 cargo test --locked -p splitty-agent
+          cargo test --locked -p splitty-client-core --lib -- keymap:: agent_bridge_requires_both_preludes shell_hint_is_optional
+          cargo test --locked -p splitty-gpui --features ui-test-support -- agent workspace_chords_do_not_claim picker_follows
 
       - name: Verify macOS native carrier failure and cancellation cleanup
         run: cargo test --locked -p splitty-remote --lib bridge::tests -- --nocapture

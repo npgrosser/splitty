@@ -89,7 +89,6 @@ fn own_paths(files: &[PastedFile]) -> String {
 }
 
 pub(super) enum StoreTarget {
-    #[cfg(any(target_os = "linux", windows))]
     Agent {
         route: TerminalToken,
         reply: tokio::sync::oneshot::Sender<Result<Vec<String>, String>>,
@@ -119,7 +118,6 @@ impl StoreTarget {
     /// The title of the notice that the store failed.
     fn failure_title(&self) -> &'static str {
         match self {
-            #[cfg(any(target_os = "linux", windows))]
             Self::Agent { .. } => "Images were not sent",
             Self::Review { .. } => "The review was not sent",
             Self::Terminal { .. } | Self::Scratchpad { .. } => "Nothing was pasted",
@@ -787,7 +785,6 @@ impl Workspace {
         let key = format!("store-{request_id}");
         // The chat has an inline error area. An overlapping file notice
         // would hide its retry button in narrow panes.
-        #[cfg(any(target_os = "linux", windows))]
         if let StoreTarget::Agent { reply, .. } = target {
             self.drop_file_notice(&key, cx);
             let detail = super::hosts::display(&reason).chars().take(180).collect();
@@ -970,7 +967,6 @@ impl Workspace {
                         .is_some_and(|model| model.accepts_terminal(route))
                 };
                 match target {
-                    #[cfg(any(target_os = "linux", windows))]
                     StoreTarget::Agent { route, reply } => {
                         if accepts(self, &route) {
                             let _ = reply.send(Ok(paths));

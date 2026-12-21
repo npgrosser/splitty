@@ -274,24 +274,27 @@ jobs:
           prefix=$(python3 scripts/bootstrap-libghostty-vt.py --check --prefix "$RUNNER_TEMP/splitty-ghostty-vt")
           echo "GHOSTTY_VT_DIR=$prefix" >> "$GITHUB_ENV"
 
-      # For this runner's architecture: the terminal library is built for
-      # the host. It carries the servers for remote hosts named
-      # by SPLITTY_REMOTE_PAYLOAD_*.
-      - name: Build native app
+      # The sibling CLI owns the desktop's SSH connections. The standalone
+      # macOS server checked above has no embedded servers for other hosts.
+      - name: Build native app and desktop helper with all four servers
         env:
           SPLITTY_COMMIT: ${{ github.sha }}
         run: |
-          cargo build --locked --release -p splitty-gpui
+          cargo build --locked --release -p splitty-gpui -p splitty-server
           target/release/splitty-gpui --help
 
-      # Ad-hoc signed by the script; ships the server checked above as its
-      # `splitty` command.
-      - name: Build native dmg
+      - name: Exercise local agent sessions on this Mac architecture
+        run: |
+          SPLITTY_TEST_REQUIRE_AGENT_PTY=1 cargo test --locked --release -p splitty-agent
+          cargo test --locked --release -p splitty-core --lib -- pty::codex:: pty::procinfo::darwin::
+
+      - name: Verify host update offers from the signed app and build the dmg
         run: |
           packaging/macos/native/build.sh \
             --executable target/release/splitty-gpui \
-            --cli payloads/${{ matrix.server }}/splitty \
+            --cli target/release/splitty \
             --shell-integration payloads/${{ matrix.server }}/shell-integration \
+            --check-host-updates release \
             --out out
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

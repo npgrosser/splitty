@@ -1,14 +1,18 @@
 # Agent sessions
 
-On Linux or Windows with WSL, start an agent as usual in an attached local terminal.
+On Linux, macOS or Windows with WSL, start an agent as usual in an attached local terminal.
 When Splitty recognizes it, a strip above the terminal shows the agent name,
 available status and a **Terminal / Chat** switch. Select **Chat** to view
 the conversation or choose a session. Regular shell tabs stay free of chat icons.
 Use the keyboard shortcut to open the picker when the strip is absent.
 
-Use **Alt+Shift+A** to toggle Terminal and Chat in the focused pane. The same
-session keeps its draft. **Alt+A** opens the window's Agents overview even
-when the drawer is collapsed. Rebind either command in **Settings → Keyboard**.
+The same session keeps its draft. These shortcuts work even with the drawer
+collapsed. Rebind them in **Settings → Keyboard**.
+
+| Action | macOS | Linux and Windows |
+| --- | --- | --- |
+| Toggle Terminal and Chat in the focused pane | **⇧⌘A** | **Alt+Shift+A** |
+| Open this window’s Agents overview | **⌥⌘A** | **Alt+A** |
 
 The original terminal stays alive. **Terminal** returns to the same pane,
 including output produced while reading. No launcher or agent hooks are
@@ -25,7 +29,7 @@ Open a Linux host through **Hosts** with a current Splitty service and
 host bridge. The host supplies its own detected agents, history and launchers.
 The remote menu offers normal launches. Each link belongs to the current
 connection. After disconnecting, verify the conversation again before sending.
-Older hosts and macOS hosts keep their regular terminal behavior. Typing
+A Mac desktop can use this bridge to a Linux host. Older services and remote macOS hosts keep their regular terminal behavior. Typing
 `ssh` in a local shell provides no separate Splitty host connection.
 
 On Windows the adapter runs inside the WSL distribution selected at startup.
@@ -53,13 +57,15 @@ cannot verify the session, Chat continues checking while you work.
   Renaming a session alone may leave it empty. Send messages in Terminal.
   Chat follows the transcript as soon as the CLI makes it available.
 
-The Linux service checks absolute PATH entries and then `~/.local/bin`
-once. Restart the service to pick up a new installation. Shell aliases and
+Each service checks absolute PATH entries and then `~/.local/bin` at first use.
+On macOS it also checks `/opt/homebrew/bin` and `/usr/local/bin`, so apps
+opened from Finder can discover Homebrew installations. Restart the service
+to pick up a new installation. Shell aliases and
 startup files are not evaluated. The agent runs as the terminal's root
 process, so quitting it ends that terminal session. The usual **+** still
 opens a shell. Existing services without launcher support show shells only.
 
-For a **single local expert launch**, hold **Alt+Shift** while clicking an agent.
+For a **single local expert launch**, hold **Alt+Shift** (**⌥⇧** on a Mac) while clicking an agent.
 Release the keys and choose **Start once** in the warning. Escape cancels.
 Enter cannot confirm. The launching window marks this tab **YOLO**. This
 is a reminder of the requested launch mode, not a live permission probe.
@@ -94,13 +100,16 @@ no such guard. Check the address before relying on a manual link.
 
 | Agent | Association | Native input when available |
 | --- | --- | --- |
-| Claude Code | Foreground owner or verified local attachment | Inbox |
+| Claude Code | Foreground owner, or a verified background attachment on Linux | Inbox |
 | Codex | Live resume ID, preview or explicit choice | Queue |
-| Antigravity | Verified foreground process with a Linux presence lock | Read only |
+| Antigravity | Verified Linux presence lock or manual selection on macOS | Read only |
 | OpenCode | Preview a unique match or choose a session | Queue |
 
 **Claude Code** works with a new conversation, `--continue` and `--resume`.
-For a background job, use `claude attach <id>` with the eight-character ID
+On a Mac, Splitty uses Claude’s live list and checks the foreground process of
+the terminal. Use Terminal for background attachments on macOS.
+
+On Linux, including WSL and compatible SSH hosts, use `claude attach <id>` with the eight-character ID
 from Claude. Splitty checks the live attachment and its worker again on
 send. The `claude agents` chooser can be associated when a single live
 attachment and a single watched worker agree. When several chooser clients
@@ -112,7 +121,9 @@ Return to Terminal for the agent list or to detach.
 Splitty terminal when the CLI reports its saved thread and the same host's
 agent service sees it loaded. A new conversation can take until the first
 turn finishes. After upgrading, old retained terminals keep their original
-environment. Open a fresh tab for automatic resume detection.
+environment. Open a fresh tab for automatic resume detection. Older clients
+without a resume report can still show the switch and use a manual link
+when the Codex app server provides the thread.
 Some launch options including `--remote`, configuration overrides and YOLO,
 as well as SSH environment variables, can suppress Codex's resume notice.
 If it is missing, copy the ID from `/status` → Session and paste it into
@@ -262,7 +273,7 @@ For automatically linked Claude Code and Antigravity sessions the host samples
 up to 128 current child processes, including helpers. Process names come from
 the kernel. Start times, memory and cumulative CPU seconds describe each
 process individually. A completed Bash tool call may have launched a background
-shell. Splitty groups Claude processes with the same session-scoped task output
+shell. On Linux, Splitty groups Claude processes with the same session-scoped task output
 stream into a single observed shell and adds a recent task description when
 available. Closed streams, short-lived or reparented jobs can escape observation.
 Use the terminal for the agent's complete task manager.
@@ -300,7 +311,7 @@ If delivery is uncertain, Splitty keeps the draft. Check the terminal in
 that case or after an invalid history cursor before manually sending anything
 again. Splitty never resubmits automatically.
 
-The Linux adapter writes text-free receipts under
+Each agent host writes text-free receipts under
 `$XDG_STATE_HOME/splitty/agent-receipts` (default
 `~/.local/state/splitty/agent-receipts`). They contain session identifiers,
 timestamps and opaque cursors. The three newest attempts per address are

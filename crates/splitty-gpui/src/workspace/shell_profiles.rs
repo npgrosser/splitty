@@ -9,12 +9,6 @@ enum Choice {
     Agent(AgentCli),
 }
 
-fn installed(snapshot: &ShellProfilesSnapshot) -> impl Iterator<Item = AgentCli> + '_ {
-    snapshot
-        .agents()
-        .filter(|_| cfg!(any(target_os = "linux", windows)))
-}
-
 fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
     snapshot
         .state()
@@ -22,7 +16,7 @@ fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
         .iter()
         .filter(|p| p.enabled && p.available)
         .map(|p| Choice::Shell(p.id.clone()))
-        .chain(installed(snapshot).map(Choice::Agent))
+        .chain(snapshot.agents().map(Choice::Agent))
         .collect()
 }
 
@@ -488,7 +482,8 @@ impl Workspace {
         let mut shells = snapshot.state().profiles.iter().filter(|p| p.enabled);
         let row = match choice {
             Choice::Shell(id) => shells.position(|p| p.id == *id),
-            Choice::Agent(cli) => installed(snapshot)
+            Choice::Agent(cli) => snapshot
+                .agents()
                 .position(|a| a == *cli)
                 .map(|i| shells.count().max(1) + 2 + i),
         };
@@ -596,8 +591,7 @@ impl Workspace {
                     confirmed.is_none() && model.remote_agent_launchers().contains(&cli)
                 } else {
                     self.profiles.as_ref().is_some_and(|s| {
-                        s.connection_id() == source.connection_id()
-                            && installed(s).any(|a| a == cli)
+                        s.connection_id() == source.connection_id() && s.agents().any(|a| a == cli)
                     })
                 }
         });
@@ -624,10 +618,7 @@ impl Workspace {
         };
         self.close_profile_picker(window, cx);
         match self.commands.try_send(WorkerCommand::new(source, command)) {
-            Ok(()) => {
-                #[cfg(any(target_os = "linux", windows))]
-                self.expect_agent_tab(source, screen, new_pane, launch);
-            }
+            Ok(()) => self.expect_agent_tab(source, screen, new_pane, launch),
             Err(error) => {
                 self.status = format!("Action not sent: {error}");
                 cx.notify();
@@ -802,7 +793,7 @@ impl Workspace {
         let agents = if remote {
             self.selected_model()?.remote_agent_launchers().to_vec()
         } else {
-            self.profiles.iter().flat_map(|s| installed(s)).collect()
+            self.profiles.iter().flat_map(|s| s.agents()).collect()
         };
         for (index, cli) in agents.into_iter().enumerate() {
             if index == 0 {

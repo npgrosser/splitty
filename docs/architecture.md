@@ -72,8 +72,8 @@ exposing it to the agent adapter. A remote PID has no local meaning.
 
 The terminal stays subscribed while its pane displays the [agent session
 view](agent-sessions.md). Each pane retains its editor and selected address.
-The `splitty-agent` worker shares one lazy status watch per provider. Linux embeds
-it directly. The Windows app runs the adapter in the prepared local WSL
+The `splitty-agent` worker shares one lazy status watch per provider. The
+Linux and macOS desktops embed it directly. The Windows app runs the adapter in the prepared local WSL
 distribution through the bundled backend’s hidden `desktop-agents` command.
 A versioned private pipe carries bounded queries, observations and explicit
 sends. Disconnect ends the subscriptions without retrying any sends. It does
@@ -88,7 +88,12 @@ at one-second intervals. A stable native history revision allows reuse
 of a successful read. The private frame may carry selected history metadata
 and a bounded snapshot of verified worker descendants. Both fields are optional
 for mixed-version connections. Process samples expire independently of cached
-history. The worker checks PID and start ticks on the owning Linux host, including
+history. On a Mac the observer uses libproc to verify same-user processes,
+their parent chain, controlling terminal, foreground group and birth time in
+microseconds. It checks the identities again after traversal. The observer
+uses Claude's native list for live foreground sessions and leaves Antigravity
+history to explicit selection when lock ownership is unknown. On Linux the
+worker checks PID and start ticks on the owning host, including
 the registered worker behind a Claude attach client. It groups task IDs from
 standard output and error descriptor links without opening their targets.
 Subagents follow native conversation parent links independently of this tree.
@@ -111,15 +116,16 @@ discovery for Claude Code and Codex unless the adapter has an explicit
 executable override. Foreground CLI names can reveal the switch
 without authorizing transcript reads or delivery.
 Claude foreground registrations are distinct from background jobs. For
-background jobs the host checks the native attachment journal, process
+background jobs a Linux host checks the native attachment journal, process
 start ticks and watched worker registry. A journal-confirmed direct client
 additionally requires the exact eight-hex-digit `attach` argument. Only
 this client type triggers a bounded command-line check. No command line
 is retained or sent. The chooser needs one active client and one watched
 worker. Shared-service thread creation times narrow previews only.
 
-The Linux PTY reader verifies OSC 7577 resume reports against a per-terminal
-nonce generated at spawn. It records only a frontend PID, start ticks and
+The Linux and macOS PTY readers verify OSC 7577 resume reports against a
+per-terminal nonce generated at spawn. Each records only a frontend PID,
+its platform-specific birth identifier and
 an optional thread ID under a boot- and shell-specific key in a private
 cache. Clear reports revoke the previous ID. The sender can see the nonce.
 The host also checks foreground group, terminal ancestry and live native
@@ -1318,7 +1324,7 @@ Before connecting, the client probes the host once (kernel, architecture, `$HOME
   .payload-sha256      checksum of the archive it came from
 ```
 
-The archive goes over the connection's stdin into a `mktemp -d` directory (umask 077); `sha256sum -c` (or `shasum -a 256 -c` where that is missing, exit 5 without either) checks it before `tar` unpacks it, `splitty --version` must run, and only then is it moved to `<version>/`. Afterwards every other version directory whose binary no process runs is removed (the running executables from `/proc/*/exe`, or from `ps -axo comm=` on a host without `/proc`), so a daemon of an older version keeps running until the user restarts it. Payloads come, in this order, from `SPLITTY_REMOTE_PAYLOAD` (development), from archives built into the client (`crates/splitty-remote/build.rs` embeds the archives named by `SPLITTY_REMOTE_PAYLOAD_X86_64` and `SPLITTY_REMOTE_PAYLOAD_AARCH64` for Linux and `SPLITTY_REMOTE_PAYLOAD_DARWIN_X86_64` and `SPLITTY_REMOTE_PAYLOAD_DARWIN_AARCH64` for macOS at build time, keyed by kernel and architecture, with their checksums), or from the client itself when it is a static Linux build of a Linux host's architecture; without one, `splitty` from the host's `PATH` is used. The release builds the static aarch64 server and the two macOS servers first and builds them into the static x86_64 server (the WSL backend), which thereby installs on every supported host; `packaging/windows/build-wsl-payload.sh <repo> <out> [commit] [x86_64|aarch64|darwin-aarch64|darwin-x86_64]` builds each, aarch64 cross-linked with `rust-lld`, the macOS ones with `cargo zigbuild` and a zig pinned by checksum (`packaging/zig-toolchain.sh`, no Apple SDK; zig's linker ad-hoc signs the arm64 binary, as macOS requires). On a Mac the same script links the x86_64 Linux server with `rust-lld` too and the macOS ones with Xcode's linker; the release builds the Linux and macOS native apps with all four, and `packaging/windows/build.ps1` builds them into the local Windows build's WSL backend.
+The archive goes over the connection's stdin into a `mktemp -d` directory (umask 077); `sha256sum -c` (or `shasum -a 256 -c` where that is missing, exit 5 without either) checks it before `tar` unpacks it, `splitty --version` must run, and only then is it moved to `<version>/`. Afterwards every other version directory whose binary no process runs is removed (the running executables from `/proc/*/exe`, or from `ps -axo comm=` on a host without `/proc`), so a daemon of an older version keeps running until the user restarts it. Payloads come, in this order, from `SPLITTY_REMOTE_PAYLOAD` (development), from archives built into the client (`crates/splitty-remote/build.rs` embeds the archives named by `SPLITTY_REMOTE_PAYLOAD_X86_64` and `SPLITTY_REMOTE_PAYLOAD_AARCH64` for Linux and `SPLITTY_REMOTE_PAYLOAD_DARWIN_X86_64` and `SPLITTY_REMOTE_PAYLOAD_DARWIN_AARCH64` for macOS at build time, keyed by kernel and architecture, with their checksums), or from the client itself when it is a static Linux build of a Linux host's architecture; without one, `splitty` from the host's `PATH` is used. The release builds the static aarch64 server and the two macOS servers first and builds them into the static x86_64 server (the WSL backend), which thereby installs on every supported host; `packaging/windows/build-wsl-payload.sh <repo> <out> [commit] [x86_64|aarch64|darwin-aarch64|darwin-x86_64]` builds each, aarch64 cross-linked with `rust-lld`, the macOS ones with `cargo zigbuild` and a zig pinned by checksum (`packaging/zig-toolchain.sh`, no Apple SDK; zig's linker ad-hoc signs the arm64 binary, as macOS requires). On a Mac the same script links the x86_64 Linux server with `rust-lld` too and the macOS ones with Xcode's linker. The release builds the Linux and macOS native apps with all four archives. On macOS, the signed sibling `Contents/MacOS/splitty` starts the desktop owner and supplies its SSH replacement binaries. Its packaging check exercises a retained daemon and the four supported host architectures before creating the disk image. The standalone macOS SSH binaries have no such archive requirement. On Windows, `packaging/windows/build.ps1` builds the remote archives into the local WSL backend.
 
 On a macOS host, installed commands use `env SPLITTY_CONFIG_DIR=<home>/.config/splitty <server> …`; the daemon, workspace and private sockets remain separate from the platform's usual `~/Library/Application Support/splitty` directory. The daemon and its panes inherit that configuration selection. Linux hosts use the normal configuration directory. Listening-port discovery uses `/proc`, so macOS reports no discovered ports.
 

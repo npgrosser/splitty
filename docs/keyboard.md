@@ -110,7 +110,7 @@ receives those keys.
 | Float or Dock Pane | `pane.float` | `Alt+Shift+F` | `⇧⌘F` |
 | Arrange Panes | `pane.arrange` | `Alt+R` | `⌘R` |
 | Toggle Scratchpad | `pane.scratchpad` | `Alt+J` | `⌘J` |
-| Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | none |
+| Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | `⇧⌘A` |
 
 ### Terminal
 
@@ -133,7 +133,7 @@ receives those keys.
 |---|---|---|---|
 | Toggle Drawer | `drawer.toggle` | `Alt+Shift+B` | `⇧⌘B` |
 | Focus Drawer | `drawer.focus` | `Alt+E` | `⌘E` |
-| Agents Overview | `view.agents` | `Alt+A` | none |
+| Agents Overview | `view.agents` | `Alt+A` | `⌥⌘A` |
 | Hosts and Ports | `view.hosts` | `Alt+H` | `⇧⌘H` |
 | Templates… | `view.templates` | `Alt+P` | `⌘P` |
 | Settings | `view.settings` | `Ctrl+,` | `⌘,` |

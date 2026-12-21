@@ -2422,7 +2422,6 @@ async fn a_terminated_host_screen_leaves_the_stored_directory() {
     let _ = std::fs::remove_dir_all(path);
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_terminal() {
     use crate::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
@@ -2470,15 +2469,14 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
             },
         )
     };
-    let launch = |expert| {
-        profile(TabProgram::Agent {
-            launch: AgentLaunch {
-                cli: AgentCli::Codex,
-                expert,
-            },
-            new_pane: uuid::Uuid::new_v4(),
-        })
+    let program = |expert| TabProgram::Agent {
+        launch: AgentLaunch {
+            cli: AgentCli::Codex,
+            expert,
+        },
+        new_pane: uuid::Uuid::new_v4(),
     };
+    let launch = |expert| profile(program(expert));
     assert!(validate_worker_command_source(&window, &launch(false)).is_ok());
     assert!(validate_worker_command_source(&window, &launch(true)).is_err());
     assert!(
@@ -2504,6 +2502,7 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
         .unwrap();
     host_event(&mut host, &mut window, Box::new(stale)).unwrap();
     assert!(host.agents.is_some());
+    let pending = program(false);
     let current = Event::ui_test_json(connection, &malformed).await.unwrap();
     assert!(
         host_event(&mut host, &mut window, Box::new(current))
@@ -2517,6 +2516,14 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
         .remote_agent_launchers()
         .is_empty());
     assert_eq!(window.execution_token(id), Some(source));
+    // The SSH connection is still current, but the launch captured before
+    // bridge loss must fail the source's capability check before dispatch.
+    let error = window
+        .source_mut(id)
+        .unwrap()
+        .new_tab_with_profile(&host.source.as_ref().unwrap().client, "pane", &pending)
+        .unwrap_err();
+    assert!(error.to_string().contains("local source"));
     remotes.hosts.push(host);
     remotes.finish(&mut window).await.unwrap();
     local.finish().await.unwrap();

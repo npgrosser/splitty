@@ -603,7 +603,6 @@ fn quit_closes_the_window_after_its_assessment() {
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
     use super::chrome::view_tests::click;
@@ -619,7 +618,8 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
             workspace.focused_terminal().unwrap()
         });
         assert!(window.debug_bounds("agent-toggle").is_none());
-        assert!(inputs(&press(window, &mut receiver, "alt-shift-a")).is_empty());
+        let toggle = modded(window, "shift-a");
+        assert!(inputs(&press(window, &mut receiver, &toggle)).is_empty());
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-panel").is_some());
         assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
@@ -666,7 +666,6 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage() {
     use super::agent::TestRequest;
@@ -703,19 +702,29 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
         window.update(|window, cx| window.draw(cx).clear(cx));
         click(window, "agent-latest");
         assert!(window.debug_bounds("agent-user-avatar").is_some());
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(120, 80, image::Rgba([1, 2, 3, 255]))
-            .write_to(&mut bytes, image::ImageFormat::Bmp)
-            .unwrap();
-        let image = Image::from_bytes(ImageFormat::Bmp, bytes.into_inner());
+        window.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("draft".into()));
+            panel.update(cx, |p, cx| p.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(inputs(&press(window, &mut receiver, "secondary-v")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "draft"));
+        assert!(inputs(&press(window, &mut receiver, "secondary-a backspace")).is_empty());
         let paste = |window: &mut VisualTestContext,
-                     receiver: &mut mpsc::Receiver<WorkerCommand>| {
+                     receiver: &mut mpsc::Receiver<WorkerCommand>,
+                     format,
+                     clipboard| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(120, 80, image::Rgba([1, 2, 3, 255]))
+                .write_to(&mut bytes, format)
+                .unwrap();
+            let image = Image::from_bytes(clipboard, bytes.into_inner());
             window.update(|window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_image(&image));
                 panel.update(cx, |p, cx| p.focus_draft(window, cx));
                 window.draw(cx).clear(cx);
             });
-            let commands = press(window, receiver, "ctrl-v");
+            let commands = press(window, receiver, "secondary-v");
             assert!(inputs(&commands).is_empty());
             assert!(commands
                 .iter()
@@ -727,11 +736,21 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
                 assert!(panel.read(cx).at_end(), "keep following on composer resize")
             });
         };
-        paste(window, &mut receiver);
+        paste(
+            window,
+            &mut receiver,
+            image::ImageFormat::Bmp,
+            ImageFormat::Bmp,
+        );
         click(window, "agent-remove-image");
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-draft-image").is_none());
-        paste(window, &mut receiver);
+        paste(
+            window,
+            &mut receiver,
+            image::ImageFormat::Tiff,
+            ImageFormat::Tiff,
+        );
         let upload = |window: &mut VisualTestContext,
                       receiver: &mut mpsc::Receiver<WorkerCommand>| {
             click(window, "agent-send");
@@ -812,7 +831,6 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
     use super::agent::TestRequest;
@@ -929,7 +947,6 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
     use super::chrome::view_tests::click;
@@ -947,8 +964,9 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
             workspace.drawer_visible = false;
             workspace.close_drawer_overlay(cx);
         });
-        for close_key in ["alt-a", "escape"] {
-            assert!(inputs(&press(window, &mut receiver, "alt-a")).is_empty());
+        let overview = if is_mac(window) { "cmd-alt-a" } else { "alt-a" };
+        for close_key in [overview, "escape"] {
+            assert!(inputs(&press(window, &mut receiver, overview)).is_empty());
             window.update(|window, cx| window.draw(cx).clear(cx));
             assert!(window.debug_bounds("agents-overview").is_some());
             assert!(inputs(&press(window, &mut receiver, close_key)).is_empty());
@@ -995,7 +1013,6 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
     use super::chrome::view_tests::click;
@@ -1007,6 +1024,7 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
     use std::time::{Duration, Instant};
 
     with_view(|window, view| {
+        let toggle = modded(window, "shift-a");
         // The real bridge wakes the GPUI scheduler from a separate Tokio thread.
         window.executor().allow_parking();
         let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
@@ -1039,7 +1057,7 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         assert!(!agent.expert);
         assert_eq!(launch.source_token(), Some(source));
         assert!(window.debug_bounds("agent-toggle").is_none());
-        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         let request = wire.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(request["input"]["Open"], 39);
         let panel = window.update(|_, cx| {
@@ -1099,10 +1117,10 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         respond(&frame);
         wait_for_draft(window, true);
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "a"));
-        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         assert!(window.debug_bounds("agent-panel").is_none());
         assert_eq!(inputs(&press(window, &mut worker, "x")), [b"x".to_vec()]);
-        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         loop {
             let control = wire.recv_timeout(Duration::from_secs(3)).unwrap();
             if control["route"] == request["route"] && control["input"] == "Resume" {
@@ -1131,12 +1149,12 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         assert!(window.debug_bounds("agent-commands").is_some());
         assert!(inputs(&press(window, &mut worker, "down tab")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "/status "));
-        assert!(inputs(&press(window, &mut worker, "ctrl-a backspace")).is_empty());
+        assert!(inputs(&press(window, &mut worker, "secondary-a backspace")).is_empty());
         click(window, "agent-show-commands");
         assert!(inputs(&press(window, &mut worker, "r e p")).is_empty());
         click(window, "agent-suggest-$report");
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "$report "));
-        assert!(inputs(&press(window, &mut worker, "ctrl-a backspace")).is_empty());
+        assert!(inputs(&press(window, &mut worker, "secondary-a backspace")).is_empty());
         click(window, "agent-show-commands");
         assert!(inputs(&press(window, &mut worker, "m o d enter")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "/model "));
@@ -1158,7 +1176,7 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
             );
         });
         assert!(window.debug_bounds("agent-panel").is_none());
-        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         frame.resume_sequence = Some(2);
         frame.active_goal = None;
         respond(&frame);
@@ -1186,16 +1204,16 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         }
         // An older host would drop a manual link when suspended. It sends
         // no fresh frame during these switches. The same draft must be usable.
-        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         frame.target = Some(splitty_client_core::agent::Target::manual(address.clone()));
         frame.resume_sequence = None;
         respond(&frame);
         wait_for_draft(window, true);
-        assert!(inputs(&press(window, &mut worker, "ctrl-a p i n")).is_empty());
+        assert!(inputs(&press(window, &mut worker, "secondary-a p i n")).is_empty());
         for _ in 0..3 {
-            assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+            assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
             assert!(window.debug_bounds("agent-panel").is_none());
-            assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+            assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
             wait_for_draft(window, true);
             window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "pin"));
         }
@@ -1260,14 +1278,20 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
             assert!(!pane.show_agent && pane.agent.is_none());
         });
         // A legacy reconnect can reuse the same screen, pane and session names.
-        model.ui_test_remote_terminal_fixture("ssh.test").unwrap();
-        setup(window, &view, model);
+        let (_, replacement) = model.ui_test_remote_terminal_fixture("ssh.test").unwrap();
+        let mut worker = setup(window, &view, model);
         assert!(window.debug_bounds("agent-toggle").is_none());
         assert!(window.debug_bounds("shell-profile-trigger-slot").is_none());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
+        assert!(window.debug_bounds("agent-panel").is_none());
+        let sent = press(window, &mut worker, "x");
+        assert_eq!(inputs(&sent), [b"x".to_vec()]);
+        assert!(sent.iter().any(|command| {
+            matches!(command.kind(), Command::Input { route, .. } if route == &replacement)
+        }));
     });
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb() {
     use super::chrome::view_tests::click;

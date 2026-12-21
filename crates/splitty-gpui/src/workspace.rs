@@ -1,6 +1,5 @@
 //! Native projection of one authoritative local screen; no independent dock tree.
 use gpui_kit::base::FocusTrapElement as _;
-#[cfg(any(target_os = "linux", windows))]
 mod agent;
 mod appearance_choices;
 mod arrange;
@@ -927,12 +926,9 @@ fn retry_pending_resize(
 }
 
 struct PaneView {
-    #[cfg(any(target_os = "linux", windows))]
     agent: Option<Entity<agent::Panel>>,
-    #[cfg(any(target_os = "linux", windows))]
     show_agent: bool,
     // A replacement terminal always gets a new identity, even in the same pane.
-    #[cfg(any(target_os = "linux", windows))]
     agent_route: String,
     route: TerminalToken,
     capture: ResizeCapture,
@@ -949,7 +945,6 @@ impl PaneView {
     // Terminal subscriptions stay live while only the visible surface can
     // receive focus and local clipboard or scrollback commands.
     fn visible_terminal(&self) -> Option<Entity<Terminal>> {
-        #[cfg(any(target_os = "linux", windows))]
         if self.show_agent {
             return None;
         }
@@ -957,7 +952,6 @@ impl PaneView {
     }
 
     fn focus_surface(&self, window: &mut Window, cx: &mut App) {
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(panel) = self.agent.as_ref().filter(|_| self.show_agent) {
             panel.update(cx, |panel, cx| panel.focus(window, cx));
             return;
@@ -1398,7 +1392,6 @@ pub struct Workspace {
     port_trigger: FocusHandle,
     settings_trigger: FocusHandle,
     _settings_subscription: Subscription,
-    #[cfg(any(target_os = "linux", windows))]
     agents: agent::Agents,
     panes: HashMap<PaneKey, PaneView>,
     /// The window this view is, among the windows of the application.
@@ -2018,7 +2011,6 @@ impl Workspace {
             port_trigger: cx.focus_handle(),
             settings_trigger: cx.focus_handle(),
             _settings_subscription: settings_subscription,
-            #[cfg(any(target_os = "linux", windows))]
             agents: Default::default(),
             panes: HashMap::new(),
             window_id,
@@ -3911,11 +3903,8 @@ impl Workspace {
         self.panes.insert(
             key,
             PaneView {
-                #[cfg(any(target_os = "linux", windows))]
                 agent: None,
-                #[cfg(any(target_os = "linux", windows))]
                 show_agent: false,
-                #[cfg(any(target_os = "linux", windows))]
                 agent_route: Uuid::new_v4().to_string(),
                 route,
                 capture,
@@ -4104,7 +4093,6 @@ impl Workspace {
             self.tab_scrolls.clear();
         }
         self.retain_pty_sizes(&window_model);
-        #[cfg(any(target_os = "linux", windows))]
         self.invalidate_agent_views(&window_model, cx);
         let mut left = Vec::new();
         self.panes.retain(|pane, view| {
@@ -4249,14 +4237,12 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
-        #[cfg(any(target_os = "linux", windows))]
         self.sync_agents(cx);
         self.reconcile_host_open(window, cx);
         self.reconcile_terminal_menu(window, cx);
         self.host_update_reconcile(window, cx);
         self.flush_scheme();
         self.sync_visible(cx);
-        #[cfg(any(target_os = "linux", windows))]
         self.open_agent_tabs(window, cx);
         if self.destination == Destination::Screens
             && self.rename.is_none()
@@ -4776,7 +4762,6 @@ impl Workspace {
                 return;
             }
         }
-        #[cfg(any(target_os = "linux", windows))]
         if matches!(
             command,
             Some(KeyCommand::ToggleAgentChat | KeyCommand::Agents)
@@ -4939,12 +4924,8 @@ impl Workspace {
             KeyCommand::MaximizePane => self.toggle_maximize(window, cx),
             KeyCommand::FloatPane => self.toggle_float(cx),
             KeyCommand::ArrangePanes => self.start_arrange(window, cx),
-            #[cfg(any(target_os = "linux", windows))]
             KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
-            #[cfg(any(target_os = "linux", windows))]
             KeyCommand::Agents => self.toggle_agents_overview(window, cx),
-            #[cfg(not(any(target_os = "linux", windows)))]
-            KeyCommand::ToggleAgentChat | KeyCommand::Agents => {}
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),
             KeyCommand::Find => {
                 self.focused_terminal_action(terminal::LocalAction::Find, window, cx)
@@ -7166,7 +7147,6 @@ impl Workspace {
                         let focus = pane.to_owned();
                         let focus_source = identity;
                         let focus_screen = slot_key.screen().clone();
-                        #[cfg(any(target_os = "linux", windows))]
                         if ready && interactive && self.agent_current(&view.route) {
                             let compact = chrome::compact_group_actions(
                                 self.slot_bounds
@@ -7199,7 +7179,6 @@ impl Workspace {
                                     },
                                 ))
                                 .child({
-                                    #[cfg(any(target_os = "linux", windows))]
                                     if let Some(panel) =
                                         view.agent.as_ref().filter(|_| view.show_agent)
                                     {
@@ -7207,8 +7186,6 @@ impl Workspace {
                                     } else {
                                         view.terminal.clone().into_any_element()
                                     }
-                                    #[cfg(not(any(target_os = "linux", windows)))]
-                                    view.terminal.clone()
                                 }),
                         );
                         if interactive {

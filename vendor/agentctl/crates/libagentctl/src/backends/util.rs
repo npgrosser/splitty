@@ -190,6 +190,21 @@ pub(super) async fn command(
     delivery: bool,
 ) -> Result<std::process::Output> {
     let mut command = tokio::process::Command::new(executable);
+    // Finder does not load shell profiles. Keep PATH changes private to
+    // this command so a resolved npm shim can find its Node interpreter.
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = executable.parent().filter(|dir| dir.is_absolute()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&path)
+            .filter(|p| p.is_absolute())
+            .chain([
+                dir.into(),
+                "/opt/homebrew/bin".into(),
+                "/usr/local/bin".into(),
+            ]);
+        let path = std::env::join_paths(dirs).map_err(|_| Error::unavailable(backend))?;
+        command.env("PATH", path);
+    }
     command
         .args(args)
         .env(variable, home)

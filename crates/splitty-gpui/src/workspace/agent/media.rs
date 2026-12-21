@@ -45,15 +45,8 @@ pub(super) struct Media {
 }
 
 fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
-    let bitmap = matches!(
-        file,
-        PastedFile::Image {
-            extension: "bmp",
-            ..
-        }
-    );
-    let mut bytes = match file {
-        PastedFile::Image { bytes, .. } => bytes,
+    let (mut bytes, clipboard) = match file {
+        PastedFile::Image { bytes, extension } => (bytes, Some(extension)),
         PastedFile::Path(path) => {
             if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                 return Err(UNAVAILABLE);
@@ -64,31 +57,33 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
                 .take(available as u64 + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|_| UNAVAILABLE)?;
-            bytes
+            (bytes, None)
         }
     };
-    if bytes.len() > if bitmap { 48 * 1024 * 1024 } else { available } {
-        return Err(TOO_LARGE);
-    }
     let mut reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|_| INVALID)?;
-    let format = reader.format();
-    let extension = match format {
-        Some(ImageFormat::Bmp) if bitmap => "png",
-        Some(ImageFormat::Png) => "png",
-        Some(ImageFormat::Jpeg) => "jpg",
-        Some(ImageFormat::WebP) => "webp",
+    // Only genuine clipboard bitmaps may use the larger input budget.
+    // GPUI can supply Windows CF_DIB as BMP and macOS pasteboard data as TIFF.
+    let (extension, convert) = match (reader.format(), clipboard) {
+        (Some(ImageFormat::Bmp), Some("bmp")) | (Some(ImageFormat::Tiff), Some("tiff")) => {
+            ("png", true)
+        }
+        (Some(ImageFormat::Png), _) => ("png", false),
+        (Some(ImageFormat::Jpeg), _) => ("jpg", false),
+        (Some(ImageFormat::WebP), _) => ("webp", false),
         _ => return Err(INVALID),
     };
+    if bytes.len() > if convert { 48 * 1024 * 1024 } else { available } {
+        return Err(TOO_LARGE);
+    }
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(80 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().map_err(|_| INVALID)?;
-    // GPUI exposes Windows CF_DIB clipboard screenshots as BMP.
-    if format == Some(ImageFormat::Bmp) {
+    if convert {
         bytes.clear();
         image
             .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
@@ -393,7 +388,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, with_paths, Cursor, ImageFormat, PastedFile, Uuid, MAX_BYTES};
+    use super::{decode, with_paths, Cursor, ImageFormat, PastedFile, MAX_BYTES};
     #[test]
     fn rejects_bad_images_and_constrains_selected_files() {
         let file = |bytes| PastedFile::Image {
@@ -407,13 +402,36 @@ mod tests {
         image::RgbaImage::from_pixel(800, 200, image::Rgba([1, 2, 3, 255]))
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
-        let path = std::env::temp_dir().join(format!("{}.png", Uuid::new_v4()));
+        // A clipboard label cannot grant a PNG the larger raw bitmap budget.
+        assert!(decode(
+            PastedFile::Image {
+                extension: "bmp",
+                bytes: png.get_ref().clone()
+            },
+            1,
+        )
+        .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
         std::fs::write(&path, png.into_inner()).unwrap();
-        let result = decode(PastedFile::Path(path.clone()), MAX_BYTES);
-        std::fs::remove_file(path).unwrap();
-        let photo = result.unwrap();
+        let photo = decode(PastedFile::Path(path), MAX_BYTES).unwrap();
         assert_eq!((photo.preview.width, photo.preview.height), (720, 180));
         assert_eq!(photo.extension, "png");
+        let mut tiff = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut tiff, ImageFormat::Tiff)
+            .unwrap();
+        let clipboard = || PastedFile::Image {
+            extension: "tiff",
+            bytes: tiff.get_ref().clone(),
+        };
+        let photo = decode(clipboard(), MAX_BYTES).unwrap();
+        assert_eq!(photo.extension, "png");
+        assert_eq!(image::guess_format(&photo.bytes).unwrap(), ImageFormat::Png);
+        assert!(decode(clipboard(), photo.bytes.len() - 1).is_err());
+        let path = dir.path().join("photo.tiff");
+        std::fs::write(&path, tiff.into_inner()).unwrap();
+        assert!(decode(PastedFile::Path(path), MAX_BYTES).is_err());
         assert_eq!(with_paths("Hello", &[]), "Hello");
     }
 }

@@ -13,6 +13,7 @@ agent-test-support = ["splitty-agent/test-util"]
 
 [dependencies]
 anyhow = "1"
+splitty-agent = { path = "../splitty-agent" }
 splitty-transport = { path = "../splitty-transport" }
 splitty-remote = { path = "../splitty-remote" }
 splitty-core = { path = "../splitty-core" }
@@ -23,9 +24,6 @@ uuid = { workspace = true }
 base64 = "0.22"
 dirs = "6"
 url = "2.5.8"
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-splitty-agent = { path = "../splitty-agent" }
 
 # The embedded service on Linux and macOS.
 [target.'cfg(not(target_os = "windows"))'.dependencies]

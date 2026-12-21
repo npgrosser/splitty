@@ -1,8 +1,13 @@
+use super::platform::{foreground_process, live_job};
 use super::*;
-use std::collections::{HashMap, HashSet};
-fn cli(command: &str) -> Option<&'static str> {
+use std::collections::HashMap;
+pub(super) fn cli(command: &str) -> Option<&'static str> {
     match command {
-        "codex" | "codex-x86_64-un" | "codex-aarch64-u" => Some("codex"),
+        "codex"
+        | "codex-x86_64-un"
+        | "codex-aarch64-u"
+        | "codex-aarch64-apple-darwin"
+        | "codex-x86_64-apple-darwin" => Some("codex"),
         "opencode" => Some("opencode"),
         "agy" => Some("agy"),
         "claude" => Some("claude"),
@@ -10,29 +15,7 @@ fn cli(command: &str) -> Option<&'static str> {
     }
 }
 
-// comm may contain a closing parenthesis. Fields 5 and 8 are pgrp and
-// tpgid. Do not inspect argv, the environment or terminal text.
-fn stat(text: &str) -> Option<(&str, u32, u32)> {
-    let (_, rest) = text.split_once(" (")?;
-    let (comm, tail) = rest.rsplit_once(") ")?;
-    let mut fields = tail.split_whitespace();
-    let group = fields.nth(2)?.parse().ok()?;
-    let foreground = fields.nth(2)?.parse().ok()?;
-    Some((comm, group, foreground))
-}
-
-pub(super) fn owns_foreground(text: &str) -> bool {
-    let Some((_, tail)) = text.rsplit_once(") ") else {
-        return false;
-    };
-    // A non-PTY local process (including an embedding host) has no
-    // foreground group. A PTY with missing foreground evidence fails closed.
-    if tail.split_whitespace().nth(4) == Some("0") {
-        return true;
-    }
-    stat(text).is_some_and(|(_, group, foreground)| group != 0 && group == foreground)
-}
-
+#[cfg(target_os = "linux")]
 pub(super) fn live_foreground(owner: &Identity) -> bool {
     live_job(owner, None)
 }
@@ -41,60 +24,10 @@ pub(super) fn live_codex(owner: &Identity) -> bool {
     live_job(owner, Some("codex"))
 }
 
-fn live_job(owner: &Identity, backend: Option<&str>) -> bool {
-    let Ok(line) = std::fs::read_to_string(format!("/proc/{}/stat", owner.pid)) else {
-        return false;
-    };
-    stat(&line).is_some_and(|(comm, group, fg)| {
-        group != 0 && group == fg && backend.is_none_or(|name| cli(comm) == Some(name))
-    }) && line
-        .rsplit_once(") ")
-        .and_then(|(_, tail)| tail.split_whitespace().nth(19)?.parse::<u64>().ok())
-        == Some(owner.start)
-}
-
 // Visit only descendants of this shell. A Node launcher can have a native
 // CLI child. Even an exact name match grants *only* a terminal shortcut.
 pub(super) fn foreground(shell: u32) -> Option<&'static str> {
     foreground_process(shell).map(|(name, _)| name)
-}
-
-pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
-    let text = std::fs::read_to_string(format!("/proc/{shell}/stat")).ok()?;
-    let (_, _, foreground) = stat(&text)?;
-    if foreground == 0 {
-        return None;
-    }
-    let mut pending = vec![shell];
-    let mut seen = HashSet::new();
-    while let Some(pid) = pending.pop() {
-        if seen.len() >= 48 || !seen.insert(pid) {
-            break;
-        }
-        let Ok(line) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let Some((comm, group, tty_group)) = stat(&line) else {
-            continue;
-        };
-        if tty_group != foreground || (pid != shell && group != foreground) {
-            continue;
-        }
-        if group == foreground {
-            if let Some(agent) = cli(comm) {
-                return Some((agent, pid));
-            }
-        }
-        if let Ok(children) = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
-            pending.extend(
-                children
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<u32>().ok())
-                    .take(48),
-            );
-        }
-    }
-    None
 }
 
 pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, Identity)> {
@@ -107,7 +40,8 @@ pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, 
     if !chain.contains(shell) {
         return None;
     }
-    Some((cli, chain.first()?.clone()))
+    let owner = chain.first()?;
+    live_job(owner, Some(cli)).then(|| (cli, owner.clone()))
 }
 
 async fn linked<'a>(
@@ -343,19 +277,12 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{cli, owns_foreground, stat};
+    use super::cli;
 
     #[test]
-    fn foreground_group_parser_ignores_spaces_and_parentheses_in_comm() {
-        assert_eq!(
-            stat("391 (foo ) name) S 200 391 391 34819 527 0"),
-            Some(("foo ) name", 391, 527))
-        );
-        assert_eq!(stat("391 (bash) S 200 391 391 0 -1 0"), None);
-        assert!(owns_foreground("391 (claude) S 200 391 391 34819 391 0"));
-        assert!(!owns_foreground("391 (claude) T 200 391 391 34819 527 0"));
-        assert!(!owns_foreground("391 (claude) S 200 391 391 34819 -1 0"));
-        assert!(owns_foreground("391 (test) S 200 391 391 0 -1 0"));
+    fn recognized_clients_exclude_wrappers_and_shared_servers() {
+        assert_eq!(cli("codex-aarch64-apple-darwin"), Some("codex"));
+        assert_eq!(cli("codex-x86_64-apple-darwin"), Some("codex"));
         assert_eq!(cli("codex"), Some("codex"));
         assert_eq!(cli("opencode"), Some("opencode"));
         assert_eq!(cli("node"), None);

@@ -1,13 +1,15 @@
 //! Read only completion metadata. Roots come from the host account and the
 //! verified process cwd, never from a session transcript or a skill manifest.
 use crate::Skill;
-use rustix::fs::{openat2, statat, AtFlags, Dir, Mode, OFlags, ResolveFlags, CWD};
+#[cfg(target_os = "linux")]
+use rustix::fs::{openat2, ResolveFlags};
+use rustix::fs::{statat, AtFlags, Dir, Mode, OFlags, CWD};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader, Read},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -144,6 +146,7 @@ fn root(path: &Path) -> Option<File> {
     {
         return None;
     }
+    #[cfg(target_os = "linux")]
     let fd = openat2(
         CWD,
         path,
@@ -152,6 +155,8 @@ fn root(path: &Path) -> Option<File> {
         ResolveFlags::NO_SYMLINKS,
     )
     .ok()?;
+    #[cfg(target_os = "macos")]
+    let fd = walk::root(path)?;
     owned(File::from(fd))
 }
 
@@ -168,6 +173,7 @@ fn directory(dir: &File, path: &str) -> Option<File> {
     child(dir, path, OFlags::DIRECTORY)
 }
 
+#[cfg(target_os = "linux")]
 fn child(dir: &File, path: &str, flags: OFlags) -> Option<File> {
     let fd = openat2(
         dir,
@@ -178,6 +184,71 @@ fn child(dir: &File, path: &str, flags: OFlags) -> Option<File> {
     )
     .ok()?;
     owned(File::from(fd))
+}
+
+#[cfg(target_os = "macos")]
+use walk::child;
+
+// macOS lacks openat2 and O_PATH. Keep each directory pinned and give
+// openat only one component at a time, including on the way to the root.
+#[cfg(any(target_os = "macos", test))]
+mod walk {
+    use super::*;
+    use rustix::fs::{fstat, openat, FileType, Stat};
+    use std::os::fd::OwnedFd;
+
+    fn flags() -> OFlags {
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY
+    }
+
+    pub(super) fn root(path: &Path) -> Option<OwnedFd> {
+        let flags = flags() | OFlags::DIRECTORY;
+        let mut dir = openat(CWD, "/", flags, Mode::empty()).ok()?;
+        for component in path.components().skip(1) {
+            let Component::Normal(name) = component else {
+                return None;
+            };
+            dir = openat(&dir, name, flags, Mode::empty()).ok()?;
+        }
+        Some(dir)
+    }
+
+    pub(super) fn child(dir: &File, name: &str, access: OFlags) -> Option<File> {
+        if Path::new(name).file_name()?.to_str()? != name {
+            return None;
+        }
+        let kind = if access == OFlags::DIRECTORY {
+            FileType::Directory
+        } else {
+            FileType::RegularFile
+        };
+        let device = fstat(dir).ok()?.st_dev;
+        let uid = rustix::process::geteuid().as_raw();
+        let valid = |stat: &Stat| {
+            FileType::from_raw_mode(stat.st_mode) == kind
+                && stat.st_dev == device
+                && stat.st_uid == uid
+                && stat.st_mode & 0o022 == 0
+                && (kind == FileType::Directory || stat.st_nlink == 1)
+        };
+        // Reject special files before opening. NONBLOCK and NOCTTY also
+        // protect against a FIFO or terminal substituted during the lookup.
+        let before = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if !valid(&before) {
+            return None;
+        }
+        let file = openat(dir, name, flags() | access, Mode::empty()).ok()?;
+        let opened = fstat(&file).ok()?;
+        let after = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if !valid(&opened)
+            || !valid(&after)
+            || before.st_ino != opened.st_ino
+            || before.st_ino != after.st_ino
+        {
+            return None;
+        }
+        Some(File::from(file))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -323,7 +394,9 @@ impl Header {
     }
 }
 
-fn header(dir: &File, name: &str) -> Option<Header> {
+#[cfg(target_os = "linux")]
+fn header_file(dir: &File, name: &str) -> Option<File> {
+    use std::os::fd::AsRawFd;
     // Pin the object before inspecting it. O_PATH never opens a device or
     // blocks on a FIFO. Reopen only a checked single-link regular file.
     let pin = child(dir, name, OFlags::PATH)?;
@@ -331,7 +404,14 @@ fn header(dir: &File, name: &str) -> Option<Header> {
     if !meta.is_file() || meta.nlink() != 1 {
         return None;
     }
-    let file = File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())).ok()?;
+    File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())).ok()
+}
+
+fn header(dir: &File, name: &str) -> Option<Header> {
+    #[cfg(target_os = "linux")]
+    let file = header_file(dir, name)?;
+    #[cfg(target_os = "macos")]
+    let file = child(dir, name, OFlags::RDONLY)?;
     let mut lines = BufReader::new(file.take(MAX_HEADER)).lines();
     if lines.next()?.ok()?.trim_end() != "---" {
         return Some(Header::default());
@@ -369,7 +449,7 @@ mod tests {
     fn tempdir() -> tempfile::TempDir {
         tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap()
     }
 
@@ -512,7 +592,14 @@ mod tests {
         symlink(secret, commands.join("soft.md")).unwrap();
         symlink(base, commands.join("sub")).unwrap();
         symlink(&project, base.join("link")).unwrap();
+        #[cfg(target_os = "linux")]
         rustix::fs::mkfifoat(CWD, commands.join("pipe.md"), Mode::RUSR | Mode::WUSR).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("/usr/bin/mkfifo")
+            .arg(commands.join("pipe.md"))
+            .status()
+            .unwrap()
+            .success());
         write(&project, ".claude/skills/shared/SKILL.md", "private");
         fs::set_permissions(
             project.join(".claude/skills/shared"),
@@ -522,6 +609,20 @@ mod tests {
         assert!(collect("claude", Some(&project), None, None).is_empty());
         write(&commands, "safe.md", "private");
         assert!(collect("claude", Some(&base.join("link")), None, None).is_empty());
+        // Exercise the descriptor walk on Linux as well as native macOS.
+        assert!(walk::root(&base.join("link/.claude")).is_none());
+        let dir = File::from(walk::root(&commands).unwrap());
+        for name in [
+            "unsafe.md",
+            "hard.md",
+            "soft.md",
+            "pipe.md",
+            "../private.md",
+        ] {
+            assert!(walk::child(&dir, name, OFlags::RDONLY).is_none());
+        }
+        assert!(walk::child(&dir, "sub", OFlags::DIRECTORY).is_none());
+        assert!(walk::child(&dir, "safe.md", OFlags::RDONLY).is_some());
     }
 
     #[test]

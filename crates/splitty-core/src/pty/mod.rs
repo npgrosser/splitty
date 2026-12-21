@@ -12,16 +12,16 @@
 //! - `modes` -- the terminal modes a session's output leaves set, restored ahead of a replay.
 //! - `probe` -- the program status probe, answered by the server and removed from the output.
 //! - `status` -- program status records (OSC 7501) per session.
-//! - `procinfo` -- platform-specific process info lookups (/proc on Linux, ps/lsof on macOS).
+//! - `procinfo` -- platform-specific process info lookups and native macOS process identity.
 //! - `ports` -- the TCP ports the processes of sessions listen on (/proc on Linux).
 //! - `replay` -- historical output without report requests and clipboard writes, for terminal clients.
 //! - `startup` -- shell startup argument construction for different restore modes.
 //! - `terminal` -- what a session's program runs on: a PTY in this process, or one in a session keeper.
 
 pub mod cli_path;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod codex;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use codex::codex_binding;
 pub(crate) mod lifecycle;
 mod log_text;

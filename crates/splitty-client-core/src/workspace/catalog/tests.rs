@@ -1469,6 +1469,36 @@ fn shell_hint_is_optional_and_scoped_to_the_current_attachment() {
     assert!(source.attach_with_pid(connection, "s", Some(42)));
     assert!(!source.attach_with_pid(connection, "s", Some(9)));
     assert_eq!(source.local_shell_pid(&route), Some(42));
+
+    // Even the same screen, pane, session and PID need their own host bridge.
+    let mut remote = SourceWorkspace::remote(
+        SourceId::initial(Uuid::new_v4()),
+        Uuid::new_v4(),
+        "host.test".into(),
+        ConnectionBudget::default(),
+    );
+    remote.set_catalog_supported(true);
+    catalog(&mut remote, &["a"], Some("a"));
+    remote.open_existing("a").unwrap();
+    let host = remote.connection_id();
+    remote
+        .apply_snapshot(host, &terminal_snapshot("a", "p", "s", false))
+        .unwrap();
+    assert!(remote.attach_with_pid(host, "s", Some(42)));
+    let host_route = remote.terminal_token("p").unwrap();
+    assert!(remote.remote_agent_endpoint(&host_route).is_none());
+    let (hub, _stream) = splitty_agent::Hub::start_remote(|_| Ok(()));
+    let hub = Arc::new(hub);
+    remote.set_remote_agents(Some((hub.clone(), vec![])));
+    let (endpoint, pid) = remote.remote_agent_endpoint(&host_route).unwrap();
+    assert!(Arc::ptr_eq(&endpoint, &hub));
+    assert_eq!(pid, 42);
+    assert_eq!(remote.local_shell_pid(&host_route), None);
+    assert_eq!(source.local_shell_pid(&host_route), None);
+    assert!(remote.remote_agent_endpoint(&route).is_none());
+    remote.set_remote_agents(None);
+    assert!(remote.remote_agent_endpoint(&host_route).is_none());
+    assert_eq!(source.local_shell_pid(&route), Some(42));
     source.reset_connection(Uuid::new_v4());
     assert_eq!(source.local_shell_pid(&route), None);
 }

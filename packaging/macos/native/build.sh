@@ -5,9 +5,9 @@
 #
 #   Splitty_<version>_aarch64.dmg    (x64 when built on an Intel Mac)
 #
-# The app is one executable with the server linked in. Its terminals look for
-# two things beside it: the `splitty` command, which they get on their PATH,
-# and `shell-integration/`. The bundle holds them as
+# The app starts the sibling `splitty` command as its desktop helper, which
+# opens SSH connections and offers host updates. Its terminals also use this
+# command on their PATH and the adjacent shell integration.
 #
 #   Splitty.app/Contents/MacOS/splitty-gpui
 #   Splitty.app/Contents/MacOS/splitty
@@ -17,8 +17,8 @@
 # so that only code lies in the code directory and the signature seals the
 # scripts as resources.
 #
-# With --executable the script only packs. Without it, it builds first: the
-# pinned terminal library unless GHOSTTY_VT_DIR names one, and
+# With --executable the script uses existing binaries. Without it, it builds
+# the pinned terminal library unless GHOSTTY_VT_DIR names one, and
 # release builds of the app and of the `splitty` command for this Mac. The
 # servers for remote hosts are built in when the SPLITTY_REMOTE_PAYLOAD_*
 # variables name them (crates/splitty-remote/build.rs); a release sets all
@@ -33,10 +33,11 @@ usage() {
 usage: packaging/macos/native/build.sh [options]
 
   --out DIR                 where the disk image goes (default: build/native-macos)
-  --executable FILE         a built splitty-gpui; given, nothing is compiled
+  --executable FILE         pack a built splitty-gpui and CLI
   --cli FILE                the splitty command to ship (default: target/release/splitty,
                             built here unless --executable is given)
   --shell-integration DIR   default: shell-integration of this checkout
+  --check-host-updates MODE compile and run the signed helper smoke test (debug or release)
   --version VERSION         default: the workspace version in Cargo.toml
 EOF
     exit 2
@@ -49,16 +50,24 @@ out_dir=$repo_root/build/native-macos
 executable=
 cli=
 shell_integration=$repo_root/shell-integration
+test_profile=
 version=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --out | --executable | --cli | --shell-integration | --version)
+        --out | --executable | --cli | --shell-integration | --version | --check-host-updates)
             [ "$#" -ge 2 ] || usage
             case "$1" in
                 --out) out_dir=$2 ;;
                 --executable) executable=$2 ;;
                 --cli) cli=$2 ;;
                 --shell-integration) shell_integration=$2 ;;
+                --check-host-updates)
+                    case "$2" in
+                        debug) test_profile=test ;;
+                        release) test_profile=release ;;
+                        *) usage ;;
+                    esac
+                    ;;
                 --version) version=$2 ;;
             esac
             shift
@@ -97,10 +106,11 @@ if [ -z "$executable" ]; then
             GHOSTTY_VT_DIR=$(python3 scripts/bootstrap-libghostty-vt.py)
             export GHOSTTY_VT_DIR
         fi
-        cargo build --locked --release -p splitty-gpui
+        set -- -p splitty-gpui
         if [ -z "$cli" ]; then
-            cargo build --locked --release -p splitty-server
+            set -- "$@" -p splitty-server
         fi
+        cargo build --locked --release "$@"
     )
     executable=$target_dir/release/splitty-gpui
 else
@@ -208,6 +218,20 @@ echo "[3/4] Signing ad hoc"
 codesign --force --sign - "$app/Contents/MacOS/splitty"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
+
+if [ -n "$test_profile" ]; then
+    # Test the exact signed copy going into the image. A test of Cargo's
+    # own binary would miss a wrong --cli argument during packaging.
+    (
+        cd "$repo_root"
+        SPLITTY_TEST_DESKTOP_HELPER="$app/Contents/MacOS/splitty" \
+            cargo test --locked --profile "$test_profile" -p splitty-server \
+            --test daemon_lifecycle -- --exact desktop_helper_offers_only_available_host_updates \
+            --color never | tee "$work/smoke.log"
+        # A stale exact filter can otherwise leave Cargo successful with zero tests.
+        grep -Fq 'test result: ok. 1 passed' "$work/smoke.log"
+    )
+fi
 
 echo "[4/4] Creating the disk image"
 ln -s /Applications "$image_root/Applications"

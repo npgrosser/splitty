@@ -234,13 +234,12 @@ const TABLE: &[Row] = &[
         &["mod+j"],
         None,
     ),
-    #[cfg(any(target_os = "linux", windows))]
     (
         "pane.toggle-agent-chat",
         "Toggle Agent Chat",
         "Panes",
-        &["alt+shift+a"],
-        Some(&[]),
+        &["mod+shift+a"],
+        None,
     ),
     (
         "terminal.find",
@@ -320,13 +319,12 @@ const TABLE: &[Row] = &[
         None,
     ),
     ("drawer.focus", "Focus Drawer", "View", &["mod+e"], None),
-    #[cfg(any(target_os = "linux", windows))]
     (
         "view.agents",
         "Agents Overview",
         "View",
         &["alt+a"],
-        Some(&[]),
+        Some(&["cmd+alt+a"]),
     ),
     (
         "view.hosts",
@@ -454,6 +452,12 @@ fn no_two_commands_share_a_default_on_any_platform() {
         }
         let keymap = Keymap::defaults(platform);
         assert!(keymap.problems().is_empty());
+        if platform.is_mac() {
+            // Preserve Select All and ordinary Option-based text input.
+            for text in ["cmd+a", "alt+a", "alt+shift+a"] {
+                assert_eq!(keymap.lookup(&chord(text)), None, "{text}");
+            }
+        }
         for command in Command::all() {
             assert!(keymap.is_default(command));
             for chord in keymap.bindings(command) {

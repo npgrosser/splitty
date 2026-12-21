@@ -116,6 +116,53 @@ impl std::fmt::Debug for NativeImages {
     }
 }
 impl NativeImages {
+    /// Recognize a typed Codex clipboard path without resolving or opening it.
+    /// The reader must still check ownership, permissions, size and file type.
+    pub fn is_codex_clipboard_png(source: &str) -> bool {
+        use std::path::Path;
+        let path = Path::new(source);
+        let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
+            return false;
+        };
+        let Some(token) = name
+            .strip_prefix("codex-clipboard-")
+            .and_then(|v| v.strip_suffix(".png"))
+        else {
+            return false;
+        };
+        if !(6..=32).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        let exact = |dir: &Path| dir.join(name).as_os_str() == path.as_os_str();
+        if exact(Path::new("/tmp")) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if exact(Path::new("/private/tmp")) {
+                return true;
+            }
+            // Darwin may expose this user's temp directory via the /var
+            // alias or the physical /private/var path. Never resolve a
+            // path supplied by a transcript to decide eligibility.
+            let temp = std::env::temp_dir();
+            let Ok(tail) = temp
+                .strip_prefix("/var/folders")
+                .or_else(|_| temp.strip_prefix("/private/var/folders"))
+            else {
+                return false;
+            };
+            !tail.as_os_str().is_empty()
+                && tail
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && (exact(&Path::new("/var/folders").join(tail))
+                    || exact(&Path::new("/private/var/folders").join(tail)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     /// Consume references keyed by native entry ID.
     pub fn into_items(self) -> Vec<(String, String)> {
         self.0

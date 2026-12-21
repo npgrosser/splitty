@@ -2411,6 +2411,109 @@ fn remote_handshake_reports_a_daemon_that_cannot_start() {
     assert_eq!(usage["code"], "usage");
 }
 
+/// Only the signed sibling used by desktop-handoff proves that the packaged
+/// hub carries the replacements. Keep the daemon and bridge local and change
+/// only the versions in their handshake. No SSH command reaches the network.
+#[tokio::test]
+async fn desktop_helper_offers_only_available_host_updates() {
+    use splitty_remote::{owner::Owner, ssh::SshTarget};
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Sandbox::new();
+    host.start_daemon();
+    let mut handshake = host.json(&["remote-handshake", "--json"]);
+    handshake["server"]["version"] = "0.6.2".into();
+    handshake["daemon"]["version"] = "0.6.2".into();
+
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap();
+    fs::write(root.join("handshake"), handshake.to_string()).unwrap();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+set -eu
+for command do :; done
+case "$command" in
+    *splitty-probe*) /bin/cat "$HOME/probe" ;;
+    */remote/0.6.2/splitty*remote-handshake*) /bin/cat "$HOME/handshake" ;;
+    */remote/0.6.2/splitty*remote-bridge*)
+        # A real host never inherits the local SSH askpass environment.
+        exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SPLITTY_CONFIG_DIR="$HOST_CONFIG" \
+            "$HOST_CLI" remote-bridge --transport native-v1 ;;
+    *) echo "$command" >> "$HOME/unexpected"; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let packaged = std::env::var_os("SPLITTY_TEST_DESKTOP_HELPER");
+    let binary = packaged
+        .clone()
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_splitty").into());
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .env_clear()
+        .env("HOME", &root)
+        .env("PATH", &root)
+        .env("SPLITTY_CONFIG_DIR", root.join("config"))
+        .env("HOST_CONFIG", host.config_dir())
+        .env("HOST_CLI", env!("CARGO_BIN_EXE_splitty"))
+        .args(["desktop-handoff", "open"]);
+    let owner = Owner::spawn(command, splitty_core::protocol::PROTOCOL_VERSION)
+        .await
+        .unwrap();
+
+    // This unsupported target also exercises the fixture in ordinary builds,
+    // even when a developer built the client with some or all of the archives.
+    let mut cases = vec![("Darwin", "unsupported", false)];
+    if packaged.is_some() {
+        cases.extend([
+            ("Linux", "x86_64", true),
+            ("Linux", "aarch64", true),
+            ("Darwin", "x86_64", true),
+            ("Darwin", "arm64", true),
+        ]);
+    }
+    for (kernel, arch, available) in cases {
+        fs::write(
+            root.join("probe"),
+            format!("{kernel}\n{arch}\n/home/me\ndaemon=0.6.2\n"),
+        )
+        .unwrap();
+        let target = SshTarget::parse("retained.invalid").unwrap();
+        let mut connection = tokio::time::timeout(
+            READ_TIMEOUT,
+            owner.open_context(Some(target), false, Default::default(), |_| {}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let message = tokio::time::timeout(READ_TIMEOUT, connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ready: serde_json::Value = message.frame.decode().unwrap();
+        assert_eq!(ready["type"], "remote.ready", "{ready}");
+        assert_eq!(ready["daemon"]["version"], "0.6.2");
+        assert_eq!(ready["update"]["keepsSessions"], true);
+        assert_eq!(
+            ready["update"]["available"], available,
+            "{kernel} {arch}: {ready}"
+        );
+        if available {
+            assert_eq!(ready["update"]["toVersion"], env!("CARGO_PKG_VERSION"));
+        }
+        drop(message);
+        connection.finish().await.unwrap();
+    }
+    owner.close_result().await.unwrap();
+    assert!(!root.join("unexpected").exists(), "unexpected SSH command");
+    let after = host.json(&["remote-handshake", "--json"]);
+    assert_eq!(after["daemon"]["instance"], handshake["daemon"]["instance"]);
+}
+
 #[test]
 fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions() {
     if !splitty_core::pty::testing::pty_available() {

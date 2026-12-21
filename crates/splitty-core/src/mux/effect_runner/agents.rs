@@ -34,18 +34,34 @@ fn discover(paths: &[PathBuf]) -> Vec<(AgentCli, PathBuf)> {
         .collect()
 }
 
+fn search_paths(path: &std::ffi::OsStr, home: Option<&Path>, mac: bool) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    if let Some(home) = home.filter(|dir| dir.is_absolute()) {
+        paths.push(home.join(".local/bin"));
+    }
+    // A Finder launch usually has no shell profile and no Homebrew PATH.
+    if mac {
+        paths.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ]);
+    }
+    paths
+}
+
 fn installed() -> &'static [(AgentCli, PathBuf)] {
     static CACHE: OnceLock<Vec<(AgentCli, PathBuf)>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Vec::new();
         }
-        let mut paths: Vec<_> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        if let Some(home) = dirs::home_dir() {
-            paths.push(home.join(".local/bin"));
-        }
-        discover(&paths)
+        discover(&search_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+            dirs::home_dir().as_deref(),
+            cfg!(target_os = "macos"),
+        ))
     })
 }
 
@@ -92,6 +108,22 @@ fn configure_at(
         .to_str()
         .ok_or_else(|| PtyError::SpawnFailed("invalid executable path".into()))?
         .into();
+    #[cfg(target_os = "macos")]
+    {
+        // A '#!/usr/bin/env node' shim must be able to find its interpreter
+        // even in a tab started from the app bundle, without sourcing a shell.
+        let paths = search_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+            dirs::home_dir().as_deref(),
+            true,
+        );
+        let path = std::env::join_paths(paths)
+            .ok()
+            .and_then(|v| v.into_string().ok())
+            .ok_or_else(|| PtyError::SpawnFailed("invalid agent PATH".into()))?;
+        opts.extra_env.retain(|entry| !entry.starts_with("PATH="));
+        opts.extra_env.push(format!("PATH={path}"));
+    }
     opts.shell_args.clear();
     if launch.expert {
         opts.shell_args.push(
@@ -109,6 +141,23 @@ fn configure_at(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn mac_agent_discovery_includes_both_homebrew_prefixes_without_shell_startup() {
+        let home = Path::new("/Users/example");
+        let path = std::ffi::OsStr::new(":/usr/bin:.:/bin:relative");
+        let paths = search_paths(path, Some(home), true);
+        let expected = [
+            "/usr/bin",
+            "/bin",
+            "/Users/example/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(paths, expected);
+        assert_eq!(search_paths(path, Some(home), false), expected[..3]);
+    }
 
     #[test]
     fn only_installed_agents_use_one_shot_arguments() {
@@ -154,6 +203,18 @@ mod tests {
             assert_eq!(opts.shell_args, [flag]);
             launch.expert = false;
             configure_at(&mut opts, launch, &path).unwrap();
+            #[cfg(target_os = "macos")]
+            {
+                let paths: Vec<_> = opts
+                    .extra_env
+                    .iter()
+                    .filter_map(|v| v.strip_prefix("PATH="))
+                    .collect();
+                assert_eq!(paths.len(), 1);
+                assert!(
+                    std::env::split_paths(paths[0]).any(|p| p == Path::new("/opt/homebrew/bin"))
+                );
+            }
             assert!(opts.shell_args.is_empty());
             fs::remove_file(&path).unwrap();
             assert!(configure_at(&mut opts, launch, &path).is_err());

@@ -1,7 +1,7 @@
 use super::*;
 use libagentctl::{
-    process, AgentCtl, AgyBackend, Backend, ClaudeBackend, CodexBackend, OpenCodeBackend,
-    ReadQuery, Sender, WatchItem,
+    AgentCtl, AgyBackend, Backend, ClaudeBackend, CodexBackend, OpenCodeBackend, ReadQuery, Sender,
+    WatchItem,
 };
 use splitty_core::mux::{effect_runner::installed_agent_path, AgentCli};
 use std::{
@@ -10,40 +10,23 @@ use std::{
 };
 use time::format_description::well_known::Rfc3339;
 mod activity;
+#[cfg(target_os = "linux")]
 mod claude;
+#[cfg(target_os = "macos")]
+mod darwin;
 mod hints;
 mod images;
 mod index;
+#[cfg(target_os = "linux")]
+mod linux;
 mod receipts;
 mod skills;
 
-fn terminal_id(p: &process::Process) -> Option<(u32, u32)> {
-    p.terminal.as_ref().map(|t| (t.major, t.minor))
-}
-
-async fn ancestry(pid: u32) -> Vec<Identity> {
-    let Ok(Some(tree)) = process::inspect(pid).await else {
-        return Vec::new();
-    };
-    let terminal = tree.chain.first().and_then(terminal_id);
-    tree.chain
-        .into_iter()
-        .take_while(|p| terminal_id(p) == terminal)
-        .map(|p| Identity {
-            pid: p.pid,
-            start: p.start_ticks,
-        })
-        .collect()
-}
-
-// Only a foreground job can own an automatic link. A shell can have
-// several interactive children, including a suspended agent of the same kind.
-async fn foreground_job(pid: u32) -> bool {
-    let Ok(line) = tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await else {
-        return false;
-    };
-    index::owns_foreground(&line)
-}
+#[cfg(target_os = "macos")]
+use darwin as platform;
+#[cfg(target_os = "linux")]
+use linux as platform;
+use platform::{ancestry, foreground_job, launch_time};
 
 struct Host {
     ctl: AgentCtl,
@@ -124,6 +107,7 @@ impl Hub {
         Self::start_host(false)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn start_carrier() -> Self {
         Self::start_host(true)
     }
@@ -204,6 +188,12 @@ async fn observe(ctl: AgentCtl, catalog: watch::Sender<Catalog>, provider: Strin
     loop {
         let mut input = SessionWatchInput::default();
         input.backends = Some(vec![provider.clone()]);
+        // macOS has no /proc/locks. Retained Antigravity conversations
+        // are available for explicit read-only selection, never as live PIDs.
+        #[cfg(target_os = "macos")]
+        if provider == "agy" {
+            input.include_offline = Some(true);
+        }
         // Stage each initial snapshot privately. Even polling consumers
         // must never infer uniqueness from half of a provider's rows.
         let mut initial = Some(Catalog::default());
@@ -255,10 +245,12 @@ async fn candidates(sessions: &[Session]) -> Vec<(&Session, Vec<Identity>)> {
     {
         let Some(pid) = s.pid else { continue };
         let chain = ancestry(pid).await;
-        if !chain.is_empty() && foreground_job(pid).await {
+        let Some(owner) = chain.first() else { continue };
+        if foreground_job(owner).await {
             candidates.push((s, chain));
         }
     }
+    #[cfg(target_os = "linux")]
     for (client, addr) in claude::attachments(sessions).await {
         let chain = ancestry(client.pid).await;
         if chain.first() == Some(&client) {
@@ -430,7 +422,7 @@ impl Selection {
                     &current.process,
                     sessions.iter().find(|s| s.address == current.address),
                 ) {
-                    background(s) || claude::resumed(owner, s).await
+                    platform::resumed(owner, s).await
                 } else {
                     false
                 };
@@ -454,15 +446,6 @@ impl Selection {
 // A prompt can arrive long after startup. Use the thread creation time,
 // never last activity, to narrow previews in a shared working directory.
 // Wall-clock adjustments may defeat this hint. It grants no send authority.
-fn launch_time(start: u64) -> Option<i64> {
-    let ticks = rustix::param::clock_ticks_per_second();
-    let uptime = rustix::time::clock_gettime(rustix::time::ClockId::Boottime).tv_sec;
-    let elapsed = uptime.checked_sub(i64::try_from(start.checked_div(ticks)?).ok()?)?;
-    OffsetDateTime::now_utc()
-        .unix_timestamp()
-        .checked_sub(elapsed)
-}
-
 fn suggest(sessions: &[Session], cli: &str, cwd: &str, launch: Option<i64>) -> Option<Address> {
     if !matches!(cli, "codex" | "opencode") || !cwd.starts_with('/') {
         return None;
@@ -804,9 +787,11 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         {
                             preview = None;
                         }
-                        let cwd = tokio::fs::read_link(format!("/proc/{}/cwd", owner.pid))
+                        let frontend = owner.clone();
+                        let cwd = tokio::task::spawn_blocking(move || platform::cwd(&frontend))
                             .await
-                            .ok();
+                            .ok()
+                            .flatten();
                         if let Some(candidate) =
                             cwd.as_deref().and_then(|p| p.to_str()).and_then(|p| {
                                 suggest(&frame.sessions, cli, p, launch_time(owner.start))

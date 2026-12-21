@@ -1,7 +1,12 @@
 //! Platform-specific process info lookups (name, cwd, cmdline, RSS).
 //!
-//! Uses `/proc` on Linux and `ps`/`lsof` on macOS. Returns `None` on
-//! unsupported platforms or if the process cannot be inspected.
+//! The macOS identity queries use libproc independently of the title
+//! lookups, which can read command lines with `ps`.
+
+#[cfg(target_os = "macos")]
+mod darwin;
+#[cfg(target_os = "macos")]
+pub use darwin::{darwin_children, darwin_cwd, darwin_process, darwin_usage, DarwinProcess};
 
 /// Information about a running process.
 #[derive(Clone, Debug, Default)]

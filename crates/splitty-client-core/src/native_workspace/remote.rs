@@ -57,9 +57,7 @@ struct Host<'a> {
     closed_due: bool,
     progress: Arc<Mutex<Option<Charged<wire::Progress>>>>,
     remote_ready: bool,
-    #[cfg(any(target_os = "linux", windows))]
     agent_launchers: Option<Vec<crate::shell_profiles::AgentCli>>,
-    #[cfg(any(target_os = "linux", windows))]
     agents: Option<splitty_agent::Remote>,
     was_ready: bool,
     recovery_deadline: Option<Instant>,
@@ -110,9 +108,7 @@ impl<'a> Host<'a> {
             closed_due: false,
             progress,
             remote_ready: false,
-            #[cfg(any(target_os = "linux", windows))]
             agent_launchers: None,
-            #[cfg(any(target_os = "linux", windows))]
             agents: None,
             was_ready: false,
             recovery_deadline: None,
@@ -177,11 +173,8 @@ impl<'a> Host<'a> {
         Poll::Pending
     }
     fn close_source(&mut self) {
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            self.agents = None;
-            self.agent_launchers = None;
-        }
+        self.agents = None;
+        self.agent_launchers = None;
         if !self.cancelled
             && !self.update_pending
             && !self.update_dispatched
@@ -251,7 +244,6 @@ impl<'a> Host<'a> {
                 self.offer = HostUpdateOffer::from_ready(json, &self.context.budget)?;
                 self.daemon_version =
                     crate::workspace::daemon_version_from_ready(json, &self.context.budget);
-                #[cfg(any(target_os = "linux", windows))]
                 if json["agentBridge"].as_u64() == Some(1) {
                     let offered = json["agentLaunchers"].as_array();
                     self.agent_launchers = Some(
@@ -1329,7 +1321,6 @@ fn host_event(
             return Ok(out);
         }
         window.confirm_ready(owner)?;
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(launchers) = host.agent_launchers.take() {
             let sender = host
                 .source
@@ -1360,7 +1351,6 @@ fn host_event(
     }
     // Agent events never enter terminal or workspace event handling. Failure
     // revokes only this host's chat, leaving the SSH terminal operational.
-    #[cfg(any(target_os = "linux", windows))]
     if let Some(json) = event.json().filter(|json| json["type"] == "agent.event") {
         if window.execution_token(id) == Some(owner)
             && host

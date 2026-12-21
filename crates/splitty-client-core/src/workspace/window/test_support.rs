@@ -398,7 +398,6 @@ impl WindowWorkspace {
         self.remote_terminal_with_pid(target, None)
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     #[doc(hidden)]
     pub fn ui_test_remote_agent_fixture(
         &mut self,

@@ -600,17 +600,11 @@ mod tests {
     }
     #[tokio::test]
     async fn only_a_refused_owned_socket_is_removed_and_cleanup_checks_its_inode() {
-        use nix::sys::socket::{socket, AddressFamily, SockFlag, SockType, UnixAddr};
         let dir = dir();
         let path = dir.path().canonicalize().unwrap().join(SOCKET_NAME);
-        let stale = socket(
-            AddressFamily::Unix,
-            SockType::Stream,
-            SockFlag::SOCK_CLOEXEC,
-            None,
-        )
-        .unwrap();
-        nix::sys::socket::bind(stale.as_raw_fd(), &UnixAddr::new(&path).unwrap()).unwrap();
+        // Use the portable listener constructor, including on Darwin where
+        // socket(2) does not take SOCK_CLOEXEC.
+        let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         drop(stale);
         let bound = bind(&path).await.unwrap();

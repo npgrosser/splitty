@@ -28,7 +28,10 @@ linkify = "0.11"
 # The viewer's source view; the same highlighter and syntax collection as gpui-kit's "syntect".
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+sha2 = "0.10"
+time.workspace = true
+agentctl-protocol = { path = "../../vendor/agentctl/crates/agentctl-protocol" }
 cef = { version = "=156.3.0", default-features = false, features = ["sandbox"], optional = true }
 percent-encoding = { version = "2", optional = true }
 tempfile = { version = "3", optional = true }
@@ -48,11 +51,6 @@ raw-window-handle = "0.6"
 # The build host compiles the Windows icon and version resource.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-sha2 = "0.10"
-time.workspace = true
-agentctl-protocol = { path = "../../vendor/agentctl/crates/agentctl-protocol" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

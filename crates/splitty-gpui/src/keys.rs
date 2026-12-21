@@ -230,6 +230,16 @@ mod tests {
             assert_eq!(run("0", zoom), Some(Command::ZoomReset));
             assert_eq!(run("=", Modifiers { alt: true, ..zoom }), None);
         }
+        // Keep Command+A for Select All and Option+A for native text input.
+        let mac_a = |modifiers| lookup(Platform::Mac, &key("a", modifiers), false, "");
+        assert_eq!(mac_a(cmd), None);
+        assert_eq!(mac_a(alt), None);
+        assert_eq!(mac_a(Modifiers { shift: true, ..alt }), None);
+        assert_eq!(mac_a(Modifiers { alt: true, ..cmd }), Some(Command::Agents));
+        assert_eq!(
+            mac_a(Modifiers { shift: true, ..cmd }),
+            Some(Command::ToggleAgentChat)
+        );
         // Hosts: Alt+H, and Cmd+Shift+H where the system owns Cmd+H.
         let mac_shift = Modifiers {
             platform: true,

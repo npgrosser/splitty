@@ -113,6 +113,13 @@ pub(crate) fn forward(sender: &Sender, frame: &Frame) -> io::Result<()> {
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wsl-agents")),
+    expect(
+        dead_code,
+        reason = "only Linux agent hosts consume the payload after validation"
+    )
+)]
 pub(crate) enum Action {
     Relay,
     Attach(String),

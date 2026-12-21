@@ -1507,7 +1507,7 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
                 let source = match block["type"].as_str() {
                     Some("localImage") => block["path"]
                         .as_str()
-                        .filter(|s| s.starts_with("/tmp/codex-clipboard-")),
+                        .filter(|s| crate::NativeImages::is_codex_clipboard_png(s)),
                     Some("image") => block["url"]
                         .as_str()
                         .filter(|s| s.starts_with("data:image/")),

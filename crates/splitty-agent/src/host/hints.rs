@@ -160,7 +160,8 @@ async fn goals(host: Arc<Host>, session: Session, tx: &watch::Sender<Values>) {
 
 fn project_cwd(target: &Target, s: &Session) -> Option<std::path::PathBuf> {
     let owner = target.process.as_ref()?;
-    let pid = if background(s) {
+    #[cfg(target_os = "linux")]
+    if background(s) {
         let pid = s.pid?;
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let (_, tail) = stat.rsplit_once(") ")?;
@@ -170,11 +171,8 @@ fn project_cwd(target: &Target, s: &Session) -> Option<std::path::PathBuf> {
         };
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
         return (index::live_foreground(owner) && claude::registered(&worker, s)).then_some(cwd);
-    } else {
-        owner.pid
-    };
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-    index::live_foreground(owner).then_some(cwd)
+    }
+    (!background(s)).then(|| platform::cwd(owner)).flatten()
 }
 
 async fn skill_list(host: Arc<Host>, owner: Target, session: Session, tx: &watch::Sender<Values>) {

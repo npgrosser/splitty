@@ -32,6 +32,7 @@ fn directory() -> Option<PathBuf> {
 }
 
 // Linux /proc/<pid>/stat fields 3, 5–8 and 22. comm may contain ')' and spaces.
+#[cfg(target_os = "linux")]
 fn identity(pid: u32, shell: u32, foreground: bool) -> Option<u64> {
     let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut fields = line.rsplit_once(") ")?.1.split_whitespace();
@@ -48,10 +49,60 @@ fn identity(pid: u32, shell: u32, foreground: bool) -> Option<u64> {
     fields.nth(13)?.parse().ok()
 }
 
+#[cfg(target_os = "macos")]
+fn identity(pid: u32, shell: u32, foreground: bool) -> Option<u64> {
+    use super::procinfo::darwin_process;
+    use nix::unistd::{getsid, Pid};
+
+    let process = darwin_process(pid)?;
+    let tty = process.tty?;
+    let session = getsid(Some(Pid::from_raw(i32::try_from(pid).ok()?))).ok()?;
+    if u32::try_from(session.as_raw()).ok()? != shell || (foreground && !process.owns_foreground())
+    {
+        return None;
+    }
+    if pid != shell {
+        let leader = darwin_process(shell)?;
+        if leader.tty != Some(tty) || leader.foreground != process.foreground {
+            return None;
+        }
+    }
+    // The session query is separate from the BSD process snapshot.
+    (darwin_process(pid)? == process).then_some(process.start)
+}
+
+#[cfg(target_os = "linux")]
+fn boot_id() -> Option<Uuid> {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Uuid::parse_str(boot.trim()).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn boot_id() -> Option<Uuid> {
+    let mut bytes = [0u8; 128];
+    let mut size = bytes.len();
+    // SAFETY: this read-only sysctl receives a NUL-terminated key and the
+    // exact capacity of the output. A failed or truncated query cannot bind.
+    let result = unsafe {
+        nix::libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    let value = std::ffi::CStr::from_bytes_with_nul(bytes.get(..size)?).ok()?;
+    let uuid = Uuid::parse_str(value.to_str().ok()?).ok()?;
+    (!uuid.is_nil()).then_some(uuid)
+}
+
 fn key(shell: u32) -> Option<String> {
     let start = identity(shell, shell, false)?;
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    let boot = Uuid::parse_str(boot.trim()).ok()?;
+    let boot = boot_id()?;
     Some(format!("{boot}-{shell}-{start}"))
 }
 
@@ -357,12 +408,8 @@ mod tests {
             .any(|(k, _)| k == "OSC7577_TOKEN"));
     }
 
-    #[test]
-    fn active_pty_registers_switches_clears_and_cleans_up_its_record() {
-        if !testing::pty_available() {
-            return;
-        }
-        let spec = terminal::SessionSpec {
+    fn terminal_spec() -> terminal::SessionSpec {
+        terminal::SessionSpec {
             session_id: "registration".into(),
             pane_id: None,
             screen_id: None,
@@ -373,11 +420,18 @@ mod tests {
             rows: 24,
             managed: false,
             buffer_size: 8192,
-        };
-        let mut pty = terminal::spawn(&spec).unwrap();
+        }
+    }
+
+    #[test]
+    fn active_pty_registers_switches_clears_and_cleans_up_its_record() {
+        if !testing::pty_available() {
+            return;
+        }
+        let mut pty = terminal::spawn(&terminal_spec()).unwrap();
         let shell = pty.pid.unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("cache");
+        let cache = dir.path().canonicalize().unwrap().join("cache");
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -412,10 +466,96 @@ mod tests {
         let name = key(shell).unwrap();
         let path = cache.join(name);
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        let mut other = terminal::spawn(&terminal_spec()).unwrap();
+        let foreign = other.pid.unwrap();
+        let start = identity(foreign, foreign, true).unwrap();
+        std::fs::write(&path, format!("[{foreign},{start},null]")).unwrap();
+        assert!(read_binding(&dir, shell).is_none());
+        let _ = other.child.kill();
+        let _ = other.child.wait();
         std::fs::write(&path, format!("[{shell},0,null]")).unwrap();
         assert!(read_binding(&dir, shell).is_none());
         drop(observer);
         assert!(!path.exists());
+        let _ = pty.child.kill();
+        let _ = pty.child.wait();
+    }
+
+    #[tokio::test]
+    async fn only_the_current_foreground_job_can_keep_a_registration() {
+        use std::{fs, io::Write, time::Duration};
+        if !testing::pty_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cache = root.join("cache");
+        // A foreground job in a separate process group, then back to the
+        // original shell. Each read is a barrier in this disposable PTY.
+        let mut spec = terminal_spec();
+        spec.argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "set -m; /bin/sh -c 'echo $$ > client; read -r line'; : > returned; read -r line"
+                .into(),
+        ];
+        spec.cwd = Some(root.to_str().unwrap().into());
+        let mut pty = terminal::spawn(&spec).unwrap();
+        let shell = pty.pid.unwrap();
+        let client = || {
+            fs::read_to_string(root.join("client"))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        };
+        let timeout = Duration::from_secs(5);
+        assert!(
+            testing::wait_until(timeout, || {
+                client().is_some_and(|pid| identity(pid, shell, true).is_some())
+                    && identity(shell, shell, true).is_none()
+            })
+            .await
+        );
+        let pid = client().unwrap();
+        assert!(identity(shell, shell, true).is_none());
+        let start = identity(pid, shell, true).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            use crate::pty::procinfo::*;
+            let process = darwin_process(pid).unwrap();
+            assert_eq!(process.parent, shell);
+            assert_eq!(process.start, start);
+            assert!(process.owns_foreground());
+            assert!(darwin_children(shell).unwrap().contains(&pid));
+            assert_eq!(darwin_cwd(pid).as_ref(), Some(&root));
+            assert!(darwin_usage(pid).is_some_and(|(rss, _)| rss > 0));
+        }
+        let mut registration = None;
+        let thread = Uuid::new_v4();
+        register(
+            &mut registration,
+            &cache,
+            shell,
+            Report {
+                pid,
+                thread: Some(thread),
+            },
+        );
+        let dir = PrivateDir::open(&cache, false).unwrap();
+        assert_eq!(
+            read_binding(&dir, shell),
+            Some((pid, start, Some(thread.to_string())))
+        );
+        pty.writer.write_all(b"\n").unwrap();
+        assert!(
+            testing::wait_until(timeout, || {
+                root.join("returned").exists() && identity(shell, shell, true).is_some()
+            })
+            .await
+        );
+        assert!(identity(shell, shell, true).is_some());
+        assert!(read_binding(&dir, shell).is_none());
         let _ = pty.child.kill();
         let _ = pty.child.wait();
     }

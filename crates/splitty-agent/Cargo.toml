@@ -16,7 +16,7 @@ base64 = "0.22"
 time.workspace = true
 tokio.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 splitty-core = { path = "../splitty-core" }
 serde_yaml = "0.9"
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl" }
@@ -25,6 +25,7 @@ futures = "0.3"
 rustix = { version = "1", features = ["fs", "process", "param", "time"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 tempfile = "3"
+splitty-core = { path = "../splitty-core", features = ["testing"] }
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl", features = ["test-util"] }

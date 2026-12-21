@@ -26,7 +26,7 @@ impl Default for Hub {
     fn default() -> Self {
         #[cfg(test)]
         let hub = worker::Hub::start_fake();
-        #[cfg(all(target_os = "linux", not(test)))]
+        #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
         let hub = worker::Hub::start();
         #[cfg(all(windows, not(test)))]
         let hub = worker::Hub::start_wsl(crate::startup::agent_command());

@@ -15,15 +15,19 @@ Workspace smoke runs use a fresh helper and leave existing desktops alone.
 
 ## Agent sessions
 
-On Linux and Windows with WSL, recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
+On Linux, macOS and Windows with WSL, recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
 Compatible Linux SSH screens use the bridge for the owning connection.
+The signed Mac app needs the four SSH server archives inside the adjacent
+`splitty` executable. It owns new desktop connections. The separately
+distributed macOS SSH host binary serves a different role. Run the signed
+helper test when packing the app, before creating its disk image.
 The tab picker starts advertised CLIs in Chat. Codex resume identity requires
 a new terminal with the per-PTY token and a live native thread. Keep the optional
 expert confirmation single-use and separate from profile inheritance.
 The drawer's Agents overview also finds ordinary CLI tabs without opening chat.
 The agent composer stages images locally in `workspace/agent/media.rs` and
 rechecks the destination after the existing source paste operation. Preserve
-ordinary text paste, clipboard bitmaps on Windows and the no-resend rule.
+ordinary text paste, clipboard bitmaps on Windows, TIFF on macOS and the no-resend rule.
 The view lives under `workspace/agent`, the native adapter in `splitty-agent`. Keep source
 and terminal checks in place when changing focus or moving panes between
 windows. Receipts persist independently of terminal and window lifetime.

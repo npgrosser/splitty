@@ -17,7 +17,6 @@ use transfer::PendingTransfer;
 pub const MAX_LOCAL_SCREENS: usize = 128;
 pub const MAX_REMOTE_CATALOG: usize = 200;
 
-#[cfg(any(target_os = "linux", windows))]
 type RemoteAgents = (
     Arc<splitty_agent::Hub>,
     Vec<crate::shell_profiles::AgentCli>,
@@ -68,7 +67,6 @@ struct PendingScreen {
 #[derive(Clone)]
 pub struct SourceWorkspace {
     pub(super) source_id: SourceId,
-    #[cfg(any(target_os = "linux", windows))]
     remote_agents: Option<RemoteAgents>,
     connection_id: Uuid,
     policy: CatalogPolicy,
@@ -502,7 +500,6 @@ impl SourceWorkspace {
             pending_screens: HashMap::new(),
             remote_creation: None,
             activate_created: None,
-            #[cfg(any(target_os = "linux", windows))]
             remote_agents: None,
             catalog_supported: false,
             screen_placement_supported: false,
@@ -896,14 +893,12 @@ impl SourceWorkspace {
         })
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn set_remote_agents(&mut self, agents: Option<RemoteAgents>) {
         debug_assert_eq!(self.kind(), SourceKind::Remote);
         self.remote_agents = agents;
     }
 
     /// Keep a host PID paired with the transport that owns its PID namespace.
-    #[cfg(any(target_os = "linux", windows))]
     pub fn remote_agent_endpoint(
         &self,
         route: &TerminalToken,
@@ -919,7 +914,6 @@ impl SourceWorkspace {
     }
 
     pub fn remote_agent_launchers(&self) -> &[crate::shell_profiles::AgentCli] {
-        #[cfg(any(target_os = "linux", windows))]
         if self.ready && self.kind() == SourceKind::Remote {
             if let Some((_, agents)) = &self.remote_agents {
                 return agents;

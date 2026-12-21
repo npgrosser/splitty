@@ -113,11 +113,6 @@ const DIRECTIONS: [Direction; 4] = [
 impl Command {
     /// Commands supported by this desktop, in registry order.
     pub fn all() -> Vec<Command> {
-        Self::registry(cfg!(any(target_os = "linux", windows)))
-    }
-
-    // The reference covers all platforms even when generated on macOS.
-    pub(super) fn registry(agents: bool) -> Vec<Command> {
         use Command::*;
         let mut all = vec![NewScreen, NextScreen, PreviousScreen];
         all.extend((1..=9).map(SelectScreen));
@@ -176,9 +171,6 @@ impl Command {
             CloseWindow,
             Quit,
         ]);
-        if !agents {
-            all.retain(|c| !matches!(c, ToggleAgentChat | Agents));
-        }
         all
     }
 
@@ -437,8 +429,8 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         ScrollBottom => fixed(&["shift+end"]),
         ToggleDrawer => with("shift+b"),
         FocusDrawer => with("e"),
-        Agents => either(&["alt+a"], &[]),
-        ToggleAgentChat => either(&["alt+shift+a"], &[]),
+        Agents => either(&["alt+a"], &["cmd+alt+a"]),
+        ToggleAgentChat => with("shift+a"),
         Hosts => either(&["alt+h"], &["cmd+shift+h"]),
         Templates => with("p"),
         Settings => either(&["ctrl+,"], &["cmd+,"]),
