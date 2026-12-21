@@ -643,9 +643,10 @@ fn shared_directory_narrows_codex_preview_without_overriding_ambiguity() {
         let mut s = session("codex", id);
         s.cwd = Some("/project".into());
         s.started_at = Some(
-            chrono::DateTime::from_timestamp(time, 0)
+            OffsetDateTime::from_unix_timestamp(time)
                 .unwrap()
-                .to_rfc3339(),
+                .format(&Rfc3339)
+                .unwrap(),
         );
         s
     };
@@ -668,7 +669,7 @@ fn shared_directory_narrows_codex_preview_without_overriding_ambiguity() {
             &both[..1],
             "codex",
             "/project",
-            Some(chrono::Utc::now().timestamp())
+            Some(OffsetDateTime::now_utc().unix_timestamp())
         ),
         None
     );

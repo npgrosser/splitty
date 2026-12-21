@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+use time::format_description::well_known::Rfc3339;
 mod activity;
 mod claude;
 mod hints;
@@ -457,7 +458,9 @@ fn launch_time(start: u64) -> Option<i64> {
     let ticks = rustix::param::clock_ticks_per_second();
     let uptime = rustix::time::clock_gettime(rustix::time::ClockId::Boottime).tv_sec;
     let elapsed = uptime.checked_sub(i64::try_from(start.checked_div(ticks)?).ok()?)?;
-    chrono::Utc::now().timestamp().checked_sub(elapsed)
+    OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .checked_sub(elapsed)
 }
 
 fn suggest(sessions: &[Session], cli: &str, cwd: &str, launch: Option<i64>) -> Option<Address> {
@@ -481,14 +484,14 @@ fn suggest(sessions: &[Session], cli: &str, cwd: &str, launch: Option<i64>) -> O
         let mut fresh = std::iter::once(first).chain(matches).filter(|s| {
             s.started_at
                 .as_deref()
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .is_some_and(|at| (-1..=4).contains(&(at.timestamp() - start)))
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+                .is_some_and(|at| (-1..=4).contains(&(at.unix_timestamp() - start)))
         });
         if let Some(s) = fresh.next() {
             return fresh.next().is_none().then(|| s.address.clone());
         }
         // Do not pin another tab's old thread while this CLI registers.
-        if chrono::Utc::now().timestamp() - start < 5 {
+        if OffsetDateTime::now_utc().unix_timestamp() - start < 5 {
             return None;
         }
     }

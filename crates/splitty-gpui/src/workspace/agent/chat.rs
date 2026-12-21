@@ -9,8 +9,8 @@ use super::*;
 use crate::terminal::{pasted, Pasted, PastedFile};
 use crate::workspace::shell_profiles::agent_color;
 use agentctl_protocol::Activity;
-use chrono::NaiveDate;
 use gpui_kit::component::input::Paste;
+use time::Date;
 
 // Only unwrap exact, paired Claude CLI paste boundaries. Never interpret
 // arbitrary tags, partial records or examples in assistant output.
@@ -86,8 +86,8 @@ pub(super) fn working(s: &Session) -> bool {
         && s.state.source != Some(StateSource::Cached)
 }
 
-fn clock(time: DateTime<Local>) -> String {
-    time.format("%H:%M").to_string()
+fn clock(time: OffsetDateTime) -> String {
+    format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
 fn prompt(own: &OwnMessages, entry: &Entry) -> bool {
@@ -130,7 +130,7 @@ fn prompt_steps(frame: &Frame, own: &OwnMessages, anchor: Option<&str>) -> Promp
 
 // Slots are gaps before messages, followed by a tail. A timestamp orders a
 // record on the timeline but doesn't establish who caused it.
-fn tool_slots<'a>(frame: &'a Frame, times: &[Option<DateTime<Local>>]) -> Vec<Vec<&'a Activity>> {
+fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec<&'a Activity>> {
     let tail = frame.entries.len();
     let mut slots = vec![Vec::new(); tail + 1];
     for tool in &frame.tools {
@@ -211,13 +211,14 @@ fn icon_button(id: impl Into<SharedString>, icon: IconName, label: &'static str)
         .accessibility_label(label)
 }
 
-fn day(date: NaiveDate, today: NaiveDate, cx: &App) -> Div {
+fn day(date: Date, today: Date, cx: &App) -> Div {
     let label = if date == today {
         "Today".to_string()
-    } else if Some(date) == today.pred_opt() {
+    } else if Some(date) == today.previous_day() {
         "Yesterday".to_string()
     } else {
-        date.format("%d %b %Y").to_string()
+        date.format(format_description!("[day] [month repr:short] [year]"))
+            .unwrap_or_else(|_| date.to_string())
     };
     let rule = || div().flex_1().h(px(1.)).bg(cx.theme().border.opacity(0.55));
     row()
@@ -233,7 +234,7 @@ impl Panel {
         &self,
         e: &Entry,
         s: &Session,
-        time: Option<DateTime<Local>>,
+        time: Option<OffsetDateTime>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mine = prompt(&self.own, e);
@@ -745,7 +746,7 @@ impl Panel {
             .collect::<Vec<_>>();
         let slots = tool_slots(&self.frame, &times);
         let mut previous = None;
-        let today = Local::now().date_naive();
+        let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
         let n = self.frame.entries.len();
         for row in 0..n {
@@ -758,7 +759,7 @@ impl Panel {
             }
             empty = false;
             let mut item = column();
-            if let Some(date) = times[i].map(|t| t.date_naive()) {
+            if let Some(date) = times[i].map(|t| t.date()) {
                 if previous != Some(date) {
                     item = item.child(day(date, today, cx));
                     previous = Some(date);
@@ -1598,7 +1599,7 @@ impl Render for Panel {
 mod tests {
     use super::{
         clock, timestamp, tool_slots, Activity, ActivityStatus, Address, AuthorKind,
-        ConversationRole, Entry, Frame, Local, Phase,
+        ConversationRole, Entry, Frame, Phase,
     };
     use agentctl_protocol::{ActivityKind, Author};
     #[test]
@@ -1729,12 +1730,23 @@ mod tests {
 
     #[test]
     fn native_clocks_are_local_and_never_fabricated() {
-        let instant = timestamp(Some("2026-03-01T04:05:06+02:00")).unwrap();
-        assert_eq!(Some(instant), timestamp(Some("2026-03-01T02:05:06Z")));
-        assert_eq!(
-            clock(instant),
-            instant.with_timezone(&Local).format("%H:%M").to_string()
-        );
+        for (local, utc) in [
+            ("2026-01-01T00:05:06.789+02:00", "2025-12-31T22:05:06.789Z"),
+            ("2026-07-01T23:59:06-03:00", "2026-07-02T02:59:06Z"),
+        ] {
+            let at = timestamp(Some(local)).unwrap();
+            let expected = time::OffsetDateTime::parse(utc, &super::Rfc3339).unwrap();
+            assert_eq!(at.unix_timestamp_nanos(), expected.unix_timestamp_nanos());
+            assert_eq!(
+                at.offset(),
+                time::UtcOffset::local_offset_at(expected).unwrap()
+            );
+            assert_eq!(
+                clock(at),
+                at.format(time::macros::format_description!("[hour]:[minute]"))
+                    .unwrap()
+            );
+        }
         assert_eq!(timestamp(None), None);
         assert_eq!(timestamp(Some("invalid")), None);
     }

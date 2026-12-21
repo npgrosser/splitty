@@ -129,10 +129,15 @@ impl Store {
             if &receipt.to != to || receipt.message_id != id {
                 continue;
             }
-            let label = chrono::DateTime::parse_from_rfc3339(&receipt.sent_at)
+            let label = OffsetDateTime::parse(&receipt.sent_at, &Rfc3339)
                 .ok()
-                .map(|t| t.with_timezone(&chrono::Local))
-                .map(|t| t.format("%H:%M:%S").to_string())
+                .map(local_time)
+                .and_then(|t| {
+                    t.format(time::macros::format_description!(
+                        "[hour]:[minute]:[second]"
+                    ))
+                    .ok()
+                })
                 .unwrap_or_default();
             let transport = receipt.transport;
             let (matched, evidence) =

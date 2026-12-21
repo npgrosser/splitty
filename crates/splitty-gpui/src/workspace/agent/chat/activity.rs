@@ -97,8 +97,13 @@ fn section(label: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 fn process_line(p: &worker::ChildProcess, cx: &App) -> Div {
-    let time = DateTime::from_timestamp(p.started, 0)
-        .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
+    let time = OffsetDateTime::from_unix_timestamp(p.started)
+        .ok()
+        .map(worker::local_time)
+        .and_then(|d| {
+            d.format(format_description!("[hour]:[minute]:[second]"))
+                .ok()
+        })
         .unwrap_or_default();
     row()
         .gap_2()

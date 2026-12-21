@@ -8,13 +8,13 @@ use agentctl_protocol::{
     ActivityStatus, Address, AuthorKind, ConversationRole, Entry, Phase, ReceiveMode, Session,
     StateSource, Status,
 };
-use chrono::{DateTime, Local};
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 pub(super) use menu::Agents;
 use splitty_client_core::agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
+use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use worker::Request as TestRequest;
 use worker::{waiting, Frame, Request};
@@ -812,7 +812,7 @@ impl Panel {
             agentctl_protocol::Author::new(AuthorKind::Human, true),
             text.clone(),
         );
-        entry.at = Some(Local::now().to_rfc3339());
+        entry.at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
         entry.role = Some(ConversationRole::User);
         if self.pending.len() >= 32 {
             self.pending.remove(0);
@@ -1030,7 +1030,10 @@ impl Panel {
                             })),
                     ),
             );
-            let when = session_time(session).map(|t| t.format("%Y-%m-%d %H:%M").to_string());
+            let when = session_time(session).and_then(|t| {
+                t.format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
+                    .ok()
+            });
             let details = [when.as_deref(), session.cwd.as_deref()]
                 .into_iter()
                 .flatten()
@@ -1069,7 +1072,7 @@ fn title_candidate(sessions: &mut [&Session], title: &str) -> Option<Address> {
     Some(sessions[0].address.clone())
 }
 
-fn session_time(session: &Session) -> Option<DateTime<Local>> {
+fn session_time(session: &Session) -> Option<OffsetDateTime> {
     timestamp(session.updated_at.as_deref()).or_else(|| timestamp(session.started_at.as_deref()))
 }
 
@@ -1106,10 +1109,10 @@ fn excerpt(text: &str, limit: usize) -> &str {
         .map_or(end, |(i, _)| i)]
 }
 
-fn timestamp(raw: Option<&str>) -> Option<DateTime<Local>> {
-    DateTime::parse_from_rfc3339(raw?)
+fn timestamp(raw: Option<&str>) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(raw?, &Rfc3339)
         .ok()
-        .map(|t| t.with_timezone(&Local))
+        .map(worker::local_time)
 }
 
 fn status(s: &Session, since: Option<Instant>) -> String {

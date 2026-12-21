@@ -2,7 +2,17 @@
 use agentctl_protocol::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use time::{OffsetDateTime, UtcOffset};
 use tokio::sync::{mpsc, oneshot, watch};
+
+/// Use the host offset at the event, including past daylight-saving changes.
+/// A missing system zone must not change the instant used to order events.
+pub fn local_time(at: OffsetDateTime) -> OffsetDateTime {
+    UtcOffset::local_offset_at(at)
+        .ok()
+        .and_then(|offset| at.checked_to_offset(offset))
+        .unwrap_or(at)
+}
 
 mod bridge;
 #[cfg(target_os = "linux")]

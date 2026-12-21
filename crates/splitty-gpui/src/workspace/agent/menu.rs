@@ -516,13 +516,13 @@ impl Workspace {
                     .as_ref()
                     .map(|s| status(s, None))
                     .unwrap_or_else(|| "Unlinked CLI".to_owned());
-                let time = timestamp(row.at.as_deref()).map(|t| {
-                    t.format(if t.date_naive() == Local::now().date_naive() {
-                        "%H:%M"
+                let time = timestamp(row.at.as_deref()).and_then(|t| {
+                    if t.date() == worker::local_time(OffsetDateTime::now_utc()).date() {
+                        t.format(format_description!("[hour]:[minute]")).ok()
                     } else {
-                        "%d %b"
-                    })
-                    .to_string()
+                        t.format(format_description!("[day] [month repr:short]"))
+                            .ok()
+                    }
                 });
                 let agent = chat::backend_name(&row.backend);
                 let mut body = div()
