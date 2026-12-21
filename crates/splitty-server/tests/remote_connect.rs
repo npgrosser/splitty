@@ -963,6 +963,22 @@ impl HubServer {
             .process_group(0);
         if let Some(payload) = payload {
             command.env("SPLITTY_REMOTE_PAYLOAD", payload);
+        } else {
+            // A static Linux client can upload itself to a matching host.
+            // Exercise the host's PATH with an architecture we don't ship.
+            let arch = if cfg!(target_arch = "riscv64") {
+                "s390x"
+            } else {
+                "riscv64"
+            };
+            write_executable(
+                &d.join("host-bin/uname"),
+                &format!(
+                    "#!/bin/sh\n\
+                     if [ \"$1\" = -m ]; then echo {arch}; exit 0; fi\n\
+                     PATH=/usr/bin:/bin exec uname \"$@\"\n"
+                ),
+            );
         }
         let owner = splitty_remote::owner::Owner::spawn(tokio::process::Command::from(command), 1)
             .await
