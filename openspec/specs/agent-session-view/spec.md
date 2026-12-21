@@ -199,3 +199,23 @@ The conversation MAY also display bounded raster data supplied explicitly as nat
 #### Scenario: Missing or unsafe output
 - **WHEN** the result provides only a path, link, opaque file identity or invalid payload
 - **THEN** no resource is fetched and the rest of the conversation remains available
+
+### Requirement: Inspect activity of the selected conversation
+
+The conversation view SHALL distinguish native execution evidence, observed operating system descendants, and related subagent sessions. It SHALL expose available model, effort, permission and context observations with their scope. Unsupported observations SHALL remain unavailable. Native controls SHALL leave the user in charge of terminal input.
+
+#### Scenario: An attached worker launches a background shell
+- **WHEN** a verified worker has descendants after a successful background launch
+- **THEN** the view can report those processes independently of the completed launch and groups matching observations of a shell task only once
+
+#### Scenario: A session has nested children
+- **WHEN** a parent has active and inactive descendants
+- **THEN** the view separates waiting, busy, stale and unknown evidence and excludes unrelated sessions
+
+#### Scenario: Switching threads or losing evidence
+- **WHEN** the binding changes, a provider becomes stale or an older adapter omits observations
+- **THEN** the view does not attribute previous process or settings observations to a new live session
+
+#### Scenario: Inspecting settings
+- **WHEN** only historical settings or last-call token counts are available
+- **THEN** the view identifies those as historical and can offer native controls without simulating terminal input or changing permissions
