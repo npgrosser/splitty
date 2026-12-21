@@ -71,3 +71,11 @@ The command `pane.arrange` SHALL start a mode on the focused pane in which the a
 #### Scenario: End of the mode
 - **WHEN** the user presses Escape in arrange mode
 - **THEN** the next key press reaches the terminal again
+
+### Requirement: Agent commands
+
+On platforms with agent views, the window SHALL offer configurable commands to toggle between the focused pane's terminal and chat and to open its Agents overview. Switching SHALL focus the destination when ready and preserve an unsent draft for the same linked session. The overview SHALL be reachable with a collapsed drawer without changing its pinned state.
+
+#### Scenario: Return to an unfinished prompt
+- **WHEN** a user toggles to the terminal and back in the same linked session
+- **THEN** the draft is still present, ready for input, and neither command has sent a message or typed into the terminal
