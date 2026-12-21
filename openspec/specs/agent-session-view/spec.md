@@ -78,3 +78,23 @@ The Windows desktop SHALL use the prepared local WSL target for agent access. An
 #### Scenario: Losing contact during a send
 - **WHEN** the worker connection ends before the desktop sees a send acknowledgement
 - **THEN** the terminal remains usable and opening a new view does not resubmit the message
+
+### Requirement: Discover local agents without a login shell
+
+The local observer SHALL resolve installed Claude Code and Codex programs using the service launcher search when no explicit adapter override is configured. It SHALL distinguish a missing adapter from a conversation that has no transcript yet.
+
+#### Scenario: The observer has a minimal PATH
+- **WHEN** a CLI is installed in the user-local bin directory and a terminal runs that CLI
+- **THEN** the observer can discover its native sessions under the same local account
+
+#### Scenario: Fresh session
+- **WHEN** a native session has a verified owner but no readable transcript
+- **THEN** the session view retains the association, offers supported input or a terminal action and continues observing for history
+
+#### Scenario: An unbound terminal needs a choice
+- **WHEN** a recognized CLI has no verified session identity
+- **THEN** the desktop indicates the relevant provider and keeps terminal access available without selecting an unrelated conversation
+
+#### Scenario: An agent is suspended behind another job
+- **WHEN** a terminal has a different foreground process group from a native agent below its shell
+- **THEN** the background agent cannot supply an automatic session link or authorize a send through a former automatic link
