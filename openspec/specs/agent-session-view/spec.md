@@ -8,7 +8,7 @@ Offer a compact view and safe native messaging for an existing local terminal ag
 
 ### Requirement: Preserve terminal identity
 
-Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to local Linux panes (including the selected WSL distribution on Windows) and invalidate the view on binding replacement.
+Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to their owning Linux host (local, WSL or a negotiated SSH source) and invalidate the view on binding replacement.
 
 #### Scenario: An agent needs approval
 - **WHEN** a bound agent reports a wait
@@ -16,7 +16,7 @@ Switching views SHALL retain the existing terminal, its live output and its inpu
 
 ### Requirement: Associate by evidence
 
-The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly.
+The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly. Ordinary new Linux terminals SHALL receive a fresh OSC7577_TOKEN at spawn. The token grants no server or delivery permission and advertised commands SHALL NOT be executed.
 
 #### Scenario: No frontend identity
 - **WHEN** a thread has no verifiable terminal client or an older service omits shellPid
@@ -33,6 +33,15 @@ The server MAY include a positive shellPid in attached. The desktop SHALL requir
 #### Scenario: Terminal client changes
 - **WHEN** a client with a manual link exits and another agent takes its place
 - **THEN** the old choice cannot override the new foreground client or authorize a send to the old conversation
+
+
+#### Scenario: Resume in place
+- **WHEN** a foreground Codex client supplies a verified OSC 7577 resume notification for another live root thread
+- **THEN** Chat and the overview follow the new conversation and a queued request to the old target is rejected
+
+#### Scenario: Lost evidence
+- **WHEN** a foreground client clears its resume identity or multiple conversations share a directory without unique process evidence
+- **THEN** no previous thread or directory match authorizes automatic delivery
 
 ### Requirement: Separate observation from control
 
@@ -142,3 +151,23 @@ The desktop SHALL surface a complete initial snapshot from one provider while un
 #### Scenario: An unrelated provider times out
 - **WHEN** a terminal agent is ready and another provider stalls
 - **THEN** the ready agent can appear in the overview and chat before the other provider times out
+
+### Requirement: Host-specific agent operations
+
+A remote screen SHALL use agent.control and agent.event only through a negotiated agent-bridge-v1 SSH connection for that source. Only attached terminals on that connection MAY participate. No request SHALL fall back to another source or replay after disconnect.
+
+#### Scenario: A supported remote screen
+- **WHEN** an attached screen supports agent operations
+- **THEN** discovery, supported launches and chat use that host even if identical process IDs are present locally
+
+#### Scenario: Remote source unavailable
+- **WHEN** a peer lacks support or its route disappears
+- **THEN** the desktop cannot send to that host through an obsolete or local route and the ordinary terminal remains independent
+
+### Requirement: Chat input activation
+
+Entering Chat SHALL direct typing to the active composer once ready unless focus moved elsewhere in the meantime.
+
+#### Scenario: Delayed conversation
+- **WHEN** association completes after entering Chat
+- **THEN** the active composer can receive typing without an additional click and an inactive pane cannot steal focus
