@@ -16,15 +16,23 @@ Switching views SHALL retain the existing terminal, its live output and its inpu
 
 ### Requirement: Associate by evidence
 
-The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live process ancestry match for automatic association and an explicit choice otherwise. A directory, title or shared service PID SHALL NOT suffice.
+The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly.
 
 #### Scenario: No frontend identity
-- **WHEN** a thread has no terminal PID or an older service omits shellPid
+- **WHEN** a thread has no verifiable terminal client or an older service omits shellPid
 - **THEN** no automatic association occurs and the user may select a session explicitly
 
 #### Scenario: Conversation replacement
-- **WHEN** a conversation continues at another address
+- **WHEN** a conversation continues or resumes at another address
 - **THEN** following it automatically requires corroborating process evidence and no pending text is transferred to the new address
+
+#### Scenario: Attached worker
+- **WHEN** a local foreground client verifiably attaches to a live background conversation
+- **THEN** the overview and chat can identify that conversation and delivery requires fresh evidence of the same attachment
+
+#### Scenario: Terminal client changes
+- **WHEN** a client with a manual link exits and another agent takes its place
+- **THEN** the old choice cannot override the new foreground client or authorize a send to the old conversation
 
 ### Requirement: Separate observation from control
 
@@ -126,3 +134,11 @@ Chat SHALL summarize available tool activity, retain paired input and output and
 #### Scenario: A message mentions an image
 - **WHEN** text contains a URL, a path or a placeholder without a supported attachment
 - **THEN** displaying it does not fetch or open the referenced resource
+
+### Requirement: Independent discovery
+
+The desktop SHALL surface a complete initial snapshot from one provider while unrelated providers are still loading.
+
+#### Scenario: An unrelated provider times out
+- **WHEN** a terminal agent is ready and another provider stalls
+- **THEN** the ready agent can appear in the overview and chat before the other provider times out
