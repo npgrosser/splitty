@@ -72,6 +72,7 @@ pub enum Command {
     FloatPane,
     ArrangePanes,
     ToggleScratchpad,
+    ToggleAgentChat,
     Find,
     Copy,
     Paste,
@@ -84,6 +85,7 @@ pub enum Command {
     OpenSelectionInViewer,
     ToggleDrawer,
     FocusDrawer,
+    Agents,
     Hosts,
     Templates,
     Settings,
@@ -109,8 +111,13 @@ const DIRECTIONS: [Direction; 4] = [
 ];
 
 impl Command {
-    /// Every command, in the registry's order.
+    /// Commands supported by this desktop, in registry order.
     pub fn all() -> Vec<Command> {
+        Self::registry(cfg!(any(target_os = "linux", windows)))
+    }
+
+    // The reference covers all platforms even when generated on macOS.
+    pub(super) fn registry(agents: bool) -> Vec<Command> {
         use Command::*;
         let mut all = vec![NewScreen, NextScreen, PreviousScreen];
         all.extend((1..=9).map(SelectScreen));
@@ -141,6 +148,7 @@ impl Command {
             FloatPane,
             ArrangePanes,
             ToggleScratchpad,
+            ToggleAgentChat,
             Find,
             Copy,
             Paste,
@@ -153,6 +161,7 @@ impl Command {
             OpenSelectionInViewer,
             ToggleDrawer,
             FocusDrawer,
+            Agents,
             Hosts,
             Templates,
             Settings,
@@ -167,6 +176,9 @@ impl Command {
             CloseWindow,
             Quit,
         ]);
+        if !agents {
+            all.retain(|c| !matches!(c, ToggleAgentChat | Agents));
+        }
         all
     }
 
@@ -212,6 +224,7 @@ impl Command {
             FloatPane => "pane.float",
             ArrangePanes => "pane.arrange",
             ToggleScratchpad => "pane.scratchpad",
+            ToggleAgentChat => "pane.toggle-agent-chat",
             Find => "terminal.find",
             Copy => "terminal.copy",
             Paste => "terminal.paste",
@@ -224,6 +237,7 @@ impl Command {
             OpenSelectionInViewer => "terminal.open-viewer",
             ToggleDrawer => "drawer.toggle",
             FocusDrawer => "drawer.focus",
+            Agents => "view.agents",
             Hosts => "view.hosts",
             Templates => "view.templates",
             Settings => "view.settings",
@@ -288,6 +302,7 @@ impl Command {
             FloatPane => "Float or Dock Pane",
             ArrangePanes => "Arrange Panes",
             ToggleScratchpad => "Toggle Scratchpad",
+            ToggleAgentChat => "Toggle Agent Chat",
             Find => "Find in Terminal",
             Copy => "Copy",
             Paste => "Paste",
@@ -300,6 +315,7 @@ impl Command {
             OpenSelectionInViewer => "Open Selection in Viewer",
             ToggleDrawer => "Toggle Drawer",
             FocusDrawer => "Focus Drawer",
+            Agents => "Agents Overview",
             Hosts => "Hosts and Ports",
             Templates => "Templates…",
             Settings => "Settings",
@@ -335,7 +351,7 @@ impl Command {
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
             | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
             SplitRight | SplitDown | FocusPane(_) | MaximizePane | FloatPane | ArrangePanes
-            | ToggleScratchpad => Category::Panes,
+            | ToggleScratchpad | ToggleAgentChat => Category::Panes,
             Find
             | Copy
             | Paste
@@ -346,7 +362,7 @@ impl Command {
             | ScrollBottom
             | CopyWorkingDirectory
             | OpenSelectionInViewer => Category::Terminal,
-            ToggleDrawer | FocusDrawer | Hosts | Templates | Settings | CommandPalette
+            ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | Settings | CommandPalette
             | KeyboardShortcuts | ConnectHost => Category::View,
             ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | NewWindow | CloseWindow | Quit => {
                 Category::Window
@@ -421,6 +437,8 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         ScrollBottom => fixed(&["shift+end"]),
         ToggleDrawer => with("shift+b"),
         FocusDrawer => with("e"),
+        Agents => either(&["alt+a"], &[]),
+        ToggleAgentChat => either(&["alt+shift+a"], &[]),
         Hosts => either(&["alt+h"], &["cmd+shift+h"]),
         Templates => with("p"),
         Settings => either(&["ctrl+,"], &["cmd+,"]),

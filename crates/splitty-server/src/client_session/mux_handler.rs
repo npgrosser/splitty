@@ -88,8 +88,16 @@ impl MuxHandler {
 
     /// Greet the connection with the capabilities available to it.
     pub async fn send_welcome(&self) {
-        self.send_event(&ServerEvent::mux_welcome(self.hub_decisions))
-            .await;
+        let mut welcome = ServerEvent::mux_welcome(self.hub_decisions);
+        if self.hub_decisions && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
+            if let ServerEvent::MuxWelcome { capabilities, .. } = &mut welcome {
+                capabilities.push("agent-tabs-v1".into());
+                for cli in splitty_core::mux::effect_runner::installed_agents() {
+                    capabilities.push(format!("agent-tab-{}-v1", cli.id()));
+                }
+            }
+        }
+        self.send_event(&welcome).await;
     }
 
     /// Consume the already admitted session DOM; do not parse or clone its
@@ -720,6 +728,13 @@ mod tests {
                 expected.extend(hub);
             }
             expected.extend(rest);
+            let mut expected: Vec<_> = expected.into_iter().map(str::to_string).collect();
+            if local_hub && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
+                expected.push("agent-tabs-v1".to_string());
+                for cli in splitty_core::mux::effect_runner::installed_agents() {
+                    expected.push(format!("agent-tab-{}-v1", cli.id()));
+                }
+            }
             assert_eq!(welcome["type"], "mux.welcome");
             assert_eq!(welcome["capabilities"], serde_json::json!(expected));
             for field in ["clientId", "screens", "serverMode"] {

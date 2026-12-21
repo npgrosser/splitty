@@ -52,7 +52,7 @@ model {
 
     agent = container 'splitty-agent' {
       technology 'Rust library, crates/splitty-agent'
-      description 'Local agent session observations and explicit delivery over shared watches in Linux or the local WSL distribution.'
+      description 'Agent observation and explicit delivery on the owning Linux host, including WSL and SSH screens.'
     }
 
     gpui = container 'splitty-gpui' {
@@ -81,8 +81,9 @@ model {
   agent -> splitty.mcp 'reads terminals, drives the workspace' {
     technology 'MCP'
   }
-  splitty.client_core -> splitty.agent 'uses local observations and explicit sends'
-  splitty.server -> splitty.agent 'runs the private WSL adapter in the Windows payload'
+  splitty.agent -> splitty.core 'resolve installed agent programs and PTY identities'
+  splitty.client_core -> splitty.agent 'uses source-scoped observations and explicit sends'
+  splitty.server -> splitty.agent 'runs WSL and SSH host adapters'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
   splitty.client_core -> splitty.server 'links the server and starts it in-process on Linux and macOS (the embedded service), then connects over its native framed pipe'

@@ -113,12 +113,8 @@ impl Workspace {
             .then_some(target)
     }
 
-    /// Open the shell profile picker of the focused group, as its arrow
-    /// button does; a host's group has none.
+    /// Open the focused group's picker. Hosts offer only their own agents.
     pub(super) fn new_tab_with_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_remote_selected() {
-            return;
-        }
         let Some(model) = self.selected_model() else {
             return;
         };

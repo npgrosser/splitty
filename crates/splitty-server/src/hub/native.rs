@@ -3,6 +3,70 @@
 use super::*;
 use splitty_transport::{negotiation, peer::Peer, queue};
 
+/// Only the local relay announces support to the desktop, after checking
+/// the first message from this specific SSH bridge.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AgentSupport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_bridge: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    agent_launchers: Vec<splitty_core::mux::AgentCli>,
+}
+
+impl AgentSupport {
+    fn from_welcome(
+        frame: &splitty_transport::codec::Frame,
+        budget: &splitty_transport::budget::ConnectionBudget,
+    ) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Greeting {
+            capabilities: Vec<String>,
+        }
+        if !matches!(frame.application(), Ok((_, bytes)) if bytes.len() <= 16 * 1024) {
+            return Self::default();
+        }
+        let Ok(greeting) = frame.decode_charged::<Greeting>(budget) else {
+            return Self::default();
+        };
+        let has = |name: &str| greeting.capabilities.iter().any(|v| v == name);
+        if !has("agent-bridge-v1") {
+            return Self::default();
+        }
+        Self {
+            agent_bridge: Some(1),
+            agent_launchers: splitty_core::mux::AgentCli::ALL
+                .into_iter()
+                .filter(|cli| has(&format!("agent-tab-{}-v1", cli.id())))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_launchers_require_the_bridge_and_use_only_known_identifiers() {
+    let welcome = |caps: &[&str]| {
+        let frame = splitty_transport::codec::Frame::data_json(
+            Kind::Text,
+            wire::Delivery::new(1),
+            &serde_json::json!({"type":"mux.welcome","capabilities":caps}),
+        )
+        .unwrap();
+        serde_json::to_value(AgentSupport::from_welcome(&frame, &Default::default())).unwrap()
+    };
+    assert_eq!(welcome(&["agent-tab-claude-v1"]), serde_json::json!({}));
+    assert_eq!(
+        welcome(&[
+            "agent-bridge-v1",
+            "agent-tab-codex-v1",
+            "agent-tab-unsupported-v1",
+            "agent-tab-codex-v1"
+        ]),
+        serde_json::json!({"agentBridge":1,"agentLaunchers":["codex"]})
+    );
+}
+
 impl Hub {
     pub async fn serve_native<R, W>(
         &self,
@@ -125,6 +189,7 @@ impl Hub {
             .transpose()
             .map_err(io::Error::other)?;
         let client = client.insert(Peer::start(read, write, &ready, context));
+        let agents = AgentSupport::from_welcome(&first.frame, &client.sender.context().budget);
         // Progress went out once, as transport reports during preparation.
         client.sender.json(
             Kind::Text,
@@ -138,6 +203,7 @@ impl Hub {
                 },
                 update,
                 screens: &screens,
+                agents: &agents,
             },
         )?;
         crate::native::relay::forward(&client.sender, &first.frame)?;
@@ -154,8 +220,8 @@ impl Hub {
                 _ = &mut shutdown => break Ok(()),
                 incoming = client.recv() => {
                     let Some(message) = incoming else { break Ok(()); };
-                    if let Err(error) = crate::native::relay::validate_input(&message.frame, &client.sender.context().budget)
-                        .and_then(|()| crate::native::relay::forward(&bridge.sender(), &message.frame)) { break Err(error); }
+                    if let Err(error) = crate::native::relay::validate_input(&message.frame, &client.sender.context().budget, agents.agent_bridge.is_some())
+                        .and_then(|_| crate::native::relay::forward(&bridge.sender(), &message.frame)) { break Err(error); }
                 }
                 outgoing = bridge.recv() => {
                     let Some(message) = outgoing else { break Err(io::Error::new(io::ErrorKind::ConnectionAborted, "host stream ended")); };

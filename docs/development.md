@@ -65,7 +65,8 @@ On Linux or macOS:
 
 ```sh
 prefix=$(python3 scripts/bootstrap-libghostty-vt.py)
-GHOSTTY_VT_DIR="$prefix" cargo run --release -p splitty-gpui
+GHOSTTY_VT_DIR="$prefix" cargo build --release -p splitty-gpui -p splitty-server
+target/release/splitty-gpui
 ```
 
 On Windows PowerShell:
@@ -84,8 +85,9 @@ linking.
 ## The native app
 
 `crates/splitty-gpui` builds one executable, `splitty-gpui`. On Linux and macOS
-it links the server and runs it in its own process (the embedded service); on
-Windows it starts the static Linux server in WSL. Its local terminals look for
+ordinary startup requires the matching sibling `splitty` binary. On Windows
+it uses the static Linux server in WSL. Both support [keeping Screens
+running after quit](desktop-handoff.md). Its local terminals look for
 two things beside the executable, where it was started from: the `splitty`
 command, which they get on their `PATH`, and the `shell-integration/` folder.
 Every package ships both. The servers for remote hosts are built into the

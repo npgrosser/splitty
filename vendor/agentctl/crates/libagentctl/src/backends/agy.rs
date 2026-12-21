@@ -923,6 +923,7 @@ fn read_transcript(root: &Path, session: &Session, query: &ReadQuery) -> Result<
         .map(|cursor| snapshot.start(root, &session.address, cursor))
         .transpose()?;
 
+    let mut context = crate::NativeContext::default();
     let scan_start = since_start.unwrap_or(0);
     let mut previous = None;
     if scan_start > 0 {
@@ -976,6 +977,14 @@ fn read_transcript(root: &Path, session: &Session, query: &ReadQuery) -> Result<
         }
         previous = Some(index);
         let entry = parse_entry(&value, session)?.filter(|entry| query.matches_entry(entry));
+        if query.include_context
+            && value["type"] == "PLANNER_RESPONSE"
+            && value["status"] == "DONE"
+            && let Some(model) = crate::NativeContext::label(&value["model"])
+        {
+            context.model = Some(model);
+            context.input_tokens = value["input_tokens"].as_u64();
+        }
         let activity: Vec<_> = if query.include_activity {
             super::activity::agy(&value, session)
                 .into_iter()
@@ -1039,6 +1048,7 @@ fn read_transcript(root: &Path, session: &Session, query: &ReadQuery) -> Result<
         has_more,
     );
     page.activities = activities;
+    page.context = context;
     Ok(page)
 }
 

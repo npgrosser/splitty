@@ -49,15 +49,20 @@ fn installed() -> &'static [(AgentCli, PathBuf)] {
     })
 }
 
+/// The observer and launcher must agree even when WSL starts without a login shell.
+pub fn installed_agent_path(cli: AgentCli) -> Option<&'static Path> {
+    installed()
+        .iter()
+        .find(|(candidate, _)| *candidate == cli)
+        .map(|(_, path)| path.as_path())
+}
+
 pub fn installed_agents() -> Vec<AgentCli> {
     installed().iter().map(|(cli, _)| *cli).collect()
 }
 
 pub(super) fn configure(opts: &mut CreateSessionOpts, launch: AgentLaunch) -> Result<(), PtyError> {
-    let path = installed()
-        .iter()
-        .find(|(cli, _)| *cli == launch.cli)
-        .map(|(_, path)| path.as_path())
+    let path = installed_agent_path(launch.cli)
         .ok_or_else(|| PtyError::SpawnFailed("agent is not installed".into()))?;
     configure_at(opts, launch, path)
 }

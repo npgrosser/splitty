@@ -737,7 +737,11 @@ impl Workspace {
                 GroupCommand::NewTab,
                 focus_visible(cx),
             ));
-        if !remote {
+        if !remote
+            || self
+                .selected_model()
+                .is_some_and(|m| !m.remote_agent_launchers().is_empty())
+        {
             let trigger_selector = format!("shell-profile-trigger-{slot}");
             let trigger_focus = window
                 .use_keyed_state(
@@ -751,8 +755,16 @@ impl Workspace {
                 .focus_ring(focus_visible(cx))
                 .debug_selector(move || trigger_selector.clone())
                 .track_focus(&trigger_focus)
-                .accessibility_label("Choose shell profile for this group")
-                .tooltip("Choose shell profile")
+                .accessibility_label(if remote {
+                    "Start an agent on this host"
+                } else {
+                    "Choose shell profile for this group"
+                })
+                .tooltip(if remote {
+                    "Start an agent on this host"
+                } else {
+                    "Choose shell profile"
+                })
                 .icon(Icon::new(IconName::ChevronDown))
                 .ghost()
                 .compact()

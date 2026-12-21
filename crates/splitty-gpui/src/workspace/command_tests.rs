@@ -618,7 +618,8 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
         let terminal = update(window, &view, |workspace, _, _| {
             workspace.focused_terminal().unwrap()
         });
-        click(window, "agent-toggle");
+        assert!(window.debug_bounds("agent-toggle").is_none());
+        assert!(inputs(&press(window, &mut receiver, "alt-shift-a")).is_empty());
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-panel").is_some());
         assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
@@ -667,9 +668,11 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
+fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage() {
     use super::agent::TestRequest;
     use super::chrome::view_tests::click;
+    use gpui_kit::{ClipboardItem, Image, ImageFormat};
+    use splitty_client_core::native_workspace::{FileUpdate, StoreItem};
     with_view(|window, view| {
         let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
         let owner = model.lifecycle_token();
@@ -695,8 +698,158 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
             (panel, requests)
         });
         window.update(|window, cx| window.draw(cx).clear(cx));
+        let source = owner;
+        window.simulate_resize(gpui_kit::size(gpui_kit::px(830.), gpui_kit::px(440.)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-latest");
+        assert!(window.debug_bounds("agent-user-avatar").is_some());
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(120, 80, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Bmp)
+            .unwrap();
+        let image = Image::from_bytes(ImageFormat::Bmp, bytes.into_inner());
+        let paste = |window: &mut VisualTestContext,
+                     receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            window.update(|window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                panel.update(cx, |p, cx| p.focus_draft(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            let commands = press(window, receiver, "ctrl-v");
+            assert!(inputs(&commands).is_empty());
+            assert!(commands
+                .iter()
+                .all(|c| !matches!(c.kind(), Command::StoreFiles { .. })));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(window.debug_bounds("agent-draft-image").is_some());
+            window.update(|_, cx| {
+                assert!(panel.read(cx).at_end(), "keep following on composer resize")
+            });
+        };
+        paste(window, &mut receiver);
+        click(window, "agent-remove-image");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-draft-image").is_none());
+        paste(window, &mut receiver);
+        let upload = |window: &mut VisualTestContext,
+                      receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            click(window, "agent-send");
+            let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok())
+                .filter(|c| matches!(c.kind(), Command::StoreFiles { .. } | Command::Input { .. }))
+                .collect();
+            assert!(inputs(&commands).is_empty());
+            assert_eq!(commands.len(), 1);
+            let Command::StoreFiles {
+                request_id,
+                items,
+                dropped: false,
+                ..
+            } = commands[0].kind()
+            else {
+                panic!("expected a store")
+            };
+            assert!(
+                matches!(items.as_slice(), [StoreItem::Image{extension:"png",bytes}] if bytes.starts_with(b"\x89PNG"))
+            );
+            *request_id
+        };
+        let respond = |window: &mut VisualTestContext, event| {
+            update(window, &view, |workspace, window, cx| {
+                workspace.file_update(event, window, cx)
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let stored = |request_id| FileUpdate::Stored {
+            source,
+            request_id,
+            paths: vec!["/tmp/test paste.png".into()],
+        };
+        let id = upload(window, &mut receiver);
+        assert!(requests.try_recv().is_err());
+        respond(
+            window,
+            FileUpdate::StoreFailed {
+                source,
+                request_id: id,
+                reason: "disk full".into(),
+                needs_update: false,
+            },
+        );
+        assert!(requests.try_recv().is_err());
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+        let id = upload(window, &mut receiver);
+        window.update(|_, cx| panel.update(cx, |p, cx| p.preview_fixture(cx)));
+        respond(window, stored(id));
+        assert!(requests.try_recv().is_err());
+        let mut requests =
+            window.update(|window, cx| panel.update(cx, |p, cx| p.fixture_chat(window, cx)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let id = upload(window, &mut receiver);
+        assert!(requests.try_recv().is_err());
+        respond(window, stored(id));
+        let Ok(TestRequest::Send(target, text, ack)) = requests.try_recv() else {
+            panic!("image-only message")
+        };
+        assert_eq!(target.address.backend(), "fake");
+        assert_eq!(text, "Attached images on this host\n/tmp/test paste.png");
+        assert!(window.debug_bounds("agent-draft-image").is_none());
+        assert!(window.debug_bounds("agent-pending").is_some());
+        ack.send(Err("Delivery uncertain")).unwrap();
+        window.run_until_parked();
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+        let commands = press(window, &mut receiver, "enter");
+        assert!(inputs(&commands).is_empty());
+        assert!(commands
+            .iter()
+            .all(|c| !matches!(c.kind(), Command::StoreFiles { .. })));
+        assert!(requests.try_recv().is_err());
+    });
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
+    use super::agent::TestRequest;
+    use super::chrome::view_tests::click;
+    use gpui_kit::{point, px, size, ScrollDelta, ScrollEvent};
+    with_view(|window, view| {
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let owner = model.lifecycle_token();
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .observe_attached(owner.connection_id(), "s0");
+        let mut receiver = setup(window, &view, model);
+        update(window, &view, |workspace, _, cx| {
+            workspace.fixture_agents_menu("p0", false, cx)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-strip").is_some());
+        assert!(window.debug_bounds("agents-overview").is_none());
+        click(window, "agent-toggle");
+        let (panel, mut requests) = update(window, &view, |workspace, window, cx| {
+            let panel = workspace
+                .panes
+                .values()
+                .find_map(|p| p.agent.clone())
+                .unwrap();
+            let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
+            (panel, requests)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-thumbnail").is_some());
         click(window, "agent-prompts");
         click(window, "agent-jump");
+        window.simulate_resize(size(px(900.), px(420.)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-previous");
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("first")));
         window.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
             window.draw(cx).clear(cx);
@@ -708,7 +861,19 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
             window.draw(cx).clear(cx);
         });
         assert!(inputs(&press(window, &mut receiver, "a alt-up")).is_empty());
+        // The last prompt fits at the bottom. Latest must be inert here,
+        // even though prompt navigation still has an active selection.
+        click(window, "agent-latest");
         window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("second")));
+        let position = window.debug_bounds("agent-thumbnail").unwrap().center();
+        window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        click(window, "agent-latest");
+        window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), None));
+        window.simulate_resize(size(px(1000.), px(800.)));
         assert!(inputs(&press(window, &mut receiver, "alt-up alt-up")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).selected_message(), Some("first")));
         assert!(inputs(&press(window, &mut receiver, "alt-down")).is_empty());
@@ -728,12 +893,39 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
             panic!("expected message")
         };
         assert_eq!(text, "a\nb");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-pending").is_some());
         reply.send(Err("Delivery uncertain")).unwrap();
         window.run_until_parked();
         assert!(inputs(&press(window, &mut receiver, "enter enter")).is_empty());
         assert!(requests.try_recv().is_err());
         click(window, "agent-send");
-        assert!(matches!(requests.try_recv(),Ok(TestRequest::Send(_,retry,_)) if retry == text));
+        let Ok(TestRequest::Send(_, retry, ack)) = requests.try_recv() else {
+            panic!("explicit retry")
+        };
+        assert_eq!(retry, text);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
+        assert!(inputs(&press(window, &mut receiver, "z")).is_empty());
+        ack.send(Err("Delivery uncertain")).unwrap();
+        window.run_until_parked();
+        let mut preview = window.update(|window, cx| {
+            assert_eq!(panel.read(cx).draft_text(cx), "z");
+            panel.update(cx, |p, cx| {
+                let requests = p.fixture_chat(window, cx);
+                p.preview_fixture(cx);
+                p.focus_draft(window, cx);
+                requests
+            })
+        });
+        assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
+        assert!(preview.try_recv().is_err());
+        click(window, "agent-send");
+        let Ok(TestRequest::Choose(Some(selected))) = preview.try_recv() else {
+            panic!("confirm the preview")
+        };
+        assert!(
+            matches!(preview.try_recv(), Ok(TestRequest::Send(t, msg,_)) if t.address == selected && msg == "z")
+        );
     });
 }
 
@@ -751,6 +943,24 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
                 .observe_attached(owner.connection_id(), session);
         }
         let mut receiver = setup(window, &view, model);
+        update(window, &view, |workspace, _, cx| {
+            workspace.drawer_visible = false;
+            workspace.close_drawer_overlay(cx);
+        });
+        for close_key in ["alt-a", "escape"] {
+            assert!(inputs(&press(window, &mut receiver, "alt-a")).is_empty());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(window.debug_bounds("agents-overview").is_some());
+            assert!(inputs(&press(window, &mut receiver, close_key)).is_empty());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                window.debug_bounds("agents-overview").is_none(),
+                "{close_key}"
+            );
+            update(window, &view, |workspace, _, _| {
+                assert!(!workspace.drawer_visible && !workspace.drawer_overlay_open);
+            });
+        }
         update(window, &view, |workspace, _, cx| {
             workspace.drawer_visible = true;
             workspace.fixture_agents_menu("p1", true, cx);
@@ -782,5 +992,461 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
                 .values()
                 .all(|v| !v.show_agent && v.agent.is_none()));
         });
+    });
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
+    use super::chrome::view_tests::click;
+    use agentctl_protocol::{Address, ReceiveMode, Session, SessionState, Status};
+    use splitty_client_core::{
+        agent::{Frame, Hub},
+        shell_profiles::{AgentCli, TabProgram},
+    };
+    use std::time::{Duration, Instant};
+
+    with_view(|window, view| {
+        // The real bridge wakes the GPUI scheduler from a separate Tokio thread.
+        window.executor().allow_parking();
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let (send, wire) = std::sync::mpsc::channel();
+        let (hub, stream) =
+            Hub::start_remote(move |message| send.send(message).map_err(std::io::Error::other));
+        let (screen, terminal) = model
+            .ui_test_remote_agent_fixture("ssh.test", 39, hub)
+            .unwrap();
+        let source = terminal.source_token();
+        model.select(model.lifecycle_token(), &screen).unwrap();
+        let mut worker = setup(window, &view, model.clone());
+        let index = wire.recv_timeout(Duration::from_secs(3)).unwrap();
+        let tabs = index["input"]["Index"]["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["shell"], 39);
+        click(window, "shell-profile-trigger-slot");
+        click(window, "launch-codex");
+        let launch = std::iter::from_fn(|| worker.try_recv().ok())
+            .find(|c| matches!(c.kind(), Command::ProfileTab { .. }))
+            .expect("remote tab menu sends a launch");
+        let Command::ProfileTab {
+            program: TabProgram::Agent { launch: agent, .. },
+            ..
+        } = launch.kind()
+        else {
+            panic!("expected an agent launcher");
+        };
+        assert_eq!(agent.cli, AgentCli::Codex);
+        assert!(!agent.expert);
+        assert_eq!(launch.source_token(), Some(source));
+        assert!(window.debug_bounds("agent-toggle").is_none());
+        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        let request = wire.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(request["input"]["Open"], 39);
+        let panel = window.update(|_, cx| {
+            view.read(cx).panes[&terminal.pane_key()]
+                .agent
+                .clone()
+                .unwrap()
+        });
+        let address = Address::new("codex", "thread").unwrap();
+        let mut session = Session::new(address.clone(), SessionState::new(Status::Idle));
+        session.can_receive = true;
+        session.can_read = true;
+        session.receive_mode = Some(ReceiveMode::Inbox);
+        let mut frame = Frame {
+            sessions: vec![session],
+            suggestion: Some(address.clone()),
+            ready: true,
+            resume_sequence: Some(0),
+            ..Default::default()
+        };
+        let respond = |frame: &Frame| {
+            stream
+                .event(&serde_json::json!({
+                    "type":"agent.event", "route": request["route"],"output":{"Frame":frame}
+                }))
+                .unwrap()
+        };
+        let wait_for_draft = |window: &mut VisualTestContext, linked: bool| {
+            let start = Instant::now();
+            loop {
+                window.run_until_parked();
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                let state = window.update(|window, cx| panel.read(cx).test_draft_state(window, cx));
+                if state == (true, linked, true) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "composer writable, linked, focused: {state:?}, panel {:?}, button {:?}",
+                    window.debug_bounds("agent-panel"),
+                    window.debug_bounds("agent-send")
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        respond(&frame);
+        wait_for_draft(window, false);
+        assert!(inputs(&press(window, &mut worker, "a")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "a"));
+        frame.suggestion = None;
+        frame.target = Some(
+            serde_json::from_value(serde_json::json!({
+                "address":address,"process":{"pid":40,"start":123}
+            }))
+            .unwrap(),
+        );
+        respond(&frame);
+        wait_for_draft(window, true);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "a"));
+        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        assert!(window.debug_bounds("agent-panel").is_none());
+        assert_eq!(inputs(&press(window, &mut worker, "x")), [b"x".to_vec()]);
+        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        loop {
+            let control = wire.recv_timeout(Duration::from_secs(3)).unwrap();
+            if control["route"] == request["route"] && control["input"] == "Resume" {
+                break;
+            }
+        }
+        // An update in flight before Suspend must not unlock an unverified draft.
+        respond(&frame);
+        window.run_until_parked();
+        assert!(window.debug_bounds("agent-send").is_none());
+        frame.resume_sequence = Some(1);
+        frame.active_goal = Some(true);
+        frame.skills.push(splitty_client_core::agent::Skill {
+            token: "$report".into(),
+            description: "Summarize test results".into(),
+            project: true,
+        });
+        respond(&frame);
+        wait_for_draft(window, true);
+        assert!(window.debug_bounds("agent-goal").is_some());
+        assert!(inputs(&press(window, &mut worker, "b")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ab"));
+        assert!(inputs(&press(window, &mut worker, "backspace backspace")).is_empty());
+        click(window, "agent-show-commands");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-commands").is_some());
+        assert!(inputs(&press(window, &mut worker, "down tab")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "/status "));
+        assert!(inputs(&press(window, &mut worker, "ctrl-a backspace")).is_empty());
+        click(window, "agent-show-commands");
+        assert!(inputs(&press(window, &mut worker, "r e p")).is_empty());
+        click(window, "agent-suggest-$report");
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "$report "));
+        assert!(inputs(&press(window, &mut worker, "ctrl-a backspace")).is_empty());
+        click(window, "agent-show-commands");
+        assert!(inputs(&press(window, &mut worker, "m o d enter")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "/model "));
+        // Tab can also complete the argument. Dismiss the choices to keep
+        // editing a custom model name. Enter alone must never run it.
+        assert!(window.debug_bounds("agent-commands").is_some());
+        assert!(inputs(&press(window, &mut worker, "escape enter")).is_empty());
+        assert!(window.debug_bounds("agent-panel").is_some());
+        click(window, "agent-activity");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-native-/model");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("/model")
+            );
+        });
+        assert!(window.debug_bounds("agent-panel").is_none());
+        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        frame.resume_sequence = Some(2);
+        frame.active_goal = None;
+        respond(&frame);
+        wait_for_draft(window, true);
+        assert!(window.debug_bounds("agent-goal").is_none());
+        assert!(inputs(&press(window, &mut worker, "a")).is_empty());
+        click(window, "agent-send");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("/model a")
+            );
+        });
+        assert!(window.debug_bounds("agent-panel").is_none());
+        let messages: Vec<_> = std::iter::from_fn(|| worker.try_recv().ok()).collect();
+        assert!(
+            inputs(&messages).is_empty(),
+            "Inspecting settings must not write to the PTY"
+        );
+        for control in wire.try_iter() {
+            assert!(control["input"].get("Send").is_none());
+        }
+        // An older host would drop a manual link when suspended. It sends
+        // no fresh frame during these switches. The same draft must be usable.
+        assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+        frame.target = Some(splitty_client_core::agent::Target::manual(address.clone()));
+        frame.resume_sequence = None;
+        respond(&frame);
+        wait_for_draft(window, true);
+        assert!(inputs(&press(window, &mut worker, "ctrl-a p i n")).is_empty());
+        for _ in 0..3 {
+            assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+            assert!(window.debug_bounds("agent-panel").is_none());
+            assert!(inputs(&press(window, &mut worker, "alt-shift-a")).is_empty());
+            wait_for_draft(window, true);
+            window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "pin"));
+        }
+        // A pinned link without selection capability can prepare commands
+        // without executing them or switching to the unverified terminal.
+        click(window, "agent-model-picker");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-setting-/model --reasoning=high");
+        window.run_until_parked();
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            "/model --reasoning=high"
+        );
+        assert!(window.debug_bounds("agent-panel").is_some());
+        // A capable host advertises its model/effort pairs. Merely choosing
+        // one preserves the draft. Only Apply sends a single typed control.
+        frame.models = Some(serde_json::from_value(serde_json::json!({
+            "model":"current", "effort":"low",
+            "choices":[
+                {"id":"current","label":"Original","efforts":["low"],"default_effort":"low"},
+                {"id":"next","label":"New","efforts":["medium","high"],"default_effort":"medium"}
+            ]
+        })).unwrap());
+        respond(&frame);
+        let start = Instant::now();
+        loop {
+            window.run_until_parked();
+            window.update(|w, c| w.draw(c).clear(c));
+            if window.update(|_, cx| panel.read(cx).test_models()) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for selector in ["agent-model-picker", "agent-model-1", "agent-effort-1"] {
+            click(window, selector);
+            window.update(|w, c| w.draw(c).clear(c));
+        }
+        for control in wire.try_iter() {
+            assert!(control["input"].get("SetModel").is_none());
+        }
+        click(window, "agent-model-apply");
+        let requested = loop {
+            let cmd = wire.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(cmd["input"].get("Send").is_none());
+            if let Some(pair) = cmd["input"].get("SetModel") {
+                break pair.clone();
+            }
+        };
+        assert_eq!(requested[1], serde_json::to_value(&frame.target).unwrap());
+        assert_eq!(
+            requested[2],
+            serde_json::json!({"model":"next","effort":"high"})
+        );
+        stream.event(&serde_json::json!({"type":"agent.event","route":request["route"],"output":{"Ack":[requested[0],{"Ok":null}]}})).unwrap();
+        window.run_until_parked();
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "pin"));
+        model.disconnect(screen.source_id()).unwrap();
+        update(window, &view, |workspace, window, cx| {
+            workspace.reconcile(model.clone(), window, cx);
+            let pane = &workspace.panes[&terminal.pane_key()];
+            assert!(!pane.show_agent && pane.agent.is_none());
+        });
+        // A legacy reconnect can reuse the same screen, pane and session names.
+        model.ui_test_remote_terminal_fixture("ssh.test").unwrap();
+        setup(window, &view, model);
+        assert!(window.debug_bounds("agent-toggle").is_none());
+        assert!(window.debug_bounds("shell-profile-trigger-slot").is_none());
+    });
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb() {
+    use super::chrome::view_tests::click;
+    use gpui_kit::{base::TextSelection, point, px, size, ClipboardItem, Modifiers, MouseButton};
+
+    const PROMPT: &str = "  Keep **literal** indentation\nSecond line";
+    const REPLY: &str = "[First](file:///missing) **paragraph** with café\n\nSecond `paragraph` ![image](https://example.invalid/no.png)\n\n| Wofür | Läufe | Zeit | Anteil |\n|---|---|---|---|\n| A long field with enough words to wrap across several lines | 17 | 200 ms | 20% |\n\nAfter the table";
+
+    with_view(|window, view| {
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let owner = model.lifecycle_token();
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .observe_attached(owner.connection_id(), "s0");
+        let mut receiver = setup(window, &view, model);
+        update(window, &view, |workspace, _, cx| {
+            workspace.fixture_agents_menu("p0", false, cx)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-toggle");
+        window.update(|_, cx| {
+            cx.http_client().as_fake().replace_handler(|_, _| async {
+                panic!("unexpected network request from Markdown");
+            });
+        });
+        let panel = update(window, &view, |workspace, window, cx| {
+            let panel = workspace
+                .panes
+                .values()
+                .find_map(|p| p.agent.clone())
+                .unwrap();
+            panel.update(cx, |panel, cx| {
+                panel.fixture_chat(window, cx);
+                panel.fixture_text(PROMPT, REPLY, cx);
+                panel.focus_draft(window, cx);
+            });
+            panel
+        });
+        window.simulate_resize(size(px(740.), px(900.)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let drag = |window: &mut VisualTestContext, start, end| {
+            window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let prompt = window.debug_bounds("agent-body-first").unwrap();
+        let reply = window.debug_bounds("agent-body-answer").unwrap();
+        let inset = point(px(1.), px(8.));
+        let copy = if is_mac(window) { "cmd-c" } else { "ctrl-c" };
+        drag(window, prompt.origin + inset, prompt.bottom_right() - inset);
+        assert!(inputs(&press(window, &mut receiver, copy)).is_empty());
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            PROMPT
+        );
+        drag(
+            window,
+            prompt.origin + point(px(55.), px(8.)),
+            prompt.bottom_left() + point(px(24.), -px(8.)),
+        );
+        let passage = window.update(TextSelection::selected_text);
+        assert!(PROMPT.contains(&passage) && passage.contains('\n'));
+        assert!(!passage.starts_with("  Keep") && !passage.ends_with("line"));
+        assert!(inputs(&press(window, &mut receiver, copy)).is_empty());
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            passage
+        );
+        window.simulate_click(reply.origin + point(px(8.), px(8.)), Modifiers::default());
+        assert!(window.opened_url().is_none());
+
+        drag(window, reply.origin + inset, reply.bottom_right() - inset);
+        let selected = window.update(TextSelection::selected_text);
+        assert!(
+            selected.contains("First paragraph with café"),
+            "{selected:?}"
+        );
+        assert!(selected.contains("Second paragraph"), "{selected:?}");
+        assert!(
+            selected.contains("Wofür") && selected.contains("Läufe"),
+            "{selected:?}"
+        );
+        assert!(
+            selected.contains("20%") && selected.contains("After the table"),
+            "{selected:?}"
+        );
+        assert!(!selected.contains("---") && !selected.contains('`'));
+        assert!(inputs(&press(window, &mut receiver, copy)).is_empty());
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            selected
+        );
+
+        window.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+        let target = reply.origin + point(px(60.), px(8.));
+        window.simulate_mouse_down(target, MouseButton::Right, Modifiers::default());
+        window.simulate_mouse_up(target, MouseButton::Right, Modifiers::default());
+        window.simulate_keystrokes("down enter");
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            selected
+        );
+
+        let long = "One more line of the prompt.\n".repeat(36);
+        window.simulate_resize(size(px(920.), px(1400.)));
+        window.update(|w, cx| {
+            panel.update(cx, |panel, cx| panel.fixture_text(&long, "Done", cx));
+            w.draw(cx).clear(cx)
+        });
+        assert!(window.debug_bounds("agent-ellipsis-first").is_some());
+        click(window, "agent-copy-first");
+        assert_eq!(window.read_from_clipboard().unwrap().text().unwrap(), long);
+        for folded in [false, true] {
+            click(window, "agent-expand-first");
+            window.update(|w, c| w.draw(c).clear(c));
+            assert_eq!(
+                window.debug_bounds("agent-ellipsis-first").is_some(),
+                folded
+            );
+        }
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.fixture_text(PROMPT, &"A long reply with many lines\n\n".repeat(12), cx);
+            })
+        });
+        window.simulate_resize(size(px(600.), px(480.)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-latest");
+        window.update(|_, cx| assert!(panel.read(cx).at_end()));
+        // A shorter viewport must follow the end only for someone already there.
+        let resize = |window: &mut VisualTestContext, height| {
+            window.simulate_resize(size(px(600.), px(height)));
+            for _ in 0..3 {
+                window.update(|w, cx| w.draw(cx).clear(cx));
+                window.run_until_parked();
+            }
+        };
+        resize(window, 420.);
+        window.update(|_, cx| assert!(panel.read(cx).at_end(), "lost the latest reply"));
+        resize(window, 480.);
+        let viewport = window.debug_bounds("agent-viewport").unwrap();
+        let x = viewport.right() - px(7.);
+        assert!(viewport.size.height > px(90.), "{viewport:?}");
+        let before = window.debug_bounds("agent-body-answer").unwrap();
+        assert!(
+            before.size.height > viewport.size.height,
+            "{viewport:?} {before:?}"
+        );
+        drag(
+            window,
+            point(x, viewport.bottom() - px(10.)),
+            point(x, viewport.top() + px(10.)),
+        );
+        let after = window.debug_bounds("agent-body-answer").unwrap();
+        assert!(
+            before.top() < after.top(),
+            "{before:?} {after:?} {viewport:?}"
+        );
+        window.update(|_, cx| assert!(!panel.read(cx).at_end()));
+        resize(window, 420.);
+        resize(window, 480.);
+        window.update(|_, cx| assert!(!panel.read(cx).at_end(), "lost the reading position"));
+        click(window, "agent-latest");
+        window.update(|_, cx| assert!(panel.read(cx).at_end()));
+
+        window.update(|window, _| window.activate_window());
+        let anchor = viewport.center();
+        window.simulate_mouse_down(anchor, MouseButton::Middle, Modifiers::default());
+        window.simulate_mouse_up(anchor, MouseButton::Middle, Modifiers::default());
+        assert!(window.debug_bounds("autoscroll-anchor").is_some());
+        window.simulate_mouse_move(anchor - point(px(0.), px(65.)), None, Modifiers::default());
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        window.run_until_parked();
+        window.update(|_, cx| assert!(!panel.read(cx).at_end()));
+        assert!(inputs(&press(window, &mut receiver, "escape")).is_empty());
+        assert!(window.debug_bounds("autoscroll-anchor").is_none());
     });
 }

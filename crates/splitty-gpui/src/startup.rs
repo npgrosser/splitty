@@ -100,7 +100,8 @@ impl Options {
                         "Specify --handoff or --resume-desktop only once"
                     );
                     handoff = Some(if argument == "--handoff" {
-                        DesktopHandoff::Start
+                        // Old Start menu shortcuts open the same workspace as a normal launch.
+                        DesktopHandoff::Open
                     } else {
                         DesktopHandoff::resume(&value(&mut arguments, &argument)?)?
                     });
@@ -142,12 +143,21 @@ impl Options {
         if result.screenshot.is_some() && (!result.smoke || !capture_enabled) {
             anyhow::bail!("--screenshot requires --smoke and a build with --features capture");
         }
+        // Test probes never claim a user's running desktop. A workspace
+        // smoke exercises the real helper in a new private workspace.
+        let handoff = if result.probe {
+            None
+        } else if result.workspace_smoke {
+            Some(DesktopHandoff::Start)
+        } else {
+            Some(handoff.unwrap_or(DesktopHandoff::Open))
+        };
         let configured = distro.is_some() || backend.is_some() || config.is_some();
         if configured && (!is_windows || result.probe) {
             anyhow::bail!("WSL options are supported only by the Windows workspace");
         }
         // Without WSL options the Windows workspace chooses a distribution and
-        // installs its backend (`wsl::prepare`) before launching either mode.
+        // installs its backend (`wsl::prepare`) before launching the workspace.
         if configured {
             let (Some(distro), Some(backend), Some(config)) = (distro, backend, config) else {
                 anyhow::bail!(
@@ -208,14 +218,30 @@ mod tests {
     }
 
     #[test]
-    fn handoff_is_opt_in_for_native_and_wsl_workspaces() {
+    fn regular_launch_and_legacy_shortcut_restore_while_smoke_is_always_fresh() {
         let instance = "0123456789abcdef0123456789abcdef";
         let resume = DesktopHandoff::resume(instance).unwrap();
         for windows in [false, true] {
-            assert_eq!(parse(&[], windows).unwrap().backend.handoff(), None);
+            assert_eq!(
+                parse(&[], windows).unwrap().backend.handoff(),
+                Some(DesktopHandoff::Open)
+            );
+            assert_eq!(
+                parse(&["--probe"], windows).unwrap().backend.handoff(),
+                None
+            );
+            for args in [
+                vec!["--workspace-smoke"],
+                vec!["--handoff", "--workspace-smoke"],
+            ] {
+                assert_eq!(
+                    parse(&args, windows).unwrap().backend.handoff(),
+                    Some(DesktopHandoff::Start)
+                );
+            }
             assert_eq!(
                 parse(&["--handoff"], windows).unwrap().backend.handoff(),
-                Some(DesktopHandoff::Start)
+                Some(DesktopHandoff::Open)
             );
             assert_eq!(
                 parse(&["--resume-desktop", instance], windows)
@@ -271,7 +297,7 @@ mod tests {
     fn an_explicit_windows_target_is_complete_and_no_options_leave_the_choice_to_startup() {
         assert!(matches!(
             parse(&[], true).unwrap().backend,
-            LocalBackend::Embedded
+            LocalBackend::Handoff(DesktopHandoff::Open)
         ));
         assert!(parse(&["--wsl-distro", "Test Linux"], true).is_err());
         let args = [
@@ -282,6 +308,10 @@ mod tests {
             "--wsl-config-dir",
             "/tmp/preview configuration",
         ];
+        assert_eq!(
+            parse(&args, true).unwrap().backend.handoff(),
+            Some(DesktopHandoff::Open)
+        );
         assert!(matches!(
             parse(&args, true).unwrap().backend,
             LocalBackend::Wsl(_)
@@ -300,7 +330,7 @@ mod tests {
         assert!(parse(&["--help"], true).unwrap().help);
         assert!(matches!(
             parse(&[], false).unwrap().backend,
-            LocalBackend::Embedded
+            LocalBackend::Handoff(DesktopHandoff::Open)
         ));
         assert!(
             parse(&["--workspace-smoke"], false)

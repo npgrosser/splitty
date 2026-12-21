@@ -2,6 +2,9 @@
 //! the owner; only this host resolves its private daemon endpoint. Each bridge
 //! owns one native client identity, independent of other host connections.
 
+#[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+mod agents;
+
 use crate::native::relay::{forward, validate_input};
 use splitty_transport::{admission, negotiation, peer::Peer, queue, wire::Kind};
 use std::io;
@@ -49,12 +52,21 @@ where
     negotiation::offer(&mut read, &mut write, &context.budget, &daemon.ready).await?;
     let _stream = opening.admit().map_err(io::Error::other)?;
     let mut client = Peer::start(read, write, &daemon.ready, context);
+    #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+    let mut agents = agents::Agents::default();
+    let sender = client.sender.clone();
     let result = async {
         loop {
             tokio::select! {
                 incoming = client.recv() => {
                     let Some(message) = incoming else { break; };
-                    validate_input(&message.frame, &client.sender.context().budget)?;
+                    #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+                    {
+                        let action = validate_input(&message.frame, &sender.context().budget, agents.enabled())?;
+                        if agents.handle(action, &sender)? { continue; }
+                    }
+                    #[cfg(not(all(target_os = "linux", feature = "wsl-agents")))]
+                    validate_input(&message.frame, &sender.context().budget, false)?;
                     forward(&daemon.sender(), &message.frame)?;
                 }
                 outgoing = daemon.recv() => {
@@ -62,12 +74,22 @@ where
                     if !matches!(message.frame.kind, Kind::Text | Kind::Binary | Kind::Reply) {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected daemon reply"));
                     }
-                    forward(&client.sender, &message.frame)?;
+                    #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+                    if agents.observe(&message.frame, &sender)? { continue; }
+                    forward(&sender, &message.frame)?;
                 }
+                result = async {
+                    #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+                    { agents.publish(&sender).await }
+                    #[cfg(not(all(target_os = "linux", feature = "wsl-agents")))]
+                    std::future::pending::<io::Result<()>>().await
+                } => result?,
             }
         }
         Ok(())
     }.await;
+    #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
+    drop(agents);
     // Invalid framing remains an error even when the receive queue ended.
     // Both writers/readers finish before their permits are released.
     let (client_result, daemon_result) = tokio::join!(client.finish(), daemon.finish());
@@ -78,6 +100,35 @@ where
 mod tests {
     use super::*;
     use splitty_transport::{codec::Frame, wire};
+    #[test]
+    fn only_ordinary_launches_can_cross_a_negotiated_ssh_bridge() {
+        let launch = |expert| {
+            Frame::data_json(Kind::Text, wire::Delivery::new(1),
+            &serde_json::json!({"type":"mux.op","op":{"type":"new_agent_tab","launch":{"cli":"claude","expert":expert}}})).unwrap()
+        };
+        assert!(validate_input(&launch(false), &Default::default(), true).is_ok());
+        assert!(validate_input(&launch(false), &Default::default(), false).is_err());
+        assert!(validate_input(&launch(true), &Default::default(), true).is_err());
+    }
+
+    #[test]
+    fn agent_control_requires_negotiation_and_rejects_authority_fields() {
+        let frame = |value| Frame::data_json(Kind::Text, wire::Delivery::new(1), &value).unwrap();
+        let mut control = serde_json::json!({"type":"agent.control","route":1,"input":{"Open":42}});
+        let command = frame(control.clone());
+        assert!(validate_input(&command, &Default::default(), false).is_err());
+        assert!(matches!(
+            validate_input(&command, &Default::default(), true),
+            Ok(crate::native::relay::Action::Control(1, _))
+        ));
+        control["target"] = serde_json::json!("another-host");
+        assert!(validate_input(&frame(control), &Default::default(), true).is_err());
+        let oversized = frame(
+            serde_json::json!({"type":"agent.control","route":1,"input":"x".repeat(256 * 1024)}),
+        );
+        assert!(validate_input(&oversized, &Default::default(), true).is_err());
+    }
+
     #[test]
     fn a_host_stream_cannot_acquire_local_hub_authority() {
         use crate::service::catalog::{Scope, OPERATIONS};
@@ -112,7 +163,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                validate_input(&frame, &Default::default())
+                validate_input(&frame, &Default::default(), false)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::PermissionDenied,
@@ -132,7 +183,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                validate_input(&frame, &Default::default()).is_err(),
+                validate_input(&frame, &Default::default(), false).is_err(),
                 "{operation}"
             );
         }
@@ -146,6 +197,6 @@ mod tests {
             },
         )
         .unwrap();
-        validate_input(&frame, &Default::default()).unwrap();
+        validate_input(&frame, &Default::default(), false).unwrap();
     }
 }

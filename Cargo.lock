@@ -7049,12 +7049,17 @@ name = "splitty-agent"
 version = "0.7.2"
 dependencies = [
  "agentctl-protocol",
+ "base64 0.22.1",
  "chrono",
  "futures",
+ "image",
  "libagentctl",
+ "rustix",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
+ "splitty-core",
  "tempfile",
  "tokio",
 ]
@@ -7105,6 +7110,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "splitty-transport",
  "subtle",
  "tempfile",

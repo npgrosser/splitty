@@ -44,6 +44,10 @@ pub struct ReadQuery {
     pub search: Option<String>,
     /// Include separate native tool/reasoning activity records.
     pub include_activity: bool,
+    /// Collect bounded native image references for a local display.
+    pub include_images: bool,
+    /// Collect observations for a selected conversation only.
+    pub include_context: bool,
 }
 impl Default for ReadQuery {
     fn default() -> Self {
@@ -54,6 +58,8 @@ impl Default for ReadQuery {
             authors: None,
             search: None,
             include_activity: false,
+            include_images: false,
+            include_context: false,
         }
     }
 }
@@ -101,6 +107,144 @@ pub enum WatchTrigger {
     },
 }
 
+/// Private page data, excluded from protocol outputs and diagnostic text.
+#[derive(Clone, Default)]
+pub struct NativeImages(Vec<(String, String, Option<u32>)>);
+impl std::fmt::Debug for NativeImages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NativeImages").field(&self.0.len()).finish()
+    }
+}
+impl NativeImages {
+    /// Consume references keyed by native entry ID.
+    pub fn into_items(self) -> Vec<(String, String)> {
+        self.0
+            .into_iter()
+            .map(|(id, source, _)| (id, source))
+            .collect()
+    }
+    /// Preserve the provider's paste number across eviction and decoding failures.
+    pub fn into_numbered_items(self) -> Vec<(String, String, Option<u32>)> {
+        self.0
+    }
+    pub(crate) fn raster(&mut self, entry: &Entry, mime: &str, data: &str) {
+        self.numbered_raster(entry, mime, data, None);
+    }
+    pub(crate) fn numbered_raster(
+        &mut self,
+        entry: &Entry,
+        mime: &str,
+        data: &str,
+        number: Option<u32>,
+    ) {
+        if matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+            && !data.is_empty()
+            && data.len() <= 11 * 1024 * 1024
+        {
+            self.add(entry, &format!("data:{mime};base64,{data}"), number);
+        }
+    }
+
+    pub(crate) fn push(&mut self, entry: &Entry, source: &str) {
+        self.add(entry, source, None);
+    }
+    fn add(&mut self, entry: &Entry, source: &str, number: Option<u32>) {
+        let allowed = match entry.role {
+            Some(ConversationRole::User) => true,
+            Some(ConversationRole::Assistant) => source.starts_with("data:image/"),
+            _ => false,
+        };
+        if !allowed
+            || entry.id.is_empty()
+            || entry.envelope.is_some()
+            || entry.author.kind == AuthorKind::Peer
+            || source.len() > 12 * 1024 * 1024
+        {
+            return;
+        }
+        while self.0.len() >= 8
+            || self.0.iter().map(|(_, s, _)| s.len()).sum::<usize>() + source.len()
+                > 16 * 1024 * 1024
+        {
+            self.0.remove(0);
+        }
+        self.0.push((entry.id.clone(), source.to_owned(), number));
+    }
+}
+
+/// Optional evidence from the selected history. No process arguments or reasoning text.
+#[derive(Clone, Debug, Default)]
+pub struct NativeContext {
+    /// Observed model ID.
+    pub model: Option<String>,
+    /// Reported effort setting.
+    pub effort: Option<String>,
+    /// Native permission mode or approval policy.
+    pub permissions: Option<String>,
+    /// Sandbox policy type.
+    pub sandbox: Option<String>,
+    /// Last model input, not a sum over turns.
+    pub input_tokens: Option<u64>,
+    /// Reported model window in tokens.
+    pub window: Option<u64>,
+    /// Task identifiers mapped to short descriptions.
+    pub shells: std::collections::BTreeMap<String, String>,
+}
+
+impl NativeContext {
+    pub(crate) fn label(value: &serde_json::Value) -> Option<String> {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 120 && !s.contains(char::is_control))
+            .map(str::to_owned)
+    }
+}
+
+/// An available model and its provider-specific reasoning levels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeModel {
+    /// Value to pass back to the same backend when selecting this model.
+    pub id: String,
+    /// Native display name.
+    pub label: String,
+    /// Selectable reasoning effort values in native order.
+    pub efforts: Vec<String>,
+    /// Native default when switching to this model.
+    pub default_effort: String,
+}
+
+/// Configured selection and available choices for one live session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeModels {
+    /// Configured model for subsequent turns, if reported.
+    pub model: Option<String>,
+    /// Configured effort for subsequent turns, if reported.
+    pub effort: Option<String>,
+    /// Choices reported for this session's provider.
+    pub choices: Vec<NativeModel>,
+}
+
+/// One enabled skill advertised by a native service. Both strings are display
+/// data. Neither the source path nor the skill's instructions are requested
+/// from the filesystem.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeSkill {
+    /// Invocation name without a command prefix.
+    pub name: String,
+    /// A short, single-line description, or empty when unavailable.
+    pub description: String,
+}
+
+impl std::fmt::Debug for NativeSkill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSkill").finish_non_exhaustive()
+    }
+}
+
 /// One page of native conversation records and its exclusive cursor.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -118,6 +262,17 @@ pub struct ReadPage {
     pub completions: Vec<TurnCompletion>,
     /// Optional native activity separate from conversation text.
     pub activities: Vec<Activity>,
+    /// Native images for opt-in local views.
+    pub images: NativeImages,
+    /// Historical observations, never a settings authority.
+    pub context: NativeContext,
+    /// With activity requested, an explicit background wait in the live turn.
+    /// A running child alone does not establish this.
+    pub waiting_for_background: bool,
+    /// With activity requested, a final foreground reply during the current
+    /// busy interval. A host may combine this with separate evidence of live
+    /// workers. Discard when the session state or its timestamp changes.
+    pub foreground_finished: bool,
 }
 impl ReadPage {
     /// Construct a page without native turn evidence.
@@ -129,6 +284,10 @@ impl ReadPage {
             completion: None,
             completions: vec![],
             activities: vec![],
+            images: NativeImages::default(),
+            context: NativeContext::default(),
+            waiting_for_background: false,
+            foreground_finished: false,
         }
     }
 }
@@ -176,6 +335,35 @@ pub trait Backend: Send + Sync {
     /// ID while the cursor stays before its native record; never consume partial
     /// conversation text or report has_more without cursor progress.
     async fn read(&self, session: &Session, query: &ReadQuery) -> Result<ReadPage>;
+    /// Experimental, read-only selection and catalog for one loaded session.
+    async fn models(&self, _session: &Session) -> Result<NativeModels> {
+        Err(crate::Error::new(
+            ErrorCode::Unsupported,
+            "Model selection is unavailable",
+        ))
+    }
+    /// Experimental, explicit change for subsequent turns of this session only.
+    /// An error with `request_sent` set must never be retried automatically.
+    async fn set_model(&self, _session: &Session, _model: &str, _effort: &str) -> Result<()> {
+        Err(crate::Error::new(
+            ErrorCode::Unsupported,
+            "Model selection is unavailable",
+        ))
+    }
+    /// Experimental, read-only goal indicator. None means no reliable evidence.
+    /// Claude reports the last recorded goal state, which can include a paused
+    /// goal. Neither the objective nor evaluation text is returned.
+    async fn active_goal(&self, _session: &Session) -> Result<Option<bool>> {
+        Ok(None)
+    }
+    /// Experimental, read-only skill metadata for the session's workspace.
+    /// An empty native list is distinct from an unsupported operation.
+    async fn skills(&self, _session: &Session) -> Result<Vec<NativeSkill>> {
+        Err(crate::Error::new(
+            ErrorCode::Unsupported,
+            "This backend does not report skills",
+        ))
+    }
     /// Cheap read-only history revision. None means that no reliable change
     /// hint exists; consumers must read normally. Never a conversation cursor.
     /// A hint must change when any observed history or completion can change;

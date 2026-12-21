@@ -2417,6 +2417,8 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
         return;
     }
     let sandbox = Sandbox::new();
+    #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+    prepare_remote_agent(&sandbox);
     sandbox.start_daemon();
     let (screen, pane, session) = sandbox.shell();
     let pidfile = sandbox.home.path().join("remote-pid");
@@ -2443,6 +2445,8 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
         for instance in [info.instance.as_deref().unwrap(), stale.as_str()] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_splitty"));
             command.args(["remote-bridge", "--transport", "native-v1"]);
+            #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+            command.env_clear().env("PATH", "/usr/bin:/bin");
             sandbox.isolate(&mut command);
             let assignment =
                 admission::Assignment::new(admission::Backend::new(), admission::Domain::new());
@@ -2474,6 +2478,14 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
             let value: serde_json::Value = welcome.frame.decode().unwrap();
             assert_eq!(value["type"], "mux.welcome");
             drop(welcome);
+            #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+            {
+                let caps = value["capabilities"].as_array().unwrap();
+                assert!(caps.iter().any(|c| c == "agent-bridge-v1"));
+                assert!(caps.iter().any(|c| c == "agent-tab-claude-v1"));
+                probe_remote_agent(&mut bridge, &session, pid.trim().parse().unwrap()).await;
+            }
+
             bridge
                 .sender()
                 .json(
@@ -2583,6 +2595,97 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
         assert_eq!(fs::read(sandbox.info_path()).unwrap(), record);
     }
     assert!(!sandbox.config_dir().join("auth-token").exists());
+}
+
+// The SSH bridge is a separate process. Only it can verify a host-daemon
+// attachment before entering the agent adapter and revoke it on detach.
+#[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+fn prepare_remote_agent(sandbox: &Sandbox) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = sandbox.home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let command = bin.join("claude");
+    fs::write(
+        &command,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.1.353; else echo '[]'; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(command, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+async fn probe_remote_agent(
+    bridge: &mut splitty_remote::bridge::NativeBridge,
+    session: &str,
+    pid: u32,
+) {
+    use serde_json::{json, Value};
+    use splitty_transport::wire::Kind;
+
+    async fn receive(
+        bridge: &mut splitty_remote::bridge::NativeBridge,
+        expected: impl Fn(&Value) -> bool,
+    ) -> Value {
+        tokio::time::timeout(READ_TIMEOUT, async {
+            loop {
+                let message = bridge.recv().await.expect("host relay remains open");
+                if message.frame.kind == Kind::Text {
+                    let event = message.frame.decode::<Value>().unwrap();
+                    if expected(&event) {
+                        return event;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timely remote agent response")
+    }
+    let sender = bridge.sender();
+    let send = |value: Value| sender.json(Kind::Text, &value).unwrap();
+    let control = |route: u64, input: Value| {
+        send(json!({"type":"agent.control","route":route,"input":input}))
+    };
+    let closed = |route: u64| {
+        move |v: &Value| {
+            v["type"] == "agent.event" && v["route"] == route && v["output"] == "Closed"
+        }
+    };
+
+    // Guessing the correct number is insufficient before the daemon confirms it.
+    control(1, json!({"Open":pid}));
+    receive(bridge, closed(1)).await;
+    send(json!({"type":"attach","id":session}));
+    let attached = receive(bridge, |v| {
+        v["type"] == "attached" && v["sessionId"] == session
+    })
+    .await;
+    assert_eq!(attached["shellPid"], pid);
+    control(2, json!({"Open":std::process::id()}));
+    receive(bridge, closed(2)).await;
+    control(3, json!({"Open":pid}));
+    receive(bridge, |v| {
+        v["route"] == 3 && v["output"]["Frame"]["ready"] == true
+    })
+    .await;
+    for route in [4, 5] {
+        control(
+            route,
+            json!({"Index":{"open":false,"tabs":[{"shell":pid,"route":"pane","picker":false,"link":null}]}}),
+        );
+        receive(bridge, |v| {
+            v["route"] == route && v["output"]["Index"]["ready"] == true
+        })
+        .await;
+    }
+    send(json!({"type":"detach","id":session}));
+    receive(bridge, closed(3)).await;
+    control(3, json!({"Open":pid}));
+    control(6, json!({"Open":pid}));
+    receive(bridge, closed(6)).await;
+    // Bad agent traffic disables just the adapter. The caller follows with
+    // a real mux.status operation and a clean bridge shutdown.
+    control(7, json!({"NotAnOperation":true}));
+    receive(bridge, closed(0)).await;
 }
 
 #[test]

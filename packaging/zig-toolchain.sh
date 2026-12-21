@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-# Provides the zig and cargo-zigbuild that cross-build the macOS servers on
+# Provides the zig and cargo-zigbuild that cross-build the ARM Linux and macOS servers on
 # Linux, without an Apple SDK (openspec change remote-macos-hosts, D1): zig
 # pinned by version and SHA-256, cargo-zigbuild by version, both kept in
 # ~/.cache/splitty/zig-toolchain (or $SPLITTY_ZIG_TOOLCHAIN_DIR).
@@ -18,7 +18,7 @@ case "$(uname -s)-$(uname -m)" in
         zig_sha256=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
         ;;
     *)
-        echo "the macOS servers are cross-built on x86_64 Linux only" >&2
+        echo "these servers are cross-built on x86_64 Linux only" >&2
         exit 1
         ;;
 esac

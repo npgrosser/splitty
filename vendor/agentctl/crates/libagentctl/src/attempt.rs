@@ -268,6 +268,8 @@ pub(crate) async fn inspect_receipt(
 
     for page_idx in 0..MAX_SCAN_PAGES {
         let query = ReadQuery {
+            include_images: false,
+            include_context: false,
             since: if use_tail { None } else { next_cursor.clone() },
             last: if use_tail { Some(200) } else { None },
             limit: 1000,

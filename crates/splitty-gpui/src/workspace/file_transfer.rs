@@ -89,6 +89,11 @@ fn own_paths(files: &[PastedFile]) -> String {
 }
 
 pub(super) enum StoreTarget {
+    #[cfg(any(target_os = "linux", windows))]
+    Agent {
+        route: TerminalToken,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<String>, String>>,
+    },
     Terminal {
         route: TerminalToken,
         terminal: WeakEntity<Terminal>,
@@ -114,6 +119,8 @@ impl StoreTarget {
     /// The title of the notice that the store failed.
     fn failure_title(&self) -> &'static str {
         match self {
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Agent { .. } => "Images were not sent",
             Self::Review { .. } => "The review was not sent",
             Self::Terminal { .. } | Self::Scratchpad { .. } => "Nothing was pasted",
         }
@@ -434,17 +441,18 @@ impl Workspace {
             .file_stores
             .iter()
             .filter(|(_, (source, _))| gone(*source))
-            .map(|(id, (source, target))| (*id, *source, target.failure_title()))
+            .map(|(id, _)| *id)
             .collect();
-        for (request_id, source, title) in lost {
-            self.file_stores.remove(&request_id);
-            self.file_failure(
-                format!("store-{request_id}"),
-                source,
-                title,
-                "The connection was lost.".into(),
-                cx,
-            );
+        for request_id in lost {
+            if let Some((source, target)) = self.file_stores.remove(&request_id) {
+                self.store_failed(
+                    request_id,
+                    source,
+                    target,
+                    "The connection was lost.".into(),
+                    cx,
+                );
+            }
         }
         let stale: Vec<_> = self
             .file_notices
@@ -758,14 +766,35 @@ impl Workspace {
             Ok(()) => {
                 self.file_stores.insert(request_id, (source, target));
             }
-            Err(error) => self.file_failure(
-                format!("store-{request_id}"),
+            Err(error) => self.store_failed(
+                request_id,
                 source,
-                target.failure_title(),
+                target,
                 format!("The paste was not sent: {error}"),
                 cx,
             ),
         }
+    }
+
+    fn store_failed(
+        &mut self,
+        request_id: Uuid,
+        source: SourceToken,
+        target: StoreTarget,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("store-{request_id}");
+        // The chat has an inline error area. An overlapping file notice
+        // would hide its retry button in narrow panes.
+        #[cfg(any(target_os = "linux", windows))]
+        if let StoreTarget::Agent { reply, .. } = target {
+            self.drop_file_notice(&key, cx);
+            let detail = super::hosts::display(&reason).chars().take(180).collect();
+            let _ = reply.send(Err(detail));
+            return;
+        }
+        self.file_failure(key, source, target.failure_title(), reason, cx);
     }
 
     pub(super) fn file_update(
@@ -921,10 +950,13 @@ impl Workspace {
                 paths,
             } => {
                 self.drop_file_notice(&format!("store-{request_id}"), cx);
-                let Some((_, target)) = self.file_stores.remove(&request_id) else {
+                let Some((requested, target)) = self.file_stores.remove(&request_id) else {
                     return;
                 };
-                if paths.is_empty() || self.execution_token(source.source_id()) != Some(source) {
+                if source != requested
+                    || paths.is_empty()
+                    || self.execution_token(source.source_id()) != Some(source)
+                {
                     return;
                 }
                 let text = paths
@@ -938,6 +970,12 @@ impl Workspace {
                         .is_some_and(|model| model.accepts_terminal(route))
                 };
                 match target {
+                    #[cfg(any(target_os = "linux", windows))]
+                    StoreTarget::Agent { route, reply } => {
+                        if accepts(self, &route) {
+                            let _ = reply.send(Ok(paths));
+                        }
+                    }
                     StoreTarget::Terminal { route, terminal } => {
                         if !accepts(self, &route) {
                             return;
@@ -989,13 +1027,7 @@ impl Workspace {
                 ..
             } => {
                 if let Some((_, target)) = self.file_stores.remove(&request_id) {
-                    self.file_failure(
-                        format!("store-{request_id}"),
-                        source,
-                        target.failure_title(),
-                        reason,
-                        cx,
-                    );
+                    self.store_failed(request_id, source, target, reason, cx);
                 }
             }
         }

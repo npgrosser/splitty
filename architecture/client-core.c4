@@ -7,12 +7,12 @@ model {
       metadata { module 'splitty_client_core::api_stream' }
     }
     owned_service = component 'owned_service' {
-      description 'Unix embedded startup and validated WSL launch targets with preparation on a worker thread. An opt-in desktop starts or resumes a private helper through the sibling CLI or the selected WSL backend. One owned backend supplies separate session/API streams, explicit one-attempt host update intent and joined observed cleanup.'
+      description 'Unix embedded startup and validated WSL launch targets with preparation on a worker thread. Ordinary desktop startup opens or resumes a private helper through the sibling CLI or the selected WSL backend. One owned backend supplies separate session/API streams, explicit one-attempt host update intent and joined observed cleanup.'
       metadata { module 'splitty_client_core::owned_service' }
     }
     api_stream -> splitty.core.native_api 'Validate operation role and arguments against the shared contract'
     api_stream -> splitty.server.native 'Delegate embedded API streams on Unix'
-    api_stream -> splitty.remote.owner 'Delegate owned API streams on Windows and in handoff desktops'
+    api_stream -> splitty.remote.owner 'Delegate owned API streams for desktop helpers on all platforms'
     api_stream -> splitty.transport.budget 'Retain response decoding leases'
     api_stream -> splitty.transport.codec 'Admit bounded typed API reply decoding'
     api_stream -> splitty.transport.peer 'Expose sender budgeting to bounded typed decoders'
@@ -30,7 +30,7 @@ model {
     owned_service -> splitty.core.protocol 'Verify the helper mux version'
     native_workspace -> owned_service 'Open and join local and deliberately requested host streams through existing service ownership'
     native_workspace -> client_hub 'Schedule owner-bound host metadata jobs and passive directory updates independently of terminal and settings streams'
-    native_workspace -> api_stream 'Retain local hub API setup through cancellation and serialize Screen handoff reads and changes on an opted-in desktop'
+    native_workspace -> api_stream 'Retain local hub API setup through cancellation and serialize Screen handoff reads and changes on the local desktop'
     native_workspace -> splitty.transport.queue 'Revoke retained host and local API setup before joining owned cleanup'
     native_workspace -> splitty.transport.budget 'Retain charged host progress and diagnostics across source publication'
     native_workspace -> splitty.transport.negotiation 'Classify typed host preparation failures after retained setup completes'

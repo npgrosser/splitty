@@ -597,6 +597,15 @@ impl Backend for ClaudeBackend {
         self.with_transcript(session, move |path| read_file(&path, &owned, &query))
             .await
     }
+    async fn active_goal(&self, session: &Session) -> Result<Option<bool>> {
+        let (root, child) = transcript_identity(session)?;
+        if child.is_some() || session.continued_in.is_some() {
+            return Ok(None);
+        }
+        let id = root.to_owned();
+        self.with_transcript(session, move |path| read_goal(&path, &id))
+            .await
+    }
     async fn usage(
         &self,
         session: &Session,
@@ -710,7 +719,7 @@ fn child_address(root: &str, child: &str) -> Result<Address> {
     Ok(Address::new("claude", &format!("{root}/subagent/{child}"))?)
 }
 
-fn open_child_file(path: &Path) -> Result<File> {
+fn open_owned_file(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
@@ -718,7 +727,7 @@ fn open_child_file(path: &Path) -> Result<File> {
         .map_err(|_| Error::unavailable("claude"))?;
     let metadata = file.metadata().map_err(|_| Error::unavailable("claude"))?;
     if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
-        return Err(Error::incompatible("claude", "subagent file"));
+        return Err(Error::incompatible("claude", "transcript file"));
     }
     Ok(file)
 }
@@ -734,46 +743,55 @@ enum Turn {
     Running,
 }
 
-/// A final record larger than this leaves the state unknown, so one huge
-/// answer cannot slow every listing.
+/// Bound the entire search, including any trailing bookkeeping.
 const TURN_RECORD_LIMIT: usize = 1 << 20;
 
 fn last_turn(file: &mut File) -> Option<Turn> {
     let length = file.metadata().ok()?.len();
-    // A record still being appended does not count yet.
-    let end = complete_end(file, length).ok()?.checked_sub(1)?;
-    let mut chunks = vec![];
-    let mut size = 0;
-    let mut start = end;
-    loop {
-        let from = start.saturating_sub(16 * 1024);
-        let mut chunk = vec![0u8; (start - from) as usize];
-        file.seek(SeekFrom::Start(from)).ok()?;
+    // An attachment (e.g. prompt_snapshot) often follows the final answer.
+    // A later user row can wake the same agent even after a finished flag.
+    let mut end = complete_end(file, length).ok()?.checked_sub(1)?;
+    let mut budget = TURN_RECORD_LIMIT;
+    let mut tail = Vec::new();
+    while end > 0 && budget > 0 {
+        let start = end.saturating_sub(u64::try_from(budget.min(16 * 1024)).ok()?);
+        let size = usize::try_from(end - start).ok()?;
+        let mut chunk = vec![0; size];
+        file.seek(SeekFrom::Start(start)).ok()?;
         file.read_exact(&mut chunk).ok()?;
-        let newline = chunk.iter().rposition(|b| *b == b'\n');
-        if let Some(at) = newline {
-            chunk.drain(..=at);
+        chunk.append(&mut tail);
+        budget -= size;
+        end = start;
+        loop {
+            let at = chunk.iter().rposition(|b| *b == b'\n');
+            if at.is_none() && start != 0 {
+                tail = chunk;
+                break;
+            }
+            let row = &chunk[at.map_or(0, |i| i + 1)..];
+            let record: Value = serde_json::from_slice(row).ok()?;
+            match record["type"].as_str()? {
+                "assistant" => {
+                    return Some(
+                        if is_final_stop_reason(record["message"]["stop_reason"].as_str()) {
+                            Turn::Finished
+                        } else {
+                            Turn::Running
+                        },
+                    );
+                }
+                "user" => {
+                    return Some(if interrupted(&record["message"]["content"]) {
+                        Turn::Interrupted
+                    } else {
+                        Turn::Running
+                    });
+                }
+                _ => chunk.truncate(at?),
+            }
         }
-        size += chunk.len();
-        chunks.push(chunk);
-        if size > TURN_RECORD_LIMIT {
-            return None;
-        }
-        if newline.is_some() || from == 0 {
-            break;
-        }
-        start = from;
     }
-    chunks.reverse();
-    let record: Value = serde_json::from_slice(&chunks.concat()).ok()?;
-    Some(match record["type"].as_str() {
-        Some("assistant") => match record["message"]["stop_reason"].as_str() {
-            Some("end_turn" | "stop_sequence" | "refusal") => Turn::Finished,
-            _ => Turn::Running,
-        },
-        Some("user") if interrupted(&record["message"]["content"]) => Turn::Interrupted,
-        _ => Turn::Running,
-    })
+    None
 }
 
 /// Claude's marker for a turn the person stopped.
@@ -892,7 +910,7 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
             continue;
         }
         // A directory name alone is insufficient: verify the native transcript identity.
-        let mut file = open_child_file(&entry.path())?;
+        let mut file = open_owned_file(&entry.path())?;
         let mut first = String::new();
         BufReader::new((&mut file).take(1024 * 1024))
             .read_line(&mut first)
@@ -909,7 +927,7 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
                 "subagent transcript identity",
             ));
         }
-        let meta: Value = match open_child_file(&meta_path) {
+        let meta: Value = match open_owned_file(&meta_path) {
             Ok(file) => {
                 let mut bytes = vec![];
                 file.take(65537)
@@ -924,7 +942,8 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
             Err(_) if !meta_path.exists() => Value::Null,
             Err(error) => return Err(error),
         };
-        let turn = last_turn(&mut file);
+        let turn =
+            last_turn(&mut file).or_else(|| (meta["finished"] == true).then_some(Turn::Finished));
         let mut child = Session::new(child_address(&parent.id, id)?, child_state(parent, turn));
         child.parent = if let Some(ancestor) = meta["parentAgentId"].as_str() {
             if ancestor == id {
@@ -949,6 +968,9 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
         child.can_read = true;
         child.receive_mode = Some(ReceiveMode::None);
         child.ext.insert("kind".into(), "subagent".into());
+        if let Some(model) = crate::NativeContext::label(&meta["model"]) {
+            child.ext.insert("model".into(), model.into());
+        }
         child
             .ext
             .insert("root_session".into(), parent.address.to_string().into());
@@ -1101,6 +1123,110 @@ fn record_prompt_id(value: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+// Claude Code 2.1.353 writes goal_status on set, evaluation and clear.
+// Only inspect complete, recent records. The goal can predate a chat page.
+fn read_goal(path: &Path, id: &str) -> Result<Option<bool>> {
+    const LIMIT: u64 = 4 << 20;
+    let mut file = open_owned_file(path)?;
+    let length = file
+        .metadata()
+        .map_err(|_| Error::unavailable("claude"))?
+        .len();
+    let start = length.saturating_sub(LIMIT + 1);
+    let mut tail = vec![0; (length - start) as usize];
+    file.seek(SeekFrom::Start(start))
+        .and_then(|_| file.read_exact(&mut tail))
+        .map_err(|_| Error::unavailable("claude"))?;
+    let tail = String::from_utf8_lossy(&tail);
+    let tail = if start == 0 {
+        &*tail
+    } else {
+        tail.split_once('\n').map_or("", |(_, after)| after)
+    };
+    // Drop the unfinished suffix even if it happens to be valid JSON.
+    for line in tail.rsplit('\n').skip(1) {
+        if ![
+            "\"goal_status\"",
+            "\"isApiErrorMessage\"",
+            "[Request interrupted by user",
+            "\"continued-in\"",
+            "\"max_turns_reached\"",
+            "\"hook_non_blocking_error\"",
+        ]
+        .iter()
+        .any(|key| line.contains(key))
+        {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return Ok(None);
+        };
+        if value["sessionId"] != id || value["isSidechain"] == true || !value["agentId"].is_null() {
+            continue;
+        }
+        let attachment = &value["attachment"];
+        match value["type"].as_str() {
+            Some("continued-in") => return Ok(None),
+            Some("user") if interrupted(&value["message"]["content"]) => return Ok(None),
+            Some("assistant") if value["isApiErrorMessage"] == true => return Ok(None),
+            Some("attachment") => match attachment["type"].as_str() {
+                Some("goal_status") => {
+                    return Ok(attachment["met"].as_bool().map(|met| {
+                        !met && attachment["failed"] != true && attachment["paused"] != true
+                    }));
+                }
+                Some("max_turns_reached" | "hook_non_blocking_error") => return Ok(None),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Default)]
+enum Foreground {
+    #[default]
+    Unknown,
+    Waiting,
+    Finished,
+}
+
+// A busy Claude process may stay busy after its own final answer while a
+// worker runs. An earlier turn's answer must never classify a new busy interval.
+fn foreground(value: &Value, state: &SessionState) -> Foreground {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let at = |s: &str| OffsetDateTime::parse(s, &Rfc3339).ok();
+    let current = state
+        .updated_at
+        .as_deref()
+        .and_then(at)
+        .zip(value["timestamp"].as_str().and_then(at))
+        .is_some_and(|(since, written)| written >= since);
+    if !current || value["isApiErrorMessage"] == true {
+        return Foreground::Unknown;
+    }
+    let message = &value["message"];
+    if is_final_stop_reason(message["stop_reason"].as_str()) {
+        Foreground::Finished
+    } else if message["stop_reason"] == "tool_use"
+        && message["content"].as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["type"] == "tool_use"
+                    && block["name"] == "TaskOutput"
+                    && block["input"]["block"] == true
+                    && block["input"]["task_id"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+            })
+        })
+    {
+        Foreground::Waiting
+    } else {
+        Foreground::Unknown
+    }
+}
+
 fn find_continuation(path: &Path, expected_session_id: &str) -> Result<Option<Address>> {
     let mut file = File::open(path).map_err(|_| Error::unavailable("claude"))?;
     let length = file
@@ -1167,6 +1293,65 @@ fn complete_end(file: &mut File, length: u64) -> Result<u64> {
     }
     Ok(0)
 }
+fn observe_context(
+    obs: &mut crate::NativeContext,
+    titles: &mut HashMap<String, String>,
+    value: &Value,
+    session: &Session,
+) {
+    if value["sessionId"] != session.id || value["isSidechain"] == true {
+        return;
+    }
+    let label = crate::NativeContext::label;
+    if value["type"] == "user" {
+        if let Some(mode) = label(&value["permissionMode"]) {
+            obs.permissions = Some(mode);
+        }
+        // A successful background tool result means the job was launched.
+        // Keep only its description. Liveness comes from the worker on the host.
+        if let Some(task) =
+            label(&value["toolUseResult"]["backgroundTaskId"]).filter(|id| valid_agent_id(id))
+            && let Some([result]) = value["message"]["content"].as_array().map(Vec::as_slice)
+            && result["type"] == "tool_result"
+            && let Some(call) = result["tool_use_id"].as_str()
+            && let Some(title) = titles.remove(call)
+            && obs.shells.len() < 64
+        {
+            obs.shells.insert(task, title);
+        }
+    } else if value["type"] == "assistant" {
+        for block in value["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] == "tool_use"
+                && block["name"] == "Bash"
+                && let Some(call) = label(&block["id"])
+                && let Some(title) = label(&block["input"]["description"])
+                && titles.len() < 128
+            {
+                titles.insert(call, title);
+            }
+        }
+        if let Some(model) = label(&value["message"]["model"]).filter(|s| !s.starts_with('<')) {
+            obs.model = Some(model);
+            obs.effort = label(&value["perTurnEffort"]).or_else(|| label(&value["effort"]));
+            obs.input_tokens = usage_record(value, false).map(|u| {
+                u.input
+                    .saturating_add(u.cache_read)
+                    .saturating_add(u.cache_write)
+            });
+        }
+    } else if value["type"] == "attachment" {
+        let task = &value["attachment"];
+        if task["type"] == "task_status"
+            && task["taskType"] == "local_bash"
+            && let Some(id) = label(&task["taskId"]).filter(|s| valid_agent_id(s))
+            && let Some(title) = label(&task["description"])
+            && obs.shells.len() < 64
+        {
+            obs.shells.insert(id, title);
+        }
+    }
+}
+
 fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPage> {
     if query.limit == 0 || query.limit > 1000 {
         return Err(Error::invalid(
@@ -1223,12 +1408,16 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
     file.seek(SeekFrom::Start(start))
         .map_err(|_| Error::unavailable("claude"))?;
     let mut entries = vec![];
+    let mut context = crate::NativeContext::default();
+    let mut titles = HashMap::new();
+    let mut images = crate::backend::NativeImages::default();
     let mut activities = vec![];
     let mut records = 0;
     let mut cursor = end;
     let mut more = false;
     let mut completion = None;
     let mut completions = vec![];
+    let mut latest = Foreground::Unknown;
     let mut turn_by_uuid: HashMap<String, String> = HashMap::new();
     // Seed parentUuid -> promptId chain from a bounded window before `start` so
     // `since` polls and multi-page reads preserve native promptId attribution.
@@ -1248,11 +1437,14 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
                         let Ok(value) = serde_json::from_slice::<Value>(&seed_buf) else {
                             continue;
                         };
+                        if query.include_context {
+                            observe_context(&mut context, &mut titles, &value, session);
+                        }
                         let seed_in_scope = is_child || value["isSidechain"] != true;
                         if !seed_in_scope {
                             continue;
                         }
-                        let raw_entry = parse_value(&value, session).ok().flatten();
+                        let raw_entry = parse_value(&value, session, false).ok().flatten();
                         let tid = if let Some(pid) = record_prompt_id(&value) {
                             Some(pid.to_owned())
                         } else if raw_entry.as_ref().is_some_and(Entry::is_user_input) {
@@ -1301,7 +1493,7 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
                 .map_err(|_| Error::incompatible("claude", "session/read JSONL"))?;
             let in_scope = is_child || value["isSidechain"] != true;
             // Validate native child/root identity even for activity-only records.
-            let mut raw_entry = parse_value(&value, session)?;
+            let mut raw_entry = parse_value(&value, session, query.include_images)?;
             let turn_id = if !in_scope {
                 None
             } else if let Some(pid) = record_prompt_id(&value) {
@@ -1338,6 +1530,23 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
                 more = true;
                 cursor = row_start;
                 break;
+            }
+            if query.include_context {
+                observe_context(&mut context, &mut titles, &value, session);
+            }
+            if query.include_activity
+                && in_scope
+                && !is_child
+                && session.state.status == Status::Busy
+                && session.state.stale != Some(true)
+                && value["sessionId"] == session.id
+            {
+                match value["type"].as_str() {
+                    Some("assistant") => latest = foreground(&value, &session.state),
+                    Some("user") if image_companion(&value) => {}
+                    Some("user" | "continued-in") => latest = Foreground::Unknown,
+                    _ => {}
+                }
             }
             if in_scope && let Some(tid) = &turn_id {
                 if turn_by_uuid.len() >= TURN_MAP_LIMIT {
@@ -1379,6 +1588,17 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
                 records += 1;
             }
             if let Some(entry) = entry {
+                if query.include_images {
+                    let numbers = paste_numbers(&value);
+                    for (i, source) in image_sources(&value).enumerate() {
+                        images.numbered_raster(
+                            &entry,
+                            source["media_type"].as_str().unwrap_or_default(),
+                            source["data"].as_str().unwrap_or_default(),
+                            numbers.get(i).copied(),
+                        );
+                    }
+                }
                 entries.push(entry);
             }
             activities.extend(row_activity);
@@ -1386,9 +1606,15 @@ fn read_file(path: &Path, session: &Session, query: &ReadQuery) -> Result<ReadPa
     }
     let cursor = make_position(&mut file, &metadata, session.address.clone(), cursor)?;
     let mut page = ReadPage::new(entries, cursor, more);
+    if !more {
+        page.foreground_finished = matches!(latest, Foreground::Finished);
+        page.waiting_for_background = matches!(latest, Foreground::Waiting);
+    }
     page.completion = completion;
     page.completions = completions;
     page.activities = activities;
+    page.images = images;
+    page.context = context;
     Ok(page)
 }
 const PREFIX: &str = "Another Claude session sent a message:\n";
@@ -1396,7 +1622,7 @@ const SUFFIX: &str = "\n\nThis came from another Claude session — not typed by
 fn row_matches(line: &[u8], session: &Session, query: &ReadQuery) -> Result<bool> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|_| Error::incompatible("claude", "session/read JSONL"))?;
-    let entry = parse_value(&value, session)?;
+    let entry = parse_value(&value, session, query.include_images)?;
     Ok(entry
         .as_ref()
         .is_some_and(|entry| query.matches_entry(entry))
@@ -1406,7 +1632,75 @@ fn row_matches(line: &[u8], session: &Session, query: &ReadQuery) -> Result<bool
                 .iter()
                 .any(|a| query.matches_activity(a))))
 }
-fn parse_value(value: &Value, session: &Session) -> Result<Option<Entry>> {
+// Source-path companions are separate user-shaped records, even on a
+// page whose first row follows the prompt. Never classify by text alone.
+fn image_companion(value: &Value) -> bool {
+    value["isMeta"] == true
+        && value["turnCompanion"] == true
+        && value["origin"].is_null()
+        && value["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| {
+                !blocks.is_empty()
+                    && blocks.iter().all(|block| {
+                        block["type"] == "text"
+                            && block["text"].as_str().is_some_and(|s| {
+                                s.strip_prefix("[Image: source: ")
+                                    .and_then(|path| path.strip_suffix(']'))
+                                    .is_some_and(|path| {
+                                        !path.is_empty() && !path.contains(['\n', '\r'])
+                                    })
+                            })
+                    })
+            })
+}
+
+// Only number a one-to-one set of direct user attachments. A missing
+// source or tool result must not shift numbers onto unrelated images.
+fn paste_numbers(value: &Value) -> Vec<u32> {
+    let Some(ids) = value["imagePasteIds"].as_array() else {
+        return vec![];
+    };
+    let Some(blocks) = value["message"]["content"].as_array() else {
+        return vec![];
+    };
+    if value["type"] != "user"
+        || ids.len() > 128
+        || blocks.iter().any(|b| b["type"] == "tool_result")
+        || blocks.iter().filter(|b| b["type"] == "image").count() != ids.len()
+        || image_sources(value).count() != ids.len()
+    {
+        return vec![];
+    }
+    let mut numbers = Vec::new();
+    for id in ids {
+        let Some(n) = id.as_u64().and_then(|n| u32::try_from(n).ok()) else {
+            return vec![];
+        };
+        if numbers.contains(&n) {
+            return vec![];
+        }
+        numbers.push(n);
+    }
+    numbers
+}
+
+fn image_sources(value: &Value) -> impl Iterator<Item = &Value> {
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|block| {
+            let nested = (block["type"] == "tool_result")
+                .then(|| block["content"].as_array())
+                .flatten();
+            std::iter::once(block).chain(nested.into_iter().flatten())
+        })
+        .filter(|b| b["type"] == "image" && b["source"]["type"] == "base64")
+        .map(|b| &b["source"])
+}
+
+fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<Entry>> {
     let (_, child) = transcript_identity(session)?;
     if let Some(child) = child {
         let (root, _) = transcript_identity(session)?;
@@ -1424,20 +1718,27 @@ fn parse_value(value: &Value, session: &Session) -> Result<Option<Entry>> {
         return Ok(None);
     }
     let kind = value["type"].as_str().unwrap_or("");
+    // Auto-compaction writes its context recap with a synthetic user role.
+    if kind == "user" && (value["isCompactSummary"] == true || image_companion(value)) {
+        return Ok(None);
+    }
     let attachment = &value["attachment"];
     let (text, author, role, id, phase) = match kind {
         "assistant" => {
             let content = value["message"]["content"]
                 .as_array()
                 .ok_or_else(|| Error::incompatible("claude", "assistant content"))?;
-            let text = content
+            let mut text = content
                 .iter()
                 .filter(|b| b["type"] == "text")
                 .filter_map(|b| b["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
             if text.is_empty() {
-                return Ok(None);
+                if !images || image_sources(value).next().is_none() {
+                    return Ok(None);
+                }
+                text.push_str("Image");
             }
             (
                 text,
@@ -1451,6 +1752,24 @@ fn parse_value(value: &Value, session: &Session) -> Result<Option<Entry>> {
                         Phase::Commentary
                     },
                 ),
+            )
+        }
+        // Claude puts tool output into user-role rows. Never turn those into
+        // human prompts or include them in normal receipt / reply queries.
+        "user"
+            if images
+                && value["origin"].is_null()
+                && value["message"]["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().all(|b| b["type"] == "tool_result"))
+                && image_sources(value).next().is_some() =>
+        {
+            (
+                "Tool image".to_owned(),
+                Author::new(AuthorKind::Assistant, true),
+                Some(ConversationRole::Assistant),
+                value["uuid"].as_str(),
+                Some(Phase::Commentary),
             )
         }
         "user" => {
@@ -1489,7 +1808,14 @@ fn parse_value(value: &Value, session: &Session) -> Result<Option<Entry>> {
                 return Err(Error::incompatible("claude", "user content"));
             };
             if text.is_empty() {
-                return Ok(None);
+                if content
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image"))
+                {
+                    text.push_str("[Image]");
+                } else {
+                    return Ok(None);
+                }
             }
             if origin.is_null() && is_internal_user_wrapper(&text) {
                 return Ok(None);
@@ -1862,4 +2188,41 @@ fn spawn_inotify_triggers(
     });
 
     Some(rx)
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn child_snapshot_after_final_answer_and_later_input() {
+        let mut file = tempfile::tempfile().unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"user","message":{"content":"go"}})
+        )
+        .unwrap();
+        assert_eq!(last_turn(&mut file), Some(Turn::Running));
+        file.seek(SeekFrom::End(0)).unwrap();
+        for row in [
+            serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn"}}),
+            serde_json::json!({"type":"attachment","attachment":{"type":"prompt_snapshot","text":"x".repeat(17000)}}),
+        ] {
+            writeln!(file, "{row}").unwrap();
+        }
+        assert_eq!(last_turn(&mut file), Some(Turn::Finished));
+        file.seek(SeekFrom::End(0)).unwrap();
+        write!(
+            file,
+            "{}",
+            serde_json::json!({"type":"user","message":{"content":"more"}})
+        )
+        .unwrap();
+        assert_eq!(last_turn(&mut file), Some(Turn::Finished));
+        file.seek(SeekFrom::End(0)).unwrap();
+        writeln!(file).unwrap();
+        assert_eq!(last_turn(&mut file), Some(Turn::Running));
+    }
 }

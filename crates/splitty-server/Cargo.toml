@@ -14,6 +14,8 @@ name = "splitty"
 path = "src/main.rs"
 
 [features]
+# Linux host payloads serve both the private WSL adapter and the SSH bridge.
+default = ["wsl-agents"]
 wsl-agents = ["dep:splitty-agent"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -276,14 +276,13 @@ impl<'a> Runtime<'a> {
         self.due = Instant::now() + Duration::from_secs(2);
         let notice = change.map(|(sender, action)| {
             let message = match &checked {
-                Ok(held) if action.keep => format!(
-                    "Screen kept. Resume after quitting with splitty-gpui --resume-desktop {}",
-                    held.instance
-                ),
-                Ok(_) => "Screen returned to this desktop. Its terminals end on quit.".into(),
+                Ok(_) if action.keep => {
+                    "Screen kept. Reopen Splitty to return to its running terminals.".into()
+                }
+                Ok(_) => "This Screen’s terminals will end when you quit Splitty.".into(),
                 Err(error) => {
                     self.due = Instant::now();
-                    format!("Screen handoff unconfirmed. {error}")
+                    format!("Screen setting unconfirmed. {error}")
                 }
             };
             (sender, message)
@@ -427,7 +426,7 @@ mod tests {
         runtime.writing = true;
         let kept = runtime.accept(held(&["work"])).unwrap();
         assert_eq!(kept.state.kept(&key), Some(true));
-        assert!(kept.notice.unwrap().1.contains("--resume-desktop"));
+        assert!(kept.notice.unwrap().1.contains("Reopen Splitty"));
         runtime
             .submit(&model, kept.state.action(&model, &key).unwrap())
             .unwrap();

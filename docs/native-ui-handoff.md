@@ -6,12 +6,24 @@ is the desktop client. The CLI uses the private control and native endpoints. Bu
 [development](development.md#the-native-app); the acceptance records of the
 individual features are in the [GPUI runbook](gpui-spike.md).
 
-## Local agent sessions
+## Local Screen lifetime
+
+One ordinary launch starts or resumes a private helper through the sibling CLI
+or the selected WSL backend. See [Keep Screens running after quit](desktop-handoff.md).
+Only explicitly kept Screens survive quit. Remembered SSH Screens restore independently.
+Workspace smoke runs use a fresh helper and leave existing desktops alone.
+
+## Agent sessions
 
 On Linux and Windows with WSL, recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
-The local tab picker also starts advertised CLIs in Chat. Keep the optional
+Compatible Linux SSH screens use the bridge for the owning connection.
+The tab picker starts advertised CLIs in Chat. Codex resume identity requires
+a new terminal with the per-PTY token and a live native thread. Keep the optional
 expert confirmation single-use and separate from profile inheritance.
 The drawer's Agents overview also finds ordinary CLI tabs without opening chat.
+The agent composer stages images locally in `workspace/agent/media.rs` and
+rechecks the destination after the existing source paste operation. Preserve
+ordinary text paste, clipboard bitmaps on Windows and the no-resend rule.
 The view lives under `workspace/agent`, the native adapter in `splitty-agent`. Keep source
 and terminal checks in place when changing focus or moving panes between
 windows. Receipts persist independently of terminal and window lifetime.

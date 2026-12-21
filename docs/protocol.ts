@@ -41,8 +41,8 @@
 type OwnershipMode = "client-owned" | "server-owned";
 
 /**
- * Opt-in desktop helper. Local main connections only. The instance is
- * assigned at launch. Host relays and control/grant sockets have no such API.
+ * Desktop helper. Local main connections only. The instance is
+ * assigned when the helper starts and stays stable across desktop relaunches. Host relays and control/grant sockets have no such API.
  * desktopHandoff.get takes no arguments. desktopHandoff.update takes the
  * body below. Both return the current retained IDs on this helper.
  */
@@ -1267,7 +1267,8 @@ interface NewTabOp {
   shellProfileId?: string;
 }
 
-/** Local native session only. Available for IDs advertised by the shell profile response. */
+/** Local launcher IDs come from shell profiles. An SSH host must instead
+ * advertise the ID on this RemoteReady. SSH never permits expert starts. */
 interface NewAgentTabOp {
   type: "new_agent_tab";
   paneId: string;
@@ -2001,7 +2002,11 @@ type ClientCommand =
 // acceptance, then RemoteReady precedes the daemon's mux.welcome. RemoteError
 // reports a failed preparation. Older hubs may send remote.progress text before
 // remote.ready; native readers ignore that historical progress form.
-// After readiness, daemon text and binary messages are relayed unchanged.
+// A compatible Linux host bridge adds agent-bridge-v1 to mux.welcome when
+// the daemon offers agent-tabs-v1. The local relay translates that negotiation
+// and agent-tab-<cli>-v1 into RemoteReady fields. Without both hops, use only
+// the terminal. The bridge consumes agent.control and originates agent.event.
+// Ordinary daemon text and binary messages are relayed unchanged.
 // Each stream owns its SSH connection. Closing it detaches the client while
 // the daemon and its keeper-backed sessions continue. Reconnect is client-owned.
 // An explicit, confirmed update intent applies to one attempt only and requires
@@ -2029,6 +2034,9 @@ interface UpdatePlan {
 /** Sent once, right before the host daemon's first message. */
 interface RemoteReady {
   type: "remote.ready";
+  /** Bound to this authenticated carrier. Missing on older peers. */
+  agentBridge?: 1;
+  agentLaunchers?: ("claude" | "codex" | "agy")[];
   /** Hub decision; absent only on older hubs. */
   update?: UpdatePlan;
   /** The target as the hub validated it. */
@@ -2044,6 +2052,28 @@ interface RemoteReady {
   };
   /** The host's screens when the handshake ran (the reopen offer). Untrusted host data. */
   screens: { id: string; name?: string; panes: number }[];
+}
+
+/** Native host Text messages for agentBridge=1. The input/output variants
+ * use splitty-agent/src/bridge.rs serde encoding. Routes are monotonically
+ * allocated per connection and never reused. Open and Index accept shell PIDs
+ * only from this connection's attached events. Detach and terminal exit revoke
+ * panel routes and prune indexes. Disconnect ends every subscription. Send
+ * serials increase per panel, with at most one pending and no automatic retry.
+ * Control messages are limited to 256 KiB and events to 2 MiB. */
+interface HostAgentControl {
+  type: "agent.control";
+  route: number;
+  input: { Open: number } | { Index: unknown } | { Choose: unknown }
+       | { Details: boolean } | "Suspend" | "Resume" | "Close"
+       | { Send: [number, unknown, string] };
+}
+interface HostAgentEvent {
+  type: "agent.event";
+  /** Closed on route zero disables the adapter but leaves terminals usable. */
+  route: number;
+  output: { Frame: unknown } | { Index: unknown } | "Closed"
+        | { Ack: [number, { Ok: null } | { Err: string }] };
 }
 
 /**

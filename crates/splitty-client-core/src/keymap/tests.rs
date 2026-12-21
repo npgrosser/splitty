@@ -234,6 +234,14 @@ const TABLE: &[Row] = &[
         &["mod+j"],
         None,
     ),
+    #[cfg(any(target_os = "linux", windows))]
+    (
+        "pane.toggle-agent-chat",
+        "Toggle Agent Chat",
+        "Panes",
+        &["alt+shift+a"],
+        Some(&[]),
+    ),
     (
         "terminal.find",
         "Find in Terminal",
@@ -312,6 +320,14 @@ const TABLE: &[Row] = &[
         None,
     ),
     ("drawer.focus", "Focus Drawer", "View", &["mod+e"], None),
+    #[cfg(any(target_os = "linux", windows))]
+    (
+        "view.agents",
+        "Agents Overview",
+        "View",
+        &["alt+a"],
+        Some(&[]),
+    ),
     (
         "view.hosts",
         "Hosts and Ports",

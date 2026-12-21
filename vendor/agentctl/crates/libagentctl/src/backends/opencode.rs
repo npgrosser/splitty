@@ -1062,6 +1062,16 @@ fn encode_position(
         digest: fingerprint(prefix)?,
     })
 }
+fn inline_images(message: &Value) -> impl Iterator<Item = &str> {
+    message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "file" || b["type"] == "image")
+        .filter_map(|b| b["url"].as_str())
+        .filter(|url| url.starts_with("data:image/"))
+}
+
 fn read_history(
     instance: &str,
     session: &Session,
@@ -1124,7 +1134,10 @@ fn read_history(
                     );
                 }
                 if blocks.is_empty() {
-                    continue;
+                    if !query.include_images || inline_images(message).next().is_none() {
+                        continue;
+                    }
+                    blocks.push("Image");
                 }
                 (
                     Author::new(AuthorKind::Assistant, true),
@@ -1177,6 +1190,26 @@ fn read_history(
         selected.has_more,
     );
     page.activities = selected.activities;
+    if query.include_context {
+        let label = crate::NativeContext::label;
+        if let Some(msg) = messages.iter().rev().find(|m| m["type"] == "assistant") {
+            page.context.model = label(&msg["model"]["modelID"])
+                .or_else(|| label(&msg["modelID"]))
+                .or_else(|| label(&msg["model"]));
+            page.context.effort =
+                label(&msg["model"]["variant"]).or_else(|| label(&msg["variant"]));
+            page.context.input_tokens = msg["tokens"]["input"].as_u64();
+        }
+    }
+    if query.include_images {
+        for message in messages {
+            if let Some(entry) = page.entries.iter().find(|e| message["id"] == e.id) {
+                for data in inline_images(message) {
+                    page.images.push(entry, data);
+                }
+            }
+        }
+    }
     let scan_start = start.min(consumed);
     for message in &messages[scan_start..consumed] {
         if message["type"] != "idle" {

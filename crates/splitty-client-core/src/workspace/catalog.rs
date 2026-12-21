@@ -17,6 +17,12 @@ use transfer::PendingTransfer;
 pub const MAX_LOCAL_SCREENS: usize = 128;
 pub const MAX_REMOTE_CATALOG: usize = 200;
 
+#[cfg(any(target_os = "linux", windows))]
+type RemoteAgents = (
+    Arc<splitty_agent::Hub>,
+    Vec<crate::shell_profiles::AgentCli>,
+);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceKind {
     Local,
@@ -62,6 +68,8 @@ struct PendingScreen {
 #[derive(Clone)]
 pub struct SourceWorkspace {
     pub(super) source_id: SourceId,
+    #[cfg(any(target_os = "linux", windows))]
+    remote_agents: Option<RemoteAgents>,
     connection_id: Uuid,
     policy: CatalogPolicy,
     pub(super) ready: bool,
@@ -494,6 +502,8 @@ impl SourceWorkspace {
             pending_screens: HashMap::new(),
             remote_creation: None,
             activate_created: None,
+            #[cfg(any(target_os = "linux", windows))]
+            remote_agents: None,
             catalog_supported: false,
             screen_placement_supported: false,
             tab_selection_supported: false,
@@ -867,7 +877,14 @@ impl SourceWorkspace {
 
     /// Only a local, current terminal can name a process in this PID namespace.
     pub fn local_shell_pid(&self, route: &TerminalToken) -> Option<u32> {
-        if !matches!(self.policy, CatalogPolicy::Local) || !self.accepts_terminal(route) {
+        if self.kind() != SourceKind::Local {
+            return None;
+        }
+        self.attached_pid(route)
+    }
+
+    fn attached_pid(&self, route: &TerminalToken) -> Option<u32> {
+        if !self.accepts_terminal(route) {
             return None;
         }
         self.models.values().find_map(|screen| {
@@ -877,6 +894,38 @@ impl SourceWorkspace {
                 .copied()
                 .flatten()
         })
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn set_remote_agents(&mut self, agents: Option<RemoteAgents>) {
+        debug_assert_eq!(self.kind(), SourceKind::Remote);
+        self.remote_agents = agents;
+    }
+
+    /// Keep a host PID paired with the transport that owns its PID namespace.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn remote_agent_endpoint(
+        &self,
+        route: &TerminalToken,
+    ) -> Option<(Arc<splitty_agent::Hub>, u32)> {
+        if self.kind() != SourceKind::Remote || !self.ready {
+            return None;
+        }
+        let (hub, _) = self.remote_agents.as_ref()?;
+        Some((
+            hub.clone(),
+            self.attached_pid(route).filter(|pid| *pid != 0)?,
+        ))
+    }
+
+    pub fn remote_agent_launchers(&self) -> &[crate::shell_profiles::AgentCli] {
+        #[cfg(any(target_os = "linux", windows))]
+        if self.ready && self.kind() == SourceKind::Remote {
+            if let Some((_, agents)) = &self.remote_agents {
+                return agents;
+            }
+        }
+        &[]
     }
 
     pub fn set_catalog_supported(&mut self, supported: bool) {
@@ -1493,7 +1542,11 @@ impl SourceWorkspace {
         pane: &str,
         program: &crate::shell_profiles::TabProgram,
     ) -> io::Result<String> {
-        self.require_local()?;
+        match program {
+            crate::shell_profiles::TabProgram::Agent { launch, .. }
+                if !launch.expert && self.remote_agent_launchers().contains(&launch.cli) => {}
+            _ => self.require_local()?,
+        }
         self.require_routes_settled()?;
         self.admit_new_pane()?;
         let result = self

@@ -395,6 +395,32 @@ impl WindowWorkspace {
         &mut self,
         target: &str,
     ) -> io::Result<(ScreenKey, TerminalToken)> {
+        self.remote_terminal_with_pid(target, None)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[doc(hidden)]
+    pub fn ui_test_remote_agent_fixture(
+        &mut self,
+        target: &str,
+        pid: u32,
+        hub: splitty_agent::Hub,
+    ) -> io::Result<(ScreenKey, TerminalToken)> {
+        let (screen, terminal) = self.remote_terminal_with_pid(target, Some(pid))?;
+        self.source_mut(screen.source_id())
+            .expect("ready host")
+            .set_remote_agents(Some((
+                Arc::new(hub),
+                vec![crate::shell_profiles::AgentCli::Codex],
+            )));
+        Ok((screen, terminal))
+    }
+
+    fn remote_terminal_with_pid(
+        &mut self,
+        target: &str,
+        pid: Option<u32>,
+    ) -> io::Result<(ScreenKey, TerminalToken)> {
         let id = if let Some(id) = self.source_for_target(target) {
             self.disconnect(id)?;
             self.finish_attempt(id)?;
@@ -451,7 +477,7 @@ impl WindowWorkspace {
             let terminal = source
                 .terminal_token("p0")
                 .ok_or_else(|| invalid("remote fixture terminal missing"))?;
-            source.observe_attached(owner.connection_id(), terminal.session_id());
+            source.attach_with_pid(owner.connection_id(), terminal.session_id(), pid);
             terminal
         };
         Ok((key, terminal))

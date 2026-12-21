@@ -232,6 +232,8 @@ enum HubMessage<'a> {
         daemon: ReadyDaemon<'a>,
         update: failure::UpdateAvailability,
         screens: &'a [Screen],
+        #[serde(flatten)]
+        agents: &'a native::AgentSupport,
     },
     #[serde(rename = "remote.error")]
     Error(&'a Failure),
@@ -1276,6 +1278,7 @@ mod tests {
                 },
                 update: failure::UpdateAvailability::decided(true, true),
                 screens: &screens,
+                agents: &native::AgentSupport::default(),
             }),
             serde_json::json!({
                 "type": "remote.ready",

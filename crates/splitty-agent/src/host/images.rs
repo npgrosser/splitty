@@ -1,0 +1,182 @@
+//! Native raster data and private Codex user clipboard attachments. Never resolve a path from transcript text.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use image::{ImageFormat, ImageReader, Limits};
+use rustix::fs::{open, Mode, OFlags};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Cursor, Read},
+    os::unix::fs::MetadataExt,
+};
+
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn source_bytes(source: &str) -> Option<Vec<u8>> {
+    if let Some((
+        "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/webp;base64",
+        data,
+    )) = source.split_once(',')
+    {
+        if data.len() > MAX_BYTES.div_ceil(3) * 4 {
+            return None;
+        }
+        return STANDARD.decode(data).ok().filter(|v| v.len() <= MAX_BYTES);
+    }
+    let token = source
+        .strip_prefix("/tmp/codex-clipboard-")?
+        .strip_suffix(".png")?;
+    if !(6..=32).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let file = File::from(
+        open(
+            source,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.nlink() != 1
+        || meta.mode() & 0o077 != 0
+        || meta.len() > MAX_BYTES as u64
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_BYTES).then_some(bytes)
+}
+
+fn thumbnail(
+    entry: String,
+    key: String,
+    paste_number: Option<u32>,
+    bytes: &[u8],
+    bounds: (u32, u32),
+) -> Option<Thumbnail> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let mut rgba = image
+        .thumbnail(bounds.0.min(image.width()), bounds.1.min(image.height()))
+        .to_rgba8();
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Thumbnail {
+        paste_number,
+        entry,
+        key,
+        width: rgba.width(),
+        height: rgba.height(),
+        pixels: STANDARD.encode(rgba.as_raw()),
+    })
+}
+
+pub(super) fn render(
+    items: Vec<(String, String, Option<u32>)>,
+    cached: &[Arc<Thumbnail>],
+    carrier: bool,
+) -> Vec<Arc<Thumbnail>> {
+    // Eight full BGRA previews would exceed the bridge budget. Size each
+    // batch to fit, so newer screenshots don't silently evict earlier ones.
+    let bounds = match items.len() {
+        0..=2 => (720, 480),
+        3..=4 => (536, 358),
+        5..=6 => (440, 294),
+        _ => (384, 254),
+    };
+    // An SSH event has a 2 MiB limit including text and tools. Size
+    // previews before encoding rather than losing all photos to reduction.
+    let (bounds, mut budget) = if carrier {
+        ((bounds.0 / 2, bounds.1 / 2), 1024 * 1024)
+    } else {
+        (bounds, 4 * 1024 * 1024)
+    };
+    let mut result = Vec::new();
+    for (entry, source, paste_number) in items.into_iter().rev().take(8) {
+        let Some(bytes) = source_bytes(&source) else {
+            continue;
+        };
+        let key = format!("{:x}-{}", Sha256::digest(&bytes), bounds.0);
+        let image = cached
+            .iter()
+            .find(|t| t.entry == entry && t.key == key && t.paste_number == paste_number)
+            .cloned()
+            .or_else(|| thumbnail(entry, key, paste_number, &bytes, bounds).map(Arc::new));
+        if let Some(image) = image.filter(|t| t.pixels.len() <= budget) {
+            budget -= image.pixels.len();
+            result.push(image);
+        }
+    }
+    result.reverse();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_native_bounded_rasters_can_reach_the_desktop() {
+        for s in [
+            "https://example.invalid/a.png",
+            "[Image #1]",
+            "/etc/passwd",
+            "/tmp/codex-clipboard-../foo.png",
+            "data:image/svg+xml;base64,AAAA",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(render(vec![("a".into(), s.into(), None)], &[], false).is_empty());
+        }
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(800, 200, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let data = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(bytes.into_inner())
+        );
+        let t = render(vec![("prompt".into(), data.clone(), None)], &[], false);
+        assert_eq!((t[0].width, t[0].height), (720, 180));
+        assert_eq!(&t[0].bgra().unwrap()[..4], &[3, 2, 1, 255]);
+        let batch = render(
+            (0..8)
+                .map(|i| (i.to_string(), data.clone(), None))
+                .collect(),
+            &t,
+            false,
+        );
+        let remote = render(
+            (0..8)
+                .map(|i| ("prompt".into(), data.clone(), Some(i)))
+                .collect(),
+            &t,
+            true,
+        );
+        assert_eq!(remote.len(), 8);
+        assert_eq!(remote[7].paste_number, Some(7));
+        assert!(remote.iter().map(|t| t.pixels.len()).sum::<usize>() <= 1024 * 1024);
+        assert_eq!(batch.len(), 8);
+        assert!(batch.iter().map(|t| t.pixels.len()).sum::<usize>() <= 4 * 1024 * 1024);
+        let reused = render(vec![("prompt".into(), data, None)], &t, false);
+        assert!(Arc::ptr_eq(&t[0], &reused[0]));
+    }
+}

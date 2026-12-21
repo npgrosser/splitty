@@ -1290,13 +1290,13 @@ mod view_tests {
             click(window, "popover-handoff-take");
             assert!(window.pending_prompt().is_some());
             set(window, None);
-            window.simulate_prompt_answer("Return to Desktop");
+            window.simulate_prompt_answer("End on Quit");
             window.run_until_parked();
             assert!(next_action(&mut receiver).is_none());
             set(window, Some(vec!["work".into()]));
             open(window, &key);
             click(window, "popover-handoff-take");
-            window.simulate_prompt_answer("Return to Desktop");
+            window.simulate_prompt_answer("End on Quit");
             window.run_until_parked();
             assert!(!next_action(&mut receiver).unwrap().keep());
         });
@@ -2640,13 +2640,11 @@ impl Workspace {
                 "Keep Running After Quit",
                 move |this, _, cx| this.submit_handoff(action.clone(), cx),
             )
-            .detail("Keep this Screen in the local daemon")
+            .detail("Reopen Splitty to return to these live terminals")
         } else {
-            MenuEntry::new(
-                "handoff-take",
-                "Return to Desktop…",
-                move |this, window, cx| this.confirm_handoff_take(action.clone(), window, cx),
-            )
+            MenuEntry::new("handoff-take", "End on Quit…", move |this, window, cx| {
+                this.confirm_handoff_take(action.clone(), window, cx)
+            })
             .detail("End its terminals when Splitty quits")
         }
     }
@@ -2660,9 +2658,9 @@ impl Workspace {
         prompt::set_theme(&self.appearance, cx);
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Return this Screen to the desktop?",
-            Some("This removes it from the local daemon. Its terminals will end when you quit Splitty."),
-            &["Cancel", "Return to Desktop"],
+            "Stop keeping this Screen after quit?",
+            Some("Its terminals stay open now and will end when you quit Splitty."),
+            &["Cancel", "End on Quit"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -2769,11 +2767,7 @@ impl Workspace {
                     move |this, _, cx| {
                         if this.held_desktop_id(&screen) == Some(id.as_str()) {
                             cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
-                            this.show_handoff_notice(
-                                "Desktop ID copied. Use it with --resume-desktop after quitting."
-                                    .into(),
-                                cx,
-                            );
+                            this.show_handoff_notice("Desktop ID copied.".into(), cx);
                         }
                     },
                 ));
@@ -3581,6 +3575,13 @@ impl Workspace {
                             .text_size(chrome_rems(NOTE_TEXT))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(card_muted)
+                            .when(state == "Kept", |badge| {
+                                badge
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(Icon::new(IconName::Pin).size(chrome_rems(12.)))
+                            })
                             .child(state),
                     );
                 }

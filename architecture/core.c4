@@ -116,7 +116,7 @@ model {
     effect_runner -> template 'Extracted Template payload'
     effect_runner -> pty 'Backend, SessionHandle, CreateSessionOpts, subscriptions and events'
     pty -> shell_profiles 'ShellProfilesState, ShellSettings'
-    pty -> config 'run_dir and ensure_private_dir for the stable CLI link'
+    pty -> config 'Private directories for the stable CLI link and Codex thread hints'
     protocol -> config 'ensure_private_dir'
     pty -> splitty.transport.queue 'Bounded PTY subscribers share the client close and byte allowance'
     pty -> splitty.transport.budget 'Charge replay snapshots and live output until consumption'

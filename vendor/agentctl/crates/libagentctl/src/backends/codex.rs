@@ -1,4 +1,4 @@
-//! Codex's public queue command and read-only local app-server RPC.
+//! Codex's queue CLI, pooled reads and an explicit one-shot thread model change.
 use super::util;
 use crate::{
     Backend, DeliverOptions, Delivered, Error, ReadPage, ReadQuery, Result, TurnCompletion,
@@ -116,6 +116,9 @@ impl CodexBackend {
         .await
     }
     async fn client(&self) -> Result<WsClient> {
+        self.connect(false).await
+    }
+    async fn connect(&self, experimental: bool) -> Result<WsClient> {
         let path = self.socket_path()?;
         // Codex intentionally uses a symlink for this path. Check the resolved
         // socket's ownership instead of applying Claude's no-symlink rule.
@@ -143,11 +146,12 @@ impl CodexBackend {
             id: 0,
             timeout: self.options.timeout,
         };
+        let mut init = json!({"clientInfo":{"name":"agentctl","title":"agentctl session library","version":env!("CARGO_PKG_VERSION")}});
+        if experimental {
+            init["capabilities"] = json!({"experimentalApi":true});
+        }
         client
-            .call(
-                "initialize",
-                json!({"clientInfo":{"name":"agentctl","title":"agentctl session library","version":env!("CARGO_PKG_VERSION")}}),
-            )
+            .call("initialize", init)
             .await
             .map_err(RpcError::into_error)?;
         tokio::time::timeout(
@@ -293,6 +297,9 @@ impl WsClient {
             "thread/loaded/list",
             "thread/read",
             "thread/list",
+            "thread/goal/get",
+            "skills/list",
+            "model/list",
         ]
         .contains(&method)
         {
@@ -304,6 +311,30 @@ impl WsClient {
                 drop_connection: false,
             });
         }
+        self.exchange(method, params).await
+    }
+
+    // Consumes the freshly initialized connection. No pooled reconnect,
+    // retries, generic settings payload, turn mutation or config writes.
+    async fn change_model(mut self, id: &str, model: &str, effort: &str) -> Result<()> {
+        let result = self
+            .exchange(
+                "thread/settings/update",
+                json!({"threadId":id,"model":model,"effort":effort}),
+            )
+            .await
+            .map_err(|e| e.into_error().possibly_sent())?;
+        if !result.is_object() {
+            return Err(Error::incompatible("codex", "thread/settings/update").possibly_sent());
+        }
+        Ok(())
+    }
+
+    async fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> std::result::Result<Value, RpcError> {
         self.id += 1;
         let id = self.id;
         tokio::time::timeout(self.timeout, async {
@@ -600,7 +631,63 @@ impl Backend for CodexBackend {
     }
     async fn read(&self, session: &Session, query: &ReadQuery) -> Result<ReadPage> {
         let thread = self.read_thread(&session.id, true).await?;
-        read_history(&thread, session, query)
+        let mut page = read_history(&thread, session, query)?;
+        if query.include_context {
+            if let Some(raw) = thread["path"].as_str()
+                && let Some(path) = self.validate_rollout_path(raw).await
+            {
+                let id = session.id.clone();
+                page.context = tokio::task::spawn_blocking(move || rollout_context(&path, &id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+            }
+            let label = crate::NativeContext::label;
+            page.context.model = label(&thread["model"]).or(page.context.model);
+            page.context.effort = label(&thread["reasoningEffort"]).or(page.context.effort);
+        }
+        Ok(page)
+    }
+    async fn models(&self, session: &Session) -> Result<crate::NativeModels> {
+        check_model_target(session)?;
+        self.client().await?.model_catalog(&session.id).await
+    }
+    async fn set_model(&self, session: &Session, model: &str, effort: &str) -> Result<()> {
+        check_model_target(session)?;
+        let mut client = self.connect(true).await?;
+        // Validate on the same connection that will perform the change.
+        let catalog = client.model_catalog(&session.id).await?;
+        if !catalog
+            .choices
+            .iter()
+            .any(|choice| choice.id == model && choice.efforts.iter().any(|level| level == effort))
+        {
+            return Err(Error::invalid(
+                "model",
+                "Model and effort are unavailable for this thread",
+            ));
+        }
+        client.change_model(&session.id, model, effort).await
+    }
+    async fn active_goal(&self, session: &Session) -> Result<Option<bool>> {
+        check_identity(session)?;
+        let response = self
+            .rpc("thread/goal/get", json!({"threadId": session.id}))
+            .await?;
+        goal_active(&response, &session.id)
+    }
+    async fn skills(&self, session: &Session) -> Result<Vec<crate::NativeSkill>> {
+        check_identity(session)?;
+        let cwd = session
+            .cwd
+            .as_deref()
+            .filter(|s| Path::new(s).is_absolute())
+            .ok_or_else(|| Error::invalid("cwd", "Codex skills require a session directory"))?;
+        let response = self
+            .rpc("skills/list", json!({"cwds": [cwd], "forceReload": false}))
+            .await?;
+        enabled_skills(&response, cwd)
     }
     async fn history_revision(&self, session: &Session) -> Result<Option<String>> {
         // Active turns can mutate in-memory `thread/read` items before the
@@ -681,6 +768,162 @@ impl Backend for CodexBackend {
         .map_err(|_| Error::new(ErrorCode::Internal, "Codex usage task failed"))?
     }
 }
+// Match the native thread before using a bounded tail. A path from a previous
+// selection, a partial write or a missing turn context cannot grant authority.
+fn rollout_context(path: &Path, id: &str) -> Option<crate::NativeContext> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .try_into()
+                .ok()?,
+        )
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return None;
+    }
+    let mut first = Vec::new();
+    BufReader::new((&mut file).take(512 * 1024))
+        .read_until(b'\n', &mut first)
+        .ok()?;
+    let header: Value = serde_json::from_slice(&first).ok()?;
+    if header["type"] != "session_meta" || header["payload"]["id"] != id {
+        return None;
+    }
+    let start = meta.len().saturating_sub(1024 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = vec![];
+    file.take(meta.len() - start).read_to_end(&mut bytes).ok()?;
+    let mut obs = crate::NativeContext::default();
+    let label = crate::NativeContext::label;
+    for line in bytes.split_inclusive(|b| *b == b'\n').skip(1) {
+        if !line.ends_with(b"\n") || !line.starts_with(b"{") || line.len() > 256 * 1024 {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let row = &value["payload"];
+        if value["type"] == "turn_context" {
+            obs.input_tokens = None;
+            obs.window = None;
+            obs.model = label(&row["model"]);
+            obs.effort = label(&row["effort"]);
+            obs.permissions = label(&row["approval_policy"]);
+            obs.sandbox = label(&row["sandbox_policy"]["type"]);
+        } else if value["type"] == "event_msg" && row["type"] == "token_count" {
+            let info = &row["info"];
+            if let Some(n) = info["last_token_usage"]["input_tokens"].as_u64() {
+                obs.input_tokens = Some(n);
+                obs.window = info["model_context_window"].as_u64().filter(|w| *w > 0);
+            }
+        }
+    }
+    Some(obs)
+}
+
+fn check_model_target(session: &Session) -> Result<()> {
+    check_identity(session)?;
+    if session.parent.is_some()
+        || session.state.stale == Some(true)
+        || !session.can_receive
+        || !matches!(
+            session.state.status,
+            Status::Idle | Status::Busy | Status::Waiting
+        )
+    {
+        return Err(Error::new(
+            ErrorCode::SessionCannotReceive,
+            "Codex needs a live user thread",
+        ));
+    }
+    Ok(())
+}
+
+fn model_text(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control))
+}
+
+fn model_choice(row: &Value) -> Option<crate::NativeModel> {
+    if row["hidden"] != false {
+        return None;
+    }
+    // Codex uses the model field for selection. The catalog entry ID may differ.
+    let id = model_text(&row["model"])?;
+    let default_effort = model_text(&row["defaultReasoningEffort"])?;
+    let levels = row["supportedReasoningEfforts"].as_array()?;
+    if levels.len() > 64 {
+        return None;
+    }
+    let mut efforts = Vec::new();
+    for level in levels {
+        efforts.push(model_text(&level["reasoningEffort"])?.to_owned());
+    }
+    if efforts.is_empty() {
+        efforts.push(default_effort.to_owned());
+    }
+    Some(crate::NativeModel {
+        id: id.into(),
+        label: model_text(&row["displayName"]).unwrap_or(id).into(),
+        efforts,
+        default_effort: default_effort.into(),
+    })
+}
+
+impl WsClient {
+    async fn model_catalog(&mut self, id: &str) -> Result<crate::NativeModels> {
+        let response = self
+            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .await
+            .map_err(RpcError::into_error)?;
+        let thread = &response["thread"];
+        if thread["id"] != id || thread["threadSource"] == "thread_title" {
+            return Err(Error::incompatible("codex", "model thread identity"));
+        }
+        check_model_target(&normalize(thread)?)?;
+        let provider = model_text(&thread["modelProvider"])
+            .ok_or_else(|| Error::incompatible("codex", "model provider"))?;
+        let mut catalog = crate::NativeModels {
+            model: model_text(&thread["model"]).map(str::to_owned),
+            effort: model_text(&thread["reasoningEffort"]).map(str::to_owned),
+            choices: Vec::new(),
+        };
+        let mut cursor = Value::Null;
+        for _ in 0..16 {
+            let page = self
+                .call(
+                    "model/list",
+                    json!({
+                        "modelProvider":provider,"includeHidden":false,"limit":128,"cursor":cursor
+                    }),
+                )
+                .await
+                .map_err(RpcError::into_error)?;
+            let rows = page["data"]
+                .as_array()
+                .filter(|rows| rows.len() <= 128)
+                .ok_or_else(|| Error::incompatible("codex", "model/list"))?;
+            catalog.choices.extend(rows.iter().filter_map(model_choice));
+            let next = &page["nextCursor"];
+            if next.is_null() {
+                return Ok(catalog);
+            }
+            if !next.is_string() || next == &cursor {
+                break;
+            }
+            cursor = next.clone();
+        }
+        Err(Error::incompatible("codex", "model pagination"))
+    }
+}
+
 /// `token_count` events carry the last call's usage. Codex can repeat an event
 /// without a new call; the cumulative total then repeats too and is the key.
 fn usage_record(value: &Value, scan: &mut crate::usage::Scan) -> Option<crate::usage::UsageRecord> {
@@ -708,6 +951,84 @@ fn usage_record(value: &Value, scan: &mut crate::usage::Scan) -> Option<crate::u
     record.context_window = info["model_context_window"].as_u64();
     (record.total() > 0).then_some(record)
 }
+fn check_identity(session: &Session) -> Result<()> {
+    util::native_id(&session.address, "codex")?;
+    if session.backend != "codex" || session.address.id() != session.id {
+        return Err(Error::incompatible("codex", "session identity"));
+    }
+    Ok(())
+}
+
+fn goal_active(response: &Value, id: &str) -> Result<Option<bool>> {
+    let Some(goal) = response.get("goal") else {
+        return Ok(None);
+    };
+    if goal.is_null() {
+        return Ok(Some(false));
+    }
+    if goal["threadId"] != id {
+        return Err(Error::incompatible("codex", "thread/goal/get identity"));
+    }
+    Ok(match goal["status"].as_str() {
+        Some("active") => Some(true),
+        Some("paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete") => Some(false),
+        _ => None,
+    })
+}
+
+fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<crate::NativeSkill>> {
+    let [entry] = response["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err(Error::incompatible("codex", "skills/list"));
+    };
+    if entry["cwd"] != cwd {
+        return Err(Error::incompatible("codex", "skills/list directory"));
+    }
+    let skills = entry["skills"]
+        .as_array()
+        .ok_or_else(|| Error::incompatible("codex", "skills/list"))?;
+    Ok(skills
+        .iter()
+        .filter_map(|skill| {
+            if skill["enabled"] != true {
+                return None;
+            }
+            let name = skill["name"].as_str()?;
+            if name.is_empty()
+                || name.len() > 128
+                || !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+            {
+                return None;
+            }
+            let description = [
+                &skill["interface"]["shortDescription"],
+                &skill["shortDescription"],
+                &skill["description"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+            let description = truncate_chars(description, 240)
+                .replace(char::is_control, " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(crate::NativeSkill {
+                name: name.into(),
+                description,
+            })
+        })
+        .take(512)
+        .collect())
+}
+
 fn normalize(thread: &Value) -> Result<Session> {
     let id = thread["id"]
         .as_str()
@@ -774,7 +1095,16 @@ fn normalize(thread: &Value) -> Result<Session> {
     session.cwd = thread["cwd"].as_str().map(str::to_owned);
     session.started_at = util::timestamp(&thread["createdAt"]);
     session.updated_at = util::timestamp(&thread["updatedAt"]);
-    session.can_receive = status != Status::Offline
+    // Codex can load a separate parentless thread to generate a title.
+    // A blank name or an ephemeral flag alone does not identify this job.
+    let title_job = thread["threadSource"] == "thread_title";
+    if title_job {
+        session
+            .ext
+            .insert("thread_source".into(), "thread_title".into());
+    }
+    session.can_receive = !title_job
+        && status != Status::Offline
         && status != Status::Failed
         && thread["canAcceptDirectInput"] != false;
     session.receive_mode = Some(if session.can_receive {
@@ -1003,6 +1333,24 @@ fn position(address: &Address, items: &[Item<'_>], index: usize) -> Result<Curso
         anchor: anchor(items, index)?,
     })
 }
+fn tool_images(item: &Value) -> impl Iterator<Item = &Value> {
+    let blocks = match item["type"].as_str() {
+        Some("mcpToolCall") => item["result"]["content"].as_array(),
+        Some("dynamicToolCall") => item["contentItems"].as_array(),
+        _ => None,
+    };
+    blocks
+        .into_iter()
+        .flatten()
+        .filter(|b| match b["type"].as_str() {
+            Some("image") => b["data"].is_string() && b["mimeType"].is_string(),
+            Some("inputImage") => b["imageUrl"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("data:image/")),
+            _ => false,
+        })
+}
+
 fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<ReadPage> {
     if query.limit == 0 || query.limit > 1000 {
         return Err(Error::invalid(
@@ -1038,6 +1386,29 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
             ));
         }
         let (text, author, role, phase) = match item["type"].as_str() {
+            Some("imageGeneration") if query.include_images => (
+                if !item["failure"].is_null() || item["status"] == "failed" {
+                    "Image generation failed"
+                } else if item["result"].as_str().is_some_and(|s| !s.is_empty()) {
+                    "Generated image"
+                } else {
+                    "Generated image · preview unavailable"
+                }
+                .to_owned(),
+                Author::new(AuthorKind::Assistant, true),
+                Some(ConversationRole::Assistant),
+                None,
+            ),
+            Some("mcpToolCall" | "dynamicToolCall")
+                if query.include_images && tool_images(item).next().is_some() =>
+            {
+                (
+                    "Tool image".to_owned(),
+                    Author::new(AuthorKind::Assistant, true),
+                    Some(ConversationRole::Assistant),
+                    Some(Phase::Commentary),
+                )
+            }
             Some("agentMessage") => (
                 item["text"]
                     .as_str()
@@ -1101,9 +1472,74 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
         selected.has_more,
     );
     page.activities = selected.activities;
+    if query.include_images {
+        for native in &items {
+            let item = native.item;
+            let Some(entry) = page.entries.iter().find(|e| item["id"] == e.id) else {
+                continue;
+            };
+            if item["type"] == "imageGeneration" {
+                if let Some(data) = item["result"].as_str() {
+                    if data.starts_with("data:image/") {
+                        page.images.push(entry, data);
+                    } else {
+                        page.images.raster(entry, "image/png", data);
+                    }
+                }
+                continue;
+            }
+            if item["type"] != "userMessage" {
+                for block in tool_images(item) {
+                    if let Some(data) = block["imageUrl"]
+                        .as_str()
+                        .filter(|s| s.starts_with("data:image/"))
+                    {
+                        page.images.push(entry, data);
+                    } else if let (Some(mime), Some(data)) =
+                        (block["mimeType"].as_str(), block["data"].as_str())
+                    {
+                        page.images.raster(entry, mime, data);
+                    }
+                }
+                continue;
+            }
+            for block in item["content"].as_array().into_iter().flatten() {
+                let source = match block["type"].as_str() {
+                    Some("localImage") => block["path"]
+                        .as_str()
+                        .filter(|s| s.starts_with("/tmp/codex-clipboard-")),
+                    Some("image") => block["url"]
+                        .as_str()
+                        .filter(|s| s.starts_with("data:image/")),
+                    _ => None,
+                };
+                if let Some(source) = source {
+                    page.images.push(entry, source);
+                }
+            }
+        }
+    }
     let turns = thread["turns"]
         .as_array()
         .ok_or_else(|| Error::incompatible("codex", "turn history"))?;
+    // A previous turn can still contain an unfinished tool projection after
+    // interruption. Trust the live thread and its current turn together.
+    page.waiting_for_background = query.include_activity
+        && thread["status"]["type"] == "active"
+        && thread["status"]["activeFlags"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        && turns.last().is_some_and(|turn| {
+            turn["status"] == "inProgress"
+                && turn["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["type"] == "collabAgentToolCall"
+                            && item["senderThreadId"] == session.id
+                            && item["tool"] == "wait"
+                            && item["status"] == "inProgress"
+                    })
+                })
+        });
     let mut turn_spans = vec![(0usize, 0usize); turns.len()];
     let mut cursor_idx = 0usize;
     let mut visited_turns = 0usize;
@@ -1150,4 +1586,181 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
         }
     });
     Ok(page)
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    #[tokio::test]
+    async fn model_selection_checks_the_live_provider_and_never_retries_a_lost_reply() {
+        const ID: &str = "019a5f00-1111-7222-8333-444455556666";
+        const REJECT: [(&str, &str, &str); 7] = [
+            ("unloaded", "next", "low"),
+            ("unknown", "next", "low"),
+            ("title", "next", "low"),
+            ("provider", "next", "low"),
+            ("hidden", "hidden", "low"),
+            ("invalid", "next", "max"),
+            ("missing", "no-model", "low"),
+        ];
+        let thread = json!({"id":ID, "status":{"type":"idle"}, "modelProvider":"custom",
+            "model":"current", "reasoningEffort":"high", "threadSource":"user"});
+        let session = normalize(&thread).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let backend = CodexBackend::new(CodexOptions {
+            socket: Some(path),
+            home: Some(dir.path().into()),
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+        for status in [Status::Unknown, Status::Offline, Status::Failed] {
+            let mut s = session.clone();
+            s.state.status = status;
+            assert_eq!(
+                backend.models(&s).await.unwrap_err().code(),
+                ErrorCode::SessionCannotReceive
+            );
+            assert!(
+                !backend
+                    .set_model(&s, "next", "low")
+                    .await
+                    .unwrap_err()
+                    .as_protocol()
+                    .request_sent
+            );
+        }
+        let server = tokio::spawn(async move {
+            for case in std::iter::once("list")
+                .chain(REJECT.map(|(case, _, _)| case))
+                .chain(["change", "lost"])
+            {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut current = thread.clone();
+                match case {
+                    "unloaded" => current["status"]["type"] = json!("notLoaded"),
+                    "unknown" => current["id"] = json!("other"),
+                    "title" => current["threadSource"] = json!("thread_title"),
+                    "provider" => current["modelProvider"] = Value::Null,
+                    _ => {}
+                }
+                let mut methods = Vec::new();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let method = request["method"].as_str().unwrap();
+                    let params = &request["params"];
+                    methods.push(method.to_owned());
+                    let reply = match method {
+                        "initialize" => {
+                            assert_eq!(
+                                params["capabilities"]["experimentalApi"] == true,
+                                case != "list"
+                            );
+                            json!({})
+                        }
+                        "initialized" => continue,
+                        "thread/read" => {
+                            assert_eq!(*params, json!({"threadId":ID,"includeTurns":false}));
+                            json!({"thread":current})
+                        }
+                        "model/list" => {
+                            assert_eq!(params["modelProvider"], "custom");
+                            assert_eq!(params["includeHidden"], false);
+                            if params["cursor"].is_null() {
+                                json!({"data":[{"hidden":true,"model":"hidden","defaultReasoningEffort":"low",
+                                    "supportedReasoningEfforts":[]}],"nextCursor":"more"})
+                            } else {
+                                assert_eq!(params["cursor"], "more");
+                                json!({"data":[{"id":"catalog-entry","hidden":false,"model":"next","displayName":"Next",
+                                    "defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]})
+                            }
+                        }
+                        "thread/settings/update" => {
+                            assert!(matches!(case, "change" | "lost"));
+                            assert_eq!(
+                                *params,
+                                json!({"threadId":ID,"model":"next","effort":"low"})
+                            );
+                            if case == "lost" {
+                                break;
+                            }
+                            json!({})
+                        }
+                        _ => panic!("unexpected RPC {method}"),
+                    };
+                    ws.send(Message::Text(
+                        json!({"id":request["id"],"result":reply})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                let mut expected = vec!["initialize", "initialized", "thread/read"];
+                if matches!(
+                    case,
+                    "list" | "hidden" | "invalid" | "missing" | "change" | "lost"
+                ) {
+                    expected.extend(["model/list", "model/list"]);
+                }
+                if matches!(case, "change" | "lost") {
+                    expected.push("thread/settings/update");
+                }
+                assert_eq!(methods, expected);
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let catalog = backend.models(&session).await.unwrap();
+        assert_eq!(catalog.model.as_deref(), Some("current"));
+        assert_eq!(catalog.effort.as_deref(), Some("high"));
+        assert_eq!(catalog.choices.len(), 1);
+        assert_eq!(catalog.choices[0].id, "next");
+        assert_eq!(catalog.choices[0].efforts, ["low"]);
+        for (case, model, effort) in REJECT {
+            let err = backend
+                .set_model(&session, model, effort)
+                .await
+                .unwrap_err();
+            assert!(!err.as_protocol().request_sent, "{case}");
+        }
+        backend.set_model(&session, "next", "low").await.unwrap();
+        let err = backend
+            .set_model(&session, "next", "low")
+            .await
+            .unwrap_err();
+        assert!(err.as_protocol().request_sent);
+        assert!(!err.as_protocol().retryable);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn rollout_context_verifies_identity_and_ignores_partial_or_previous_turn_usage() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("thread.jsonl");
+        let text = concat!(
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\"}}\n",
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"test\",\"effort\":\"high\",\"approval_policy\":\"on-request\",\"sandbox_policy\":{\"type\":\"workspace-write\"}}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":1000,\"last_token_usage\":{\"input_tokens\":30},\"total_token_usage\":{\"input_tokens\":9345}}}}\n"
+        );
+        let other = r#"{"type":"turn_context","payload":{"model":"new"}}"#;
+        std::fs::write(&path, format!("{text}{other}")).unwrap();
+        assert!(rollout_context(&path, "unrelated").is_none());
+        let obs = rollout_context(&path, "thread").unwrap();
+        assert_eq!(obs.model.as_deref(), Some("test"));
+        assert_eq!(obs.effort.as_deref(), Some("high"));
+        assert_eq!(obs.permissions.as_deref(), Some("on-request"));
+        assert_eq!(obs.sandbox.as_deref(), Some("workspace-write"));
+        assert_eq!((obs.input_tokens, obs.window), (Some(30), Some(1000)));
+        std::fs::write(&path, format!("{text}{other}\n")).unwrap();
+        let obs = rollout_context(&path, "thread").unwrap();
+        assert_eq!(obs.model.as_deref(), Some("new"));
+        assert_eq!((obs.input_tokens, obs.window), (None, None));
+        assert!(obs.permissions.is_none());
+    }
 }

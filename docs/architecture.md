@@ -67,20 +67,66 @@ Once an attached view is wired, it measures its pane again and reports that size
 
 An optional `shellPid` on `attached` belongs to the current terminal binding.
 The client carries it through catalog refreshes for unchanged routes. The
-desktop checks local source ownership and attachment readiness before
+desktop checks source ownership and attachment readiness before
 exposing it to the agent adapter. A remote PID has no local meaning.
 
 The terminal stays subscribed while its pane displays the [agent session
 view](agent-sessions.md). Each pane retains its editor and selected address.
-The `splitty-agent` worker shares two lazy agentctl watches. Linux embeds
+The `splitty-agent` worker shares one lazy status watch per provider. Linux embeds
 it directly. The Windows app runs the adapter in the prepared local WSL
 distribution through the bundled backend’s hidden `desktop-agents` command.
 A versioned private pipe carries bounded queries, observations and explicit
 sends. Disconnect ends the subscriptions without retrying any sends. It does
-not affect the terminal owner. There is no SSH or daemon endpoint for chat.
-Chat panels subscribe to history events. The Agents menu subscribes to
-status on local attachment. Foreground CLI names can reveal the switch
+not affect the terminal owner. Compatible Linux SSH screens use the existing authenticated host
+bridge, scoped to attachments on that connection. The local relay checks
+the host welcome before advertising agent access. No additional listener
+or local PID lookup is involved. The Agents menu subscribes on attachment. Open chat panels reuse
+the catalog. Each provider publishes its initial snapshot atomically and
+can update independently of another provider’s timeout. Panels refresh
+the selected transcript on status changes and
+at one-second intervals. A stable native history revision allows reuse
+of a successful read. The private frame may carry selected history metadata
+and a bounded snapshot of verified worker descendants. Both fields are optional
+for mixed-version connections. Process samples expire independently of cached
+history. The worker checks PID and start ticks on the owning Linux host, including
+the registered worker behind a Claude attach client. It groups task IDs from
+standard output and error descriptor links without opening their targets.
+Subagents follow native conversation parent links independently of this tree.
+The active panel correlates foreground completion and waits with current
+native history. Goal and skill lookups run separately for that selection.
+The private frame carries optional observations and a resume sequence.
+Suspending the panel stops history polling and hint refreshes. The desktop
+can keep its last automatically linked page visible on return if the index
+still agrees. It waits for the matching resume sequence before enabling input.
+An explicit pin can also retain its page while a compatible host checks
+the client. A newer verified identity or clear supersedes the pin. Older
+hosts without a wake sequence and those that lose manual Codex choices
+keep a live subscription. Command completion edits a draft. Explicit
+handoff uses the desktop clipboard. The optional model catalog permits
+a typed setting on a live Codex thread. Its request shares acknowledgement
+ordering with sends and requires fresh target and provider validation.
+There is no general command execution request.
+The launcher and the observer share executable
+discovery for Claude Code and Codex unless the adapter has an explicit
+executable override. Foreground CLI names can reveal the switch
 without authorizing transcript reads or delivery.
+Claude foreground registrations are distinct from background jobs. For
+background jobs the host checks the native attachment journal, process
+start ticks and watched worker registry. A journal-confirmed direct client
+additionally requires the exact eight-hex-digit `attach` argument. Only
+this client type triggers a bounded command-line check. No command line
+is retained or sent. The chooser needs one active client and one watched
+worker. Shared-service thread creation times narrow previews only.
+
+The Linux PTY reader verifies OSC 7577 resume reports against a per-terminal
+nonce generated at spawn. It records only a frontend PID, start ticks and
+an optional thread ID under a boot- and shell-specific key in a private
+cache. Clear reports revoke the previous ID. The sender can see the nonce.
+The host also checks foreground group, terminal ancestry and live native
+thread before linking, then repeats the checks for explicit sends.
+No reported command is executed. A keeper started before this capability
+continues to use the previous discovery paths.
+
 The index uses opaque pane IDs. Each window revalidates the terminal binding.
 Bounded channels deliver the newest snapshot to each panel. History comes
 from native adapter reads. The terminal stream never drives message parsing.
@@ -139,12 +185,12 @@ No mux-level attach/detach — the client gets screen state via `mux.resync` on 
 ### Client connections
 
 The native workspace uses one orchestration loop on Unix and Windows. Its concrete
-`OwnedService` owns either an in-process service or an existing WSL distribution's
-explicitly configured helper. Windows passes the distribution, absolute Linux
+`OwnedService` opens the sibling CLI on Linux and macOS or the selected helper
+in WSL. Unix fixtures can also own an in-process service. Windows passes the distribution, absolute Linux
 backend path and isolated configuration directory as separate `wsl.exe --exec env`
 arguments; it performs no provisioning, daemon discovery or shell interpolation.
 The helper carries independent session and API streams belonging to the same
-service. Closing the window joins those streams and the owned helper; successful
+service. Desktop exit joins those streams and the relay. The private worker can outlive it with kept Screens. For the relay, successful
 cleanup requires an observed successful exit, not merely a closed carrier or a
 forcibly terminated bridge. Existing released launchers retain their compatible
 owner-close API.
@@ -232,10 +278,10 @@ reopen a browser or overwrite an already recorded dispatch outcome.
 
 The native app `splitty-gpui`, the default desktop app, uses `splitty-client-core` as a UI-free
 adapter over one native connection per source and an isolated owned service. It names no other
-crate of the workspace. Client-core links the server only on Linux and macOS, to start it
-in-process (`embedded`) and connect to it over the same framed pipe and handshake a remote
-client uses (`connection`, `api_stream`); every other module reaches the service through those
-streams, and ending the service is one call of the server's runtime. The architecture check
+crate of the workspace. Client-core links the server only on Linux and macOS, where
+fixtures can run an embedded server in process. Ordinary desktop startup opens
+the private helper through `owned_service`. Other modules reach the service
+through framed streams (`connection`, `api_stream`). The architecture check
 enforces both (`architecture/README.md`, "What the test checks"); tests may build services
 of their own anywhere. The explicit
 `native_workspace` module owns the worker, command/update API and bounded retries
@@ -1139,6 +1185,14 @@ The native editor (`splitty-gpui`, `workspace/scratchpad.rs`, `ScratchpadVersion
 
 ## Pasted Images
 
+The agent composer keeps validated bytes in the addressed draft on the desktop.
+It uses the same source store on explicit send. A reply is usable only for
+the original request, source generation, terminal, session and unchanged draft.
+The current agent transport receives one message with host paths through
+the normal receipt machinery. No PTY input is generated. The adapter exposes
+bounded raster thumbnails from typed native records. The pane also retains
+a bounded in-memory preview cache keyed by send identity and address.
+
 The native client stores pasted images on the pane's own server, then inserts the returned path. The native workspace worker owns the transfer and captures the pane's source and connection generation; disconnect or replacement prevents insertion into another session.
 
 The client sends `save_image` (base64, at most 10 MiB, which stays under the 16 MiB the hub and the bridge carry) on the pane's connection and waits 30 s for `image_saved` or `image_failed` with its request id; a server older than `save_image` may reject the message, which the client reports as needing an update. The answer's path must be absolute and plain text, since it comes from the host. A disconnected connection never queues `save_image`. On the server the dispatcher hands the image to the protocol's paste store, which checks the leading bytes, stores it under a name of its own in `splitty/paste/` of the cache directory (0700, the file 0600, created new) and first removes pastes older than 24 hours and beyond the newest 100. The hub relays both messages like any other.
@@ -1177,13 +1231,21 @@ The native annotation implementation is described under Native functions added a
 
 ## Server Modes
 
-### Opt-in desktop handoff
+### Local Screen lifetime
 
-The [handoff desktop](desktop-handoff.md) uses an embedded runtime in a detached helper. The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect. A change to Screen lifetime is serialized with owner departure and checked under the mux lock. A transition guard prevents new terminals entering a held Screen, moving a held terminal elsewhere or inheriting a previous grant after closure.
+The [desktop](desktop-handoff.md) uses an embedded runtime in a detached helper.
+On ordinary startup, `desktop-handoff open` tries local instance directories in
+stable order with a bounded discovery budget. The private helper authorizes the
+existing resume request only when it has kept Screens and no owner. A successful
+claim recovers the whole desktop. If no claim succeeds, the launcher creates a
+fresh helper. Recovery by ID targets only that instance. SSH Screen restoration
+runs independently of this choice.
+
+The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect. A change to Screen lifetime is serialized with owner departure and checked under the mux lock. A transition guard prevents new terminals entering a held Screen, moving a held terminal elsewhere or inheriting a previous grant after closure.
 
 The local drawer reads `desktopHandoff.get` and sends `desktopHandoff.update` with a Screen revision and a member session. Only the local main connection has this authority. The helper validates both at the lifetime decision, shared with the CLI.
 
-The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. On owner loss the helper revokes job grants, closes private Screens and waits for an explicit resume if any retained Screen remains. A daemon restart leaves the helper running. A helper crash ends its terminals.
+The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. On owner loss the helper revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. A daemon restart leaves the helper running. A helper crash ends its terminals.
 
 ### Managed-job restore
 
@@ -1202,10 +1264,10 @@ Ordinary embedded and daemon startup use the following lifetime rules.
 
 | Mode | `serverMode` | Behavior |
 |------|-------------|----------|
-| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The native app embeds it in-process on macOS/Linux; on Windows it runs it in WSL as an owned `desktop-backend --owner` child over native pipes. |
+| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The helper closes ordinary Screens on desktop exit and retains explicitly kept Screens until closed or returned. |
 | **Daemon** | `"daemon"` | Server runs as background process. State persisted to `state.json` after every dispatch. Sessions run in keepers, which outlive the daemon and which the next daemon adopts; only sessions whose keeper is gone are respawned |
 
-The desktop app always owns its local backend. On macOS/Linux, the native app constructs the shared service runtime in-process (`splitty-client-core`, `embedded`) with local terminals and no keeper directory; startup does not inspect daemon discovery or keeper sockets. Shutdown closes this runtime's client connections and waits for its jobs and terminals to end. A separately started daemon and its kept sessions are independent. The window connects over the same framed pipe and handshake a remote client uses (`connection`, `api_stream`); startup creates no terminal-service TCP listener.
+The desktop app connects to a private helper over framed pipes without a terminal-service TCP listener. Startup leaves independent daemon discovery and keeper sockets alone. Choosing to keep a Screen uses the local daemon to broker same-account access. Ending retention goes directly to the private helper, which still checks the Screen, membership and active attachments when the broker has stopped.
 
 **`PATH`.** Started from the Dock, the Finder or a Linux desktop launcher, the native app has the launcher's `PATH` (macOS: launchd's `/usr/bin:/bin:/usr/sbin:/sbin`), not the one the user's shell startup builds, and so has everything it starts without a shell: `ssh` and the `ProxyCommand` of the user's SSH configuration (such as `gcloud` from `/opt/homebrew/bin`), and the embedded server's managed jobs. Terminals are not affected; their login shells set their own. The app does not adopt the login shell's `PATH` (a finding in `docs/issues/openspec-baseline-findings.md`). A daemon has the `PATH` of whatever started it.
 
@@ -1221,13 +1283,13 @@ Authorized daemon start/restart and `remote-handshake --ensure-daemon` prepare t
 
 `desktop-backend --transport native-v1 --backend embedded` is an owned child-pipe adapter. It negotiates framing before constructing the service, never discovers or adopts a local daemon or keeper, and sends only native frames on stdout. EOF, broken output or launcher death ends its sessions/jobs while an independent daemon keeps running. The service runtime exposes an optional owner-control socket with a narrow route set. Transport closure starts cleanup independently of pending API input. Shutdown seals PTY creation, waits for admitted spawns, and terminates both active sessions and children still exiting after a tab was closed. The lifecycle owner sends TERM, escalates to KILL after 500 ms, and confirms the child exit before the helper exits. Ordinary local input uses nonblocking ordered writes with a deadline, so a program that never reads cannot hold the executor or shutdown hostage. `splitty attach` uses the same verified native connector and retains delivery credit while consuming output.
 
-The embedded `--owner` carrier retains one runtime across independent connections and fixed host streams through its Hub; the native Windows app starts its WSL backend this way (`splitty-client-core`, `owned_service`). Native framing carries bounded 64 KiB chunks with per-stream consumption waits; cancellation uses reserved controls and bounded cancellation-before-open tombstones. Invalid host opens affect only their stream. Inner service EOF drains final bytes before stream closure, while app-owner EOF shuts down the runtime.
+The embedded `--owner` carrier retains one runtime across independent connections and fixed host streams through its Hub; the desktop helper uses the same carrier with replaceable owners. Native framing carries bounded 64 KiB chunks with per-stream consumption waits; cancellation uses reserved controls and bounded cancellation-before-open tombstones. Invalid host opens affect only their stream. Inner service EOF drains final bytes before stream closure, while app-owner EOF ends ownership. Only a desktop helper with retained Screens keeps the runtime alive.
 
 Native client completion also joins its owned embedded service task. Client and child-bridge completion runs in separate cleanup tasks so abandoning a completion wait cannot release carrier/stream slots before cleanup. An unfinished embedded negotiation keeps its caller-side opening with the service task, including when its caller is abandoned. Native host relays keep an acquired bridge through failed final progress, rejected Ready, prelude errors and the initial-welcome timeout, and await its cleanup before returning.
 
 SSH setup receives a native owner context for each attempt. It checks revocation before spawning, shares that owner's byte budget, and kills and waits for its setup command on cancellation. The native preparation loop signals cancellation and await setup completion instead of dropping the opening future. A backend peer has a child context: it shares the parent's budget and synchronously rejects new or queued work after parent revocation, but a host protocol failure does not revoke the owner before it can report that failure. A retained watcher wakes blocked IO and is joined during cleanup; pending receives and every resumed write also check the parent directly so watcher scheduling cannot admit stale input.
 
-On Windows the native app reaches its WSL backend through `splitty-remote`'s `owner::Owner` over `wsl.exe` pipes. The owner client shares one embedded helper across independent streams; each inner stream has separate framing, credit and cancellation. App EOF closes the owner and its local jobs; on exit the app closes input, waits up to 3 seconds and then terminates only its bridge, never the distribution.
+On Windows the native app reaches its WSL backend through `splitty-remote`'s `owner::Owner` over `wsl.exe` pipes. The owner client shares one embedded helper across independent streams; each inner stream has separate framing, credit and cancellation. App EOF closes the owner and ordinary local Screens. Kept Screens stay with the helper. On exit the app closes input, waits up to 3 seconds and then terminates only its bridge, never the distribution.
 
 The memory contract covers application-owned transport buffers, including retained native output. Generic framework replies, unrelated engine storage and total process RSS are excluded. Application transport limits and delivery ownership remain enforced; they do not claim framework-wide memory bounds.
 
@@ -1235,7 +1297,7 @@ The memory contract covers application-owned transport buffers, including retain
 
 | Surface | Source and authority | Lifetime |
 |---|---|---|
-| Native app local service | `splitty-client-core` `embedded` constructs the Unix service in-process; Windows uses `owned_service` and one owned `desktop-backend --owner` pipe into WSL | App-owned; no TCP bind |
+| Native app local service | `splitty-client-core` opens one private desktop helper via `owned_service` on Unix or through WSL on Windows | App-owned by default, individual Screens may survive quit, no TCP bind |
 | Daemon client endpoint | `native::endpoint`, private Unix listener, verified owner/instance | Explicit daemon; no TCP bind |
 | Owner control socket | `control::router`, private Unix HTTP framing and peer UID check; existing control, job and grant-administration routes | Service-owned; no TCP bind |
 | Agent grant socket | `control::jobs`, private per-grant Unix listener with job-only authority and peer UID check | Revocation ends access, not the job |

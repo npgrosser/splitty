@@ -49,6 +49,7 @@ impl Store {
         ctl: &AgentCtl,
         to: &Address,
         text: String,
+        id: String,
     ) -> Result<(), &'static str> {
         const STORAGE: &str = "Cannot save receipt. Nothing sent.";
         let dir = self.folder(to).ok_or(STORAGE)?;
@@ -58,7 +59,7 @@ impl Store {
             .create(&dir)
             .await
             .map_err(|_| STORAGE)?;
-        let id = libagentctl::new_message_id();
+
         let pending = SendReceipt::new(
             to.clone(),
             &id,
@@ -97,13 +98,21 @@ impl Store {
         };
         let mut ids = Vec::new();
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Some(id) = entry.file_name().to_str().filter(|id| valid_message_id(id)) {
-                ids.push(id.to_owned());
+            let name = entry.file_name();
+            if let Some(id) = name.to_str().filter(|id| valid_message_id(id)) {
+                // IDs can be reserved by two open panels in the opposite
+                // order to actual sends. Order by receipt write time.
+                let Ok(meta) = entry.metadata().await else {
+                    continue;
+                };
+                if meta.is_file() && meta.len() <= 64 * 1024 {
+                    ids.push((meta.modified().ok(), id.to_owned()));
+                }
             }
         }
         ids.sort_unstable();
         let mut rows = Vec::new();
-        for id in ids.into_iter().rev().take(3) {
+        for (_, id) in ids.into_iter().rev().take(3) {
             let path = dir.join(id.as_str());
             let Ok(meta) = fs::symlink_metadata(&path).await else {
                 continue;
@@ -143,6 +152,7 @@ impl Store {
                     Err(_) => (None, format!("{transport} · tracking unavailable")),
                 };
             rows.push(DeliveryRow {
+                message_id: id,
                 matched,
                 label: format!("{label}  {evidence}"),
             });

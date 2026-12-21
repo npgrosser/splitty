@@ -17,10 +17,11 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Explicit opt-in for a desktop backed by a private helper. A resume
-/// always names a specific existing instance, never the latest one.
+/// Ordinary startup reuses an available private desktop. Test workspaces
+/// always start fresh and explicit recovery requires an exact instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopHandoff {
+    Open,
     Start,
     Resume(Uuid),
 }
@@ -41,6 +42,7 @@ impl DesktopHandoff {
 
     fn arguments(self) -> Vec<String> {
         match self {
+            Self::Open => vec!["desktop-handoff".into(), "open".into()],
             Self::Start => vec!["desktop-handoff".into(), "start".into()],
             Self::Resume(id) => vec![
                 "desktop-handoff".into(),
@@ -328,8 +330,8 @@ impl From<crate::EmbeddedService> for OwnedService {
     }
 }
 impl OwnedService {
-    /// A handoff desktop projects only the helper's workspace on startup.
-    /// Its remote tabs must not overwrite those of the ordinary desktop.
+    /// An owner-backed workspace supports per-Screen retention. This is
+    /// independent of the hub's remembered remote Screens.
     pub fn is_handoff(&self) -> bool {
         matches!(self, Self::Owned { handoff: true, .. })
     }
@@ -464,6 +466,7 @@ mod tests {
     fn handoff_uses_only_the_packaged_cli_beside_the_app() {
         let application = std::path::Path::new("/test package/bin/splitty-gpui");
         for (request, expected) in [
+            (DesktopHandoff::Open, vec!["desktop-handoff", "open"]),
             (DesktopHandoff::Start, vec!["desktop-handoff", "start"]),
             (
                 DesktopHandoff::resume(INSTANCE).unwrap(),
@@ -478,7 +481,7 @@ mod tests {
 
     #[test]
     fn handoff_preserves_selected_and_explicit_wsl_launch_targets() {
-        let selected = sample_launch().with_handoff(Some(DesktopHandoff::Start));
+        let selected = sample_launch().with_handoff(Some(DesktopHandoff::Open));
         assert_eq!(
             selected.arguments(),
             [
@@ -488,7 +491,7 @@ mod tests {
                 "env",
                 "/home/a/splitty",
                 "desktop-handoff",
-                "start",
+                "open",
             ]
         );
         let explicit = WslLaunch::new(

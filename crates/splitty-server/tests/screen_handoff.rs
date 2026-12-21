@@ -126,7 +126,7 @@ impl Sandbox {
     }
 
     async fn start(&mut self) -> (Arc<Owner>, Connection) {
-        let owner = self.launch(&["desktop-handoff", "start"]).await.unwrap();
+        let owner = self.launch(&["desktop-handoff", "open"]).await.unwrap();
         let client = connect(&owner).await;
         let instance = &client.ready().instance;
         assert_eq!(instance.len(), 32);
@@ -270,10 +270,12 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         // Even a failed assertion after keep must release the detached helper.
         if let Some(path) = self.control.as_ref().filter(|path| path.exists()) {
-            let _ = self
-                .command(&["close-screen", "--screen", WORK])
-                .env("SPLITTY_SOCK", path)
-                .output();
+            for screen in [WORK, "second"] {
+                let _ = self
+                    .command(&["close-screen", "--screen", screen])
+                    .env("SPLITTY_SOCK", path)
+                    .output();
+            }
         }
         if self.config.join("daemon.json").exists() {
             let _ = self.command(&["daemon", "stop", "--end-sessions"]).output();
@@ -819,11 +821,9 @@ while read -r line; do printf '%s\n' "$line"; done
     })
     .await;
     sandbox.assert_work(&instance, &[shell, agent]);
-    let second = sandbox
-        .launch(&["desktop-handoff", "resume", &instance])
-        .await
-        .unwrap();
+    let second = sandbox.launch(&["desktop-handoff", "open"]).await.unwrap();
     let mut resumed = connect(&second).await;
+    assert_eq!(resumed.ready().instance, instance);
     let restored = request(&mut resumed, "mux.screen", json!({"id":WORK})).await;
     assert_eq!(restored["panes"]["agent"]["sessionId"], session);
     let bytes = timeout(LIMIT, snapshot(&second, session))
@@ -842,6 +842,94 @@ while read -r line; do printf '%s\n' "$line"; done
     second.close_result().await.unwrap();
     wait("returned agent and helper exit", || {
         !sandbox.control.as_ref().unwrap().exists()
+    })
+    .await;
+}
+
+// Only real concurrent launchers can prove that the private listener
+// grants a single owner and that processes survive a broker shutdown.
+#[tokio::test]
+async fn ordinary_start_reclaims_the_whole_desktop_once_without_a_daemon() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mut sandbox = Sandbox::new();
+    let open = ["desktop-handoff", "open"];
+    let (owner, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
+    let first = sandbox.create(&mut client, WORK).await;
+    let second = sandbox.create(&mut client, "second").await;
+    let private = sandbox.create(&mut client, "private").await;
+    assert!(!sandbox.config.join("daemon.json").exists());
+    sandbox.handoff(&mut client, &first, "keep").await;
+    sandbox.handoff(&mut client, &second, "keep").await;
+
+    // Launching again while the first desktop is open must not take it over.
+    let other = sandbox.launch(&open).await.unwrap();
+    let mut independent = connect(&other).await;
+    assert_ne!(independent.ready().instance, instance);
+    assert_eq!(
+        request(&mut independent, "mux.status", json!({})).await["screens"],
+        0
+    );
+    independent.finish().await.unwrap();
+    other.close_result().await.unwrap();
+
+    sandbox.cli(&["daemon", "stop"]);
+    client.finish().await.unwrap();
+    owner.close_result().await.unwrap();
+    wait("private pane shutdown", || !private.alive()).await;
+    // A previous crash may leave an unresponsive or dead socket first.
+    let dir = sandbox.config.join("run/d").join("0".repeat(32));
+    splitty_core::config::ensure_private_dir(&dir).unwrap();
+    let socket = dir.join("s");
+    let stalled = tokio::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let (a, b) = tokio::join!(sandbox.launch(&open), sandbox.launch(&open));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    drop(stalled);
+    let mut left = connect(&a).await;
+    let mut right = connect(&b).await;
+    assert_ne!(
+        left.ready().instance == instance,
+        right.ready().instance == instance
+    );
+    let (resumed, fresh) = if left.ready().instance == instance {
+        (&mut left, &mut right)
+    } else {
+        (&mut right, &mut left)
+    };
+    assert_eq!(request(fresh, "mux.status", json!({})).await["screens"], 0);
+    assert_eq!(
+        request(resumed, "mux.status", json!({})).await["screens"],
+        2
+    );
+    assert_eq!(
+        request(resumed, "desktopHandoff.get", json!({})).await["screens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for shell in [&first, &second] {
+        assert_eq!(
+            sandbox.run(resumed, &shell.session, IDENTITY).await,
+            format!(
+                "{} {}",
+                shell.pid,
+                sandbox.control.as_ref().unwrap().display()
+            )
+        );
+        sandbox.handoff(resumed, shell, "take").await;
+    }
+    assert!(!sandbox.config.join("daemon.json").exists());
+    left.finish().await.unwrap();
+    right.finish().await.unwrap();
+    a.close_result().await.unwrap();
+    b.close_result().await.unwrap();
+    wait("ordinary closure after return", || {
+        !first.alive() && !second.alive()
     })
     .await;
 }

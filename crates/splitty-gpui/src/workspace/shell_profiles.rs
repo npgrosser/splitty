@@ -1,4 +1,4 @@
-//! Presentation of service-owned local shell choices for one captured tab source.
+//! Local shell profiles and source-specific agent launchers for one captured tab.
 use super::*;
 use gpui_kit::Modifiers;
 use splitty_client_core::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
@@ -30,6 +30,22 @@ fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
 struct Confirmation {
     cli: AgentCli,
     nonce: Uuid,
+}
+
+/// Shared accents for the tab picker, the pane header and chat avatars.
+pub(super) fn agent_color(backend: &str, cx: &App) -> Hsla {
+    let (dark, light) = match backend {
+        "claude" => (0xe88761, 0xba4b20),
+        "codex" => (0x78b5ff, 0x1767be),
+        "agy" => (0xb99aff, 0x7541cc),
+        _ => return cx.theme().info,
+    };
+    rgb(if cx.theme().mode.is_dark() {
+        dark
+    } else {
+        light
+    })
+    .into()
 }
 
 fn agent_name(cli: AgentCli) -> &'static str {
@@ -233,6 +249,7 @@ impl ProfilePicker {
     pub(super) fn valid_for(&self, model: &SourceWorkspace) -> bool {
         let source = &self.source;
         if model.source_token() != source.route.source_token()
+            || (model.target().is_some() && model.remote_agent_launchers().is_empty())
             || model.shown_screen_id() != Some(source.slot.screen().screen_id())
             || model.screen_key(source.slot.screen().screen_id()) != *source.slot.screen()
         {
@@ -268,7 +285,9 @@ impl Workspace {
         {
             return;
         }
-        if let Some(picker) = self.profile_picker.as_mut() {
+        if let Some(picker) = self.profile_picker.as_mut().filter(|picker| {
+            picker.source.route.source_token().connection_id() == snapshot.connection_id()
+        }) {
             let choices = available(&snapshot);
             if !picker
                 .selected
@@ -363,9 +382,13 @@ impl Workspace {
             self.close_profile_picker(window, cx);
             return;
         }
-        let Some(model) = self.local_model() else {
+        let Some(model) = self.selected_model() else {
             return;
         };
+        let remote = self.is_remote_selected();
+        if remote && model.remote_agent_launchers().is_empty() {
+            return;
+        }
         let Some(screen) = model.shown_screen_id() else {
             return;
         };
@@ -384,28 +407,38 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let selected = self.profiles.as_ref().and_then(|snapshot| {
-            let state = snapshot.state();
-            state
-                .profiles
-                .iter()
-                .find(|profile| {
-                    profile.id == state.default_profile_id && profile.enabled && profile.available
-                })
-                .or_else(|| {
-                    state
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.enabled && profile.available)
-                })
-                .map(|profile| profile.id.clone())
-        });
+        let selected = if remote {
+            model
+                .remote_agent_launchers()
+                .first()
+                .copied()
+                .map(Choice::Agent)
+        } else {
+            self.profiles.as_ref().and_then(|snapshot| {
+                let state = snapshot.state();
+                state
+                    .profiles
+                    .iter()
+                    .find(|profile| {
+                        profile.id == state.default_profile_id
+                            && profile.enabled
+                            && profile.available
+                    })
+                    .or_else(|| {
+                        state
+                            .profiles
+                            .iter()
+                            .find(|profile| profile.enabled && profile.available)
+                    })
+                    .map(|profile| Choice::Shell(profile.id.clone()))
+            })
+        };
         self.profile_picker = Some(ProfilePicker {
             source: ProfileSource {
                 route,
                 slot: model.screen_key(screen).layout_key(slot),
             },
-            selected: selected.map(Choice::Shell),
+            selected,
             confirmation: None,
             scroll: ScrollHandle::new(),
             from_key: false,
@@ -414,10 +447,22 @@ impl Workspace {
     }
 
     fn move_profile_choice(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.profiles.as_ref() else {
+        let Some(model) = self.selected_model() else {
             return;
         };
-        let choices = available(snapshot);
+        let snapshot = self
+            .profiles
+            .as_ref()
+            .filter(|_| !self.is_remote_selected());
+        let choices = match snapshot {
+            Some(snapshot) => available(snapshot),
+            None => model
+                .remote_agent_launchers()
+                .iter()
+                .copied()
+                .map(Choice::Agent)
+                .collect(),
+        };
         let Some(picker) = self.profile_picker.as_mut() else {
             return;
         };
@@ -435,6 +480,11 @@ impl Workspace {
         };
         let choice = &choices[index];
         picker.selected = Some(choice.clone());
+        let Some(snapshot) = snapshot else {
+            picker.scroll.scroll_to_item(1 + index);
+            cx.notify();
+            return;
+        };
         let mut shells = snapshot.state().profiles.iter().filter(|p| p.enabled);
         let row = match choice {
             Choice::Shell(id) => shells.position(|p| p.id == *id),
@@ -540,14 +590,20 @@ impl Workspace {
         }
         let route = &picker.source.route;
         let source = route.source_token();
-        if self.is_remote_selected()
-            || self.destination != Destination::Screens
-            || !self
-                .local_model()
-                .is_some_and(|model| picker.valid_for(model))
-            || !self.profiles.as_ref().is_some_and(|s| {
-                s.connection_id() == source.connection_id() && installed(s).any(|a| a == cli)
-            })
+        let available = self.selected_model().is_some_and(|model| {
+            picker.valid_for(model)
+                && if self.is_remote_selected() {
+                    confirmed.is_none() && model.remote_agent_launchers().contains(&cli)
+                } else {
+                    self.profiles.as_ref().is_some_and(|s| {
+                        s.connection_id() == source.connection_id()
+                            && installed(s).any(|a| a == cli)
+                    })
+                }
+        });
+        if self.destination != Destination::Screens
+            || self.execution_token(source.source_id()) != Some(source)
+            || !available
         {
             self.status = "Agent or terminal changed. Reopen the tab menu.".into();
             self.close_profile_picker(window, cx);
@@ -662,7 +718,8 @@ impl Workspace {
         let mut count = 0;
         // The default profile is the one the new-tab key opens.
         let new_tab_key = crate::keys::label(KeyCommand::NewTab, cx);
-        if let Some(snapshot) = &self.profiles {
+        let remote = self.is_remote_selected();
+        if let Some(snapshot) = self.profiles.as_ref().filter(|_| !remote) {
             for (index, profile) in snapshot
                 .state()
                 .profiles
@@ -733,7 +790,7 @@ impl Workspace {
                 entries = entries.child(row);
             }
         }
-        if count == 0 {
+        if count == 0 && !remote {
             entries = entries.child(menu_style::disabled_item(colors).child(
                 if self.profiles.is_some() {
                     "No enabled shell profiles"
@@ -742,44 +799,61 @@ impl Workspace {
                 },
             ));
         }
-        if let Some(snapshot) = &self.profiles {
-            for (index, cli) in installed(snapshot).enumerate() {
-                if index == 0 {
+        let agents = if remote {
+            self.selected_model()?.remote_agent_launchers().to_vec()
+        } else {
+            self.profiles.iter().flat_map(|s| installed(s)).collect()
+        };
+        for (index, cli) in agents.into_iter().enumerate() {
+            if index == 0 {
+                if remote {
+                    entries = entries.child(menu_style::caption(
+                        colors,
+                        format!("SSH · {}", hosts::display(self.selected_model()?.target()?)),
+                    ));
+                } else {
                     entries = entries
                         .child(menu_style::separator(colors))
                         .child(menu_style::caption(colors, "Agents"));
                 }
-                let selected = picker.selected == Some(Choice::Agent(cli));
-                entries = entries.child(
-                    menu_style::item(colors, selected, false)
-                        .id(SharedString::from(format!("launch-{}", cli.id())))
-                        .debug_selector(move || format!("launch-{}", cli.id()))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Icon::new(IconName::Sparkles).small())
-                                .child(agent_name(cli)),
-                        )
-                        .child(menu_style::detail(colors, "Chat", selected))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            let mods = event.modifiers();
-                            if mods.alt && mods.shift {
-                                if let Some(picker) = &mut this.profile_picker {
-                                    picker.confirmation = Some(Confirmation {
-                                        cli,
-                                        nonce: Uuid::new_v4(),
-                                    });
-                                    cx.notify();
-                                }
-                            } else {
-                                this.choose_agent(cli, None, window, cx);
-                            }
-                        })),
-                );
             }
+            let selected = picker.selected == Some(Choice::Agent(cli));
+            entries = entries.child(
+                menu_style::item(colors, selected, false)
+                    .id(SharedString::from(format!("launch-{}", cli.id())))
+                    .debug_selector(move || format!("launch-{}", cli.id()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Sparkles)
+                                    .small()
+                                    .text_color(agent_color(cli.id(), cx)),
+                            )
+                            .child(agent_name(cli)),
+                    )
+                    .child(menu_style::detail(colors, "Chat", selected))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let mods = event.modifiers();
+                        if mods.alt && mods.shift {
+                            if remote {
+                                return;
+                            }
+                            if let Some(picker) = &mut this.profile_picker {
+                                picker.confirmation = Some(Confirmation {
+                                    cli,
+                                    nonce: Uuid::new_v4(),
+                                });
+                                cx.notify();
+                            }
+                        } else {
+                            this.choose_agent(cli, None, window, cx);
+                        }
+                    })),
+            );
         }
         let menu = menu_style::panel(colors)
             .id("shell-profile-picker")
@@ -788,9 +862,12 @@ impl Workspace {
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .when_some(self.profiles_error.as_ref(), |menu, reason| {
-                menu.child(menu_style::caption(colors, format!("Profiles: {reason}")))
-            })
+            .when_some(
+                self.profiles_error.as_ref().filter(|_| !remote),
+                |menu, reason| {
+                    menu.child(menu_style::caption(colors, format!("Profiles: {reason}")))
+                },
+            )
             .child(entries);
         Some(menu.into_any_element())
     }

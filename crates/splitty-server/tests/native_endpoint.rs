@@ -139,3 +139,91 @@ sys.exit(0 if data == b'' else 19)
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+// A new process is necessary to isolate HOME, PATH and process-wide launcher
+// discovery. Exercise the same private stdin/stdout endpoint used from Windows.
+#[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+#[tokio::test]
+async fn agent_helper_finds_user_local_clis_and_follows_the_first_transcript() {
+    use serde_json::json;
+    use std::fs;
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    let registry = home.path().join(".claude/sessions");
+    let project = home.path().join(".claude/projects/project");
+    for dir in [&bin, &registry, &project] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let pid = std::process::id();
+    let id = "44ccc99d-3001-4ad3-8800-6a576bf56ec9";
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let record = json!({"pid":pid,"sessionId":id,"kind":"interactive","cwd":"/project",
+        "startedAt":now,"procStart":start,"status":"idle","version":"2.1.353","updatedAt":now});
+    fs::write(registry.join(format!("{pid}.json")), record.to_string()).unwrap();
+    for (name, version) in [("claude", "2.1.353"), ("codex", "codex-cli 0.179.0")] {
+        let path = bin.join(name);
+        // A pending Codex discovery must not block Claude. Release the
+        // version probe only once the other provider has linked.
+        let barrier = if name == "codex" {
+            r#"while [ ! -e "$HOME/release" ]; do sleep 0.05; done"#
+        } else {
+            ":"
+        };
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  {barrier}
+  echo ok > "$HOME/{name}.seen"
+  echo '{version}'
+else
+  echo '[{record}]'
+fi
+"#
+        );
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_splitty"));
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home.path())
+        .arg("desktop-agents");
+    let hub = splitty_agent::Hub::start_wsl(command);
+    let (_requests, mut frames) = hub.connect(Some(pid));
+    tokio::time::timeout(Duration::from_secs(15),async {
+        frames.wait_for(|f| f.ready && f.target.is_some()).await.unwrap();
+        {
+            let frame = frames.borrow();
+            assert!(frame.problem.is_none());
+            assert!(frame.target.as_ref().is_some_and(|t|t.automatic()));
+            let session=frame.selected().unwrap();
+            assert_eq!(session.id,id);
+            assert!(!session.can_read);
+            assert!(frame.entries.is_empty());
+            assert!(home.path().join("claude.seen").exists());
+            assert!(!home.path().join("codex.seen").exists());
+            assert!(!frame.unavailable.iter().any(|a|a=="codex"));
+        }
+        fs::write(home.path().join("release"), "").unwrap();
+        frames.wait_for(|f| f.unavailable.iter().any(|a| a=="codex")).await.unwrap();
+        assert!(home.path().join("codex.seen").exists());
+        assert_eq!(frames.borrow().selected().unwrap().id,id);
+        let prompt = json!({"type":"user","uuid":"p","sessionId":id,"message":{"role":"user","content":"Hello"}});
+        fs::write(project.join(format!("{id}.jsonl")),format!("{prompt}\n")).unwrap();
+        frames.wait_for(|f|!f.entries.is_empty()).await.unwrap();
+        assert_eq!(frames.borrow().entries[0].text,"Hello");
+    }).await.expect("helper must link and discover a transcript without reopening");
+}

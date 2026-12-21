@@ -1,4 +1,4 @@
-//! One private child per desktop hub. Never reconnect a broken stream or
+//! One private WSL child or authenticated host stream per hub. Never reconnect or
 //! resubmit an unacknowledged message. Subscription ids are never reused.
 use super::*;
 use std::{
@@ -19,7 +19,7 @@ const MAX_ROUTES: usize = 256;
 const DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
-enum Input {
+pub enum Input {
     Open(Option<u32>),
     Index(Query),
     Choose(Option<Address>),
@@ -27,14 +27,16 @@ enum Input {
     Suspend,
     Resume,
     Send(u64, Target, String),
+    SetModel(u64, Target, ModelChange),
     Close,
 }
 
 #[derive(Serialize, Deserialize)]
-enum Output {
+pub enum Output {
     Frame(Arc<Frame>),
     Index(Arc<Index>),
     Ack(u64, Result<(), String>),
+    Closed,
 }
 
 fn invalid() -> io::Error {
@@ -60,6 +62,20 @@ async fn read<T: serde::de::DeserializeOwned>(
         .map_err(|_| invalid())
 }
 
+enum Incoming<T> {
+    Pipe(Box<dyn AsyncRead + Send + Unpin>),
+    Carrier(mpsc::Receiver<T>),
+}
+
+impl<T: serde::de::DeserializeOwned> Incoming<T> {
+    async fn recv(&mut self) -> io::Result<Option<T>> {
+        match self {
+            Self::Pipe(reader) => read(reader).await,
+            Self::Carrier(rx) => Ok(rx.recv().await),
+        }
+    }
+}
+
 struct Packet(Vec<u8>);
 
 impl io::Write for Packet {
@@ -76,13 +92,52 @@ impl io::Write for Packet {
     }
 }
 
-async fn write<T: Serialize>(
+trait WireMessage: Serialize {
+    fn reduce(&mut self) -> bool {
+        false
+    }
+}
+
+impl WireMessage for (u64, Input) {}
+
+impl WireMessage for (u64, Output) {
+    fn reduce(&mut self) -> bool {
+        self.1.reduce()
+    }
+}
+
+impl Output {
+    // Drop optional payloads on a crowded history page before failing
+    // the shared WSL pipe. Never modify the host's cached frame.
+    pub fn reduce(&mut self) -> bool {
+        let Output::Frame(frame) = self else {
+            return false;
+        };
+        if !frame.skills.is_empty() {
+            Arc::make_mut(frame).skills.clear();
+        } else if !frame.thumbnails.is_empty() {
+            Arc::make_mut(frame).thumbnails.clear();
+        } else if !frame.tool_inputs.is_empty() {
+            Arc::make_mut(frame).tool_inputs.clear();
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+async fn write<T: WireMessage>(
     mut writer: impl AsyncWrite + Unpin,
     mut queue: mpsc::Receiver<T>,
 ) -> io::Result<()> {
-    while let Some(message) = queue.recv().await {
+    while let Some(mut message) = queue.recv().await {
         let mut packet = Packet(Vec::new());
-        serde_json::to_writer(&mut packet, &message).map_err(|_| invalid())?;
+        while serde_json::to_writer(&mut packet, &message).is_err() {
+            if !message.reduce() {
+                return Err(invalid());
+            }
+            packet.0.clear();
+        }
         let data = packet.0;
         timeout(DEADLINE, async {
             writer.write_u32(data.len() as u32).await?;
@@ -133,27 +188,117 @@ impl Hub {
     }
 }
 
+// Enforce per-direction limits before putting an agent command on a
+// shared terminal carrier or copying a host-provided event into its queue.
+struct Remaining(usize);
+
+impl io::Write for Remaining {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.checked_sub(bytes.len()).ok_or_else(invalid)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A single negotiated SSH carrier owns this endpoint. Dropping it invalidates
+/// all subscribers, even when a window still has a handle to the old Hub.
+pub struct Remote {
+    output: mpsc::Sender<(u64, Output)>,
+    _lifetime: oneshot::Sender<()>,
+}
+
+impl Remote {
+    pub fn event(&self, evt: &serde_json::Value) -> io::Result<()> {
+        if evt["type"] != "agent.event" {
+            return Err(invalid());
+        }
+        let id = evt["route"]
+            .as_u64()
+            .filter(|id| *id != 0)
+            .ok_or_else(invalid)?;
+        serde_json::to_writer(Remaining(2 * 1024 * 1024), evt).map_err(|_| invalid())?;
+        let output = Output::deserialize(&evt["output"]).map_err(|_| invalid())?;
+        self.output.try_send((id, output)).map_err(|_| invalid())
+    }
+}
+
+impl Hub {
+    pub fn start_remote(
+        send: impl Fn(serde_json::Value) -> io::Result<()> + Send + 'static,
+    ) -> (Self, Remote) {
+        let (output, rx) = mpsc::channel(16);
+        let oversize = output.clone();
+        let (lifetime, closed) = oneshot::channel();
+        let hub = Self::run(move |clients| async move {
+            let (tx, mut controls) = mpsc::channel(16);
+            let dispatch = async move {
+                while let Some((id, input)) = controls.recv().await {
+                    let message =
+                        serde_json::json!({"type":"agent.control","route":id,"input":input});
+                    if serde_json::to_writer(Remaining(256 * 1024), &message).is_err() {
+                        let (Input::Send(seq, _, _) | Input::SetModel(seq, _, _)) = input else {
+                            return Err(invalid());
+                        };
+                        oversize
+                            .try_send((
+                                id,
+                                Output::Ack(seq, Err("Message too large. Nothing sent.".into())),
+                            ))
+                            .map_err(|_| invalid())?;
+                        continue;
+                    }
+                    send(message)?;
+                }
+                Ok::<_, io::Error>(())
+            };
+            tokio::select! { biased;
+                _ = closed => {},
+                _ = dispatch => {},
+                _ = desktop_routes(clients, tx, Incoming::Carrier(rx)) => {},
+            }
+        });
+        (
+            hub,
+            Remote {
+                output,
+                _lifetime: lifetime,
+            },
+        )
+    }
+}
+
 type Upstream = mpsc::Sender<(u64, Input)>;
 
 async fn desktop(
-    mut reader: impl AsyncRead + Unpin,
+    mut reader: impl AsyncRead + Unpin + Send + 'static,
     mut writer: impl AsyncWrite + Unpin,
-    mut clients: mpsc::Receiver<Subscriber>,
+    clients: mpsc::Receiver<Subscriber>,
 ) -> io::Result<()> {
     handshake(&mut reader, &mut writer).await?;
     let (tx, queue) = mpsc::channel(16);
+    tokio::select! {
+        result = write(writer, queue) => result,
+        result = desktop_routes(clients, tx, Incoming::Pipe(Box::new(reader))) => result,
+    }
+}
+
+async fn desktop_routes(
+    mut clients: mpsc::Receiver<Subscriber>,
+    tx: Upstream,
+    mut receive: Incoming<(u64, Output)>,
+) -> io::Result<()> {
     let mut routes = HashMap::new();
     let mut tasks = JoinSet::new();
     let mut next = 0u64;
-    let send = write(writer, queue);
-    tokio::pin!(send);
     loop {
         // Keep partially read frames across subscriber changes.
-        let incoming = read::<(u64, Output)>(&mut reader);
+        let incoming = receive.recv();
         tokio::pin!(incoming);
         loop {
             tokio::select! {
-                result = &mut send => return result,
                 message = &mut incoming => {
                     let (id, output) = message?.ok_or_else(invalid)?;
                     match (routes.get(&id), output) {
@@ -162,6 +307,7 @@ async fn desktop(
                         (Some(Route::Panel(_,ack)), Output::Ack(seq,result)) => {
                             if let Err(mpsc::error::TrySendError::Full(_)) = ack.try_send((seq,result)) { return Err(invalid()); }
                         }
+                        (Some(Route::Panel(_, _)), Output::Closed) => { routes.remove(&id); }
                         // A final update may cross a close on the wire.
                         (None, _) if id > 0 && id <= next => {}
                         _ => return Err(invalid()),
@@ -247,6 +393,7 @@ async fn forward(
     loop {
         let request = tokio::select! {
             _ = client.frames.closed() => return Ok(()),
+            _ = replies.recv() => return Ok(()),
             request = client.requests.recv() => request,
         };
         match request {
@@ -257,25 +404,39 @@ async fn forward(
                 send(Input::Suspend).await?;
                 tokio::select! {
                     _ = client.frames.closed() => return Ok(()),
+                    _ = replies.recv() => return Ok(()),
                     result = resume => if result.is_err() { return Ok(()); }
                 }
                 send(Input::Resume).await?;
             }
-            Some(Request::Send(target, text, answer)) => {
+            Some(control @ (Request::Send(..) | Request::SetModel(..))) => {
                 serial = serial.checked_add(1).ok_or_else(invalid)?;
-                send(Input::Send(serial, target, text)).await?;
-                let (seq, result) = timeout(DEADLINE, replies.recv())
-                    .await?
-                    .ok_or_else(invalid)?;
+                let (input, answer) = match control {
+                    Request::Send(t, text, answer) => (Input::Send(serial, t, text), answer),
+                    Request::SetModel(t, pair, answer) => {
+                        (Input::SetModel(serial, t, pair), answer)
+                    }
+                    _ => unreachable!(),
+                };
+                let settings = matches!(input, Input::SetModel(..));
+                send(input).await?;
+                let Some((seq, result)) = timeout(DEADLINE, replies.recv()).await? else {
+                    return Ok(());
+                };
                 if seq != serial {
                     return Err(invalid());
                 }
                 let _ = answer.send(result.map_err(|message| match message.as_str() {
                     "Session changed. Check the target." => "Session changed. Check the target.",
                     "Cannot save receipt. Nothing sent." => "Cannot save receipt. Nothing sent.",
+                    "Message too large. Nothing sent." => "Message too large. Nothing sent.",
                     "Not sent. Check the session and its inbox." => {
                         "Not sent. Check the session and its inbox."
                     }
+                    "Model unavailable. Check the session." => {
+                        "Model unavailable. Check the session."
+                    }
+                    _ if settings => "Model change uncertain. Check /status before trying again.",
                     _ => "Delivery uncertain. Check history before sending again.",
                 }));
             }
@@ -286,4 +447,4 @@ async fn forward(
 #[cfg(target_os = "linux")]
 mod server;
 #[cfg(target_os = "linux")]
-pub use server::serve_stdio;
+pub use server::{serve_stdio, RemoteBridge};

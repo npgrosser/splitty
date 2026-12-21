@@ -48,7 +48,7 @@ views {
   }
 
   view agent of splitty.agent {
-    title 'Local agent access'
+    title 'Agent access'
     include splitty.agent.*, splitty.client_core.* -> splitty.agent.*, splitty.server.* -> splitty.agent.*
   }
 

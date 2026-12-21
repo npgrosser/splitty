@@ -21,9 +21,45 @@ fn stat(text: &str) -> Option<(&str, u32, u32)> {
     Some((comm, group, foreground))
 }
 
+pub(super) fn owns_foreground(text: &str) -> bool {
+    let Some((_, tail)) = text.rsplit_once(") ") else {
+        return false;
+    };
+    // A non-PTY local process (including an embedding host) has no
+    // foreground group. A PTY with missing foreground evidence fails closed.
+    if tail.split_whitespace().nth(4) == Some("0") {
+        return true;
+    }
+    stat(text).is_some_and(|(_, group, foreground)| group != 0 && group == foreground)
+}
+
+pub(super) fn live_foreground(owner: &Identity) -> bool {
+    live_job(owner, None)
+}
+
+pub(super) fn live_codex(owner: &Identity) -> bool {
+    live_job(owner, Some("codex"))
+}
+
+fn live_job(owner: &Identity, backend: Option<&str>) -> bool {
+    let Ok(line) = std::fs::read_to_string(format!("/proc/{}/stat", owner.pid)) else {
+        return false;
+    };
+    stat(&line).is_some_and(|(comm, group, fg)| {
+        group != 0 && group == fg && backend.is_none_or(|name| cli(comm) == Some(name))
+    }) && line
+        .rsplit_once(") ")
+        .and_then(|(_, tail)| tail.split_whitespace().nth(19)?.parse::<u64>().ok())
+        == Some(owner.start)
+}
+
 // Visit only descendants of this shell. A Node launcher can have a native
 // CLI child. Even an exact name match grants *only* a terminal shortcut.
-fn foreground(shell: u32) -> Option<&'static str> {
+pub(super) fn foreground(shell: u32) -> Option<&'static str> {
+    foreground_process(shell).map(|(name, _)| name)
+}
+
+pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
     let text = std::fs::read_to_string(format!("/proc/{shell}/stat")).ok()?;
     let (_, _, foreground) = stat(&text)?;
     if foreground == 0 {
@@ -46,7 +82,7 @@ fn foreground(shell: u32) -> Option<&'static str> {
         }
         if group == foreground {
             if let Some(agent) = cli(comm) {
-                return Some(agent);
+                return Some((agent, pid));
             }
         }
         if let Ok(children) = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
@@ -61,7 +97,20 @@ fn foreground(shell: u32) -> Option<&'static str> {
     None
 }
 
-fn linked<'a>(
+pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, Identity)> {
+    let shell = shell?;
+    let pid = shell.pid;
+    let (cli, child) = tokio::task::spawn_blocking(move || foreground_process(pid))
+        .await
+        .ok()??;
+    let chain = ancestry(child).await;
+    if !chain.contains(shell) {
+        return None;
+    }
+    Some((cli, chain.first()?.clone()))
+}
+
+async fn linked<'a>(
     tab: &Tab,
     shell: Option<&Identity>,
     agents: &[(&Session, Vec<Identity>)],
@@ -70,19 +119,24 @@ fn linked<'a>(
     if tab.picker {
         return None;
     }
-    let target = match &tab.link {
-        Some(target) if !target.automatic() => target.clone(),
-        known => {
-            let detected = match_shell(shell?, agents)?;
-            if known.as_ref().is_some_and(|t| t != &detected) {
-                return None;
+    let target = if let Some(notice) = CodexResume::read(shell).await {
+        notice.target(sessions)?
+    } else {
+        match &tab.link {
+            Some(target) if !target.automatic() && target.current(shell).await => target.clone(),
+            Some(target) if !target.automatic() => match_shell(shell?, agents)?,
+            known => {
+                let detected = match_shell(shell?, agents)?;
+                if known.as_ref().is_some_and(|t| t != &detected) {
+                    return None;
+                }
+                detected
             }
-            detected
         }
     };
-    sessions
-        .iter()
-        .find(|s| s.address == target.address && root(s))
+    sessions.iter().find(|s| {
+        s.address == target.address && root_session(s) && (target.automatic() || !background(s))
+    })
 }
 
 async fn collect(
@@ -109,7 +163,7 @@ async fn collect(
         } else {
             None
         };
-        let session = linked(tab, shell.as_ref(), &agents, sessions);
+        let session = linked(tab, shell.as_ref(), &agents, sessions).await;
         let backend = if let Some(s) = session {
             s.backend.clone()
         } else if let Some(pid) = tab.shell {
@@ -225,18 +279,19 @@ pub(super) async fn run(
             continue;
         }
         if stream.is_none() {
-            stream = Some(host.subscribe(false).await);
+            stream = Some(host.subscribe().await);
         }
         let events = stream.as_mut().expect("status subscription");
-        let (ready, failed, sessions) = {
+        let (started, loading, sessions) = {
             let cat = events.borrow_and_update();
             (
                 cat.ready,
-                cat.failed,
+                cat.loading.clone(),
                 cat.sessions.values().cloned().collect::<Vec<_>>(),
             )
         };
         let mut rows = collect(&request.tabs, &sessions, &mut identities).await;
+        let ready = started && rows.iter().all(|row| !loading.contains(&row.backend));
         if request.open {
             for row in &mut rows {
                 if let Some(old) = previous
@@ -252,7 +307,7 @@ pub(super) async fn run(
             &tx,
             Index {
                 ready,
-                failed,
+                failed: false,
                 rows: rows.clone(),
             },
         );
@@ -270,7 +325,7 @@ pub(super) async fn run(
                 &tx,
                 Index {
                     ready,
-                    failed,
+                    failed: false,
                     rows: rows.clone(),
                 },
             );
@@ -288,7 +343,7 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{cli, stat};
+    use super::{cli, owns_foreground, stat};
 
     #[test]
     fn foreground_group_parser_ignores_spaces_and_parentheses_in_comm() {
@@ -297,6 +352,10 @@ mod tests {
             Some(("foo ) name", 391, 527))
         );
         assert_eq!(stat("391 (bash) S 200 391 391 0 -1 0"), None);
+        assert!(owns_foreground("391 (claude) S 200 391 391 34819 391 0"));
+        assert!(!owns_foreground("391 (claude) T 200 391 391 34819 527 0"));
+        assert!(!owns_foreground("391 (claude) S 200 391 391 34819 -1 0"));
+        assert!(owns_foreground("391 (test) S 200 391 391 0 -1 0"));
         assert_eq!(cli("codex"), Some("codex"));
         assert_eq!(cli("opencode"), Some("opencode"));
         assert_eq!(cli("node"), None);

@@ -75,6 +75,7 @@ use splitty_server::native::helper::handoff;
 #[cfg(unix)]
 #[derive(Subcommand)]
 enum DesktopAction {
+    Open,
     Start,
     Resume {
         instance: String,
@@ -114,7 +115,7 @@ enum Commands {
         #[command(subcommand)]
         action: DesktopAction,
     },
-    /// Retain, list or access Screens of a --handoff desktop
+    /// Keep, list or access desktop Screens
     #[cfg(unix)]
     Handoff {
         #[command(subcommand)]
@@ -656,6 +657,7 @@ async fn async_main() {
         #[cfg(unix)]
         Commands::DesktopHandoff { action } => {
             let result = match action {
+                DesktopAction::Open => handoff::open().await,
                 DesktopAction::Start => handoff::launch(None).await,
                 DesktopAction::Resume { instance } => handoff::launch(Some(instance)).await,
                 DesktopAction::Worker => handoff::worker().await,
@@ -671,7 +673,7 @@ async fn async_main() {
             let result = match action {
                 HandoffAction::Keep { screen } => {
                     handoff::transfer(screen, true).await.map(|instance| {
-                        println!("Screen retained. Resume with --resume-desktop {instance}")
+                        println!("Screen kept. Reopen Splitty to resume. Desktop ID: {instance}")
                     })
                 }
                 HandoffAction::Take { screen } => handoff::transfer(screen, false)

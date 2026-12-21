@@ -12,13 +12,18 @@ test-util = []
 agentctl-protocol = { path = "../../vendor/agentctl/crates/agentctl-protocol" }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+base64 = "0.22"
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+splitty-core = { path = "../splitty-core" }
+serde_yaml = "0.9"
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sha2 = "0.10"
 futures = "0.3"
+rustix = { version = "1", features = ["fs", "process", "param", "time"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3"

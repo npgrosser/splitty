@@ -29,23 +29,65 @@ async fn snapshots<T: Send + Sync + 'static>(
 }
 
 async fn serve(
-    mut reader: impl AsyncRead + Unpin,
+    mut reader: impl AsyncRead + Unpin + Send + 'static,
     mut writer: impl AsyncWrite + Unpin,
     hub: Hub,
 ) -> io::Result<()> {
     handshake(&mut reader, &mut writer).await?;
     let (tx, queue) = mpsc::channel(4);
-    let send = write(writer, queue);
-    tokio::pin!(send);
+    tokio::select! {
+        result = write(writer, queue) => result,
+        result = serve_routes(hub, tx, Incoming::Pipe(Box::new(reader))) => result,
+    }
+}
+
+/// A host bridge forwards *only* commands authorized for attached terminals.
+/// The bounded channels isolate the native carrier from adapter backpressure.
+pub struct RemoteBridge {
+    commands: mpsc::Sender<(u64, Input)>,
+    events: mpsc::Receiver<(u64, Output)>,
+    _worker: JoinSet<io::Result<()>>,
+}
+
+impl RemoteBridge {
+    pub fn start() -> Self {
+        let (commands, rx) = mpsc::channel(16);
+        let (tx, events) = mpsc::channel(4);
+        let mut worker = JoinSet::new();
+        worker.spawn(
+            async move { serve_routes(Hub::start_carrier(), tx, Incoming::Carrier(rx)).await },
+        );
+        Self {
+            commands,
+            events,
+            _worker: worker,
+        }
+    }
+
+    pub fn command(&self, route: u64, input: Input) -> io::Result<()> {
+        self.commands
+            .try_send((route, input))
+            .map_err(|_| invalid())
+    }
+
+    pub async fn recv(&mut self) -> Option<(u64, Output)> {
+        self.events.recv().await
+    }
+}
+
+async fn serve_routes(
+    hub: Hub,
+    tx: Downstream,
+    mut receive: Incoming<(u64, Input)>,
+) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     let mut routes = HashMap::new();
     let mut highest = 0;
     loop {
-        let incoming = read::<(u64, Input)>(&mut reader);
+        let incoming = receive.recv();
         tokio::pin!(incoming);
         let (id, command) = loop {
             tokio::select! {
-                result = &mut send => return result,
                 message = &mut incoming => match message? {
                     Some(message) => break message,
                     None => return Ok(()),
@@ -112,7 +154,7 @@ async fn serve(
                         *resume = Some(signal);
                         Request::Suspend(paused)
                     }
-                    Input::Send(seq, target, text) if seq > *serial => {
+                    Input::Send(seq, ..) | Input::SetModel(seq, ..) if seq > *serial => {
                         *serial = seq;
                         let (ack, result) = oneshot::channel::<Result<(), &'static str>>();
                         let tx = tx.clone();
@@ -124,7 +166,13 @@ async fn serve(
                                 .map_err(|_| invalid())?;
                             Ok(0)
                         });
-                        Request::Send(target, text, ack)
+                        match command {
+                            Input::Send(_, target, text) => Request::Send(target, text, ack),
+                            Input::SetModel(_, target, pair) => {
+                                Request::SetModel(target, pair, ack)
+                            }
+                            _ => unreachable!(),
+                        }
                     }
                     _ => return Err(invalid()),
                 };
@@ -138,6 +186,24 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_optional_media_drops_only_from_outbound_copy() {
+        let mut frame = Frame::default();
+        frame.thumbnails.push(Arc::new(Thumbnail {
+            paste_number: None,
+            entry: "prompt".into(),
+            key: "test".into(),
+            width: 1,
+            height: 1,
+            pixels: "AAAAAA==".into(),
+        }));
+        let original = Arc::new(frame);
+        let mut output = (1_u64, Output::Frame(original.clone()));
+        assert!(output.reduce());
+        assert!(!output.reduce());
+        assert_eq!(original.thumbnails.len(), 1);
+    }
 
     fn pair() -> (
         Hub,
@@ -184,6 +250,25 @@ mod tests {
             };
             resume.send(()).unwrap();
             signal.await.unwrap();
+            let pair = ModelChange {
+                model: "sample".into(),
+                effort: "medium".into(),
+            };
+            let (ack, result) = oneshot::channel();
+            tx.send(Request::SetModel(target(), pair.clone(), ack))
+                .await
+                .unwrap();
+            let Some(Request::SetModel(to, requested, answer)) = client.requests.recv().await
+            else {
+                panic!()
+            };
+            assert_eq!(to, target());
+            assert_eq!(requested, pair);
+            answer.send(Err("host diagnostic")).unwrap();
+            assert_eq!(
+                result.await.unwrap(),
+                Err("Model change uncertain. Check /status before trying again.")
+            );
             let (ack, result) = oneshot::channel();
             tx.send(Request::Send(target(), "one\ntwo".into(), ack))
                 .await
@@ -240,6 +325,53 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_ends_a_revoked_panel_and_never_resends_on_disconnect() {
+        use serde_json::json;
+        timeout(Duration::from_secs(3), async {
+            let (out, mut controls) = mpsc::channel(8);
+            let (hub, remote) =
+                Hub::start_remote(move |command| out.try_send(command).map_err(|_| invalid()));
+            let (tx, mut frames) = hub.connect(Some(24));
+            let (other, mut other_frames) = hub.connect(Some(19));
+            assert_eq!(
+                controls.recv().await.unwrap(),
+                json!({"type":"agent.control","route":1,"input":{"Open":24}})
+            );
+            assert_eq!(controls.recv().await.unwrap()["input"], json!({"Open":19}));
+            remote
+                .event(&json!({"type":"agent.event","route":1,"output":"Closed"}))
+                .unwrap();
+            assert!(frames.changed().await.is_err());
+            tx.closed().await;
+            assert_eq!(controls.recv().await.unwrap()["input"], "Close");
+            let (too_big, rejected) = oneshot::channel();
+            other
+                .send(Request::Send(target(), "x".repeat(256 * 1024), too_big))
+                .await
+                .unwrap();
+            assert_eq!(
+                rejected.await.unwrap(),
+                Err("Message too large. Nothing sent.")
+            );
+            let (ack, result) = oneshot::channel();
+            other
+                .send(Request::Send(target(), "once".into(), ack))
+                .await
+                .unwrap();
+            let request = controls.recv().await.unwrap();
+            assert_eq!(request["route"], 2);
+            assert_eq!(request["input"]["Send"][2], "once");
+            drop(remote);
+            assert!(result.await.is_err());
+            assert!(other_frames.changed().await.is_err());
+            assert!(controls.recv().await.is_none());
+            assert!(hub.connect(Some(19)).0.is_closed());
+        })
+        .await
+        .unwrap()
     }
 
     #[tokio::test]

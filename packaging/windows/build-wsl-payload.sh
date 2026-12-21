@@ -24,16 +24,9 @@ archive_name=splitty-wsl-${arch}.tar.gz
 case "$arch" in
     x86_64)
         target=x86_64-unknown-linux-musl
-        if [ "$build_kernel" = Darwin ]; then
-            # A Mac has no musl-gcc; rust-lld links it as it does aarch64.
-            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-        fi
         ;;
     aarch64)
-        # No C is compiled for the target, so Rust's self-contained musl
-        # objects and rust-lld link it without a C cross toolchain.
         target=aarch64-unknown-linux-musl
-        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
         ;;
     darwin-x86_64 | darwin-aarch64)
         # macOS hosts: on Linux cross-linked by zig, without an Apple SDK, on
@@ -85,8 +78,16 @@ fi
 
 build=build
 case "$build_kernel-$target" in
+    Darwin-*-linux-musl)
+        # Linux adapters include bundled SQLite, which needs a C compiler.
+        command -v zig >/dev/null && command -v cargo-zigbuild >/dev/null || {
+            echo "Linux cross-builds require zig and cargo-zigbuild" >&2
+            exit 1
+        }
+        build=zigbuild
+        ;;
     Darwin-*) ;;
-    *-apple-darwin)
+    *-apple-darwin | Linux-aarch64-unknown-linux-musl)
         toolchain_path=$(sh "$repo_root/packaging/zig-toolchain.sh")
         PATH=$toolchain_path:$PATH
         export PATH
@@ -107,12 +108,6 @@ fi
 mkdir -p "$cargo_target_dir" "$output_dir"
 rustup target add "$target"
 
-# Only the Windows desktop's local Linux payload needs the agent adapters.
-# Preserve the pure Rust cross-builds for remote-only payloads.
-set --
-if [ "$build_kernel" = Linux ] && [ "$arch" = x86_64 ]; then
-    set -- --features wsl-agents
-fi
 echo "Building $arch server (target cache: $cargo_target_dir)"
 SPLITTY_COMMIT=$commit \
 SPLITTY_BUILD_TIME=$build_time \
@@ -122,7 +117,7 @@ CARGO_TARGET_DIR=$cargo_target_dir \
         --locked \
         --release \
         --package splitty-server \
-        --target "$target" "$@"
+        --target "$target"
 
 backend=$cargo_target_dir/$target/release/splitty
 if [ ! -x "$backend" ]; then

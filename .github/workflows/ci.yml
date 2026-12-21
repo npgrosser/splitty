@@ -324,9 +324,9 @@ jobs:
       # The release builds this server for aarch64 hosts (remote-aarch64);
       # a debug build catches compile and link errors at a fraction of the time.
       - name: Build the server for aarch64-unknown-linux-musl
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-        run: cargo build --locked -p splitty-server --target aarch64-unknown-linux-musl
+        run: |
+          toolchain_path=$(sh packaging/zig-toolchain.sh)
+          PATH="$toolchain_path:$PATH" cargo zigbuild --locked -p splitty-server --target aarch64-unknown-linux-musl
 
   audit:
     name: Dependency audit

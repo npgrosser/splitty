@@ -8,9 +8,11 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Agent chat images](changes/agent-chat-images/design.md) ACI-1** (2026-12-20, provisional, tbd) Keep four images and 10 MiB per draft. Send file paths on the agent host and retain up to twelve sent previews per pane. A native multipart send would avoid the file-read step once available through the common API.
+
 - **`agent-session-view` ASV-2** (2026-12-19, provisional, tbd, design.md) Resolve installed CLIs once per Linux service and run the selected program as the PTY root. This avoids shell injection and stale input, at the cost of shell aliases and a prompt after exit. Alt+Shift-click opens a single-use bypass confirmation.
 - **`agent-session-view` ASV-1** (2026-12-19, provisional, tbd, design.md) Start with local Linux access, including the selected WSL distribution and a vendored library snapshot. A negotiated host service could extend access to remote terminals.
-- **`desktop-screen-handoff` DSH-1** (2026-12-19, provisional, tbd, design.md) Opt in explicitly and resume a helper in a dedicated desktop instance. Alternative: combine multiple backends in an open window.
+- **[Unified desktop start](changes/unified-desktop-start/design.md) DSH-2** (2026-12-20, provisional, tbd) Each launch resumes one available private desktop with all its kept Screens. Independent desktops keep their layouts and can be reopened through further launches. This supersedes DSH-1, which required a separate launcher.
 
 - **`server-terminal-state` STS-1** (2026-12-18, provisional, tbd, design.md) Use a portable Rust emulator, negotiated VT snapshots and ordered live bytes. Alternatives include a shared native emulator or a cell-difference protocol.
 
@@ -605,3 +607,13 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **LTI-1:** the documented install command for Linux without deb or rpm pipes `packaging/linux/native/install.sh` from the default branch into `sh`. Alternative: publish the installer as a release file and pipe it from the latest release.
   - **LTI-2:** the desktop entry that installer writes names the executable and the icon by path. Alternative: by name, as in the packages.
   - **LTI-3:** the installer links the `splitty` command into `bin`, like `make install` (NIX-4).
+
+- AT1 (provisional, tbd), 2026-12-19, follow-agent-terminals — Use narrowly scoped Claude attachment evidence and keep shared-service previews subject to explicit confirmation.
+
+- AR1 (provisional, tbd) 2026-12-20. Use OSC 7577 and a private record bound to the PTY lifetime to identify a live Codex thread. See reliable-agent-routing.
+- AR2 (provisional, tbd) 2026-12-20. Negotiate agent access inside compatible SSH host bridges. See reliable-agent-routing.
+
+- 2026-12-20, inspect-agent-activity A1 (provisional, tbd). Use native terminal controls for observed settings. A future adapter with verified writes could offer inline editing.
+- 2026-12-20, polish-agent-conversations C1 (provisional, tbd). Assist CLI control drafts with explicit clipboard handoff. Keep execution in the terminal and report goal state without including goal contents.
+
+- 2026-12-20, polish-agent-conversations C2 (provisional, tbd). Preserve a manual Codex pin on the same live client across view changes. Offer explicit model and effort changes for live Codex threads, with clipboard preparation on hosts lacking that capability. The alternatives are reselecting on every return and requiring CLI entry for all settings.

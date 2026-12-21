@@ -4,6 +4,7 @@ use gpui_kit::base::FocusTrapElement as _;
 mod agent;
 mod appearance_choices;
 mod arrange;
+mod autoscroll;
 mod chrome;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod command_tests;
@@ -3340,55 +3341,56 @@ impl Workspace {
             CloseTarget::Window => "End this local workspace?".to_owned(),
         };
         let lost = assessment.map(impact_detail).unwrap_or_default();
-        let detail = if remote_terminate {
-            let host = source
-                .and_then(|source| self.model.as_ref()?.source_target(source))
-                .unwrap_or("host");
-            let sessions = plan
-                .affected
-                .iter()
-                .filter_map(|affected| match &affected.identity {
-                    CloseIdentity::Session { session, .. } => Some(session.as_str()),
-                    CloseIdentity::Pane {
-                        session: Some(session),
-                        ..
-                    } => Some(session.as_str()),
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>();
-            let ends = match sessions.len() {
-                0 => "Ends the Screen".to_owned(),
-                1 => "Ends 1 terminal".to_owned(),
-                count => format!("Ends {count} terminals"),
-            };
-            let busy = match plan.running_count() {
-                0 => String::new(),
-                1 => " 1 is still running a command.".to_owned(),
-                count => format!(" {count} are still running a command."),
-            };
-            let extra = assessment
-                .map(|a| impact_extras(a, false))
-                .unwrap_or_default();
-            format!("{ends} on {}.{busy}{extra}", hosts::display(host))
-        } else if target == CloseTarget::Window && cx.try_global::<HandoffDesktop>().is_some() {
-            format!(
-                "Only Screens handed to the daemon stay running. All other local terminal sessions end.{}",
+        let detail =
+            if remote_terminate {
+                let host = source
+                    .and_then(|source| self.model.as_ref()?.source_target(source))
+                    .unwrap_or("host");
+                let sessions = plan
+                    .affected
+                    .iter()
+                    .filter_map(|affected| match &affected.identity {
+                        CloseIdentity::Session { session, .. } => Some(session.as_str()),
+                        CloseIdentity::Pane {
+                            session: Some(session),
+                            ..
+                        } => Some(session.as_str()),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
+                let ends = match sessions.len() {
+                    0 => "Ends the Screen".to_owned(),
+                    1 => "Ends 1 terminal".to_owned(),
+                    count => format!("Ends {count} terminals"),
+                };
+                let busy = match plan.running_count() {
+                    0 => String::new(),
+                    1 => " 1 is still running a command.".to_owned(),
+                    count => format!(" {count} are still running a command."),
+                };
+                let extra = assessment
+                    .map(|a| impact_extras(a, false))
+                    .unwrap_or_default();
+                format!("{ends} on {}.{busy}{extra}", hosts::display(host))
+            } else if target == CloseTarget::Window && cx.try_global::<HandoffDesktop>().is_some() {
+                format!(
+                "Screens marked Kept will stay running. All other local terminals will close.{}",
                 assessment.map(|a| impact_extras(a, false)).unwrap_or_default()
             )
-        } else if target == CloseTarget::Window {
-            format!(
-                "Ends all local terminal sessions.{}",
-                assessment
-                    .map(|a| impact_extras(a, false))
-                    .unwrap_or_default()
-            )
-        } else if plan.unresolved_count != 0 {
-            "Session state is still loading.".to_owned()
-        } else if assessment.is_none() {
-            UNKNOWN_CLOSE_IMPACT.to_owned()
-        } else {
-            lost
-        };
+            } else if target == CloseTarget::Window {
+                format!(
+                    "Ends all local terminal sessions.{}",
+                    assessment
+                        .map(|a| impact_extras(a, false))
+                        .unwrap_or_default()
+                )
+            } else if plan.unresolved_count != 0 {
+                "Session state is still loading.".to_owned()
+            } else if assessment.is_none() {
+                UNKNOWN_CLOSE_IMPACT.to_owned()
+            } else {
+                lost
+            };
         self.prompt_close(
             plan,
             VecDeque::new(),
@@ -4102,6 +4104,8 @@ impl Workspace {
             self.tab_scrolls.clear();
         }
         self.retain_pty_sizes(&window_model);
+        #[cfg(any(target_os = "linux", windows))]
+        self.invalidate_agent_views(&window_model, cx);
         let mut left = Vec::new();
         self.panes.retain(|pane, view| {
             let retained = *pane == view.route.pane_key()
@@ -4772,6 +4776,22 @@ impl Workspace {
                 return;
             }
         }
+        #[cfg(any(target_os = "linux", windows))]
+        if matches!(
+            command,
+            Some(KeyCommand::ToggleAgentChat | KeyCommand::Agents)
+        ) {
+            if event.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            // Only the overview's own shortcut may dismiss this popover.
+            if self.agents.open && command == Some(KeyCommand::Agents) {
+                cx.stop_propagation();
+                self.toggle_agents_overview(window, cx);
+                return;
+            }
+        }
         if GlobalState::is_in_deferred_context(cx) {
             return;
         }
@@ -4919,6 +4939,12 @@ impl Workspace {
             KeyCommand::MaximizePane => self.toggle_maximize(window, cx),
             KeyCommand::FloatPane => self.toggle_float(cx),
             KeyCommand::ArrangePanes => self.start_arrange(window, cx),
+            #[cfg(any(target_os = "linux", windows))]
+            KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
+            #[cfg(any(target_os = "linux", windows))]
+            KeyCommand::Agents => self.toggle_agents_overview(window, cx),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            KeyCommand::ToggleAgentChat | KeyCommand::Agents => {}
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),
             KeyCommand::Find => {
                 self.focused_terminal_action(terminal::LocalAction::Find, window, cx)
@@ -6967,17 +6993,6 @@ impl Workspace {
                                         })
                                     }),
                             )
-                            .when(ready && active && interactive, |tab| {
-                                #[cfg(any(target_os = "linux", windows))]
-                                if !self.is_remote_selected() {
-                                    if let Some(view) = self.panes.get(&pane_key) {
-                                        if self.needs_agent_picker(view, cx) {
-                                            return tab.child(self.agent_toggle(view, cx));
-                                        }
-                                    }
-                                }
-                                tab
-                            })
                             .when(has_scratchpad, |tab| {
                                 tab.child(
                                     Button::new(SharedString::from(format!(
@@ -7152,7 +7167,7 @@ impl Workspace {
                         let focus_source = identity;
                         let focus_screen = slot_key.screen().clone();
                         #[cfg(any(target_os = "linux", windows))]
-                        if ready && interactive && !self.is_remote_selected() {
+                        if ready && interactive && self.agent_current(&view.route) {
                             let compact = chrome::compact_group_actions(
                                 self.slot_bounds
                                     .get(&slot_key)

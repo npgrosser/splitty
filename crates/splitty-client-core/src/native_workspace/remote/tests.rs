@@ -2421,3 +2421,105 @@ async fn a_terminated_host_screen_leaves_the_stored_directory() {
     service.close().await.unwrap();
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_terminal() {
+    use crate::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
+    use serde_json::json;
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let mut host = admitted(&service, &mut window, "agent.test");
+    let id = host.action.source_id();
+    window.test_bind_remote_client(id, &client);
+    let source = window.source(id).unwrap().source_token();
+    let connection = source.connection_id();
+    host.setup = None;
+    host.source = Some(SourceRuntime::new(client, source));
+    let ready = json!({"type":"remote.ready","target":"agent.test","agentBridge":1,
+        "agentLaunchers":["unknown","codex","codex"]});
+    let event = Event::ui_test_json(connection, &ready).await.unwrap();
+    host_event(&mut host, &mut window, Box::new(event)).unwrap();
+    assert!(window
+        .source(id)
+        .unwrap()
+        .remote_agent_launchers()
+        .is_empty());
+    assert!(host.agents.is_none());
+    let welcome = json!({"type":"mux.welcome","capabilities":["workspace-catalog-v1"]});
+    let event = Event::ui_test_json(connection, &welcome).await.unwrap();
+    host_event(&mut host, &mut window, Box::new(event)).unwrap();
+    assert!(host.agents.is_some());
+    assert_eq!(
+        window.source(id).unwrap().remote_agent_launchers(),
+        &[AgentCli::Codex]
+    );
+    assert!(window.local_source().remote_agent_launchers().is_empty());
+    let profile = |program| {
+        Command::new(
+            source,
+            CommandKind::ProfileTab {
+                connection,
+                pane: "pane".into(),
+                screen: "work".into(),
+                session: "session".into(),
+                program,
+            },
+        )
+    };
+    let launch = |expert| {
+        profile(TabProgram::Agent {
+            launch: AgentLaunch {
+                cli: AgentCli::Codex,
+                expert,
+            },
+            new_pane: uuid::Uuid::new_v4(),
+        })
+    };
+    assert!(validate_worker_command_source(&window, &launch(false)).is_ok());
+    assert!(validate_worker_command_source(&window, &launch(true)).is_err());
+    assert!(
+        validate_worker_command_source(&window, &profile(TabProgram::Shell("local".into())))
+            .is_err()
+    );
+    // The host command allowlist must also route the ordinary agent launch to
+    // the source. It then fails the visibility guard before any process starts.
+    let mut remotes = Remotes::new(&service);
+    remotes.hosts.push(host);
+    remotes.command(&mut window, launch(false)).unwrap();
+    assert!(window
+        .host(id)
+        .unwrap()
+        .diagnostic()
+        .unwrap()
+        .message()
+        .contains("no longer shown"));
+    let mut host = remotes.hosts.pop().unwrap();
+    let malformed = json!({"type":"agent.event","route":0});
+    let stale = Event::ui_test_json(uuid::Uuid::new_v4(), &malformed)
+        .await
+        .unwrap();
+    host_event(&mut host, &mut window, Box::new(stale)).unwrap();
+    assert!(host.agents.is_some());
+    let current = Event::ui_test_json(connection, &malformed).await.unwrap();
+    assert!(
+        host_event(&mut host, &mut window, Box::new(current))
+            .unwrap()
+            .changed
+    );
+    assert!(host.agents.is_none());
+    assert!(window
+        .source(id)
+        .unwrap()
+        .remote_agent_launchers()
+        .is_empty());
+    assert_eq!(window.execution_token(id), Some(source));
+    remotes.hosts.push(host);
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}

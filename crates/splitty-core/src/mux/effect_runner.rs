@@ -4,7 +4,7 @@
 //! It processes all effects in order, collecting errors without aborting early.
 
 mod agents;
-pub use agents::installed_agents;
+pub use agents::{installed_agent_path, installed_agents};
 use std::sync::Arc;
 
 use crate::pty::{Backend, CreateSessionOpts, PtyError, SessionHandle};

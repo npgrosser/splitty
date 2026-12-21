@@ -1,3 +1,28 @@
 # Agent Control libraries
 
 Snapshot of the 0.1.0 workspace (`libagentctl` and `agentctl-protocol`, protocol v1, 2026-12-19), including the post-b4973fe receipt and watch changes. Distributed under the included MIT or Apache 2.0 licenses. Only these two crates are workspace members here. Backend test modules requiring upstream transcript fixtures are omitted. Refresh the pair together, including the licenses. Run backend fixture tests upstream and Splitty integration tests here.
+
+Splitty carries an opt-in local extension to `ReadQuery` and `ReadPage` for
+native image references in the Claude, Codex and OpenCode adapters.
+Assistant and tool results accept embedded image data only. The Claude
+adapter also excludes synthetic context recaps flagged by the CLI. Keep it when
+refreshing until it is available upstream. Public v1 outputs are unchanged.
+The Codex adapter also identifies internal title-generation threads so the
+local session catalog can exclude them from user conversations.
+
+Splitty also opts into selected-session context observations. Preserve the
+bounded Codex rollout reader, Claude task descriptions and per-provider
+model and token fields when updating. They are local library extensions
+and grant no delivery or control capability.
+
+The embedded library also carries the optional selected-session observations
+from the agentctl working tree for native goals, enabled Codex skills, active
+background waits and Claude foreground completion. Keep the child transcript
+handling for trailing prompt snapshots. These Rust-only additions leave the
+public agentctl v1 protocol unchanged.
+
+Preserve numbered Claude image metadata and filtering of tagged image-source
+companions. The embedded Rust backend also includes the optional model
+catalog and thread-scoped setter from agentctl. Only the explicit setter
+opens an experimental Codex connection to change settings. Keep its
+provider checks, isolated connection and no-retry tests when updating.

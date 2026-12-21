@@ -77,7 +77,8 @@ Section "Install"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${MAIN_BINARY}"
-  CreateShortcut "$SMPROGRAMS\${PRODUCT} Handoff.lnk" "$INSTDIR\${MAIN_BINARY}" "--handoff"
+  ; Older previews installed a second launcher for this same feature.
+  Delete "$SMPROGRAMS\${PRODUCT} Handoff.lnk"
   ; A desktop shortcut of the earlier app keeps working.
   IfFileExists "$DESKTOP\${PRODUCT}.lnk" 0 +2
     CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${MAIN_BINARY}"

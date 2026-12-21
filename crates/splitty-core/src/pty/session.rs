@@ -765,6 +765,8 @@ fn build_spec(
         "SPLITTY_PANE_ID",
         "SPLITTY_SCREEN_ID",
         "SPLITTY_SESSION_ID",
+        "OSC7577_TOKEN",
+        "PROGRAM_RESUME_TOKEN",
     ] {
         cmd.env_remove(key);
     }
@@ -2014,6 +2016,8 @@ mod tests {
             .env("SPLITTY_SERVER", "http://inherited")
             .env("SPLITTY_BOOTSTRAP", "code-must-not-leak")
             .env("SPLITTY_TICKET", "ticket-must-not-leak")
+            .env("OSC7577_TOKEN", "inherited-pane-nonce")
+            .env("PROGRAM_RESUME_TOKEN", "inherited-legacy-nonce")
             .env("SPLITTY_URL", "http://inherited/?bootstrap=secret")
             .output()
             .expect("isolated environment test");
@@ -2058,9 +2062,13 @@ mod tests {
                         "http://inherited",
                         "code-must-not-leak",
                         "ticket-must-not-leak",
+                        "inherited-pane-nonce",
+                        "inherited-legacy-nonce",
                     ] {
                         assert!(!output.contains(marker), "leaked {marker}");
                     }
+                    #[cfg(target_os = "linux")]
+                    assert_eq!(output.contains("OSC7577_TOKEN="), !managed);
                     assert!(output.contains("SPLITTY_SESSION_ID=environment"));
                     assert!(output.contains("SPLITTY_PANE_ID=pane"));
                     assert!(output.contains("SPLITTY_SCREEN_ID=screen"));

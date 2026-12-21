@@ -495,7 +495,8 @@ impl Workspace {
         let row_family = family.clone();
         let weak = cx.entity().downgrade();
         let key = key.clone();
-        uniform_list(
+        let area = SharedString::from(format!("reader-{key}"));
+        let list = uniform_list(
             SharedString::from(format!("viewer-source-{key}")),
             lines.len(),
             move |range, _, cx| {
@@ -605,8 +606,8 @@ impl Workspace {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
         .font_family(family)
-        .text_size(chrome_rems(SOURCE_TEXT))
-        .into_any_element()
+        .text_size(chrome_rems(SOURCE_TEXT));
+        autoscroll::surface(area, scroll, list).into_any_element()
     }
 
     /// A viewer pane's body: its header and its document, a failure with the
@@ -777,9 +778,15 @@ impl Workspace {
                     // passage, a drag selects the next one.
                     .capture_any_mouse_down({
                         let passage = key.clone();
-                        cx.listener(move |this, _, _, cx| this.viewer_drop_passage(&passage, cx))
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.button == MouseButton::Left {
+                                this.viewer_drop_passage(&passage, cx)
+                            }
+                        })
                     })
-                    .child(
+                    .child(autoscroll::surface(
+                        ("viewer-rendered", view.entity_id()),
+                        view.read(cx).list_state(),
                         TextView::new(view)
                             .style(
                                 TextViewStyle::default()
@@ -803,7 +810,7 @@ impl Workspace {
                             .on_link_click(|_, _, _, _| {})
                             .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
                             .size_full(),
-                    )
+                    ))
                     .into_any_element(),
             },
         };

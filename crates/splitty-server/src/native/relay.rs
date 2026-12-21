@@ -112,15 +112,77 @@ pub(crate) fn forward(sender: &Sender, frame: &Frame) -> io::Result<()> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Action {
+    Relay,
+    Attach(String),
+    Detach(String),
+    Control(u64, splitty_transport::budget::Charged<serde_json::Value>),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    #[serde(rename = "type")]
+    kind: String,
+    route: u64,
+    input: serde_json::Value,
+}
+
 pub(crate) fn validate_input(
     frame: &Frame,
     budget: &splitty_transport::budget::ConnectionBudget,
-) -> io::Result<()> {
+    agents: bool,
+) -> io::Result<Action> {
     use crate::service::catalog::{self, Role};
     match frame.kind {
-        Kind::Text => catalog::validate_session(frame.application()?.1, budget)
-            .map(|_| ())
-            .map_err(io::Error::other),
+        Kind::Text => {
+            let bytes = frame.application()?.1;
+            match catalog::validate_session(bytes, budget) {
+                Ok(value) => {
+                    // The host daemon sees its own verified local bridge peer.
+                    // Enforce the SSH restriction here, on both relay hops.
+                    if value["type"] == "mux.op"
+                        && value["op"]["type"] == "new_agent_tab"
+                        && (!agents || value["op"]["launch"]["expert"] != false)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "agent launch unavailable on this stream",
+                        ));
+                    }
+                    if agents {
+                        if let Some(id) = value["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 256)
+                        {
+                            match value["type"].as_str() {
+                                Some("attach") => return Ok(Action::Attach(id.to_owned())),
+                                Some("detach") => return Ok(Action::Detach(id.to_owned())),
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(Action::Relay)
+                }
+                // This envelope is private to the negotiated host stream.
+                // Never pass it to the daemon or the regular session dispatcher.
+                Err(_) if agents && bytes.len() <= 256 * 1024 => {
+                    let lease = splitty_transport::codec::reserve_json(bytes, budget, false)?;
+                    let command: Control = serde_json::from_slice(bytes).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid agent control")
+                    })?;
+                    if command.kind != "agent.control" || command.route == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unsupported agent control",
+                        ));
+                    }
+                    Ok(Action::Control(command.route, lease.charge(command.input)))
+                }
+                Err(error) => Err(io::Error::other(error)),
+            }
+        }
         Kind::Request => {
             let (request, _decoded) = frame.decode_charged::<wire::Request>(budget)?.into_parts();
             let operation = serde_json::from_value(serde_json::Value::String(request.operation))
@@ -132,6 +194,7 @@ pub(crate) fn validate_input(
                 args: request.args,
             }
             .validate(Role::Remote)
+            .map(|()| Action::Relay)
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -139,7 +202,7 @@ pub(crate) fn validate_input(
                 )
             })
         }
-        Kind::Cancel => Ok(()),
+        Kind::Cancel => Ok(Action::Relay),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported remote client frame",

@@ -136,6 +136,48 @@ pub(super) async fn call(request: Request) -> io::Result<(UnixStream, Reply)> {
     exchange(stream, &request).await
 }
 
+// Do not use the broker catalog for startup. It requires a daemon, and
+// two launchers reading the same list have not established ownership.
+// The existing Resume transaction checks the instance and grants the
+// stream exclusively inside the helper, including for legacy helpers.
+pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
+    // Leave time for the owner handshake even with abandoned socket files.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut entries = match tokio::fs::read_dir(config::run_dir().join("d")).await {
+        Ok(entries) => entries,
+        Err(e) if absent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut candidates = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let name = entry.file_name();
+        if let Some(id) = name.to_str().filter(|v| valid_instance(v)) {
+            candidates.push(id.to_owned());
+        }
+    }
+    candidates.sort_unstable();
+    for instance in candidates {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let claim = Request::Resume {
+            instance: instance.clone(),
+        };
+        let until = deadline.min(now + Duration::from_millis(450));
+        // A busy helper refuses the claim. An unresponsive or stale peer
+        // must not prevent a later live desktop from being reached.
+        if let Ok(Ok((stream, _))) = tokio::time::timeout_at(until, helper(&instance, &claim)).await
+        {
+            return Ok(Some(stream));
+        }
+    }
+    Ok(None)
+}
+
 async fn catalog() -> io::Result<Reply> {
     let mut result = Reply::default();
     let mut entries = match tokio::fs::read_dir(config::run_dir().join("d")).await {

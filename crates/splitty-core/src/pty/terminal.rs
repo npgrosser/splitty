@@ -161,8 +161,8 @@ pub(crate) fn command_from_argv(argv: Vec<OsString>) -> CommandBuilder {
 }
 
 /// Open a PTY of the spec's size and start the spec's program on it, as a
-/// session leader with the PTY as its controlling terminal, with exactly the
-/// spec's environment.
+/// session leader with the PTY as its controlling terminal. Only the spec's
+/// environment and, on Linux, a PTY-local resume nonce reach the child.
 pub fn spawn(spec: &SessionSpec) -> Result<Spawned, PtyError> {
     spawn_with_input(spec, spec.managed)
 }
@@ -185,6 +185,10 @@ fn spawn_with_input(spec: &SessionSpec, nonblocking: bool) -> Result<Spawned, Pt
     for (key, value) in &spec.env {
         cmd.env(key, value);
     }
+    // Generate the pane nonce at the actual PTY, including in keepers.
+    // It must never cross the keeper protocol or enter a saved session spec.
+    #[cfg(target_os = "linux")]
+    let nonce = super::codex::configure(&mut cmd, spec.managed);
     if let Some(dir) = &spec.cwd {
         cmd.cwd(dir);
     }
@@ -239,6 +243,8 @@ fn spawn_with_input(spec: &SessionSpec, nonblocking: bool) -> Result<Spawned, Pt
     }
     .map_err(|e| PtyError::SpawnFailed(e.to_string()))?;
     let pid = child.process_id();
+    #[cfg(target_os = "linux")]
+    let reader = super::codex::observe(reader, pid, nonce);
     // The child holds the only reference to the slave from here on.
     drop(pair.slave);
 

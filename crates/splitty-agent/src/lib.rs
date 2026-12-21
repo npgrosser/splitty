@@ -7,8 +7,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod bridge;
 #[cfg(target_os = "linux")]
 mod host;
+pub use bridge::Remote;
 #[cfg(target_os = "linux")]
-pub use bridge::serve_stdio;
+pub use bridge::{serve_stdio, Input as RemoteInput, Output as RemoteOutput, RemoteBridge};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Identity {
@@ -20,12 +21,17 @@ struct Identity {
 pub struct Target {
     pub address: Address,
     process: Option<Identity>,
+    // A manual destination grants no ownership. Remember the foreground
+    // client separately so a reused terminal cannot inherit that choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<Identity>,
 }
 impl Target {
     pub fn manual(address: Address) -> Self {
         Self {
             address,
             process: None,
+            client: None,
         }
     }
     pub fn automatic(&self) -> bool {
@@ -36,12 +42,88 @@ impl Target {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct DeliveryRow {
     pub label: String,
+    #[serde(default)]
+    pub message_id: String,
     matched: Option<String>,
+}
+
+/// Historical fields from the selected conversation, never send authority.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct SessionContext {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permissions: Option<String>,
+    pub sandbox: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub window: Option<u64>,
+}
+
+/// A live OS descendant of the verified worker. No arguments or file paths.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ChildProcess {
+    pub pid: u32,
+    pub parent: u32,
+    pub command: String,
+    pub started: i64,
+    pub memory_mib: u64,
+    pub cpu_seconds: u64,
+    pub shell: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct ProcessSnapshot {
+    pub children: Vec<ChildProcess>,
+    pub truncated: bool,
+    pub shells: std::collections::BTreeMap<String, String>,
+}
+
+/// A completion hint from the agent's host. Never an executable action.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Skill {
+    pub token: String,
+    pub description: String,
+    pub project: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Frame {
+    /// Presence advertises support for the scoped SetModel control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelCatalog>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Skill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_goal: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_for_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreground_finished: bool,
+    /// Incremented after revalidating a suspended view. Absent for legacy hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_sequence: Option<u64>,
+    /// Manual choices survive suspend on this host, subject to owner checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<SessionContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<ProcessSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thumbnails: Vec<Arc<Thumbnail>>,
+    /// Foreground hints narrow the picker only. Never use them to grant a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<String>,
     pub sessions: Vec<Session>,
+    // A suggestion is never a send target, even on older desktops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_inputs: std::collections::BTreeMap<String, Activity>,
     pub target: Option<Target>,
     pub entries: Vec<Entry>,
     pub tools: Vec<Activity>,
@@ -51,19 +133,99 @@ pub struct Frame {
     pub ready: bool,
 }
 
+/// Only bounded raster pixels cross the private adapter pipe.
+#[derive(Serialize, Deserialize, PartialEq)]
+pub struct Thumbnail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste_number: Option<u32>,
+    pub entry: String,
+    pub key: String,
+    pub width: u32,
+    pub height: u32,
+    pixels: String,
+}
+impl Thumbnail {
+    pub fn bgra(&self) -> Option<Vec<u8>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if !(1..=720).contains(&self.width) || !(1..=480).contains(&self.height) {
+            return None;
+        }
+        let expected = usize::try_from(self.width * self.height * 4).ok()?;
+        if self.pixels.len() != expected.div_ceil(3) * 4 {
+            return None;
+        }
+        STANDARD
+            .decode(&self.pixels)
+            .ok()
+            .filter(|v| v.len() == expected)
+    }
+}
+
 impl Frame {
+    pub fn address(&self) -> Option<&Address> {
+        self.target
+            .as_ref()
+            .map(|t| &t.address)
+            .or(self.suggestion.as_ref())
+    }
+
+    pub fn matches_attempt(&self, entry: &Entry, id: &str) -> bool {
+        !id.is_empty()
+            && entry.is_user_input()
+            && self.address() == Some(&entry.session)
+            && (entry.envelope.as_ref().is_some_and(|e| e.id == id)
+                || self
+                    .delivery
+                    .iter()
+                    .any(|r| r.message_id == id && r.matched.as_ref() == Some(&entry.id)))
+    }
+
     pub fn sent_here(&self, entry: &Entry) -> bool {
         self.delivery
             .iter()
             .any(|r| r.matched.as_deref() == Some(&entry.id))
     }
     pub fn selected(&self) -> Option<&Session> {
-        let addr = &self.target.as_ref()?.address;
+        let addr = self.address()?;
         self.sessions.iter().find(|s| s.address == *addr)
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub default_effort: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ModelCatalog {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub choices: Vec<ModelOption>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ModelChange {
+    pub model: String,
+    pub effort: String,
+}
+
+impl ModelCatalog {
+    pub fn allows(&self, pair: &ModelChange) -> bool {
+        self.choices
+            .iter()
+            .any(|m| m.id == pair.model && m.efforts.contains(&pair.effort))
+    }
+}
+
 pub enum Request {
+    SetModel(
+        Target,
+        ModelChange,
+        oneshot::Sender<Result<(), &'static str>>,
+    ),
     Choose(Option<Address>),
     Details(bool),
     Suspend(oneshot::Receiver<()>),
@@ -112,15 +274,22 @@ pub struct Index {
     pub rows: Vec<Row>,
 }
 
+#[cfg(target_os = "linux")]
+fn background(s: &Session) -> bool {
+    s.backend == "claude" && s.ext.get("kind").and_then(|v| v.as_str()) == Some("background")
+}
+
+fn root_session(s: &Session) -> bool {
+    s.parent.is_none() && s.state.status != Status::Offline && s.state.stale != Some(true)
+}
+
+#[cfg(target_os = "linux")]
 fn root(s: &Session) -> bool {
-    s.parent.is_none()
-        && s.state.status != Status::Offline
-        && s.state.stale != Some(true)
-        && s.ext.get("kind").and_then(|v| v.as_str()) != Some("background")
+    root_session(s) && !background(s)
 }
 
 pub fn mode(s: &Session) -> Option<ReceiveMode> {
-    if !root(s)
+    if !root_session(s)
         || !s.can_receive
         || s.state.waiting_for.is_some()
         || !matches!(s.state.status, Status::Busy | Status::Idle)
@@ -163,7 +332,9 @@ impl Hub {
                         Subscriber::Panel(mut client) => {
                             client.frames.send_modify(|f| Arc::make_mut(f).ready = true);
                             while let Some(request) = client.requests.recv().await {
-                                if let Request::Send(_, _, ack) = request {
+                                if let Request::Send(_, _, ack) | Request::SetModel(_, _, ack) =
+                                    request
+                                {
                                     let _ = ack.send(Err("Agent service unavailable"));
                                 }
                             }

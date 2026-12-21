@@ -8,6 +8,14 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
+- **Windows startup can lose the appearance and profile reads** (2026-12-20,
+  `polish-agent-conversations`). One isolated Windows launch with a fresh
+  WSL profile and an active Codex terminal showed “transport byte budget
+  exhausted” for both reads. Chat still worked. Later launches with the
+  packaged desktop loaded the settings normally. Repeat with a fresh profile
+  and trace both stream admission and byte reservations during startup.
+  Both paths use the same error.
+
 - **Fixed: the OSC 52 write toggle was not persisted.** The frontend exposed
   `terminal.allowOsc52Write`, but the server settings struct discarded it on PATCH.
   The server now stores and returns the field, with an enabled default and a durable opt-out.
@@ -568,10 +576,30 @@ that area touches them.
 
 ## Flaky tests
 
+- **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
+  failed in `agent_cli_is_discoverable_in_packaged_sessions_and_exec_clients`
+  before the packaged daemon started. Executing the freshly copied test CLI
+  returned `ETXTBSY`. Three focused runs passed unchanged. Repeat the
+  `daemon_lifecycle` target through Cargo with five test threads and trace
+  open file descriptors around the copy and exec if this recurs. Direct
+  invocation of the test binary outside Cargo can instead start the zsh
+  first-run wizard in an empty test home without the development shell integration.
+
 - **2026-12-19, `desktop-screen-handoff`.** Two early `screen_handoff` runs through
   `wsl.exe` exceeded the five-second handshake deadline on start or resume. Later
   runs passed. The cause remains unconfirmed. Compare cold and warm runs with
   `SPLITTY_TEST_WSL_LAUNCHER=1` and measure time to the first native frame.
+  During `unified-desktop-start` on 2026-12-20 two additional WSL launcher
+  starts timed out. A separate `wsl.exe` echo took 14.7 seconds, then 0.22 and
+  0.23 seconds. Both tests passed unchanged on retry. All six process tests
+  also passed through WSL with the packaged helper.
+  On 2026-12-20 the extra WSL run during `agent-keyboard-shortcuts` also saw
+  two nonzero exits after a successful broker attachment, shell round trip and
+  detach key. The full five-test WSL rerun passed unchanged. Capture the CLI's
+  final PTY diagnostic on failure to distinguish this from a start timeout.
+  In a separate Linux workspace run, `exhaust_listener` observed readiness
+  before the descriptor limit was restored. Three standalone runs passed.
+  Check for a readable error or EOF versus a valid response during the limit.
 
 - Seen on 2026-11-22 in a local full run on Fedora: `the_hub_relays_a_host_through_real_ssh`
   (`crates/splitty-server/tests/remote_connect.rs`) fails with "SSH terminal ended before" the pick list of
@@ -623,6 +651,9 @@ that area touches them.
   not start, reporting entity not found). It passed alone and the same test binary passed
   all 152 tests with four threads. Check the temporary executable at process creation if
   this recurs under load.
+  On 2026-12-20 during `polish-agent-conversations`, the reverse test again
+  reported a missing executable. Five isolated retries, all 152 tests in
+  sequence and the subsequent four-thread workspace run of this crate passed.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`
@@ -662,6 +693,11 @@ that area touches them.
   (exit status, stderr `Broken pipe (os error 32)`) then reports the closed pipe, with either build's bridge. The
   test accepts both. Not investigated: which side closes first, whether a client can lose its last frame that
   way, and whether the bridge should end successfully when its client is gone.
+  On 2026-12-20 during `agent-keyboard-shortcuts` the Linux workspace run saw
+  the same diagnostic at the bridge exit assertion in
+  `remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions`
+  after a successful status reply. Three isolated reruns passed. Trace both
+  transport shutdowns under concurrent test load.
 - **`splitty-client-core`'s native workspace tests fail now and then when the module runs in parallel** (seen
   2026-11-12 under WSL 2, at `47f7e95` and later; each passes alone): one to three of
   `native_workspace::close_tests::worker_maximize_filters_stale_visibility_and_size_reports_without_losing_output`

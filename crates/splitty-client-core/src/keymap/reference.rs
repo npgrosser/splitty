@@ -17,7 +17,7 @@ fn reference() -> String {
     };
     let mut text = String::new();
     let mut category: Option<Category> = None;
-    for command in Command::all() {
+    for command in Command::registry(true) {
         if category != Some(command.category()) {
             category = Some(command.category());
             text.push_str(&format!(

@@ -2175,7 +2175,8 @@ async fn run_service_with_presence(
                             ports=Some(PortsClient::new(&service,window.lifecycle_token(),supports_hub));
                             if service.is_handoff() {
                                 handoff=Some(handoff::Runtime::new(&service,owner));
-                            } else if supports_hub {
+                            }
+                            if supports_hub {
                                 remembered=Some(remembered::RuntimeRemembered::new(&service,host_state));
                             }
                             host_reports=host_catalog::HostCatalogReports::new(host_state);
@@ -2349,7 +2350,14 @@ fn local_command(kind: &CommandKind) -> bool {
             | CommandKind::UpdateSettings { .. }
             | CommandKind::SetDrawerVisibility { .. }
             | CommandKind::CreateScreen(_)
-            | CommandKind::ProfileTab { .. }
+            | CommandKind::ProfileTab {
+                program: crate::shell_profiles::TabProgram::Shell(_)
+                    | crate::shell_profiles::TabProgram::Agent {
+                        launch: crate::shell_profiles::AgentLaunch { expert: true, .. },
+                        ..
+                    },
+                ..
+            }
             | CommandKind::OpenWindow { .. }
             | CommandKind::CloseWindow
             | CommandKind::MoveScreenToWindow { .. }

@@ -13,11 +13,17 @@ struct PendingChat {
 
 #[derive(Default)]
 pub(in crate::workspace) struct Agents {
-    open: bool,
+    pub(in crate::workspace) open: bool,
+    revealed_drawer: bool,
     pending: Vec<PendingChat>,
+    sources: HashMap<SourceToken, Subscription>,
+}
+
+#[derive(Default)]
+struct Subscription {
     query: Option<watch::Sender<Query>>,
     index: Arc<Index>,
-    reader: Option<Task<()>>,
+    _reader: Option<Task<()>>,
 }
 
 fn group(row: &Row) -> u8 {
@@ -60,21 +66,22 @@ impl Workspace {
         }
         let mut opened = false;
         for pending in std::mem::take(&mut self.agents.pending) {
-            let Some(local) = self.local_model() else {
+            let Some(source) = self.model_for_source(pending.source.source_id()) else {
                 continue;
             };
-            if local.source_token() != pending.source || pending.requested.elapsed().as_secs() >= 60
+            if self.execution_token(pending.source.source_id()) != Some(pending.source)
+                || pending.requested.elapsed().as_secs() >= 60
             {
                 continue;
             }
-            let route = local
+            let route = source
                 .terminal_token(&pending.pane)
-                .filter(|route| local.session_ready(route.session_id()));
+                .filter(|route| source.session_ready(route.session_id()));
             let Some(route) = route else {
                 self.agents.pending.push(pending);
                 continue;
             };
-            if local.screen_for(&pending.pane) != Some(&pending.screen) {
+            if source.screen_for(&pending.pane) != Some(&pending.screen) {
                 continue;
             }
             if !self.agent_current(&route) || !self.panes.contains_key(&route.pane_key()) {
@@ -109,100 +116,144 @@ impl Workspace {
         }
     }
 
-    fn agent_tab(&self, view: &PaneView, cx: &App) -> Option<Tab> {
-        let local = self.local_model()?;
+    fn agent_tab(&self, view: &PaneView, cx: &App) -> Option<(Endpoint, Tab)> {
         let route = &view.route;
-        if !local.accepts_terminal(route) || !local.session_ready(route.session_id()) {
-            return None;
-        }
+        let endpoint = endpoint(self.model.as_ref()?, route)?;
         let panel = view.agent.as_ref().map(|p| p.read(cx));
         // An automatic link belongs to the live chat. Back in the terminal,
         // report the current process even after the previous CLI has exited.
         let link = panel
             .and_then(|p| p.frame.target.clone())
             .filter(|t| view.show_agent || !t.automatic());
-        Some(Tab {
+        let tab = Tab {
             route: view.agent_route.clone(),
-            shell: local.local_shell_pid(route),
+            shell: endpoint.pid(),
             picker: view.show_agent && panel.is_some_and(|p| p.frame.ready && link.is_none()),
             link,
-        })
-    }
-
-    fn agent_query(&self, cx: &App) -> Query {
-        let mut tabs = self
-            .panes
-            .values()
-            .filter_map(|p| self.agent_tab(p, cx))
-            .filter(|t| t.shell.is_some() || t.link.is_some() || self.agents.open)
-            .collect::<Vec<_>>();
-        tabs.sort_by(|a, b| a.route.cmp(&b.route));
-        Query {
-            open: self.agents.open,
-            tabs,
-        }
+        };
+        Some((endpoint, tab))
     }
 
     pub(in crate::workspace) fn sync_agents(&mut self, cx: &mut Context<Self>) {
-        let query = self.agent_query(cx);
-        if let Some(tx) = self.agents.query.as_ref().filter(|tx| !tx.is_closed()) {
-            tx.send_if_modified(|old| {
-                if *old == query {
-                    false
-                } else {
-                    *old = query;
-                    true
-                }
-            });
-        } else if !query.tabs.is_empty() {
-            let (query, mut updates) = cx.default_global::<Hub>().0.index(query);
-            self.agents.query = Some(query);
-            self.agents.reader = Some(cx.spawn(async move |owner, cx| {
-                while updates.changed().await.is_ok() {
-                    let index = updates.borrow_and_update().clone();
-                    if owner
-                        .update(cx, |this, cx| {
-                            this.agents.index = index;
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
+        // Never send another source's process IDs, links or query to a host.
+        let mut queries = HashMap::<SourceToken, (Endpoint, Query)>::new();
+        for view in self.panes.values() {
+            let Some((endpoint, tab)) = self.agent_tab(view, cx) else {
+                continue;
+            };
+            if tab.shell.is_none() && tab.link.is_none() && !self.agents.open {
+                continue;
+            }
+            queries
+                .entry(view.route.source_token())
+                .or_insert_with(|| {
+                    (
+                        endpoint,
+                        Query {
+                            open: self.agents.open,
+                            tabs: Vec::new(),
+                        },
+                    )
+                })
+                .1
+                .tabs
+                .push(tab);
+        }
+        self.agents
+            .sources
+            .retain(|source, _| queries.contains_key(source));
+        for (source, (endpoint, mut query)) in queries {
+            query.tabs.sort_by(|a, b| a.route.cmp(&b.route));
+            if let Some(tx) = self
+                .agents
+                .sources
+                .get(&source)
+                .and_then(|sub| sub.query.as_ref())
+                .filter(|tx| !tx.is_closed())
+            {
+                tx.send_if_modified(|old| {
+                    if *old == query {
+                        false
+                    } else {
+                        *old = query;
+                        true
                     }
-                }
-                let _ = owner.update(cx, |this, cx| {
-                    this.agents.index = Arc::new(Index {
+                });
+                continue;
+            }
+            let (query, mut updates) = endpoint.hub(cx).index(query);
+            let reader = cx.spawn(async move |owner, cx| loop {
+                let closed = updates.changed().await.is_err();
+                let index = if closed {
+                    Arc::new(Index {
                         failed: true,
                         ..Default::default()
-                    });
-                    cx.notify();
-                });
-            }));
+                    })
+                } else {
+                    updates.borrow_and_update().clone()
+                };
+                if owner
+                    .update(cx, |this, cx| {
+                        if let Some(sub) = this.agents.sources.get_mut(&source) {
+                            sub.index = index;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                    || closed
+                {
+                    return;
+                }
+            });
+            self.agents.sources.insert(
+                source,
+                Subscription {
+                    query: Some(query),
+                    _reader: Some(reader),
+                    ..Default::default()
+                },
+            );
         }
     }
 
+    pub(in crate::workspace) fn toggle_agents_overview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agents.open {
+            self.open_agents(false, cx);
+            self.focus_current(window, cx);
+            return;
+        }
+        if !self.drawer_visible && !self.drawer_overlay_open {
+            self.open_drawer_overlay(cx);
+            self.agents.revealed_drawer = true;
+        }
+        self.open_agents(true, cx);
+    }
+
     fn open_agents(&mut self, open: bool, cx: &mut Context<Self>) {
+        if !open && std::mem::take(&mut self.agents.revealed_drawer) {
+            self.close_drawer_overlay(cx);
+        }
         self.agents.open = open;
         self.sync_agents(cx);
         cx.notify();
     }
 
-    fn detected_agent(&self, view: &PaneView, cx: &App) -> Option<&Row> {
+    pub(super) fn detected_agent(&self, view: &PaneView, cx: &App) -> Option<&Row> {
         if view.show_agent {
             return None;
         }
-        let tab = self.agent_tab(view, cx)?;
-        self.agents.index.rows.iter().find(|r| r.tab == tab)
-    }
-
-    pub(in crate::workspace) fn needs_agent_picker(&self, view: &PaneView, cx: &App) -> bool {
-        !view.show_agent
-            && self.detected_agent(view, cx).is_none()
-            && view
-                .agent
-                .as_ref()
-                .and_then(|p| p.read(cx).launch)
-                .is_none()
+        let (_, tab) = self.agent_tab(view, cx)?;
+        self.agents
+            .sources
+            .get(&view.route.source_token())?
+            .index
+            .rows
+            .iter()
+            .find(|r| r.tab == tab)
     }
 
     pub(in crate::workspace) fn agent_strip(
@@ -225,9 +276,12 @@ impl Workspace {
         Some(
             chat::agent_header(
                 Some(backend),
-                row.and_then(|r| r.session.as_ref()),
+                row.and_then(|r| r.session.as_ref())
+                    .map(|s| (s, status(s, None))),
                 manual,
                 launch,
+                self.model_for_source(view.route.source_token().source_id())
+                    .and_then(SourceWorkspace::target),
                 compact,
                 cx,
             )
@@ -237,26 +291,28 @@ impl Workspace {
                 &view.route,
                 false,
                 compact,
+                cx,
             )),
         )
     }
 
     fn current_agent_row(
         &self,
+        source: SourceToken,
         tab: &Tab,
         cx: &App,
     ) -> Option<(ScreenKey, TerminalToken, String, String)> {
         let model = self.model.as_ref()?;
-        let local = model.local_source();
+        let origin = model.source(source.source_id())?;
         let view = self
             .panes
             .values()
-            .find(|view| view.agent_route == tab.route)?;
+            .find(|view| view.route.source_token() == source && view.agent_route == tab.route)?;
         let route = &view.route;
-        if self.agent_tab(view, cx).as_ref() != Some(tab) {
+        if self.agent_tab(view, cx)?.1 != *tab {
             return None;
         }
-        let key = local.screen_key(local.screen_for(route.pane_id())?);
+        let key = origin.screen_key(origin.screen_for(route.pane_id())?);
         let opened = model.opened();
         let (i, screen) = opened.iter().enumerate().find(|(_, s)| s.key() == &key)?;
         let label = screen
@@ -264,7 +320,7 @@ impl Workspace {
             .filter(|v| !v.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Screen {}", i + 1));
-        let state = local.screen(key.screen_id())?.snapshot()?;
+        let state = origin.screen(key.screen_id())?.snapshot()?;
         let title = state
             .panes
             .iter()
@@ -273,27 +329,29 @@ impl Workspace {
             .title
             .as_deref()
             .unwrap_or("Terminal");
-        Some((
-            key,
-            route.clone(),
-            hosts::display(&label),
-            hosts::display(title),
-        ))
+        let label = match origin.target() {
+            Some(target) => format!("{} · {}", hosts::display(target), hosts::display(&label)),
+            None => hosts::display(&label),
+        };
+        Some((key, route.clone(), label, hosts::display(title)))
     }
 
     fn jump_agent(
         &mut self,
+        source: SourceToken,
         tab: &Tab,
         destination: Option<&Address>,
         terminal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((screen, route, _, _)) = self.current_agent_row(tab, cx) else {
+        let Some((screen, route, _, _)) = self.current_agent_row(source, tab, cx) else {
             return;
         };
-        let Some(row) = self
-            .agents
+        let Some(subscription) = self.agents.sources.get(&source) else {
+            return;
+        };
+        let Some(row) = subscription
             .index
             .rows
             .iter()
@@ -341,20 +399,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = self.agents.open;
-        let index = &self.agents.index;
-        let mut rows = index
-            .rows
+        let failed = self.agents.sources.values().any(|s| s.index.failed);
+        let loading = self
+            .agents
+            .sources
+            .values()
+            .any(|s| !s.index.ready && !s.index.failed);
+        let mut rows = self
+            .agents
+            .sources
             .iter()
-            .filter_map(|r| {
-                let (_, _, screen, title) = self.current_agent_row(&r.tab, cx)?;
-                Some((r, screen, title))
+            .flat_map(|(&source, sub)| sub.index.rows.iter().map(move |row| (source, row)))
+            .filter_map(|(source, r)| {
+                let (_, _, screen, title) = self.current_agent_row(source, &r.tab, cx)?;
+                Some((source, r, screen, title))
             })
             .collect::<Vec<_>>();
-        rows.sort_by_cached_key(|(r, _, _)| {
+        rows.sort_by_cached_key(|(_, r, _, _)| {
             (group(r), std::cmp::Reverse(timestamp(r.at.as_deref())))
         });
         let count = rows.len();
-        let waits = rows.iter().filter(|(r, _, _)| group(r) == 0).count();
+        let waits = rows.iter().filter(|(_, r, _, _)| group(r) == 0).count();
         let trigger = self
             .drawer_nav_item(
                 "drawer-agents",
@@ -362,18 +427,20 @@ impl Workspace {
                     icon: IconName::Bot,
                     label: "Agents",
                     active: open,
-                    shortcut: (count > 0).then(|| {
-                        SharedString::from(if waits > 0 {
-                            format!("{waits} waiting")
-                        } else {
-                            count.to_string()
+                    shortcut: (count > 0)
+                        .then(|| {
+                            SharedString::from(if waits > 0 {
+                                format!("{waits} waiting")
+                            } else {
+                                count.to_string()
+                            })
                         })
-                    }),
+                        .or_else(|| drawer::nav_shortcut(KeyCommand::Agents, cx)),
                 },
                 window,
                 cx,
             )
-            .accessibility_label("Local agent terminals")
+            .accessibility_label("Agent terminals")
             .selected(open)
             .debug_selector(|| "drawer-agents".into());
         let weak = cx.entity().downgrade();
@@ -387,7 +454,7 @@ impl Workspace {
                 .gap_1()
                 .min_h_0()
                 .overflow_y_scroll();
-            if index.failed {
+            if failed {
                 list = list.child(
                     div()
                         .px_2()
@@ -397,15 +464,18 @@ impl Workspace {
                 );
             }
             if rows.is_empty() {
-                let text = if !index.ready && !index.failed {
-                    "Looking for local agents…"
+                let text = if loading {
+                    "Looking for agents…".to_owned()
                 } else {
-                    "No agent terminals found. Start a CLI in a local tab or use the chat icon on the tab to link a session."
+                    agent_tooltip(
+                        "Start an agent in a terminal, or open Chat to link a session",
+                        cx,
+                    )
                 };
                 list = list.child(div().p_3().text_sm().text_color(muted).child(text));
             }
             let mut section = None;
-            for (row, screen, title) in rows {
+            for (source, row, screen, title) in rows {
                 let kind = group(row);
                 let (heading, color) = match kind {
                     0 => ("Needs you", cx.theme().warning),
@@ -510,7 +580,7 @@ impl Workspace {
                     .child(body)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.jump_agent(&tab, address.as_ref(), terminal, window, cx);
+                        this.jump_agent(source, &tab, address.as_ref(), terminal, window, cx);
                     }));
                 let tab = row.tab.clone();
                 let address = row.session.as_ref().map(|s| s.address.clone());
@@ -535,7 +605,14 @@ impl Workspace {
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.jump_agent(&tab, address.as_ref(), true, window, cx);
+                                    this.jump_agent(
+                                        source,
+                                        &tab,
+                                        address.as_ref(),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )),
                         ),
@@ -605,21 +682,27 @@ impl Workspace {
             .values()
             .find(|view| view.route.pane_id() == pane)
             .unwrap();
-        let tab = self.agent_tab(view, cx).unwrap();
+        let (_, tab) = self.agent_tab(view, cx).unwrap();
         assert!(tab.link.is_none());
         self.agents = Agents {
             open,
-            index: Arc::new(Index {
-                ready: true,
-                rows: vec![Row {
-                    tab,
-                    backend: "codex".into(),
-                    session: None,
-                    at: None,
-                    preview: None,
-                }],
-                ..Default::default()
-            }),
+            sources: HashMap::from([(
+                view.route.source_token(),
+                Subscription {
+                    index: Arc::new(Index {
+                        ready: true,
+                        rows: vec![Row {
+                            tab,
+                            backend: "codex".into(),
+                            session: None,
+                            at: None,
+                            preview: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )]),
             ..Default::default()
         };
         cx.notify();

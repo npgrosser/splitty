@@ -1,4 +1,4 @@
-//! Opt-in desktop lifetime. Native owner carriers are replaceable, while the
+//! Per-Screen desktop lifetime. Native owner carriers are replaceable, while the
 //! mux, control endpoint, terminal parsers and PTYs stay in one process.
 mod broker;
 mod lifetime;
@@ -64,7 +64,7 @@ fn directory(id: &str) -> io::Result<PathBuf> {
 }
 
 pub async fn transfer(screen: Option<String>, keep: bool) -> io::Result<String> {
-    let missing = || invalid("run this inside a desktop started with --handoff");
+    let missing = || invalid("run this in a local Splitty desktop terminal");
     let path = PathBuf::from(std::env::var_os("SPLITTY_SOCK").ok_or_else(missing)?);
     let id = path
         .parent()
@@ -97,22 +97,28 @@ async fn change_retention(
     revision: Option<u64>,
     keep: bool,
 ) -> io::Result<()> {
-    broker::call(if keep {
-        Request::Keep {
+    if keep {
+        broker::call(Request::Keep {
             instance,
             screen,
             origin,
             revision,
-        }
+        })
+        .await?;
     } else {
-        Request::Take {
-            instance,
-            screen,
-            origin,
-            revision,
-        }
-    })
-    .await?;
+        // The helper owns both retention and the attachment guard. Returning
+        // a Screen must also work if the independent broker has stopped.
+        broker::helper(
+            &instance,
+            &Request::Take {
+                instance: instance.clone(),
+                screen,
+                origin,
+                revision,
+            },
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -132,6 +138,15 @@ pub async fn worker() -> io::Result<()> {
     let null = std::fs::File::open("/dev/null")?;
     nix::unistd::dup2(null.as_raw_fd(), 0)?;
     lifetime::run(UnixStream::from_std(socket)?).await
+}
+
+/// Normal startup never needs a running daemon. Only a detached helper
+/// with retained Screens can accept an owner, including after an upgrade.
+pub async fn open() -> io::Result<()> {
+    match broker::resume_available().await? {
+        Some(stream) => relay(stream).await,
+        None => launch(None).await,
+    }
 }
 
 pub async fn launch(instance: Option<String>) -> io::Result<()> {
@@ -160,6 +175,10 @@ pub async fn launch(instance: Option<String>) -> io::Result<()> {
         let _child = command.spawn()?;
         UnixStream::from_std(relay)?
     };
+    relay(stream).await
+}
+
+async fn relay(stream: UnixStream) -> io::Result<()> {
     let (mut read, mut write) = stream.into_split();
     let mut input = tokio::io::stdin();
     let mut output = tokio::io::stdout();

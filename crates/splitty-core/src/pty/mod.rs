@@ -19,6 +19,10 @@
 //! - `terminal` -- what a session's program runs on: a PTY in this process, or one in a session keeper.
 
 pub mod cli_path;
+#[cfg(target_os = "linux")]
+mod codex;
+#[cfg(target_os = "linux")]
+pub use codex::codex_binding;
 pub(crate) mod lifecycle;
 mod log_text;
 pub mod manager;

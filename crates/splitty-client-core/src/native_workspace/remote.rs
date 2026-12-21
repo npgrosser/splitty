@@ -57,6 +57,10 @@ struct Host<'a> {
     closed_due: bool,
     progress: Arc<Mutex<Option<Charged<wire::Progress>>>>,
     remote_ready: bool,
+    #[cfg(any(target_os = "linux", windows))]
+    agent_launchers: Option<Vec<crate::shell_profiles::AgentCli>>,
+    #[cfg(any(target_os = "linux", windows))]
+    agents: Option<splitty_agent::Remote>,
     was_ready: bool,
     recovery_deadline: Option<Instant>,
     retry_at: Option<Instant>,
@@ -106,6 +110,10 @@ impl<'a> Host<'a> {
             closed_due: false,
             progress,
             remote_ready: false,
+            #[cfg(any(target_os = "linux", windows))]
+            agent_launchers: None,
+            #[cfg(any(target_os = "linux", windows))]
+            agents: None,
             was_ready: false,
             recovery_deadline: None,
             retry_at: None,
@@ -169,6 +177,11 @@ impl<'a> Host<'a> {
         Poll::Pending
     }
     fn close_source(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.agents = None;
+            self.agent_launchers = None;
+        }
         if !self.cancelled
             && !self.update_pending
             && !self.update_dispatched
@@ -238,6 +251,20 @@ impl<'a> Host<'a> {
                 self.offer = HostUpdateOffer::from_ready(json, &self.context.budget)?;
                 self.daemon_version =
                     crate::workspace::daemon_version_from_ready(json, &self.context.budget);
+                #[cfg(any(target_os = "linux", windows))]
+                if json["agentBridge"].as_u64() == Some(1) {
+                    let offered = json["agentLaunchers"].as_array();
+                    self.agent_launchers = Some(
+                        crate::shell_profiles::AgentCli::ALL
+                            .into_iter()
+                            .filter(|cli| {
+                                offered.is_some_and(|ids| {
+                                    ids.iter().take(32).any(|id| id.as_str() == Some(cli.id()))
+                                })
+                            })
+                            .collect(),
+                    );
+                }
                 self.remote_ready = true;
                 self.was_ready = true;
                 Ok(false)
@@ -689,6 +716,13 @@ impl<'a> Remotes<'a> {
                 | CommandKind::SetScratchpad { .. }
                 | CommandKind::Split { .. }
                 | CommandKind::Tab { .. }
+                | CommandKind::ProfileTab {
+                    program: crate::shell_profiles::TabProgram::Agent {
+                        launch: crate::shell_profiles::AgentLaunch { expert: false, .. },
+                        ..
+                    },
+                    ..
+                }
                 | CommandKind::Select { .. }
                 | CommandKind::Focus { .. }
                 | CommandKind::Input { .. }
@@ -1270,12 +1304,14 @@ fn host_event(
 ) -> io::Result<SourceEffects> {
     let id = host.action.source_id();
     let mut out = SourceEffects::default();
-    if !host
-        .source
-        .as_ref()
-        .expect("event has a source driver")
-        .welcomed
+    let source = host.source.as_ref().expect("event has a source driver");
+    let owner = source.owner();
+    if event.connection_id != owner.connection_id()
+        || window.source(id).is_none_or(|s| s.source_token() != owner)
     {
+        return Ok(out);
+    }
+    if !source.welcomed {
         let json = event.json().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1292,7 +1328,24 @@ fn host_event(
             }
             return Ok(out);
         }
-        window.confirm_ready(host.source.as_ref().expect("validated source").owner())?;
+        window.confirm_ready(owner)?;
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(launchers) = host.agent_launchers.take() {
+            let sender = host
+                .source
+                .as_ref()
+                .expect("validated source")
+                .client
+                .sender();
+            let (hub, agents) = splitty_agent::Hub::start_remote(move |message| {
+                sender.json(wire::Kind::Text, &message)
+            });
+            host.agents = Some(agents);
+            window
+                .source_mut(id)
+                .expect("ready host")
+                .set_remote_agents(Some((Arc::new(hub), launchers)));
+        }
         host.update_dispatched = false;
         window
             .host_mut(&host.action)
@@ -1304,6 +1357,25 @@ fn host_event(
         host.prelude_deadline = None;
         host.observation_deadline = Some(Instant::now() + Duration::from_secs(15));
         window.host_mut(&host.action).expect("ready host").catalog = CatalogState::Loading;
+    }
+    // Agent events never enter terminal or workspace event handling. Failure
+    // revokes only this host's chat, leaving the SSH terminal operational.
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(json) = event.json().filter(|json| json["type"] == "agent.event") {
+        if window.execution_token(id) == Some(owner)
+            && host
+                .agents
+                .as_ref()
+                .is_some_and(|agents| agents.event(json).is_err())
+        {
+            host.agents = None;
+            window
+                .source_mut(id)
+                .expect("ready host")
+                .set_remote_agents(None);
+            out.changed = true;
+        }
+        return Ok(out);
     }
     let source = host.source.as_mut().expect("event has a source driver");
     if event.json().is_none() {
