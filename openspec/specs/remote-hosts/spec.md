@@ -70,7 +70,7 @@ A `splitty` that the user installed on the host elsewhere SHALL NOT be changed o
 ### Requirement: Payload Sources
 The client SHALL take the server it installs from the first available of these sources:
 1. the archive named by the environment variable `SPLITTY_REMOTE_PAYLOAD`, a gzip-compressed tar archive with the server binary `splitty` and its `shell-integration` directory at the top level;
-2. an archive of that layout built into the client for the host's kernel and architecture, with its checksum computed when the client was built. The Linux x86_64 and aarch64 archives and the macOS x86_64 and aarch64 archives are named at build time by `SPLITTY_REMOTE_PAYLOAD_X86_64`, `SPLITTY_REMOTE_PAYLOAD_AARCH64`, `SPLITTY_REMOTE_PAYLOAD_DARWIN_X86_64` and `SPLITTY_REMOTE_PAYLOAD_DARWIN_AARCH64`. The released static server for x86_64 carries the other three, and the released Linux and macOS desktop apps carry all four;
+2. an archive of that layout built into the client for the host's kernel and architecture, with its checksum computed when the client was built. The Linux x86_64 and aarch64 archives and the macOS x86_64 and aarch64 archives are named at build time by `SPLITTY_REMOTE_PAYLOAD_X86_64`, `SPLITTY_REMOTE_PAYLOAD_AARCH64`, `SPLITTY_REMOTE_PAYLOAD_DARWIN_X86_64` and `SPLITTY_REMOTE_PAYLOAD_DARWIN_AARCH64`. The released static server for x86_64 carries the other three, and the released Linux and macOS desktop apps carry all four in the service that opens SSH connections;
 3. the client itself, when it is a static Linux build for the host's architecture and the host runs Linux, together with the `shell-integration` directory next to it if there is one.
 
 The checksum the host verifies SHALL be computed by the client over the exact bytes it sends. When no source fits the host, the client SHALL install nothing and run `splitty` from the host's `PATH` instead. When that is missing too, its error SHALL name both ways out: installing `splitty` on the host, or a client that carries a server for the host's architecture.
@@ -90,6 +90,11 @@ The checksum the host verifies SHALL be computed by the client over the exact by
 #### Scenario: A Linux server is not offered to a Mac
 - **WHEN** a client carries only the Linux payloads and connects to a macOS arm64 host without Splitty
 - **THEN** it uploads nothing and looks for `splitty` in the host's `PATH`
+
+#### Scenario: An older installed daemon is retained
+- **WHEN** a freshly installed macOS desktop connects to a compatible, verified, older keeper-backed daemon running from an installed server on a supported host
+- **THEN** the local service can offer its matching replacement while keeping the running version until explicit confirmation
+- **AND** opening this connection alone neither uploads the replacement nor stops the daemon
 
 ### Requirement: Old Server Versions Removed
 After installing a version, the client SHALL remove every other version directory below `~/.local/share/splitty/remote/` whose server binary no process on the host is running. A version that a process runs, such as the daemon, SHALL be kept. On a host without `/proc`, the running executables SHALL be taken from `ps`.

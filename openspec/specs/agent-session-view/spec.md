@@ -8,15 +8,19 @@ Offer a compact view and safe native messaging for an existing local terminal ag
 
 ### Requirement: Preserve terminal identity
 
-Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to their owning Linux host (local, WSL or a negotiated SSH source) and invalidate the view on binding replacement.
+Switching views SHALL retain the existing terminal, its live output and its input route. The desktop SHALL restrict native agent operations to the owning host of the terminal (local Linux or macOS, WSL, or a negotiated SSH source) and invalidate the view on binding replacement.
 
 #### Scenario: An agent needs approval
 - **WHEN** a bound agent reports a wait
 - **THEN** the view shows the available reason and offers the same terminal for interaction without answering the request
 
+#### Scenario: A Mac has both local and remote terminals
+- **WHEN** an agent is recognized in an attached local or supported SSH terminal on a Mac
+- **THEN** the desktop can open its conversation on the corresponding source without starting a second terminal or using a local session for a remote pane
+
 ### Requirement: Associate by evidence
 
-The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly. Ordinary new Linux terminals SHALL receive a fresh OSC7577_TOKEN at spawn. The token grants no server or delivery permission and advertised commands SHALL NOT be executed.
+The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly. Ordinary new Linux and macOS terminals SHALL receive a fresh OSC7577_TOKEN at spawn. The token grants no server or delivery permission and advertised commands SHALL NOT be executed.
 
 #### Scenario: No frontend identity
 - **WHEN** a thread has no verifiable terminal client or an older service omits shellPid
@@ -34,7 +38,6 @@ The server MAY include a positive shellPid in attached. The desktop SHALL requir
 - **WHEN** a client with a manual link exits and another agent takes its place
 - **THEN** the old choice cannot override the new foreground client or authorize a send to the old conversation
 
-
 #### Scenario: Resume in place
 - **WHEN** a foreground Codex client supplies a verified OSC 7577 resume notification for another live root thread
 - **THEN** Chat and the overview follow the new conversation and a queued request to the old target is rejected
@@ -42,6 +45,10 @@ The server MAY include a positive shellPid in attached. The desktop SHALL requir
 #### Scenario: Lost evidence
 - **WHEN** a foreground client clears its resume identity or multiple conversations share a directory without unique process evidence
 - **THEN** no previous thread or directory match authorizes automatic delivery
+
+#### Scenario: A Mac foreground process changes
+- **WHEN** an agent moves out of the foreground, loses verified terminal identity or is replaced by a process that reuses its PID
+- **THEN** its previous automatic association cannot authorize a message or settings change
 
 ### Requirement: Separate observation from control
 
@@ -74,7 +81,7 @@ SHALL NOT authorize session association, transcript access or delivery.
 - **THEN** the terminal offers the switch directly without requiring a launcher or prior chat visit
 
 ### Requirement: One-shot local agent tabs
-For local Linux and WSL terminals the desktop SHALL offer installed Claude Code, Codex and Antigravity launchers advertised by the local service. A launch SHALL create one interactive terminal tab and open its session view using the usual binding rules. A permission bypass SHALL require a separate expert gesture and explicit confirmation for each launch.
+For local Linux, macOS and WSL terminals the desktop SHALL offer installed Claude Code, Codex and Antigravity launchers advertised by the local service. A launch SHALL create one interactive terminal tab and open its session view using the usual binding rules. A permission bypass SHALL require a separate expert gesture and explicit confirmation for each launch.
 
 #### Scenario: An installed agent is selected
 - **WHEN** a local terminal's new tab menu starts an advertised agent
@@ -87,6 +94,10 @@ For local Linux and WSL terminals the desktop SHALL offer installed Claude Code,
 #### Scenario: A window connects to an older service
 - **WHEN** the profile response omits launchers
 - **THEN** ordinary shell tabs remain available without agent launch choices
+
+#### Scenario: A Mac starts with a minimal application environment
+- **WHEN** the local service finds an installed agent in a supported absolute application or user bin directory
+- **THEN** the desktop can open that executable in its own local terminal without running a user startup script for discovery
 
 ### Requirement: Private Windows agent access
 
