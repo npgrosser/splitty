@@ -483,20 +483,32 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_current_foreground_job_can_keep_a_registration() {
-        use std::{fs, io::Write, time::Duration};
+        use std::{fs, time::Duration};
         if !testing::pty_available() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let cache = root.join("cache");
-        // A foreground job in a separate process group, then back to the
-        // original shell. Each read is a barrier in this disposable PTY.
+        // Keep job control on the real PTY, but never block the test on
+        // terminal input or waitpid. Removing the tempdir also releases both
+        // gates on assertion failure. On Darwin use interactive zsh with
+        // startup files off. Noninteractive zsh can ignore monitor mode.
+        let job = root.join("run-job");
+        let hold = root.join("hold-shell");
+        fs::write(&job, []).unwrap();
+        fs::write(&hold, []).unwrap();
         let mut spec = terminal_spec();
         spec.argv = vec![
+            #[cfg(target_os = "macos")]
+            "/bin/zsh".into(),
+            #[cfg(target_os = "macos")]
+            "-if".into(),
+            #[cfg(not(target_os = "macos"))]
             "/bin/sh".into(),
-            "-c".into(),
-            "set -m; /bin/sh -c 'echo $$ > client; read -r line'; : > returned; read -r line"
+            "-mc".into(),
+            "/bin/sh -c 'echo $$ > client; while test -e run-job; do /bin/sleep 0.05; done'; \
+             set +m; : > returned; while test -e hold-shell; do /bin/sleep 0.05; done"
                 .into(),
         ];
         spec.cwd = Some(root.to_str().unwrap().into());
@@ -515,7 +527,8 @@ mod tests {
                 client().is_some_and(|pid| identity(pid, shell, true).is_some())
                     && identity(shell, shell, true).is_none()
             })
-            .await
+            .await,
+            "the client must take the foreground from its shell"
         );
         let pid = client().unwrap();
         assert!(identity(shell, shell, true).is_none());
@@ -547,16 +560,20 @@ mod tests {
             read_binding(&dir, shell),
             Some((pid, start, Some(thread.to_string())))
         );
-        pty.writer.write_all(b"\n").unwrap();
+        fs::remove_file(job).unwrap();
         assert!(
             testing::wait_until(timeout, || {
                 root.join("returned").exists() && identity(shell, shell, true).is_some()
             })
-            .await
+            .await,
+            "the shell must regain the foreground when its client exits"
         );
         assert!(identity(shell, shell, true).is_some());
         assert!(read_binding(&dir, shell).is_none());
-        let _ = pty.child.kill();
-        let _ = pty.child.wait();
+        fs::remove_file(hold).unwrap();
+        assert!(
+            testing::wait_until(timeout, || pty.child.try_wait().unwrap().is_some()).await,
+            "job-control shell did not exit"
+        );
     }
 }

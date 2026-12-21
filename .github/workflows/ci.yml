@@ -421,9 +421,11 @@ jobs:
       - name: Test macOS core
         id: core_tests
         continue-on-error: true
+        timeout-minutes: 8
         run: cargo test --locked -p splitty-core
 
       - name: Verify the Mac agent observer, desktop switch and SSH routing
+        timeout-minutes: 20
         run: |
           SPLITTY_TEST_REQUIRE_AGENT_PTY=1 cargo test --locked -p splitty-agent
           cargo test --locked -p splitty-client-core --lib -- keymap:: agent_bridge_requires_both_preludes shell_hint_is_optional
