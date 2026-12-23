@@ -34,7 +34,11 @@ const JOB_LIMIT: u64 = 8 << 20;
 const NAME_TTL: Duration = Duration::from_secs(600);
 const NAME_CAPACITY: usize = 1024;
 
+/// How long the command is left alone after it did not print the names.
+const NAME_RETRY: Duration = Duration::from_secs(10);
+
 /// A row as the command prints it, except for its name.
+#[derive(Clone)]
 pub(super) struct Row {
     /// Every field the command prints, except `name`.
     pub(super) value: Value,
@@ -51,6 +55,8 @@ pub(super) struct Row {
 #[derive(Debug, Default)]
 pub(super) struct Names {
     known: HashMap<u64, (Option<String>, Instant)>,
+    /// The command runs, or it failed and may run again at this time.
+    paused: Option<Option<Instant>>,
 }
 
 impl Names {
@@ -72,6 +78,43 @@ impl Names {
                 Some(value)
             })
             .collect()
+    }
+
+    /// The rows with every name whose printed form is known, however old.
+    pub(super) fn show_known(&self, rows: &[Row]) -> Vec<Value> {
+        let known = |row: &Row| {
+            let mut value = row.value.clone();
+            let printed = row.name.as_ref();
+            let printed = printed.and_then(|name| self.known.get(&fingerprint(name)));
+            if let (Some((Some(name), _)), Value::Object(fields)) = (printed, &mut value) {
+                fields.insert("name".into(), name.as_str().into());
+            }
+            value
+        };
+        rows.iter().map(known).collect()
+    }
+
+    /// Whether the caller should run the command for the names now.
+    pub(super) fn ask(&mut self, now: Instant) -> bool {
+        let free = match self.paused {
+            None => true,
+            Some(None) => false,
+            Some(Some(until)) => now >= until,
+        };
+        if free {
+            self.paused = Some(None);
+        }
+        free
+    }
+
+    pub(super) fn answer(&mut self, rows: &[Row], printed: Option<&[Value]>, now: Instant) {
+        self.paused = match printed {
+            Some(printed) => {
+                self.learn(rows, printed, now);
+                None
+            }
+            None => Some(Some(now + NAME_RETRY)),
+        };
     }
 
     /// Learns what the command printed for the same rows. A row the command
@@ -885,6 +928,32 @@ mod tests {
             names.show(&rows, now + NAME_TTL + Duration::from_secs(1)),
             None
         );
+    }
+
+    #[test]
+    fn sessions_do_not_wait_for_a_slow_command() {
+        let row = |pid: u64, name: &str| Row {
+            value: json!({"pid": pid, "sessionId": pid.to_string()}),
+            name: Some(name.to_owned()),
+            status_updated_at: None,
+            updated_at: None,
+        };
+        let rows = [row(1, "known"), row(2, "sk-ant-api03-secret")];
+        let printed = [json!({"pid": 1, "sessionId": "1", "name": "known"})];
+        let start = Instant::now();
+        let mut names = Names::default();
+        names.answer(&rows[..1], Some(&printed), start);
+        // An old form is better than none while the command is busy.
+        let later = start + NAME_TTL * 2;
+        assert_eq!(names.show(&rows, later), None);
+        let shown = names.show_known(&rows);
+        assert_eq!(shown, [printed[0].clone(), rows[1].value.clone()]);
+        // One run at a time, and a pause after a failure.
+        assert!(names.ask(later) && !names.ask(later));
+        names.answer(&rows, None, later);
+        assert!(!names.ask(later + NAME_RETRY / 2) && names.ask(later + NAME_RETRY));
+        names.answer(&rows, Some(&printed), later);
+        assert!(names.ask(later));
     }
 
     /// `cargo test -p libagentctl --features claude -- --ignored matches_the_command`

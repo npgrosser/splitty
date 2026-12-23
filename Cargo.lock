@@ -7145,6 +7145,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre-platform",
+ "icu_normalizer",
  "image",
  "linkify",
  "percent-encoding",

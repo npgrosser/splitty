@@ -27,6 +27,27 @@ catalog and thread-scoped setter from agentctl. Only the explicit setter
 opens an experimental Codex connection to change settings. Keep its
 provider checks, isolated connection and no-retry tests when updating.
 
+Splitty uses this library for reading. Its chat types into the terminal, so
+the inbox and queue serve older desktops only. Keep these additions when
+refreshing:
+
+- `ReadQuery.recent`: the Codex adapter pages the end of a thread
+  (`thread/items/list`, `thread/turns/list`, up to 600 items) and falls back to
+  `thread/read`. Reading a long thread as a whole exceeds the request limit.
+- Claude sessions come from Claude's records on Linux and never wait for
+  `claude agents --json`, which can take seconds. The registry asks for the
+  printed names in the background, for at most 400 ms per listing, and shows
+  known names meanwhile. Names still appear only as the command printed them.
+- `ext.intent` carries the task of a background session without a name.
+- A session that moved to the background shows the history of its predecessor
+  (`movedFromSessionId`) until it has its own.
+- The Antigravity adapter reads its metadata cache into memory before parsing.
+  Parsing the file directly cost one system call per byte, about a third of a
+  processor core.
+- Queued Claude messages may carry blocks with images. Records with `isMeta`
+  and without an origin, and the placeholder after an interrupted turn, are no
+  messages.
+
 On macOS, keep the command-local interpreter search path in the Claude
 and Codex adapters. Finder launches the desktop without a login shell.
 The adapters can invoke an installed Node shim without modifying the parent

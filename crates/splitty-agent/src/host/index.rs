@@ -15,6 +15,16 @@ pub(super) fn cli(command: &str) -> Option<&'static str> {
     }
 }
 
+/// Claude Code keeps every version as `claude/versions/<number>`. A process
+/// started by that path has the number for a name.
+pub(super) fn installed(path: &std::path::Path) -> Option<&'static str> {
+    let name = |path: &std::path::Path| path.file_name()?.to_str().map(str::to_owned);
+    cli(&name(path)?).or_else(|| {
+        let versions = path.parent().filter(|p| p.ends_with("versions"))?;
+        cli(&name(versions.parent()?)?)
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn live_foreground(owner: &Identity) -> bool {
     live_job(owner, None)
@@ -25,11 +35,7 @@ pub(super) fn live_codex(owner: &Identity) -> bool {
 }
 
 // Visit only descendants of this shell. A Node launcher can have a native
-// CLI child. Even an exact name match grants *only* a terminal shortcut.
-pub(super) fn foreground(shell: u32) -> Option<&'static str> {
-    foreground_process(shell).map(|(name, _)| name)
-}
-
+// CLI child.
 pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, Identity)> {
     let shell = shell?;
     let pid = shell.pid;
@@ -44,77 +50,43 @@ pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, 
     live_job(owner, Some(cli)).then(|| (cli, owner.clone()))
 }
 
-async fn linked<'a>(
-    tab: &Tab,
-    shell: Option<&Identity>,
-    agents: &[(&Session, Vec<Identity>)],
-    sessions: &'a [Session],
-) -> Option<&'a Session> {
-    if tab.picker {
-        return None;
-    }
-    let target = if let Some(notice) = CodexResume::read(shell).await {
-        notice.target(sessions)?
-    } else {
-        match &tab.link {
-            Some(target) if !target.automatic() && target.current(shell).await => target.clone(),
-            Some(target) if !target.automatic() => match_shell(shell?, agents)?,
-            known => {
-                let detected = match_shell(shell?, agents)?;
-                if known.as_ref().is_some_and(|t| t != &detected) {
-                    return None;
-                }
-                detected
-            }
-        }
-    };
-    sessions.iter().find(|s| {
-        s.address == target.address && root_session(s) && (target.automatic() || !background(s))
-    })
-}
-
 async fn collect(
-    tabs: &[Tab],
+    host: &Host,
+    query: &Query,
     sessions: &[Session],
-    identities: &mut HashMap<String, Identity>,
+    known: &mut HashMap<String, (Identity, identity::Memory)>,
 ) -> Vec<Row> {
-    let agents = candidates(sessions).await;
-    identities.retain(|route, _| tabs.iter().any(|t| &t.route == route));
+    let tabs = &query.tabs;
+    known.retain(|route, _| tabs.iter().any(|t| &t.route == route));
+    let none = Facts::default();
     let mut rows = Vec::new();
     for tab in tabs {
-        let shell = if let Some(pid) = tab.shell {
-            let Some(current) = ancestry(pid).await.into_iter().next() else {
-                continue;
-            };
-            if identities
-                .entry(tab.route.clone())
-                .or_insert_with(|| current.clone())
-                != &current
-            {
-                continue;
-            }
-            Some(current)
-        } else {
-            None
-        };
-        let session = linked(tab, shell.as_ref(), &agents, sessions).await;
-        let backend = if let Some(s) = session {
-            s.backend.clone()
-        } else if let Some(pid) = tab.shell {
-            let Some(cmd) = tokio::task::spawn_blocking(move || foreground(pid))
-                .await
-                .ok()
-                .flatten()
-            else {
-                continue;
-            };
-            cmd.to_owned()
-        } else {
+        let Some(pid) = tab.shell else { continue };
+        let Some(shell) = ancestry(pid).await.into_iter().next() else {
             continue;
         };
+        let (first, memory) = known
+            .entry(tab.route.clone())
+            .or_insert_with(|| (shell.clone(), identity::Memory::default()));
+        if *first != shell {
+            continue;
+        }
+        let facts = query.facts.get(&tab.route).unwrap_or(&none);
+        let manual = match &tab.link {
+            Some(t) if !t.automatic() && t.current(Some(&shell)).await => Some(t),
+            _ => None,
+        };
+        let look = identity::look(host, Some(&shell), facts, sessions, manual, memory).await;
+        let Some(cli) = look.cli else { continue };
+        let session = look
+            .target
+            .as_ref()
+            .and_then(|t| sessions.iter().find(|s| s.address == t.address));
         rows.push(Row {
             tab: tab.clone(),
-            backend,
+            shown: Some(look.shown),
+            compare: look.compare,
+            backend: cli.to_owned(),
             session: session.cloned(),
             at: session.and_then(|s| {
                 s.updated_at
@@ -147,6 +119,7 @@ async fn previews(host: &Host, rows: &mut [Row], refresh: bool) {
                 return;
             };
             let mut query = ReadQuery::default();
+            query.recent = true;
             query.last = Some(3);
             let Ok(page) = backend.read(s, &query).await else {
                 return;
@@ -190,7 +163,7 @@ pub(super) async fn run(
     tx: watch::Sender<Arc<Index>>,
     host: Arc<Host>,
 ) {
-    let mut identities = HashMap::new();
+    let mut known = HashMap::new();
     let mut stream = None;
     let mut previous: Vec<Row> = Vec::new();
     let mut refresh_at = tokio::time::Instant::now();
@@ -199,7 +172,7 @@ pub(super) async fn run(
         if request.tabs.is_empty() {
             stream = None;
             previous.clear();
-            identities.clear();
+            known.clear();
             publish(
                 &tx,
                 Index {
@@ -224,7 +197,7 @@ pub(super) async fn run(
                 cat.sessions.values().cloned().collect::<Vec<_>>(),
             )
         };
-        let mut rows = collect(&request.tabs, &sessions, &mut identities).await;
+        let mut rows = collect(&host, &request, &sessions, &mut known).await;
         let ready = started && rows.iter().all(|row| !loading.contains(&row.backend));
         if request.open {
             for row in &mut rows {

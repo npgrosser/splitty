@@ -22,7 +22,7 @@ serde_yaml = "0.9"
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl" }
 sha2 = "0.10"
 futures = "0.3"
-rustix = { version = "1", features = ["fs", "process", "param", "time"] }
+rustix = { version = "1", features = ["fs", "process", "param", "termios", "time"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]

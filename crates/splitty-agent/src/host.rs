@@ -10,11 +10,11 @@ use std::{
 };
 use time::format_description::well_known::Rfc3339;
 mod activity;
-#[cfg(target_os = "linux")]
 mod claude;
 #[cfg(target_os = "macos")]
 mod darwin;
 mod hints;
+mod identity;
 mod images;
 mod index;
 #[cfg(target_os = "linux")]
@@ -27,6 +27,15 @@ use darwin as platform;
 #[cfg(target_os = "linux")]
 use linux as platform;
 use platform::{ancestry, foreground_job, launch_time};
+
+/// Columns and rows of another process's terminal, without taking it over.
+fn tty_size(path: &std::path::Path) -> Option<(u16, u16)> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let tty = rustix::fs::open(path, flags, Mode::empty()).ok()?;
+    let size = rustix::termios::tcgetwinsize(&tty).ok()?;
+    (size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_col, size.ws_row))
+}
 
 struct Host {
     ctl: AgentCtl,
@@ -79,6 +88,8 @@ impl Host {
 }
 fn adapters() -> Vec<Arc<dyn Backend>> {
     let mut claude = libagentctl::ClaudeOptions::default();
+    // Its commands wait five seconds for Claude's own background service.
+    claude.timeout = Duration::from_secs(12);
     let mut codex = libagentctl::CodexOptions::default();
     for (cli, override_key, executable) in [
         (
@@ -250,15 +261,6 @@ async fn candidates(sessions: &[Session]) -> Vec<(&Session, Vec<Identity>)> {
             candidates.push((s, chain));
         }
     }
-    #[cfg(target_os = "linux")]
-    for (client, addr) in claude::attachments(sessions).await {
-        let chain = ancestry(client.pid).await;
-        if chain.first() == Some(&client) {
-            if let Some(s) = sessions.iter().find(|s| s.address == addr) {
-                candidates.push((s, chain));
-            }
-        }
-    }
     candidates
 }
 
@@ -343,144 +345,6 @@ impl Target {
     }
 }
 
-#[derive(Default)]
-enum Selection {
-    #[default]
-    Detect,
-    Picker,
-    Bound(Target),
-}
-
-impl Selection {
-    // Manual means the user picked a destination. Recheck its owner in
-    // resolve_with_notice. A current thread report (including clear) wins.
-    fn reopen(&mut self) {
-        if !matches!(self, Self::Bound(target) if !target.automatic()) {
-            *self = Self::Detect;
-        }
-    }
-
-    #[cfg(test)]
-    async fn resolve(
-        &mut self,
-        host: &Host,
-        shell: Option<&Identity>,
-        sessions: &[Session],
-    ) -> Option<Target> {
-        let notice = CodexResume::read(shell).await;
-        self.resolve_with_notice(host, shell, sessions, notice.as_ref())
-            .await
-    }
-
-    async fn resolve_with_notice(
-        &mut self,
-        host: &Host,
-        shell: Option<&Identity>,
-        sessions: &[Session],
-        notice: Option<&CodexResume>,
-    ) -> Option<Target> {
-        if let Self::Picker = self {
-            return None;
-        }
-        if let Some(notice) = notice {
-            let target = notice.target(sessions);
-            *self = target.clone().map_or(Self::Detect, Self::Bound);
-            return target;
-        }
-        if let Self::Bound(target) = self {
-            if !target.current(shell).await {
-                *self = Self::Detect;
-            }
-        }
-        if let Self::Bound(target) = self {
-            if !target.automatic() {
-                return Some(target.clone());
-            }
-            if target.address.backend() == "codex" {
-                *self = Self::Detect;
-            } else if sessions
-                .iter()
-                .any(|s| s.address == target.address && s.state.stale == Some(true))
-            {
-                return Some(target.clone());
-            }
-        }
-        let current = automatic(shell?, sessions).await?;
-        if let Self::Bound(old) = self {
-            if old != &current {
-                // A new conversation in the same shell may be unrelated.
-                if old.process != current.process {
-                    // A second observation must establish a new foreground
-                    // owner before handing the view to the replacement.
-                    *self = Self::Detect;
-                    return None;
-                }
-                if old.address.backend() != "claude" {
-                    return None;
-                }
-                let resumed = if let (Some(owner), Some(s)) = (
-                    &current.process,
-                    sessions.iter().find(|s| s.address == current.address),
-                ) {
-                    platform::resumed(owner, s).await
-                } else {
-                    false
-                };
-                if !resumed {
-                    let next = host
-                        .adapter("claude")?
-                        .continuation(old.address.id())
-                        .await
-                        .ok()??;
-                    if next != current.address {
-                        return None;
-                    }
-                }
-            }
-        }
-        *self = Self::Bound(current.clone());
-        Some(current)
-    }
-}
-
-// A prompt can arrive long after startup. Use the thread creation time,
-// never last activity, to narrow previews in a shared working directory.
-// Wall-clock adjustments may defeat this hint. It grants no send authority.
-fn suggest(sessions: &[Session], cli: &str, cwd: &str, launch: Option<i64>) -> Option<Address> {
-    if !matches!(cli, "codex" | "opencode") || !cwd.starts_with('/') {
-        return None;
-    }
-    let mut matches = sessions.iter().filter(|s| {
-        root(s)
-            && s.backend == cli
-            && s.cwd.as_deref() == Some(cwd)
-            && s.can_read
-            && matches!(
-                s.state.status,
-                Status::Idle | Status::Busy | Status::Waiting
-            )
-            && s.state.source != Some(StateSource::Cached)
-    });
-    let first = matches.next()?;
-    let multiple = matches.clone().next().is_some();
-    if let Some(start) = launch.filter(|_| cli == "codex") {
-        let mut fresh = std::iter::once(first).chain(matches).filter(|s| {
-            s.started_at
-                .as_deref()
-                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
-                .is_some_and(|at| (-1..=4).contains(&(at.unix_timestamp() - start)))
-        });
-        if let Some(s) = fresh.next() {
-            return fresh.next().is_none().then(|| s.address.clone());
-        }
-        // Do not pin another tab's old thread while this CLI registers.
-        if OffsetDateTime::now_utc().unix_timestamp() - start < 5 {
-            return None;
-        }
-    }
-    (!multiple).then(|| first.address.clone())
-}
-
 fn paired_tools(records: Vec<Activity>, inputs: &mut BTreeMap<String, Activity>) -> Vec<Activity> {
     let mut paired: Vec<Activity> = Vec::new();
     for mut record in records {
@@ -519,6 +383,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool) {
     // Prefer a single native read. A separate text tail keeps tool bursts
     // from pushing the last prompt or final answer out of sight.
     let mut query = ReadQuery::default();
+    query.recent = true;
     query.last = Some(100);
     query.include_activity = true;
     query.include_images = true;
@@ -607,7 +472,6 @@ async fn refresh_history(
         && frame.target == last.target
         && frame.suggestion == last.suggestion
         && last.problem.is_none()
-        && (!details || last.usage.is_some())
     {
         frame.entries.clone_from(&last.entries);
         frame.tools.clone_from(&last.tools);
@@ -648,11 +512,26 @@ async fn current_recipient(
     }
     if target.address.backend() == "codex" {
         let notice = CodexResume::read(shell).await;
-        if (target.automatic() || notice.is_some())
+        if notice.is_none() && target.process.is_some() {
+            // Linked by the terminal's title. Its client has to be there still.
+            let frontend = index::frontend(shell).await;
+            if frontend.is_none_or(|(_, owner)| Some(&owner) != target.process.as_ref()) {
+                return Err(CHANGED);
+            }
+        } else if notice.is_some()
             && notice
                 .and_then(|n| n.target(std::slice::from_ref(&s)))
                 .as_ref()
                 != Some(target)
+        {
+            return Err(CHANGED);
+        }
+    } else if let Some(client) = target.process.as_ref().filter(|_| background(&s)) {
+        // The client displays a session of the background service.
+        let chain = ancestry(client.pid).await;
+        if chain.first() != Some(client)
+            || !shell.is_some_and(|shell| chain.contains(shell))
+            || !foreground_job(client).await
         {
             return Err(CHANGED);
         }
@@ -725,8 +604,9 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
         Some(pid) => ancestry(pid).await.into_iter().next(),
         None => None,
     };
-    let mut choice = Selection::Detect;
-    let mut preview: Option<(Identity, Address)> = None;
+    let mut memory = identity::Memory::default();
+    let mut manual: Option<Target> = None;
+    let mut sure = false;
     let mut next_id = libagentctl::new_message_id();
     let mut last = Arc::<Frame>::default();
     let mut history_revision = None;
@@ -765,52 +645,51 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
         }
         frame.next_message_id = Some(next_id.clone());
         if frame.ready {
-            let notice = CodexResume::read(shell.as_ref()).await;
-            frame.target = choice
-                .resolve_with_notice(&host, shell.as_ref(), &frame.sessions, notice.as_ref())
-                .await;
+            if let Some(target) = &manual {
+                if !target.current(shell.as_ref()).await {
+                    manual = None;
+                }
+            }
+            let report = client.facts.borrow_and_update().clone();
+            let reports = report.is_some();
+            let facts = report.unwrap_or_default();
+            let look = identity::look(
+                &host,
+                shell.as_ref(),
+                &facts,
+                &frame.sessions,
+                manual.as_ref(),
+                &mut memory,
+            )
+            .await;
+            frame.shown = Some(look.shown);
+            frame.compare = look.compare;
+            sure = look.sure;
+            if sure || reports {
+                frame.target = look.target;
+            } else {
+                // An older desktop asks before it sends to a suggestion.
+                frame.suggestion = look.target.map(|target| target.address);
+            }
+            let shown_address = frame.address().cloned();
             frame.sessions.retain(|s| {
                 !background(s)
-                    || frame
-                        .target
-                        .as_ref()
-                        .is_some_and(|t| t.automatic() && t.address == s.address)
+                    || look.shown == Shown::Unclear
+                    || shown_address.as_ref() == Some(&s.address)
             });
-            if frame.target.is_none() {
-                if let Some((cli, owner)) = index::frontend(shell.as_ref()).await {
-                    frame.foreground = Some(cli.to_owned());
-                    frame.ready = !loading.contains(cli);
-                    if matches!(choice, Selection::Detect) && notice.is_none() {
-                        if preview
-                            .as_ref()
-                            .is_some_and(|(previous, _)| *previous != owner)
-                        {
-                            preview = None;
-                        }
-                        let frontend = owner.clone();
-                        let cwd = tokio::task::spawn_blocking(move || platform::cwd(&frontend))
-                            .await
-                            .ok()
-                            .flatten();
-                        if let Some(candidate) =
-                            cwd.as_deref().and_then(|p| p.to_str()).and_then(|p| {
-                                suggest(&frame.sessions, cli, p, launch_time(owner.start))
-                            })
-                        {
-                            let (_, pinned) =
-                                preview.get_or_insert_with(|| (owner, candidate.clone()));
-                            if candidate == *pinned {
-                                frame.suggestion = Some(candidate);
-                            }
-                        }
-                    }
-                }
+            if let Some(cli) = look.cli {
+                frame.foreground = Some(cli.to_owned());
+                frame.ready = frame.target.is_some() || !loading.contains(cli);
             }
             if frame.target != last.target || frame.suggestion != last.suggestion {
                 details = false;
                 force_inspect = true;
             }
             hints::Hints::project(&mut hints, &host, &mut frame);
+            if !sure {
+                // A setting must not reach another thread on a guess.
+                frame.models = None;
+            }
             if let Some(address) = frame.address().cloned() {
                 if frame.selected().is_none() {
                     frame.problem = Some("Session no longer available".into());
@@ -886,9 +765,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         _=client.frames.closed()=>return,
                         result=resume=>if result.is_err(){return},
                     }
-                    choice.reopen();
                     sampler = activity::Sampler::default();
-                    preview = None;
                     // Preserve the history cache, but re-resolve the terminal before
                     // publishing anything. A resume in the CLI can keep the same PID.
                     resume_sequence = resume_sequence.wrapping_add(1);
@@ -896,16 +773,32 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     events = host.subscribe().await;
                 }
                 Some(Request::Details(show))=>details=show,
-                Some(Request::Choose(addr))=>choice=match addr {
+                Some(Request::Choose(addr))=>manual=match addr {
                     Some(address)=>{
                         let mut target=Target::manual(address);
                         target.client=index::frontend(shell.as_ref()).await.map(|(_,id)|id);
-                        Selection::Bound(target)
+                        Some(target)
                     },
-                    None=>Selection::Picker,
+                    None=>None,
                 },
                 Some(Request::SetModel(target, change, answer))=>{
-                    let result = set_model(&host, &last, shell.as_ref(), &target, &change).await;
+                    // The terminal can have moved on since the last look.
+                    let facts = client.facts.borrow().clone().unwrap_or_default();
+                    let sessions = events.borrow().sessions.values().cloned().collect::<Vec<_>>();
+                    let look = identity::look(
+                        &host,
+                        shell.as_ref(),
+                        &facts,
+                        &sessions,
+                        manual.as_ref(),
+                        &mut memory,
+                    )
+                    .await;
+                    let result = if look.sure && look.target.as_ref() == Some(&target) {
+                        set_model(&host, &last, shell.as_ref(), &target, &change).await
+                    } else {
+                        Err("Session changed. Check the target.")
+                    };
                     // Refresh only the reported settings. Never erase skills, goals
                     // or the active choices between two deliberate edits.
                     if let Some(h) = &hints {
@@ -914,10 +807,10 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     let _=answer.send(result);
                 }
                 Some(Request::Send(target,text,answer))=>{
-                    // Link & send can be queued before the new frame reaches
-                    // the UI. Recheck the host's scoped choice in either case.
-                    let displayed = last.target.as_ref().filter(|shown|
-                        shown.address==target.address && shown.process==target.process
+                    // Only older desktops send through the native inbox. This one
+                    // types into the terminal.
+                    let displayed = last.target.as_ref().filter(|shown| sure
+                        && shown.address==target.address && shown.process==target.process
                         && events.borrow().sessions.get(&target.address).and_then(mode).is_some());
                     let result = if let Some(target)=displayed {
                         let id = std::mem::replace(&mut next_id, libagentctl::new_message_id());
@@ -929,6 +822,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     let _=answer.send(result);
                 }
             },
+            _=super::reported(&mut client.facts)=>{}
             result=events.changed()=>{if result.is_err(){break}
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }

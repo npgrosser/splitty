@@ -249,7 +249,12 @@ fn optional_json(root: &Path, relative: &str) -> Result<Option<Value>> {
     {
         return Err(Error::incompatible("agy", "metadata cache size"));
     }
-    serde_json::from_reader(file.take(MAX_CACHE + 1))
+    // Without a buffer the parser reads each byte with a system call.
+    let mut bytes = Vec::new();
+    file.take(MAX_CACHE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::unavailable("agy"))?;
+    serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| Error::incompatible("agy", "metadata cache"))
 }

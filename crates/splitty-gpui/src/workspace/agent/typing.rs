@@ -1,0 +1,424 @@
+//! Sends a message the way a person does: into the input line of the CLI in
+//! this terminal, then Enter. The conversation on the screen receives it,
+//! whatever history the chat displays.
+//!
+//! Nothing is typed without an input line. Each part waits until the line shows
+//! the one before, and Enter follows only while the line holds this message and
+//! nothing else. A question can open at any time, and a message must neither
+//! answer it nor be typed twice.
+use super::prompt::{self, holds, Prompt, Typed};
+use crate::terminal::Terminal;
+use gpui_kit::{AsyncApp, WeakEntity};
+use std::time::Duration;
+
+/// Claude Code treats a large single write as a paste, and marks pasted text
+/// as less trusted than typed text.
+const CHUNK: usize = 128;
+/// Longer texts are documents. They go in as the paste they would be.
+const MAX_TYPED: usize = 8000;
+const POLL: Duration = Duration::from_millis(10);
+const ECHO: Duration = Duration::from_secs(4);
+/// A redraw can hide the line for a moment. A dialog does it for longer.
+const LOST: Duration = Duration::from_millis(600);
+const ACCEPT: Duration = Duration::from_millis(900);
+/// The CLIs move their cursor within a few milliseconds.
+const MOVE: Duration = Duration::from_millis(120);
+/// A completion menu can take the first Enter for itself.
+const MENU: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Write {
+    Text(String),
+    Paste(String),
+    /// A path that the CLI turns into an attachment.
+    Image(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// Nothing was typed.
+    NotReady,
+    /// Nothing was typed. The line holds text that nobody has sent.
+    Draft,
+    /// The text may be in the line.
+    Unsent,
+    /// The terminal is gone. The text may have arrived.
+    Gone,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotReady => "Not sent. The terminal shows something else right now.",
+            Self::Draft => "Not sent. The terminal has text that was not sent yet.",
+            Self::Unsent => "Not sent. Check the input line in the terminal.",
+            Self::Gone => "Terminal disconnected. Check the history before sending again.",
+        }
+    }
+}
+
+/// The part of a text that reaches the CLI.
+pub(super) fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+/// Text that ends in the name of a file or skill.
+fn ends_in_name(text: &str) -> bool {
+    let last = text.split_whitespace().next_back();
+    last.is_some_and(|word| word.starts_with(['@', '$']))
+}
+
+fn opens_menu(text: &str) -> bool {
+    text.trim_start().starts_with('/') || ends_in_name(text)
+}
+
+pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {
+    let mut text = clean(text);
+    // A space closes the menu for files and skills. It also keeps `\` before
+    // Enter from starting a new line, and `?` from opening the help. The CLIs
+    // trim it.
+    if ends_in_name(&text) || text.ends_with('\\') || text == "?" {
+        text.push(' ');
+    }
+    let mut writes = Vec::new();
+    if let Some(command) = text.strip_prefix('!').filter(|_| images.is_empty()) {
+        // The key for a shell command. In a paste it would be a sign.
+        writes.push(Write::Text("!".into()));
+        text = command.to_owned();
+    }
+    if matches!(cli, "claude" | "codex") {
+        writes.extend(images.iter().cloned().map(Write::Image));
+        if !images.is_empty() && !text.is_empty() {
+            text.insert(0, ' ');
+        }
+    } else if !images.is_empty() {
+        text = super::media::with_paths(&text, images);
+    }
+    if text.is_empty() {
+        return writes;
+    }
+    // Other CLIs read some typed characters as keys. Antigravity takes `ß` for
+    // Option+S on a Mac.
+    let typed = cli == "claude" && text.chars().count() <= MAX_TYPED;
+    writes.push(if typed {
+        // A tab would move the focus or complete a word.
+        Write::Text(text.replace('\t', "    "))
+    } else {
+        Write::Paste(text)
+    });
+    writes
+}
+
+fn chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        // Blanks at the end are not visible and never go alone.
+        let limit = rest.floor_char_boundary(CHUNK);
+        let visible = rest[..limit].trim_end().len();
+        let next = rest[visible..].find(|c: char| !c.is_whitespace());
+        let end = match next.map(|at| visible + at) {
+            None => rest.len(),
+            Some(at) if visible == 0 => rest.ceil_char_boundary(at + 1),
+            Some(_) => visible,
+        };
+        let (part, tail) = rest.split_at(end);
+        rest = tail;
+        Some(part)
+    })
+}
+
+struct Line<'a> {
+    terminal: &'a WeakEntity<Terminal>,
+    cli: &'a str,
+}
+
+impl Line<'_> {
+    fn read(&self, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
+        let screen = self
+            .terminal
+            .update(cx, |terminal, _| terminal.screen())
+            .map_err(|_| Refusal::Gone)?;
+        Ok(screen.and_then(|screen| prompt::find(self.cli, &screen)))
+    }
+
+    async fn until(
+        &self,
+        limit: Duration,
+        cx: &mut AsyncApp,
+        done: impl Fn(Option<&Prompt>) -> bool,
+    ) -> Result<Option<Option<Prompt>>, Refusal> {
+        let mut waited = Duration::ZERO;
+        let mut lost = Duration::ZERO;
+        loop {
+            let line = self.read(cx)?;
+            if done(line.as_ref()) {
+                return Ok(Some(line));
+            }
+            lost = if line.is_none() {
+                lost + POLL
+            } else {
+                Duration::ZERO
+            };
+            if waited >= limit || lost >= LOST {
+                return Ok(None);
+            }
+            cx.background_executor().timer(POLL).await;
+            waited += POLL;
+        }
+    }
+
+    /// The line shows all that was typed so far, and more than `before`. The
+    /// end of a repetitive text looks the same without its last part.
+    async fn echoed(
+        &self,
+        typed: &Typed,
+        before: &Prompt,
+        cx: &mut AsyncApp,
+    ) -> Result<Prompt, Refusal> {
+        let shown = |p: Option<&Prompt>| p.is_some_and(|p| holds(p, typed) && p != before);
+        let line = self.until(ECHO, cx, shown).await?.flatten();
+        line.ok_or(Refusal::Unsent)
+    }
+
+    /// Claude Code says so while it keeps a text that it will put back.
+    fn stashed(&self, cx: &mut AsyncApp) -> Result<bool, Refusal> {
+        let screen = self
+            .terminal
+            .update(cx, |terminal, _| terminal.screen())
+            .map_err(|_| Refusal::Gone)?;
+        let says = |row: &String| row.trim_end().ends_with("stashed");
+        Ok(self.cli == "claude" && screen.is_some_and(|s| s.rows.iter().any(says)))
+    }
+
+    fn press(&self, key: &str, control: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        self.terminal
+            .update(cx, |terminal, _| terminal.press(key, control))
+            .ok()
+            .filter(|sent| *sent)
+            .map(|_| ())
+            .ok_or(Refusal::Gone)
+    }
+
+    fn write(&self, text: &str, paste: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        self.terminal
+            .update(cx, |terminal, _| terminal.type_text(text, paste))
+            .ok()
+            .filter(|sent| *sent)
+            .map(|_| ())
+            .ok_or(Refusal::Gone)
+    }
+
+    /// Put unsent text aside where the CLI can bring it back, and return it.
+    async fn clear(&self, cx: &mut AsyncApp) -> Result<Prompt, Refusal> {
+        let Some(mut prompt) = self.read(cx)? else {
+            return Err(Refusal::NotReady);
+        };
+        if prompt.open {
+            // The key for the end of the line moves the cursor behind a draft
+            // and leaves it in front of a hint.
+            self.press("e", true, cx)?;
+            let moved = |p: Option<&Prompt>| p.is_some_and(|p| !p.open);
+            self.until(MOVE, cx, moved).await?;
+            // The agent may be asking something by now.
+            prompt = self.read(cx)?.ok_or(Refusal::NotReady)?;
+        }
+        if prompt.is_empty() {
+            return Ok(prompt);
+        }
+        match self.cli {
+            // Stashed, and restored after the next message.
+            "claude" => self.press("s", true, cx)?,
+            // Kept in the history. On an empty line this key would quit.
+            "codex" => self.press("c", true, cx)?,
+            _ => return Err(Refusal::Draft),
+        }
+        let empty = |p: Option<&Prompt>| p.is_some_and(Prompt::is_empty);
+        if self.until(ACCEPT, cx, empty).await?.is_some() {
+            Ok(prompt)
+        } else {
+            Err(Refusal::Draft)
+        }
+    }
+
+    async fn enter(&self, typed: &Typed, aside: &Prompt, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        let ours = |p: Option<&Prompt>| p.is_some_and(|p| holds(p, typed));
+        if !ours(self.read(cx)?.as_ref()) {
+            return Err(Refusal::Unsent);
+        }
+        let stashed = self.stashed(cx)?;
+        self.press("enter", false, cx)?;
+        if self.taken(typed, ACCEPT, cx).await? {
+            return Ok(());
+        }
+        // The CLI may have put back the same words. They were not sent before
+        // and must not follow this message.
+        if ours(Some(aside)) || (stashed && !self.stashed(cx)?) {
+            return Ok(());
+        }
+        if opens_menu(&typed.text) && !stashed {
+            for _ in 1..MENU {
+                self.press("enter", false, cx)?;
+                if self.taken(typed, ACCEPT, cx).await? {
+                    return Ok(());
+                }
+            }
+        } else if self.taken(typed, ECHO, cx).await? {
+            // A second Enter could confirm what the agent asks by then.
+            return Ok(());
+        }
+        Err(Refusal::Unsent)
+    }
+
+    /// The line shows something else, or gave way to a dialog. A redraw that
+    /// hides it for a moment does not count.
+    async fn taken(
+        &self,
+        typed: &Typed,
+        limit: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<bool, Refusal> {
+        let other = |p: Option<&Prompt>| p.is_some_and(|p| !holds(p, typed));
+        Ok(self.until(limit, cx, other).await?.is_some() || self.read(cx)?.is_none())
+    }
+}
+
+pub(super) async fn deliver(
+    terminal: WeakEntity<Terminal>,
+    cli: &str,
+    writes: Vec<Write>,
+    cx: &mut AsyncApp,
+) -> Result<(), Refusal> {
+    let line = Line {
+        terminal: &terminal,
+        cli,
+    };
+    let aside = line.clear(cx).await?;
+    let mut typed = Typed::default();
+    let mut shown = Prompt::default();
+    for write in &writes {
+        match write {
+            Write::Text(text) => {
+                for part in chunks(text) {
+                    line.write(part, false, cx)?;
+                    typed.text.push_str(part);
+                    shown = line.echoed(&typed, &shown, cx).await?;
+                }
+            }
+            Write::Paste(text) => {
+                line.write(text, true, cx)?;
+                typed.text.push_str(text);
+                typed.pasted = true;
+                shown = line.echoed(&typed, &shown, cx).await?;
+            }
+            Write::Image(path) => {
+                line.write(path, true, cx)?;
+                // `[Image #1]` replaces the path once the file was read.
+                typed.images += 1;
+                let attached = |p: Option<&Prompt>| p.is_some_and(|p| holds(p, &typed));
+                if line.until(ACCEPT, cx, attached).await?.is_none() {
+                    // The path stays in the text. The agent can still use it.
+                    typed.images -= 1;
+                    typed.text.push_str(path);
+                }
+                shown = line.echoed(&typed, &shown, cx).await?;
+            }
+        }
+    }
+    line.enter(&typed, &aside, cx).await
+}
+
+/// A key that the CLI understands in an empty line only.
+pub(super) async fn press_empty(
+    terminal: WeakEntity<Terminal>,
+    cli: &str,
+    key: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), Refusal> {
+    let line = Line {
+        terminal: &terminal,
+        cli,
+    };
+    line.clear(cx).await?;
+    line.press(key, false, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cli_gets_the_input_it_takes_literally() {
+        let text = |t: &str| Write::Text(t.into());
+        let paste = |t: &str| Write::Paste(t.into());
+        assert_eq!(plan("claude", "one\r\ntwo\n", &[]), [text("one\ntwo")]);
+        assert_eq!(plan("claude", "a\tb", &[]), [text("a    b")]);
+        assert_eq!(plan("agy", "Straße", &[]), [paste("Straße")]);
+        assert_eq!(plan("codex", "a\tb", &[]), [paste("a\tb")]);
+        assert_eq!(plan("opencode", "hi", &[]), [paste("hi")]);
+        assert_eq!(
+            plan("claude", "\u{1b}[201~x\u{7}", &[]),
+            [text("[201~x")],
+            "no control character reaches the terminal"
+        );
+        assert_eq!(
+            plan("codex", "look at @notes.md", &[]),
+            [paste("look at @notes.md ")]
+        );
+        assert_eq!(plan("codex", "use $report", &[]), [paste("use $report ")]);
+        assert_eq!(plan("claude", "?", &[]), [text("? ")]);
+        assert_eq!(plan("agy", "C:\\temp\\", &[]), [paste("C:\\temp\\ ")]);
+        assert_eq!(plan("claude", "/model", &[]), [text("/model")]);
+        assert_eq!(plan("claude", "!ls", &[]), [text("!"), text("ls")]);
+        for cli in ["agy", "codex", "opencode"] {
+            assert_eq!(plan(cli, "!ls", &[]), [text("!"), paste("ls")]);
+            assert_eq!(plan(cli, " !ls", &[]), [paste(" !ls")]);
+        }
+        let long = "wort ".repeat(MAX_TYPED / 4);
+        assert_eq!(plan("claude", &long, &[]), [paste(long.trim_end())]);
+        assert!(plan("claude", " \n", &[]).is_empty());
+    }
+
+    #[test]
+    fn images_become_attachments_where_the_cli_supports_them() {
+        let path = "/tmp/shot one.png".to_owned();
+        let images = std::slice::from_ref(&path);
+        for cli in ["claude", "codex"] {
+            let writes = plan(cli, "What is this?", images);
+            assert_eq!(writes[0], Write::Image(path.clone()));
+            assert!(matches!(&writes[1],
+                Write::Text(t) | Write::Paste(t) if t == " What is this?"));
+            assert_eq!(plan(cli, "", images), [Write::Image(path.clone())]);
+        }
+        let [Write::Paste(text)] = &plan("agy", "What is this?", images)[..] else {
+            panic!("a path in the text")
+        };
+        assert!(text.starts_with("What is this?") && text.ends_with("/tmp/shot one.png"));
+    }
+
+    #[test]
+    fn chunks_keep_characters_whole() {
+        let text = "äöü🎉".repeat(90);
+        let parts = chunks(&text).collect::<Vec<_>>();
+        assert!(parts.iter().all(|p| p.len() <= CHUNK && !p.is_empty()));
+        assert_eq!(parts.concat(), text);
+        let gaps = format!(
+            "{}a{}b{}c ",
+            " ".repeat(300),
+            " ".repeat(127),
+            "x".repeat(127)
+        );
+        let parts = chunks(&gaps).collect::<Vec<_>>();
+        assert_eq!(parts.concat(), gaps);
+        assert!(parts.iter().all(|p| !p.trim().is_empty()), "{parts:?}");
+        assert_eq!(chunks("").count(), 0);
+    }
+}

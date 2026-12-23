@@ -20,6 +20,10 @@ use std::{
 use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
+/// The largest page that `thread/items/list` returns.
+const RECENT_PAGE: usize = 100;
+/// Enough for a page of conversation after a long run of tool calls.
+const RECENT_ITEMS: usize = 600;
 const LIMIT: usize = 100 * 1024;
 const MAX_CACHED_ROLLOUTS: usize = 1024;
 const WATCH_TRIGGER_CHANNEL_CAPACITY: usize = 64;
@@ -266,7 +270,79 @@ impl CodexBackend {
         self.cache_rollout_path(&thread).await;
         Ok(thread)
     }
+
+    /// The end of a thread. A thread that ran for days has hundreds of
+    /// megabytes, too much for one `thread/read`.
+    async fn recent_thread(&self, id: &str, messages: usize) -> Result<Value> {
+        let mut thread = self.read_thread(id, false).await?;
+        let mut rows = vec![];
+        let mut found = 0;
+        let mut cursor = Value::Null;
+        while found < messages && rows.len() < RECENT_ITEMS {
+            let page = self
+                .rpc(
+                    "thread/items/list",
+                    json!({"threadId":id,"cursor":cursor,"limit":RECENT_PAGE,"sortDirection":"desc"}),
+                )
+                .await?;
+            let data = page["data"]
+                .as_array()
+                .ok_or_else(|| Error::incompatible("codex", "thread/items/list"))?;
+            found += data.iter().filter(|r| is_message(&r["item"])).count();
+            rows.extend(data.iter().cloned());
+            cursor = page["nextCursor"].clone();
+            if cursor.is_null() || data.is_empty() {
+                break;
+            }
+        }
+        let headers = self
+            .rpc(
+                "thread/turns/list",
+                json!({"threadId":id,"limit":RECENT_PAGE,"sortDirection":"desc","itemsView":"notLoaded"}),
+            )
+            .await?;
+        thread["turns"] = assemble(rows, &headers["data"])?;
+        Ok(thread)
+    }
 }
+
+fn is_message(item: &Value) -> bool {
+    matches!(item["type"].as_str(), Some("userMessage" | "agentMessage"))
+}
+
+/// Put items, newest first, back into their turns.
+fn assemble(rows: Vec<Value>, headers: &Value) -> Result<Value> {
+    let mut turns: Vec<Value> = vec![];
+    for mut row in rows.into_iter().rev() {
+        let id = row["turnId"]
+            .as_str()
+            .ok_or_else(|| Error::incompatible("codex", "turn identity"))?
+            .to_owned();
+        let mut item = row["item"].take();
+        if !item.is_object() {
+            return Err(Error::incompatible("codex", "turn items"));
+        }
+        for key in ["startedAtMs", "completedAtMs"] {
+            if item.get(key).is_none() {
+                item[key] = row[key].take();
+            }
+        }
+        if turns.last().is_none_or(|turn| turn["id"] != id.as_str()) {
+            let mut headers = headers.as_array().into_iter().flatten();
+            let mut turn = headers
+                .find(|h| h["id"] == id.as_str())
+                .cloned()
+                .unwrap_or_else(|| json!({"id":id,"status":"completed"}));
+            turn["items"] = json!([]);
+            turns.push(turn);
+        }
+        if let Some(items) = turns.last_mut().and_then(|t| t["items"].as_array_mut()) {
+            items.push(item);
+        }
+    }
+    Ok(Value::Array(turns))
+}
+
 struct WsClient {
     socket: WebSocketStream<UnixStream>,
     id: u64,
@@ -297,6 +373,8 @@ impl WsClient {
             "thread/loaded/list",
             "thread/read",
             "thread/list",
+            "thread/items/list",
+            "thread/turns/list",
             "thread/goal/get",
             "skills/list",
             "model/list",
@@ -630,7 +708,16 @@ impl Backend for CodexBackend {
         position(&session.address, &items, stable_index(&items))
     }
     async fn read(&self, session: &Session, query: &ReadQuery) -> Result<ReadPage> {
-        let thread = self.read_thread(&session.id, true).await?;
+        let recent = query.last.filter(|_| query.recent && query.since.is_none());
+        let paged = match recent {
+            // Older services and threads without paged history decline this.
+            Some(messages) => self.recent_thread(&session.id, messages).await.ok(),
+            None => None,
+        };
+        let thread = match paged {
+            Some(thread) => thread,
+            None => self.read_thread(&session.id, true).await?,
+        };
         let mut page = read_history(&thread, session, query)?;
         if query.include_context {
             if let Some(raw) = thread["path"].as_str()
@@ -1736,6 +1823,100 @@ mod context_tests {
             .unwrap_err();
         assert!(err.as_protocol().request_sent);
         assert!(!err.as_protocol().retryable);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recent_history_pages_from_the_end_and_older_services_send_everything() {
+        const ID: &str = "019a5f00-1111-7222-8333-444455556666";
+        let row = |turn: &str, item: Value| json!({"turnId":turn,"item":item,"completedAtMs":1000});
+        let message = |id: &str, kind: &str, text: &str| match kind {
+            "userMessage" => json!({"id":id,"type":kind,"content":[{"type":"text","text":text}]}),
+            _ => json!({"id":id,"type":kind,"text":text}),
+        };
+        let command =
+            json!({"id":"c","type":"commandExecution","command":"ls","status":"completed"});
+        // Newest first, over two pages.
+        let mut running = row("t3", message("a3", "agentMessage", "unfinished"));
+        running["completedAtMs"] = Value::Null;
+        let pages = [
+            json!({"data":[running, row("t3", message("u3", "userMessage", "third")),
+                row("t2", command.clone())],"nextCursor":"more"}),
+            json!({"data":[row("t2", message("a2", "agentMessage", "second reply")),
+                row("t2", message("u2", "userMessage", "second"))],"nextCursor":"older"}),
+        ];
+        let full = json!({"id":ID,"turns":[{"id":"t1","status":"completed","items":[
+            message("u1", "userMessage", "first")]}]});
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let backend = CodexBackend::new(CodexOptions {
+            socket: Some(path),
+            home: Some(dir.path().into()),
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut paged = true;
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let params = &request["params"];
+                let reply = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({}),
+                    "initialized" => continue,
+                    "thread/read" if params["includeTurns"] == true => {
+                        assert!(!paged, "a paged thread is never loaded whole");
+                        json!({"thread":full})
+                    }
+                    "thread/read" => json!({"thread":{"id":ID}}),
+                    "thread/items/list" if paged => {
+                        assert_eq!(params["sortDirection"], "desc");
+                        let second = params["cursor"] == "more";
+                        pages[usize::from(second)].clone()
+                    }
+                    "thread/turns/list" => {
+                        paged = false;
+                        json!({"data":[{"id":"t3","status":"inProgress"},{"id":"t2","status":"completed"}]})
+                    }
+                    _ => Value::Null,
+                };
+                let mut answer = json!({"id":request["id"]});
+                if reply.is_null() {
+                    answer["error"] = json!({"code":-32601,"message":"unknown method"});
+                } else {
+                    answer["result"] = reply;
+                }
+                ws.send(Message::Text(answer.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let session = Session::new(
+            Address::new("codex", ID).unwrap(),
+            SessionState::new(Status::Busy),
+        );
+        let query = ReadQuery {
+            last: Some(4),
+            include_activity: true,
+            recent: true,
+            ..Default::default()
+        };
+        let page = backend.read(&session, &query).await.unwrap();
+        let texts = page.entries.iter().map(|e| e.text.as_str());
+        // The unfinished reply appears once it is complete.
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            ["second", "second reply", "third"]
+        );
+        assert_eq!(page.entries[2].turn_id.as_deref(), Some("t3"));
+        assert_eq!(page.activities.len(), 1);
+        assert_eq!(page.activities[0].turn_id.as_deref(), Some("t2"));
+        let page = backend.read(&session, &query).await.unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].text, "first");
+        drop(backend);
         server.await.unwrap();
     }
 

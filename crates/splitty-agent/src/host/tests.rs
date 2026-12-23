@@ -25,6 +25,7 @@ impl Foreground {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // macOS /bin/sh can exec another program. Use a shell that will
         // keep the fixture's executable name and wait on its private PTY.
         let shell = if cfg!(target_os = "macos") {
@@ -87,75 +88,103 @@ impl Foreground {
 }
 
 #[tokio::test]
-async fn codex_in_a_normal_terminal_appears_even_without_a_resume_notice() {
+async fn the_title_of_a_codex_terminal_links_and_follows_its_thread() {
     let Some(terminal) = Foreground::start("codex", true) else {
         return;
     };
     let pid = terminal.pid();
     let shell = ancestry(pid).await.remove(0);
     let fake = FakeBackend::new("codex");
-    let mut thread = session("codex", "one");
-    thread.state.source = Some(StateSource::Direct);
-    fake.upsert(thread.clone());
+    let thread = |id: &str, name: &str| {
+        let mut s = session("codex", id);
+        s.name = Some(name.into());
+        s.state.source = Some(StateSource::Direct);
+        fake.upsert(s.clone());
+        s.address
+    };
+    let alpha = thread("one", "alpha question");
+    let beta = thread("two", "beta question");
     let host = Arc::new(Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap());
-    let (_query, tabs) = watch::channel(Query {
-        open: false,
+    let titled = |title: &str| Facts {
+        title: Some(title.into()),
+        ..Facts::default()
+    };
+    let shows = |title: &str| Some(titled(title));
+    let (query, tabs) = watch::channel(Query {
         tabs: vec![Tab {
             route: "local".into(),
             shell: Some(pid),
             link: None,
             picker: false,
         }],
+        ..Query::default()
     });
     let (results, mut index) = watch::channel(Arc::default());
     let observer = tokio::spawn(index::run(tabs, results, host.clone()));
     let (requests, commands) = mpsc::channel(4);
+    let (report, facts) = watch::channel(Some(Facts::default()));
     let (frames, mut rx) = watch::channel(Arc::default());
     let events = host.subscribe().await;
     let worker = tokio::spawn(panel(
         Client {
             shell: Some(pid),
+            facts,
             requests: commands,
             frames,
         },
         host,
         events,
     ));
+    let linked = |address: &Address| {
+        let address = address.clone();
+        move |f: &Arc<Frame>| {
+            f.shown == Some(Shown::Session)
+                && f.target.as_ref().is_some_and(|t| t.address == address)
+        }
+    };
     tokio::time::timeout(Duration::from_secs(12), async {
+        rx.wait_for(|f| f.ready && f.shown == Some(Shown::Unclear) && f.compare)
+            .await
+            .unwrap();
+        assert!(rx.borrow().target.is_none(), "two threads, no evidence");
         index
-            .wait_for(|i| {
-                i.rows
-                    .first()
-                    .is_some_and(|r| r.backend == "codex" && r.session.is_none())
-            })
+            .wait_for(|i| i.rows.first().is_some_and(|r| r.session.is_none()))
             .await
             .unwrap();
-        rx.wait_for(|f| f.ready && f.foreground.as_deref() == Some("codex"))
-            .await
-            .unwrap();
-        assert!(
-            rx.borrow().target.is_none(),
-            "one thread alone grants no link"
-        );
         let (backend, owner) = index::frontend(Some(&shell)).await.unwrap();
         assert_eq!(backend, "codex");
         assert_ne!(owner.pid, pid);
         let mut wrong = shell.clone();
         wrong.start += 1;
         assert!(index::frontend(Some(&wrong)).await.is_none());
-        requests
-            .send(Request::Choose(Some(thread.address.clone())))
+
+        report.send_replace(shows("⠸ beta question | app"));
+        rx.wait_for(linked(&beta)).await.unwrap();
+        assert_eq!(rx.borrow().target.as_ref().unwrap().process, Some(owner));
+        assert!(!rx.borrow().compare);
+        // `/resume` changes the thread inside the same process.
+        report.send_replace(shows("alpha question | app"));
+        rx.wait_for(linked(&alpha)).await.unwrap();
+        query.send_modify(|q| {
+            q.facts
+                .insert("local".into(), titled("alpha question | app"));
+        });
+        index
+            .wait_for(|i| {
+                let row = i.rows.first().and_then(|r| r.session.as_ref());
+                row.is_some_and(|s| s.address == alpha)
+            })
             .await
             .unwrap();
-        rx.wait_for(|f| f.target.is_some()).await.unwrap();
-        let target = rx.borrow().target.clone().unwrap();
-        assert_eq!(target.client, Some(owner));
-        assert!(!target.automatic());
+        // The other view is open meanwhile. A change is there on return.
         let (resume, paused) = oneshot::channel();
         requests.send(Request::Suspend(paused)).await.unwrap();
+        report.send_replace(shows("beta question | app"));
         resume.send(()).unwrap();
         rx.wait_for(|f| f.resume_sequence == Some(1)).await.unwrap();
-        assert_eq!(rx.borrow().target.as_ref(), Some(&target));
+        assert!(linked(&beta)(&rx.borrow()));
+
+        let target = rx.borrow().target.clone().unwrap();
         drop(terminal);
         let (answer, result) = oneshot::channel();
         requests
@@ -164,12 +193,88 @@ async fn codex_in_a_normal_terminal_appears_even_without_a_resume_notice() {
             .unwrap();
         assert!(result.await.unwrap().is_err());
         assert_eq!(fake.sends(), 0);
-        rx.wait_for(|f| f.target.is_none()).await.unwrap();
+        rx.wait_for(|f| f.shown == Some(Shown::Nothing) && f.target.is_none())
+            .await
+            .unwrap();
         index.wait_for(|i| i.rows.is_empty()).await.unwrap();
         drop(index);
         drop(rx);
         worker.await.unwrap();
         observer.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A likely conversation is good enough to read. An older desktop would send
+/// there, and a setting would change another thread.
+#[tokio::test]
+async fn a_guess_authorizes_nothing_and_a_choice_outweighs_it() {
+    let Some(terminal) = Foreground::start("codex", true) else {
+        return;
+    };
+    let pid = terminal.pid();
+    let fake = FakeBackend::new("codex");
+    let mut only = session("codex", "one");
+    only.state.source = Some(StateSource::Direct);
+    fake.upsert(only.clone());
+    let tmp = tempfile::tempdir().unwrap();
+    let store = receipts::Store(Some(tmp.path().into()));
+    let host = Arc::new(Host::new(vec![Arc::new(fake.clone())], store).unwrap());
+    let open = |report: Option<Facts>| {
+        let (requests, commands) = mpsc::channel(4);
+        let (frames, rx) = watch::channel(Arc::<Frame>::default());
+        let client = Client {
+            shell: Some(pid),
+            facts: watch::channel(report).1,
+            requests: commands,
+            frames,
+        };
+        let host = host.clone();
+        tokio::spawn(async move {
+            let events = host.subscribe().await;
+            panel(client, host, events).await;
+        });
+        (requests, rx)
+    };
+    let send = |requests: mpsc::Sender<Request>, target: Target| async move {
+        let (answer, result) = oneshot::channel();
+        let request = Request::Send(target, "hello".into(), answer);
+        requests.send(request).await.unwrap();
+        result.await.unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (requests, mut rx) = open(Some(Facts::default()));
+        rx.wait_for(|f| f.target.is_some()).await.unwrap();
+        let guess = rx.borrow().target.clone().unwrap();
+        assert_eq!(guess.address, only.address);
+        assert!(send(requests.clone(), guess.clone()).await.is_err());
+        let (answer, result) = oneshot::channel();
+        let change = ModelChange {
+            model: "any".into(),
+            effort: "low".into(),
+        };
+        let request = Request::SetModel(guess.clone(), change, answer);
+        requests.send(request).await.unwrap();
+        assert_eq!(
+            result.await.unwrap(),
+            Err("Session changed. Check the target.")
+        );
+
+        let (requests, mut rx) = open(None);
+        rx.wait_for(|f| f.suggestion.as_ref() == Some(&only.address))
+            .await
+            .unwrap();
+        assert!(rx.borrow().target.is_none());
+        assert!(send(requests.clone(), guess).await.is_err());
+        assert_eq!(fake.sends(), 0);
+        let choice = Request::Choose(Some(only.address.clone()));
+        requests.send(choice).await.unwrap();
+        rx.wait_for(|f| f.target.is_some()).await.unwrap();
+        let chosen = rx.borrow().target.clone().unwrap();
+        assert!(!chosen.automatic());
+        assert_eq!(send(requests, chosen).await, Ok(()));
+        assert_eq!(fake.sends(), 1);
     })
     .await
     .unwrap();
@@ -222,130 +327,6 @@ async fn process_identity_requires_unique_live_ancestry_and_start_time() {
     assert!(automatic(&shell, &[claude.clone(), other]).await.is_none());
     shell.start += 1;
     assert!(automatic(&shell, &[claude]).await.is_none());
-}
-
-#[tokio::test]
-async fn explicit_reopen_detects_a_restarted_agent_but_preserves_manual_links() {
-    let Some(terminal) = Foreground::start("claude", false) else {
-        return;
-    };
-    let pid = terminal.pid();
-    let shell = ancestry(pid).await.remove(0);
-    let host = Host::new(
-        vec![Arc::new(FakeBackend::new("claude"))],
-        receipts::Store(None),
-    )
-    .unwrap();
-    let mut restarted = session("claude", "new");
-    restarted.pid = Some(pid);
-    let sessions = [restarted];
-    let mut selection = Selection::Bound(Target {
-        address: Address::new("claude", "old").unwrap(),
-        client: None,
-        process: Some(Identity {
-            pid,
-            start: shell.start + 1,
-        }),
-    });
-    assert!(selection
-        .resolve(&host, Some(&shell), &sessions)
-        .await
-        .is_none());
-    selection.reopen();
-    assert_eq!(
-        selection
-            .resolve(&host, Some(&shell), &sessions)
-            .await
-            .unwrap()
-            .address,
-        sessions[0].address
-    );
-    let manual = Target::manual(Address::new("codex", "chosen").unwrap());
-    let mut selection = Selection::Bound(manual.clone());
-    selection.reopen();
-    assert_eq!(
-        selection.resolve(&host, Some(&shell), &sessions).await,
-        Some(manual)
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn claude_resume_uses_the_live_registration_even_with_a_node_launcher() {
-    let Some(terminal) = Foreground::start("node", false) else {
-        return;
-    };
-    let owner = ancestry(terminal.pid()).await.remove(0);
-    assert!(!platform::live_job(&owner, Some("claude")));
-    let host = Host::new(
-        vec![Arc::new(FakeBackend::new("claude"))],
-        receipts::Store(None),
-    )
-    .unwrap();
-    let registered = |id| {
-        let mut s = session("claude", id);
-        s.pid = Some(owner.pid);
-        s.state.source = Some(StateSource::Direct);
-        s.ext.insert("kind".into(), "interactive".into());
-        s
-    };
-    let mut choice = Selection::Detect;
-    let first = registered("one");
-    let second = registered("two");
-    for current in [&first, &second] {
-        let target = choice
-            .resolve(&host, Some(&owner), std::slice::from_ref(current))
-            .await
-            .unwrap();
-        assert_eq!(target.address, current.address);
-    }
-    let mut wrong = owner.clone();
-    wrong.start += 1;
-    assert!(!platform::resumed(&wrong, &second).await);
-    let mut cached = second.clone();
-    cached.state.source = Some(StateSource::Cached);
-    assert!(!platform::resumed(&owner, &cached).await);
-    let mut stale = second.clone();
-    stale.state.stale = Some(true);
-    assert!(!platform::resumed(&owner, &stale).await);
-    drop(terminal);
-    assert!(!platform::resumed(&owner, &second).await);
-}
-
-#[tokio::test]
-async fn clear_needs_both_continuation_and_same_process() {
-    let Some(terminal) = Foreground::start("claude", false) else {
-        return;
-    };
-    let pid = terminal.pid();
-    let shell = ancestry(pid).await.remove(0);
-    let fake = FakeBackend::new("claude");
-    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
-    let mut old = session("claude", "one");
-    old.pid = Some(pid);
-    let mut next = session("claude", "two");
-    next.pid = Some(pid);
-    let mut choice = Selection::Detect;
-    assert!(choice
-        .resolve(&host, Some(&shell), &[old.clone()])
-        .await
-        .is_some());
-    old.state.status = Status::Offline;
-    fake.upsert(old.clone());
-    assert!(choice
-        .resolve(&host, Some(&shell), &[next.clone()])
-        .await
-        .is_none());
-    fake.set_continuation(&old.id, next.address.clone());
-    fake.remove(&old.id);
-    assert_eq!(
-        choice
-            .resolve(&host, Some(&shell), &[next.clone()])
-            .await
-            .unwrap()
-            .address,
-        next.address
-    );
 }
 
 #[tokio::test]
@@ -480,7 +461,7 @@ fn pair_calls_only_in_the_same_turn_and_hide_reasoning() {
 }
 
 #[tokio::test]
-async fn claude_native_transcript_and_clear_without_a_live_service() {
+async fn claude_native_transcript_without_a_live_service() {
     let Some(terminal) = Foreground::start("claude", false) else {
         return;
     };
@@ -500,8 +481,7 @@ async fn claude_native_transcript_and_clear_without_a_live_service() {
     let shell = ancestry(pid).await.remove(0);
     let mut old = session("claude", "a08d586d-bfda-57f4-b650-d812b66cf95f");
     old.pid = Some(pid);
-    let mut next = session("claude", "729ba819-79e1-4ac4-a08b-42859a11e99b");
-    next.pid = Some(pid);
+    let next = session("claude", "729ba819-79e1-4ac4-a08b-42859a11e99b");
     let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}});
     let records = [
         json!({"type":"user","uuid":"p","permissionMode":"plan","sessionId":old.id,"promptId":"one","imagePasteIds":[31,32],"message":{"role":"user","content":[{"type":"text","text":"Hello [Image #31] and [Image #32]"},image,image]}}),
@@ -510,6 +490,7 @@ async fn claude_native_transcript_and_clear_without_a_live_service() {
         json!({"type":"user","uuid":"tool","sessionId":old.id,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"img","content":[image]}]}}),
         json!({"type":"assistant","uuid":"output","sessionId":old.id,"message":{"role":"assistant","content":[image]}}),
         json!({"type":"assistant","uuid":"r","effort":"medium","perTurnEffort":"high","sessionId":old.id,"message":{"model":"demo","usage":{"input_tokens":2,"cache_read_input_tokens":9,"cache_creation_input_tokens":3},"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Done"},{"type":"image","source":{"type":"url","url":"file:///tmp/secret"}}]}}),
+        json!({"type":"assistant","uuid":"resumed","sessionId":old.id,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}}),
         json!({"type":"continued-in","sessionId":old.id,"continuedInSessionId":next.id}),
     ];
     let data = records
@@ -517,14 +498,11 @@ async fn claude_native_transcript_and_clear_without_a_live_service() {
         .map(|line| format!("{line}\n"))
         .collect::<String>();
     std::fs::write(dir.join(format!("{}.jsonl", old.id)), data).unwrap();
-    let mut selection = Selection::Detect;
     let mut frame = Frame {
         sessions: vec![old.clone()],
         ..Frame::default()
     };
-    frame.target = selection
-        .resolve(&host, Some(&shell), &frame.sessions)
-        .await;
+    frame.target = automatic(&shell, &frame.sessions).await;
     history(&host, &mut frame, false).await;
     assert_eq!(frame.problem, None);
     let observed = frame.context.as_ref().unwrap();
@@ -553,34 +531,192 @@ async fn claude_native_transcript_and_clear_without_a_live_service() {
         [Some(31), Some(32), None, None]
     );
     assert_eq!(frame.entries[3].phase, Some(Phase::Final));
-    assert_eq!(
-        selection
-            .resolve(&host, Some(&shell), std::slice::from_ref(&next))
-            .await
-            .unwrap()
-            .address,
-        next.address
-    );
-    // Preserve literal examples and mixed content even when the path
-    // looks identical to the CLI's image bookkeeping.
+    // Preserve literal examples even when the path looks identical to the
+    // CLI's image bookkeeping. Context added by the CLI is no message.
     let mut literal = records[1].clone();
     literal["isMeta"] = json!(false);
     literal["uuid"] = json!("literal");
-    let mut mixed = records[1].clone();
-    mixed["message"]["content"][1]["text"] = json!("user text");
-    mixed["uuid"] = json!("mixed");
+    let mut skill = records[1].clone();
+    skill["message"]["content"] = json!("Base directory for this skill: /test");
+    skill["turnCompanion"] = json!(null);
+    skill["uuid"] = json!("skill");
+    // A message sent while the CLI works carries its blocks as an attachment.
+    let queued = json!({"type":"attachment","uuid":"queued","sessionId":old.id,"attachment":{
+        "type":"queued_command","source_uuid":"during","origin":{"kind":"human"},
+        "imagePasteIds":[7],"prompt":[image,{"type":"text","text":"[Image #7] And this?"}]}});
     let mut partial = records[0].clone();
     partial["imagePasteIds"] = json!([11]);
     std::fs::write(
         dir.join(format!("{}.jsonl", old.id)),
-        format!("{partial}\n{literal}\n{mixed}\n"),
+        format!("{partial}\n{literal}\n{skill}\n{queued}\n"),
     )
     .unwrap();
     history(&host, &mut frame, false).await;
     assert_eq!(frame.entries.len(), 3);
     assert!(frame.entries[1].text.starts_with("[Image: source: "));
-    assert!(frame.entries[2].text.ends_with("user text"));
-    assert!(frame.thumbnails.iter().all(|t| t.paste_number.is_none()));
+    assert_eq!(frame.entries[2].text, "[Image #7] And this?");
+    assert_eq!(frame.entries[2].id, "during");
+    let numbers = frame.thumbnails.iter().map(|t| t.paste_number);
+    assert_eq!(numbers.collect::<Vec<_>>(), [None, None, Some(7)]);
+}
+
+/// Returning to the session list restarts Claude Code by the path of its
+/// version. The process is then called after the number. The size of its
+/// terminal tells which background session it displays.
+#[tokio::test]
+async fn a_cli_started_by_its_version_is_recognized() {
+    let Some(terminal) = Foreground::start("claude/versions/2.1.356", false) else {
+        return;
+    };
+    let shell = ancestry(terminal.pid()).await.remove(0);
+    let (cli, owner) = index::frontend(Some(&shell)).await.unwrap();
+    assert_eq!(platform::terminal_size(owner.pid), Some((80, 24)));
+    assert_eq!((cli, owner), ("claude", shell));
+    for (path, expected) in [
+        (
+            "/home/me/.local/share/claude/versions/2.1.356",
+            Some("claude"),
+        ),
+        ("/opt/claude/versions/2.1.356 (deleted)", Some("claude")),
+        ("/home/me/.local/bin/codex", Some("codex")),
+        ("/home/me/claude/bin/python3", None),
+        ("/home/me/python/versions/3.14", None),
+        ("/claude", Some("claude")),
+        ("/", None),
+    ] {
+        assert_eq!(
+            index::installed(std::path::Path::new(path)),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// Claude's command can wait seconds for its background service. Its records
+/// already name the sessions.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_sessions_are_listed_and_linked_while_its_command_fails() {
+    use serde_json::json;
+    let Some(terminal) = Foreground::start("claude", false) else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let owner = ancestry(terminal.pid()).await.remove(0);
+    let id = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let record = json!({"pid":owner.pid,"procStart":owner.start.to_string(),"sessionId":id,
+        "cwd":"/work/app","startedAt":1,"kind":"interactive","status":"idle","name":"not redacted"});
+    std::fs::create_dir(home.path().join("sessions")).unwrap();
+    let path = home.path().join(format!("sessions/{}.json", owner.pid));
+    std::fs::write(path, record.to_string()).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    // It reports a version and knows no `agents`.
+    options.executable = "/bin/bash".into();
+    let host = Host::new(
+        vec![Arc::new(libagentctl::ClaudeBackend::new(options))],
+        receipts::Store(None),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let list = host.ctl.list(SessionListInput::default()).await.unwrap();
+        let mut sessions = list.sessions;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            (sessions[0].id.as_str(), sessions[0].name.as_deref()),
+            (id, None)
+        );
+        let linked = automatic(&owner, &sessions).await;
+        assert!(linked.is_some());
+        // An outage ends neither the process nor its conversation. Only
+        // sending through the service needs a fresh answer.
+        sessions[0].state.stale = Some(true);
+        assert_eq!(automatic(&owner, &sessions).await, linked);
+        assert_eq!(mode(&sessions[0]), None);
+    }
+}
+
+/// `←` in Claude Code moves the conversation to the background under a new
+/// ID. The new session has no transcript before its next prompt.
+#[tokio::test]
+async fn a_moved_session_shows_its_earlier_history_until_it_has_its_own() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/example");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    let host = Host::new(
+        vec![Arc::new(libagentctl::ClaudeBackend::new(options))],
+        receipts::Store(None),
+    )
+    .unwrap();
+    let first = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let second = "729ba819-79e1-4ac4-a08b-42859a11e99b";
+    let third = "5b1f8a5e-1f0e-4c55-9f3e-0a4f2f9b7c11";
+    let write = |id: &str, text: &str| {
+        let line = json!({"type":"user","uuid":text,"sessionId":id,"origin":{"kind":"human"},
+            "message":{"role":"user","content":text}});
+        std::fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+    };
+    let moved = |id: &str, from: &str| {
+        let job = home.path().join("jobs").join(&id[..8]);
+        std::fs::create_dir_all(&job).unwrap();
+        let state = json!({"sessionId":id,"movedFromSessionId":from});
+        std::fs::write(job.join("state.json"), state.to_string()).unwrap();
+    };
+    let mut frame = Frame {
+        sessions: vec![session("claude", third)],
+        target: Some(Target::manual(Address::new("claude", third).unwrap())),
+        ..Frame::default()
+    };
+    let mut seen = None;
+    let mut read = async |frame: &mut Frame| {
+        let last = std::mem::take(frame);
+        frame.sessions.clone_from(&last.sessions);
+        frame.target.clone_from(&last.target);
+        refresh_history(&host, frame, &last, false, &mut seen).await;
+        frame
+            .entries
+            .iter()
+            .map(|e| e.text.clone())
+            .collect::<Vec<_>>()
+    };
+    write(first, "before the move");
+    moved(third, second);
+    assert!(read(&mut frame).await.is_empty(), "an unknown origin");
+    moved(second, first);
+    assert_eq!(read(&mut frame).await, ["before the move"]);
+    assert_eq!(frame.entries[0].session.id(), third);
+    write(third, "after the move");
+    assert_eq!(read(&mut frame).await, ["after the move"]);
+    // Only session IDs name files.
+    std::fs::remove_file(project.join(format!("{third}.jsonl"))).unwrap();
+    moved(third, "../../elsewhere");
+    assert!(read(&mut frame).await.is_empty());
+}
+
+/// Some histories have no figures about their usage, however often one asks.
+#[tokio::test]
+async fn open_details_read_an_unchanged_history_once() {
+    let (_, fake, session, target) = fixture();
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let mut last = Frame::default();
+    let mut revision = None;
+    for _ in 0..3 {
+        let mut frame = Frame {
+            sessions: vec![session.clone()],
+            target: Some(target.clone()),
+            ..Frame::default()
+        };
+        refresh_history(&host, &mut frame, &last, true, &mut revision).await;
+        assert_eq!(
+            (frame.problem.as_deref(), frame.usage.as_deref()),
+            (None, None)
+        );
+        last = frame;
+    }
+    assert_eq!(fake.reads(), 1);
 }
 
 #[tokio::test]
@@ -601,6 +737,7 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
     let worker = tokio::spawn(panel(
         Client {
             shell: None,
+            facts: watch::channel(None).1,
             requests,
             frames,
         },
@@ -755,6 +892,7 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
     let worker = tokio::spawn(panel(
         Client {
             shell: Some(std::process::id()),
+            facts: watch::channel(None).1,
             requests,
             frames,
         },
@@ -809,39 +947,6 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
 }
 
 #[test]
-fn preview_requires_unique_live_root_and_does_not_grant_a_target() {
-    for cli in ["codex", "opencode"] {
-        let mut s = session(cli, "first");
-        s.cwd = Some("/project".into());
-        let addr = s.address.clone();
-        let mut other = session(cli, "second");
-        other.cwd.clone_from(&s.cwd);
-        assert!(suggest(&[s.clone(), other.clone()], cli, "/project", None).is_none());
-        other.parent = Some(addr.clone());
-        assert_eq!(
-            suggest(&[s.clone(), other], cli, "/project", None),
-            Some(addr.clone())
-        );
-        assert!(suggest(&[s.clone()], cli, "/other", None).is_none());
-        assert!(suggest(&[s.clone()], "claude", "/project", None).is_none());
-        let frame = Frame {
-            suggestion: Some(addr.clone()),
-            sessions: vec![s.clone()],
-            ..Default::default()
-        };
-        let mut wire = serde_json::to_value(frame).unwrap();
-        assert!(wire["target"].is_null());
-        for key in ["suggestion", "next_message_id", "tool_inputs", "thumbnails"] {
-            wire.as_object_mut().unwrap().remove(key);
-        }
-        let legacy: Frame = serde_json::from_value(wire).unwrap();
-        assert!(legacy.selected().is_none());
-        s.state.stale = Some(true);
-        assert!(suggest(&[s], cli, "/project", None).is_none());
-    }
-}
-
-#[test]
 fn equal_prompt_text_never_reconciles_other_attempts_or_sessions() {
     let a = Address::new("codex", "a").unwrap();
     let frame = Frame {
@@ -874,55 +979,12 @@ fn codex_title_generation_cannot_compete_with_an_unnamed_user_thread() {
             snapshot,
         });
     }
-    let sessions: Vec<_> = catalog.sessions.into_values().collect();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(
-        suggest(&sessions, "codex", "/project", None),
-        Some(user.address)
-    );
-}
-
-#[test]
-fn shared_directory_narrows_codex_preview_without_overriding_ambiguity() {
-    let at = 1_700_000_000;
-    let thread = |id, time| {
-        let mut s = session("codex", id);
-        s.cwd = Some("/project".into());
-        s.started_at = Some(
-            OffsetDateTime::from_unix_timestamp(time)
-                .unwrap()
-                .format(&Rfc3339)
-                .unwrap(),
-        );
-        s
-    };
-    let a = thread("a", at);
-    let b = thread("b", at + 30);
-    let mut both = vec![a.clone(), b.clone()];
-    assert_eq!(
-        suggest(&both, "codex", "/project", Some(at)),
-        Some(a.address)
-    );
-    assert_eq!(
-        suggest(&both, "codex", "/project", Some(at + 30)),
-        Some(b.address)
-    );
-    assert_eq!(suggest(&both, "codex", "/project", Some(at + 15)), None);
-    both.push(thread("c", at + 1));
-    assert_eq!(suggest(&both, "codex", "/project", Some(at)), None);
-    assert_eq!(
-        suggest(
-            &both[..1],
-            "codex",
-            "/project",
-            Some(OffsetDateTime::now_utc().unix_timestamp())
-        ),
-        None
-    );
+    let sessions: Vec<_> = catalog.sessions.into_keys().collect();
+    assert_eq!(sessions, [user.address]);
 }
 
 #[tokio::test]
-async fn stale_manual_client_cannot_send_or_hide_the_new_owner() {
+async fn stale_manual_client_cannot_send() {
     let Some(terminal) = Foreground::start("claude", false) else {
         return;
     };
@@ -944,17 +1006,6 @@ async fn stale_manual_client_cannot_send_or_hide_the_new_owner() {
     .await
     .is_err());
     assert_eq!(fake.sends(), 0);
-    let mut selection = Selection::Bound(target);
-    selection.reopen();
-    let mut next = session("claude", "new");
-    next.pid = Some(shell.pid);
-    let host = Host::new(vec![Arc::new(fake)], store).unwrap();
-    let resolved = selection
-        .resolve(&host, Some(&shell), std::slice::from_ref(&next))
-        .await
-        .unwrap();
-    assert!(resolved.automatic());
-    assert_eq!(resolved.address, next.address);
 }
 
 #[tokio::test]
@@ -1003,56 +1054,6 @@ async fn independent_provider_publishes_while_another_is_still_starting() {
         .await
         .unwrap()
         .unwrap();
-}
-
-#[tokio::test]
-async fn codex_resume_overrides_a_manual_link_without_reusing_it_on_clear() {
-    let owner = Identity { pid: 44, start: 5 };
-    let mut previous = session("codex", "previous");
-    previous.state.source = Some(StateSource::Direct);
-    previous.cwd = Some("/same".into());
-    let mut current = session("codex", "current");
-    current.state.source = Some(StateSource::Direct);
-    current.cwd = previous.cwd.clone();
-    let mut manual = Target::manual(previous.address.clone());
-    manual.client = Some(owner.clone());
-    let mut selection = Selection::Bound(manual.clone());
-    selection.reopen();
-    assert!(matches!(&selection, Selection::Bound(kept) if kept == &manual));
-    let mut notice = CodexResume {
-        owner,
-        thread: Some("current".into()),
-    };
-    let host = Host::new(
-        vec![Arc::new(FakeBackend::new("codex"))],
-        receipts::Store(None),
-    )
-    .unwrap();
-    let sessions = [previous, current];
-    for i in [1, 0, 1] {
-        notice.thread = Some(sessions[i].id.clone());
-        let target = selection
-            .resolve_with_notice(&host, None, &sessions, Some(&notice))
-            .await
-            .unwrap();
-        assert_eq!(target.address, sessions[i].address);
-        assert!(target.automatic());
-    }
-    notice.thread = None;
-    assert!(selection
-        .resolve_with_notice(&host, None, &sessions, Some(&notice))
-        .await
-        .is_none());
-    assert!(matches!(selection, Selection::Detect));
-    notice.thread = Some("missing".into());
-    assert!(notice.target(&sessions).is_none());
-    notice.thread = Some("previous".into());
-    let mut stale = sessions[0].clone();
-    stale.state.stale = Some(true);
-    assert!(notice.target(&[stale]).is_none());
-    let mut child = sessions[0].clone();
-    child.parent = Some(sessions[1].address.clone());
-    assert!(notice.target(&[child]).is_none());
 }
 
 #[tokio::test]

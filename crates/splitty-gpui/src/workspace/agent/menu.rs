@@ -1,7 +1,8 @@
 //! Window-local navigation. Process hints never become native session links.
 use super::*;
+use splitty_client_core::workspace::{ProgramState, ProgramStatus};
 use tokio::sync::watch;
-use worker::{Index, Query, Row, Tab};
+use worker::{Facts, Index, Query, Row, Tab};
 
 struct PendingChat {
     launch: AgentLaunch,
@@ -17,6 +18,8 @@ pub(in crate::workspace) struct Agents {
     revealed_drawer: bool,
     pending: Vec<PendingChat>,
     sources: HashMap<SourceToken, Subscription>,
+    /// Text of terminals whose session needs a comparison, by route.
+    screens: HashMap<String, (std::time::Instant, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -24,6 +27,27 @@ struct Subscription {
     query: Option<watch::Sender<Query>>,
     index: Arc<Index>,
     _reader: Option<Task<()>>,
+}
+
+fn strip_state(
+    row: Option<&Row>,
+    record: Option<&ProgramStatus>,
+    cx: &App,
+) -> Option<(String, Hsla)> {
+    let muted = cx.theme().muted_foreground;
+    if row?.shown == Some(Shown::List) {
+        return Some(("Session list".into(), muted));
+    }
+    Some(match record.map(ProgramStatus::state) {
+        Some(ProgramState::Blocked) => ("Needs you".into(), cx.theme().warning),
+        Some(ProgramState::Working) => ("Working".into(), cx.theme().info),
+        Some(ProgramState::Error) => ("Failed".into(), cx.theme().danger),
+        Some(_) => ("Ready".into(), cx.theme().success),
+        None => {
+            let s = row?.session.as_ref()?;
+            (status(s), chat::status_color(s, cx))
+        }
+    })
 }
 
 fn group(row: &Row) -> u8 {
@@ -120,44 +144,115 @@ impl Workspace {
         let route = &view.route;
         let endpoint = endpoint(self.model.as_ref()?, route)?;
         let panel = view.agent.as_ref().map(|p| p.read(cx));
-        // An automatic link belongs to the live chat. Back in the terminal,
-        // report the current process even after the previous CLI has exited.
+        // The host finds the session of each terminal. Only a choice of the
+        // user has to be passed on.
         let link = panel
             .and_then(|p| p.frame.target.clone())
-            .filter(|t| view.show_agent || !t.automatic());
+            .filter(|t| !t.automatic());
         let tab = Tab {
             route: view.agent_route.clone(),
             shell: endpoint.pid(),
-            picker: view.show_agent && panel.is_some_and(|p| p.frame.ready && link.is_none()),
+            picker: false,
             link,
         };
         Some((endpoint, tab))
     }
 
+    /// Pass each open chat what its terminal reports about itself.
+    pub(in crate::workspace) fn follow_agent_terminals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .panes
+            .values()
+            .filter_map(|view| Some((view.agent.clone()?, self.reported(&view.route))))
+            .collect::<Vec<_>>();
+        for (panel, (title, status)) in open {
+            panel.update(cx, |panel, cx| {
+                panel.observe_terminal(title, status, window, cx)
+            });
+        }
+    }
+
+    fn reported(&self, route: &TerminalToken) -> (Option<String>, Option<ProgramStatus>) {
+        let Some(source) = self.model_for_source(route.source_token().source_id()) else {
+            return (None, None);
+        };
+        let title = source.snapshot().and_then(|state| {
+            let mut panes = state.panes.iter();
+            let (_, pane) = panes.find(|(id, _)| id.as_str() == route.pane_id())?;
+            pane.title.clone()
+        });
+        let status = source.session_program_status(route.session_id()).cloned();
+        (title, status)
+    }
+
+    /// The text of a terminal is only read while its host asks for it.
+    fn terminal_facts(&mut self, view: &PaneKey, cx: &mut Context<Self>) -> Option<Facts> {
+        let view = self.panes.get(view)?;
+        let (title, status) = self.reported(&view.route);
+        let mut facts = live::facts(title.as_deref(), status.as_ref());
+        let route = &view.agent_route;
+        let asks = self
+            .agents
+            .sources
+            .get(&view.route.source_token())
+            .is_some_and(|s| {
+                let mut rows = s.index.rows.iter();
+                rows.any(|r| r.compare && &r.tab.route == route)
+            });
+        if !asks {
+            self.agents.screens.remove(route);
+            return Some(facts);
+        }
+        let recent = self
+            .agents
+            .screens
+            .get(route)
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(3));
+        facts.screen = match recent {
+            Some((_, text)) => text.clone(),
+            None => {
+                let screen = view.terminal.update(cx, |t, _| t.screen());
+                let text = screen.map(|s| s.rows.join("\n"));
+                let now = std::time::Instant::now();
+                self.agents
+                    .screens
+                    .insert(route.clone(), (now, text.clone()));
+                text
+            }
+        };
+        Some(facts)
+    }
+
     pub(in crate::workspace) fn sync_agents(&mut self, cx: &mut Context<Self>) {
         // Never send another source's process IDs, links or query to a host.
         let mut queries = HashMap::<SourceToken, (Endpoint, Query)>::new();
-        for view in self.panes.values() {
+        let keys = self.panes.keys().cloned().collect::<Vec<_>>();
+        for key in keys {
+            let facts = self.terminal_facts(&key, cx);
+            let Some(view) = self.panes.get(&key) else {
+                continue;
+            };
             let Some((endpoint, tab)) = self.agent_tab(view, cx) else {
                 continue;
             };
             if tab.shell.is_none() && tab.link.is_none() && !self.agents.open {
                 continue;
             }
-            queries
-                .entry(view.route.source_token())
-                .or_insert_with(|| {
-                    (
-                        endpoint,
-                        Query {
-                            open: self.agents.open,
-                            tabs: Vec::new(),
-                        },
-                    )
-                })
-                .1
-                .tabs
-                .push(tab);
+            let (_, query) = queries.entry(view.route.source_token()).or_insert_with(|| {
+                let query = Query {
+                    open: self.agents.open,
+                    ..Query::default()
+                };
+                (endpoint, query)
+            });
+            query
+                .facts
+                .extend(facts.map(|facts| (tab.route.clone(), facts)));
+            query.tabs.push(tab);
         }
         self.agents
             .sources
@@ -197,6 +292,11 @@ impl Workspace {
                         if let Some(sub) = this.agents.sources.get_mut(&source) {
                             sub.index = index;
                             cx.notify();
+                        }
+                        // A host asks for the text of a terminal in its answer.
+                        let asks = |s: &Subscription| s.index.rows.iter().any(|r| r.compare);
+                        if this.agents.sources.get(&source).is_some_and(asks) {
+                            this.sync_agents(cx);
                         }
                     })
                     .is_err()
@@ -270,15 +370,16 @@ impl Workspace {
         let backend = row
             .map(|r| r.backend.as_str())
             .or_else(|| launch.map(|l| l.cli.id()))?;
-        let manual = row
-            .and_then(|r| r.tab.link.as_ref())
-            .is_some_and(|t| !t.automatic());
+        let (_, status) = self.reported(&view.route);
+        let state = strip_state(row, status.as_ref(), cx);
+        let name = row
+            .and_then(|r| r.session.as_ref())
+            .and_then(chat::session_name);
         Some(
             chat::agent_header(
                 Some(backend),
-                row.and_then(|r| r.session.as_ref())
-                    .map(|s| (s, status(s, None))),
-                manual,
+                state,
+                name,
                 launch,
                 self.model_for_source(view.route.source_token().source_id())
                     .and_then(SourceWorkspace::target),
@@ -359,7 +460,7 @@ impl Workspace {
         else {
             return;
         };
-        let chat = !terminal && row.session.as_ref().is_some_and(|s| !waiting(s));
+        let chat = !terminal && row.session.is_some();
         if self.execution_token(screen.source_id()) != Some(route.source_token())
             || self.pending_close.is_some()
         {
@@ -468,7 +569,7 @@ impl Workspace {
                     "Looking for agents…".to_owned()
                 } else {
                     agent_tooltip(
-                        "Start an agent in a terminal, or open Chat to link a session",
+                        "Start Claude Code, Codex or Antigravity in any terminal",
                         cx,
                     )
                 };
@@ -481,7 +582,7 @@ impl Workspace {
                     0 => ("Needs you", cx.theme().warning),
                     1 => ("Working", cx.theme().info),
                     2 => ("Recent", cx.theme().success),
-                    _ => ("Terminal only", muted),
+                    _ => ("Other", muted),
                 };
                 if section != Some(kind) {
                     section = Some(kind);
@@ -499,23 +600,19 @@ impl Workspace {
                 }
                 let tab = row.tab.clone();
                 let address = row.session.as_ref().map(|s| s.address.clone());
-                let terminal = kind == 0 || kind == 3;
+                let terminal = kind == 3;
                 let tip = if terminal {
                     "Open terminal"
                 } else {
                     "Open chat"
                 };
-                let manual = tab.link.as_ref().is_some_and(|t| !t.automatic());
-                let title = if manual {
-                    format!("Manual link  ·  {screen}  /  {title}")
-                } else {
-                    format!("{screen}  /  {title}")
+                let title = format!("{screen}  /  {title}");
+                let detail = match (&row.session, row.shown) {
+                    (Some(s), _) => status(s),
+                    (None, Some(Shown::List)) => "Session list".to_owned(),
+                    (None, Some(Shown::New)) => "New conversation".to_owned(),
+                    (None, _) => "Open".to_owned(),
                 };
-                let detail = row
-                    .session
-                    .as_ref()
-                    .map(|s| status(s, None))
-                    .unwrap_or_else(|| "Unlinked CLI".to_owned());
                 let time = timestamp(row.at.as_deref()).and_then(|t| {
                     if t.date() == worker::local_time(OffsetDateTime::now_utc()).date() {
                         t.format(format_description!("[hour]:[minute]")).ok()
@@ -693,6 +790,8 @@ impl Workspace {
                         ready: true,
                         rows: vec![Row {
                             tab,
+                            shown: None,
+                            compare: false,
                             backend: "codex".into(),
                             session: None,
                             at: None,

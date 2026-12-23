@@ -270,6 +270,7 @@ pub(crate) async fn inspect_receipt(
         let query = ReadQuery {
             include_images: false,
             include_context: false,
+            recent: false,
             since: if use_tail { None } else { next_cursor.clone() },
             last: if use_tail { Some(200) } else { None },
             limit: 1000,

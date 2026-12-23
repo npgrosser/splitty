@@ -2060,12 +2060,29 @@ interface RemoteReady {
  * only from this connection's attached events. Detach and terminal exit revoke
  * panel routes and prune indexes. Disconnect ends every subscription. Send
  * serials increase per panel, with at most one pending and no automatic retry.
- * Control messages are limited to 256 KiB and events to 2 MiB. */
+ * Control messages are limited to 256 KiB and events to 2 MiB.
+ * A Frame with `shown` ("nothing" | "session" | "list" | "new" | "unclear")
+ * announces that the host takes Observe. Never send it to a host that omits
+ * `shown`: an unknown input ends the stream. An Index query carries the same
+ * reports in `facts`, keyed by its tab routes, and older hosts ignore them.
+ * `compare: true` on a Frame or row asks for the visible text. Without any
+ * Observe the host takes the desktop for an older one: a likely conversation
+ * is a `suggestion` and only a certain or chosen one a `target`. Current
+ * desktops type messages into the terminal and send none here. */
+interface HostAgentFacts {
+  title?: string;
+  /** The program status (OSC 7501) as the terminal's server recorded it. */
+  status?: { state: string; title?: string; updated_at: number };
+  /** Visible text, only while the host asks. Dropped before a message is too large. */
+  screen?: string;
+}
 interface HostAgentControl {
   type: "agent.control";
   route: number;
   input: { Open: number } | { Index: unknown } | { Choose: unknown }
        | { Details: boolean } | "Suspend" | "Resume" | "Close"
+       | { Observe: HostAgentFacts }
+       | { SetModel: [number, unknown, { model: string; effort: string }] }
        | { Send: [number, unknown, string] };
 }
 interface HostAgentEvent {

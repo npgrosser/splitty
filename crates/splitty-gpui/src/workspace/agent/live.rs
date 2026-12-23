@@ -1,0 +1,381 @@
+//! The terminal behind a chat. It stays the only place that takes input, so
+//! the chat follows what it shows and brings it into view when the agent
+//! needs more than a message.
+use super::prompt::{self, Prompt};
+use super::*;
+use splitty_client_core::workspace::{BlockedKind, ProgramState, ProgramStatus};
+use worker::{Facts, Report, Shown};
+
+const SCAN: Duration = Duration::from_millis(60);
+/// A redraw can hide the input line for a moment.
+const LOST: Duration = Duration::from_millis(350);
+/// The host mostly knows the conversation a moment later.
+const UNCLEAR: Duration = Duration::from_secs(2);
+/// The host reads several histories for one comparison.
+const COMPARE: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// No answer from the agent host yet.
+    Looking,
+    /// The CLI has not started, or it has ended.
+    Nothing,
+    /// The CLI's own list of sessions.
+    List,
+    /// A question, a picker or a start screen.
+    Dialog,
+    /// The input line is free.
+    Chat,
+}
+
+pub(super) struct Live {
+    pub terminal: Entity<Terminal>,
+    pub status: Option<ProgramStatus>,
+    title: Option<String>,
+    facts: tokio::sync::watch::Sender<Option<Facts>>,
+    line: Option<Prompt>,
+    /// The line has been missing for longer than a redraw takes.
+    lost: bool,
+    /// Kept open by the user, or after a message that did not get through.
+    pub pinned: bool,
+    /// Pinned by a message that did not get through, until one does.
+    pub failing: bool,
+    /// The composer has kept the keyboard in this dialog.
+    kept: bool,
+    /// Rows of the dialog, where the CLI marks its beginning.
+    dialog: Option<usize>,
+    /// The user wants to see more or less of this dialog.
+    pub tall: Option<bool>,
+    /// Whether the terminal inside the chat has the keyboard.
+    pub focused: Rc<Cell<bool>>,
+    compared: Option<Instant>,
+    scan: Option<Task<()>>,
+    missing: Option<Task<()>>,
+    /// The host does not know the conversation, and since when.
+    unclear: Option<Option<Task<()>>>,
+    _watch: Subscription,
+}
+
+impl Live {
+    pub fn new(
+        terminal: Entity<Terminal>,
+        facts: tokio::sync::watch::Sender<Option<Facts>>,
+        focused: Rc<Cell<bool>>,
+        cx: &mut Context<Panel>,
+    ) -> Self {
+        let watch = cx.observe(&terminal, |panel, _, cx| panel.scan_soon(cx));
+        // The host learns at once that this desktop reports.
+        facts.send_replace(Some(Facts::default()));
+        Self {
+            terminal,
+            status: None,
+            title: None,
+            facts,
+            line: None,
+            lost: false,
+            pinned: false,
+            failing: false,
+            kept: false,
+            dialog: None,
+            tall: None,
+            focused,
+            compared: None,
+            scan: None,
+            missing: None,
+            unclear: None,
+            _watch: watch,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+impl Live {
+    /// Title and state as its host knows them.
+    pub fn reported(&self) -> (Option<String>, Option<String>) {
+        let facts = self.facts.borrow().clone().unwrap_or_default();
+        (facts.title, facts.status.map(|report| report.state))
+    }
+}
+
+pub(super) fn lists_sessions(title: &str) -> bool {
+    title == "claude agents" || title.ends_with(" · claude agents")
+}
+
+impl Panel {
+    /// The CLI in this terminal, also before it has a conversation.
+    pub(super) fn cli(&self) -> Option<&str> {
+        if self.frame.shown == Some(Shown::Nothing) {
+            return None;
+        }
+        self.frame
+            .foreground
+            .as_deref()
+            .or_else(|| Some(self.frame.selected()?.backend.as_str()))
+    }
+
+    pub(super) fn stage(&self) -> Stage {
+        if self.cli().is_none() {
+            return if self.frame.ready {
+                Stage::Nothing
+            } else {
+                Stage::Looking
+            };
+        }
+        let title = self.live.title.as_deref().unwrap_or_default();
+        if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
+            Stage::List
+        } else if self.blocked() || (self.live.lost && !self.sending) {
+            Stage::Dialog
+        } else {
+            Stage::Chat
+        }
+    }
+
+    /// The host runs this agent and does not know its conversation. A host
+    /// without `shown` cannot tell a new conversation from an unknown one.
+    pub(super) fn unknown(&self) -> bool {
+        match self.frame.shown {
+            Some(shown) => shown == Shown::Unclear,
+            None => self.cli().is_some() && self.frame.target.is_none(),
+        }
+    }
+
+    /// The conversation stays unknown. The user can pick its history.
+    pub(super) fn unclear(&self) -> bool {
+        matches!(self.live.unclear, Some(None))
+    }
+
+    pub(super) fn follow_shown(&mut self, cx: &mut Context<Self>) {
+        if !self.unknown() {
+            self.live.unclear = None;
+        } else if self.live.unclear.is_none() {
+            self.live.unclear = Some(Some(cx.spawn(async move |panel, cx| {
+                cx.background_executor().timer(UNCLEAR).await;
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.live.unclear = Some(None);
+                    cx.notify();
+                });
+            })));
+        }
+    }
+
+    /// The terminal reports a change at once, the session list a moment later.
+    pub(super) fn blocked(&self) -> bool {
+        match &self.live.status {
+            Some(status) => status.state() == ProgramState::Blocked,
+            None => self.frame.selected().is_some_and(waiting),
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        match &self.live.status {
+            Some(status) => status.state() == ProgramState::Working,
+            None => self.frame.selected().is_some_and(chat::working),
+        }
+    }
+
+    /// The terminal is part of the chat while it needs the user.
+    pub(super) fn shows_terminal(&self) -> bool {
+        matches!(self.stage(), Stage::List | Stage::Dialog)
+            || (self.live.pinned && self.stage() == Stage::Chat)
+    }
+
+    /// Height of the terminal inside the chat. None fills it. What the user
+    /// opened may use the whole screen. A question stands at its end.
+    pub(super) fn dialog_height(&self, cx: &App) -> Option<Length> {
+        let stage = self.stage();
+        let blank = self.frame.entries.is_empty() && self.pending.is_empty();
+        if stage == Stage::List || (stage == Stage::Dialog && blank) {
+            return None;
+        }
+        let part = Some(relative(0.46).into());
+        if stage == Stage::Chat || self.live.tall == Some(false) {
+            return part;
+        }
+        if self.live.tall == Some(true) {
+            return None;
+        }
+        match self.live.dialog {
+            Some(rows) => {
+                let row = self.live.terminal.read(cx).row_height();
+                let height = row * (rows as f32 + 1.5);
+                (height < self.room.get() * 0.7).then(|| height.into())
+            }
+            None if self.blocked() => part,
+            None => None,
+        }
+    }
+
+    pub(super) fn question(&self) -> (&'static str, Option<&str>) {
+        let kind = self.live.status.as_ref().and_then(ProgramStatus::kind);
+        let heading = match kind {
+            Some(BlockedKind::Permission) => "Needs your approval",
+            Some(BlockedKind::Question) => "Has a question",
+            Some(BlockedKind::Auth) => "Needs you to sign in",
+            None if self.blocked() => "Needs you",
+            None => "Dialog open",
+        };
+        let text = self.live.status.as_ref().filter(|_| self.blocked());
+        (heading, text.and_then(ProgramStatus::message))
+    }
+
+    /// Called by the workspace whenever the terminal's record may have changed.
+    pub(super) fn observe_terminal(
+        &mut self,
+        title: Option<String>,
+        status: Option<ProgramStatus>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live.title == title && self.live.status == status {
+            return;
+        }
+        let before = self.stage();
+        self.live.title = title;
+        self.live.status = status;
+        self.report(cx);
+        self.moved(before, window, cx);
+        cx.notify();
+    }
+
+    /// Pass on what the terminal reports, with its text only on request.
+    pub(super) fn report(&mut self, cx: &mut Context<Self>) {
+        let mut facts = facts(self.live.title.as_deref(), self.live.status.as_ref());
+        let old = self.live.facts.borrow().clone().unwrap_or_default();
+        if self.frame.compare {
+            let recent = self.live.compared.is_some_and(|at| at.elapsed() < COMPARE);
+            if recent && old.title == facts.title && old.status == facts.status {
+                return;
+            }
+            let screen = self.live.terminal.update(cx, |t, _| t.screen());
+            facts.screen = screen.map(|s| s.rows.join("\n"));
+            self.live.compared = Some(Instant::now());
+        }
+        if facts != old {
+            self.live.facts.send_replace(Some(facts));
+        }
+    }
+
+    pub(super) fn scan_soon(&mut self, cx: &mut Context<Self>) {
+        if self.live.scan.is_some() || self.resume.is_some() {
+            return;
+        }
+        self.live.scan = Some(cx.spawn(async move |panel, cx| {
+            cx.background_executor().timer(SCAN).await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.live.scan = None;
+                panel.scan(cx);
+            });
+        }));
+    }
+
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        let Some(cli) = self.cli().map(str::to_owned) else {
+            return;
+        };
+        let screen = self.live.terminal.update(cx, |t, _| t.screen());
+        let line = screen.as_ref().and_then(|s| prompt::find(&cli, s));
+        let dialog = screen
+            .filter(|_| line.is_none())
+            .and_then(|s| prompt::dialog(&cli, &s));
+        if line.is_none() && self.live.dialog != dialog {
+            self.live.dialog = dialog;
+            cx.notify();
+        }
+        if self.frame.compare {
+            self.report(cx);
+        }
+        let found = line.is_some();
+        self.live.line = line;
+        if found {
+            self.live.missing = None;
+            if self.live.lost {
+                self.lose(false, cx);
+            }
+        } else if !self.live.lost && self.live.missing.is_none() {
+            self.live.missing = Some(cx.spawn(async move |panel, cx| {
+                cx.background_executor().timer(LOST).await;
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.live.missing = None;
+                    if panel.live.line.is_none() {
+                        panel.lose(true, cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    fn lose(&mut self, lost: bool, cx: &mut Context<Self>) {
+        self.live.lost = lost;
+        self.live.tall = None;
+        cx.notify();
+        // Focus needs the window. The next render has it.
+        self.refocus = true;
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn lose_fixture(&mut self, cx: &mut Context<Self>) {
+        self.lose(true, cx);
+    }
+
+    /// Hand the keyboard over when the terminal takes or returns the turn.
+    pub(super) fn moved(&mut self, before: Stage, window: &mut Window, cx: &mut Context<Self>) {
+        if before == self.stage() {
+            return;
+        }
+        self.live.tall = None;
+        self.live.kept &= self.stage() != Stage::Chat;
+        if self.has_focus(window, cx) {
+            self.refocus = true;
+        }
+    }
+
+    pub(super) fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shows_terminal();
+        let room = self.room.get();
+        // Others park a hidden cursor anywhere on the screen.
+        let marks = self.cli() == Some("claude");
+        self.live.terminal.update(cx, |terminal, cx| {
+            terminal.set_marks_choice(marks);
+            terminal.set_inset(Some(room), cx);
+        });
+        let typing = shown && self.live.terminal.read(cx).has_focus(window);
+        self.live.focused.set(typing);
+        if !std::mem::take(&mut self.refocus) || !self.has_focus(window, cx) {
+            return;
+        }
+        // Once the composer has kept the keyboard it does so to the end of the
+        // dialog, also after the last word was deleted.
+        let draft = self.draft.read(cx);
+        let drafting = (self.live.kept || !draft.value().is_empty())
+            && draft.focus_handle(cx).is_focused(window);
+        self.live.kept = shown && drafting;
+        // Never move the keyboard away from words that are being written.
+        let searching = self.searching && self.stage() == Stage::Chat;
+        if !(shown && drafting) && !searching {
+            self.place_focus(window, cx);
+        }
+    }
+
+    pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.active() && !self.sending {
+            self.live
+                .terminal
+                .update(cx, |terminal, _| terminal.press("escape", false));
+        }
+    }
+}
+
+pub(super) fn facts(title: Option<&str>, status: Option<&ProgramStatus>) -> Facts {
+    // The activity mark in front of a title changes several times a second.
+    let title = title.map(|title| drawer::split_title_icon(title.trim()).1.trim().to_owned());
+    Facts {
+        title: title.filter(|title| !title.is_empty()),
+        status: status.map(|status| Report {
+            state: status.state().as_str().to_owned(),
+            title: status.title().map(str::to_owned),
+            updated_at: status.updated_at(),
+        }),
+        screen: None,
+    }
+}

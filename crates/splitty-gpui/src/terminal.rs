@@ -433,6 +433,19 @@ impl SizeMarker {
 
 /// How many rows a grid of `grid_rows` moves up in a pane of `pane_rows`, so
 /// that the cursor on `cursor_row` stays in view, as tmux does.
+/// Rows above the part of a screen that is on display. This is the end of what
+/// the program has drawn, moved up as far as `follow` needs.
+fn inset_shift(screen: &crate::terminal_engine::Screen, rows: u16, follow: bool) -> u16 {
+    let used = screen.rows.iter().rposition(|row| !row.is_empty());
+    let used = u16::try_from(used.map_or(0, |last| last + 1)).unwrap_or(u16::MAX);
+    let shift = used.saturating_sub(rows);
+    if follow || screen.cursor_visible {
+        shift.min(screen.cursor.1)
+    } else {
+        shift
+    }
+}
+
 fn grid_shift(pane_rows: u16, grid_rows: u16, cursor_row: u16) -> u16 {
     (cursor_row.saturating_add(1))
         .saturating_sub(pane_rows)
@@ -866,6 +879,12 @@ pub struct Terminal {
     pty: Option<PtyGrid>,
     /// Rows the grid was moved up by in the last paint (a taller PTY).
     grid_shift: u16,
+    /// While the view is a part of another one: the height of the pane alone
+    /// and the rows on display. The program keeps the size of the full pane,
+    /// so it does not redraw for a dialog.
+    inset: Option<(Pixels, u16)>,
+    /// The program leaves its cursor at the current choice, even if hidden.
+    marks_choice: bool,
     generation: u64,
     composition: String,
     pointer: PointerGestures,
@@ -956,6 +975,8 @@ impl Terminal {
             pane_size: size,
             pty: None,
             grid_shift: 0,
+            inset: None,
+            marks_choice: false,
             generation: 0,
             composition: String::new(),
             pointer: PointerGestures::default(),
@@ -1802,6 +1823,54 @@ impl Terminal {
         }
     }
 
+    /// Show the end of the screen in a part of another view. The program keeps
+    /// the size it has in the pane alone, whose height is given here.
+    pub(crate) fn set_inset(&mut self, full: Option<Pixels>, cx: &mut Context<Self>) {
+        if self.inset.map(|(full, _)| full) != full {
+            self.inset = full.map(|full| (full, self.pane_size.rows));
+            self.cancel_pointer();
+            self.invalidate_presentation();
+            self.redraw(cx);
+        }
+    }
+
+    pub(crate) fn set_marks_choice(&mut self, marks: bool) {
+        self.marks_choice = marks;
+    }
+
+    pub(crate) fn row_height(&self) -> Pixels {
+        self.metrics.line_height
+    }
+
+    pub(crate) fn has_focus(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    /// The active screen as text, wherever the view is scrolled to.
+    pub(crate) fn screen(&mut self) -> Option<crate::terminal_engine::Screen> {
+        self.engine.as_mut()?.screen().ok()
+    }
+
+    /// Type a key as the program in the terminal expects it.
+    pub(crate) fn press(&mut self, key: &str, control: bool) -> bool {
+        let bytes = self
+            .engine
+            .as_mut()
+            .map(|engine| engine.key(key, control, false, false))
+            .and_then(|result| result.ok().flatten());
+        bytes.is_some_and(|bytes| self.send_bytes(bytes))
+    }
+
+    /// Type text without control characters, or paste it as one block.
+    pub(crate) fn type_text(&mut self, text: &str, paste: bool) -> bool {
+        let mut bytes = text.as_bytes().to_vec();
+        if paste && self.bracketed_paste() {
+            bytes.splice(0..0, *b"\x1b[200~");
+            bytes.extend_from_slice(b"\x1b[201~");
+        }
+        self.send_bytes(bytes)
+    }
+
     pub(crate) fn context_menu_is_current(&self, request: &ContextMenuRequest) -> bool {
         self.generation == request.generation && self.engine.is_some()
     }
@@ -2478,6 +2547,37 @@ impl Terminal {
         cx.stop_propagation();
     }
 
+    /// Where the grid is in a pane, and its size in cells.
+    fn content(&self, bounds: Bounds<Pixels>) -> (Bounds<Pixels>, Size) {
+        // Apply theme inner padding (clamped so small panes keep a usable grid),
+        // then balance any sub-cell remainder evenly.
+        let inner = if self.padding.0 > 0. || self.padding.1 > 0. {
+            let max_x = ((f32::from(bounds.size.width) - f32::from(self.metrics.cell_width) * 2.)
+                / 2.)
+                .max(0.);
+            let max_y = ((f32::from(bounds.size.height) - f32::from(self.metrics.line_height))
+                / 2.)
+                .max(0.);
+            let pad_x = px((self.padding.0 * self.metrics.scale).round().min(max_x));
+            let pad_y = px((self.padding.1 * self.metrics.scale).round().min(max_y));
+            Bounds::new(
+                bounds.origin + point(pad_x, pad_y),
+                gpui_kit::size(
+                    (bounds.size.width - pad_x * 2.).max(px(0.)),
+                    (bounds.size.height - pad_y * 2.).max(px(0.)),
+                ),
+            )
+        } else {
+            bounds
+        };
+        let bounds = self.metrics.balanced(inner);
+        // Pixel positions are floats; clamp before converting to protocol cell dimensions.
+        let size = self
+            .metrics
+            .grid_size(bounds.size.width, bounds.size.height);
+        (bounds, size)
+    }
+
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let previous = (
             self.pane_bounds,
@@ -2513,33 +2613,8 @@ impl Terminal {
                 self.content_revision = self.content_revision.wrapping_add(1);
             }
         }
-        // Apply theme inner padding (clamped so small panes keep a usable grid),
-        // then balance any sub-cell remainder evenly.
-        let inner = if self.padding.0 > 0. || self.padding.1 > 0. {
-            let max_x = ((f32::from(bounds.size.width) - f32::from(self.metrics.cell_width) * 2.)
-                / 2.)
-                .max(0.);
-            let max_y = ((f32::from(bounds.size.height) - f32::from(self.metrics.line_height))
-                / 2.)
-                .max(0.);
-            let pad_x = px((self.padding.0 * self.metrics.scale).round().min(max_x));
-            let pad_y = px((self.padding.1 * self.metrics.scale).round().min(max_y));
-            Bounds::new(
-                bounds.origin + point(pad_x, pad_y),
-                gpui_kit::size(
-                    (bounds.size.width - pad_x * 2.).max(px(0.)),
-                    (bounds.size.height - pad_y * 2.).max(px(0.)),
-                ),
-            )
-        } else {
-            bounds
-        };
-        let bounds = self.metrics.balanced(inner);
+        let (bounds, size) = self.content(bounds);
         self.bounds = bounds;
-        // Pixel positions are floats; clamp before converting to protocol cell dimensions.
-        let size = self
-            .metrics
-            .grid_size(bounds.size.width, bounds.size.height);
         let scale = window.scale_factor();
         self.display_scale = scale;
         if previous
@@ -2558,6 +2633,23 @@ impl Terminal {
             || self.pty.is_some_and(|pty| {
                 (pty.cols, pty.rows) == (self.pane_size.cols, self.pane_size.rows)
             });
+        let size = match self.inset {
+            Some((full, _)) => {
+                self.inset = Some((full, size.rows));
+                let mut pane = self.pane_bounds;
+                pane.size.height = full;
+                Size {
+                    cols: size.cols,
+                    // Zero until the other view has been laid out once.
+                    rows: if full > px(0.) {
+                        self.content(pane).1.rows
+                    } else {
+                        self.pane_size.rows
+                    },
+                }
+            }
+            None => size,
+        };
         let pane_changed = self.pane_size != size;
         self.pane_size = size;
         if self
@@ -2677,7 +2769,11 @@ impl Terminal {
         self.frames += 1;
         self.last_paint = Some(started);
         // A grid taller than the pane follows its cursor's row.
-        self.grid_shift = if self.pty.is_some() {
+        self.grid_shift = if let Some((_, rows)) = self.inset {
+            let follow = self.marks_choice;
+            self.screen()
+                .map_or(0, |screen| inset_shift(&screen, rows, follow))
+        } else if self.pty.is_some() {
             let cursor_row = self
                 .engine
                 .as_mut()
@@ -3812,8 +3908,8 @@ mod paste_tests {
 #[cfg(all(test, feature = "ui-test-support"))]
 mod presentation_tests {
     use super::{
-        grid_shift, links, Command, LinkOrigin, Marked, PtyGrid, Size, SizeMarker, Terminal,
-        TerminalPresentation,
+        grid_shift, inset_shift, links, Command, LinkOrigin, Marked, PtyGrid, Size, SizeMarker,
+        Terminal, TerminalPresentation,
     };
     use crate::terminal_engine::{Engine, LinkHit, LinkKind, LinkRun};
     use gpui_kit::{
@@ -3898,6 +3994,21 @@ mod presentation_tests {
             window.draw(cx).clear(cx);
             presentation
         })
+    }
+
+    #[test]
+    fn a_part_of_the_screen_shows_the_end_and_a_useful_cursor() {
+        let mut screen = crate::terminal_engine::Screen {
+            rows: vec!["x".into(); 30],
+            cursor: (0, 7),
+            cursor_visible: false,
+        };
+        screen.rows.extend(vec![String::new(); 2]);
+        assert_eq!(inset_shift(&screen, 14, false), 16);
+        assert_eq!(inset_shift(&screen, 14, true), 7);
+        screen.cursor_visible = true;
+        assert_eq!(inset_shift(&screen, 14, false), 7);
+        assert_eq!(inset_shift(&screen, 40, false), 0);
     }
 
     #[test]

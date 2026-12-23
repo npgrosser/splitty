@@ -65,91 +65,97 @@ Once an attached view is wired, it measures its pane again and reports that size
 
 ### Agent session view
 
-An optional `shellPid` on `attached` belongs to the current terminal binding.
-The client carries it through catalog refreshes for unchanged routes. The
-desktop checks source ownership and attachment readiness before
-exposing it to the agent adapter. A remote PID has no local meaning.
+The [agent session view](agent-sessions.md) is a second view of a terminal. Two
+independent parts make it up: input goes through the terminal, and the history
+comes from the records of the CLI. The history never decides who receives a
+message, so a wrong or missing history cannot misdirect one.
 
-The terminal stays subscribed while its pane displays the [agent session
-view](agent-sessions.md). Each pane retains its editor and selected address.
-The `splitty-agent` worker shares one lazy status watch per provider. The
-Linux and macOS desktops embed it directly. The Windows app runs the adapter in the prepared local WSL
-distribution through the bundled backend’s hidden `desktop-agents` command.
-A versioned private pipe carries bounded queries, observations and explicit
-sends. Disconnect ends the subscriptions without retrying any sends. It does
-not affect the terminal owner. Compatible Linux SSH screens use the existing authenticated host
-bridge, scoped to attachments on that connection. The local relay checks
-the host welcome before advertising agent access. No additional listener
-or local PID lookup is involved. The Agents menu subscribes on attachment. Open chat panels reuse
-the catalog. Each provider publishes its initial snapshot atomically and
-can update independently of another provider’s timeout. Panels refresh
-the selected transcript on status changes and
-at one-second intervals. A stable native history revision allows reuse
-of a successful read. The private frame may carry selected history metadata
-and a bounded snapshot of verified worker descendants. Both fields are optional
-for mixed-version connections. Process samples expire independently of cached
-history. On a Mac the observer uses libproc to verify same-user processes,
-their parent chain, controlling terminal, foreground group and birth time in
-microseconds. It checks the identities again after traversal. The observer
-uses Claude's native list for live foreground sessions and leaves Antigravity
-history to explicit selection when lock ownership is unknown. On Linux the
-worker checks PID and start ticks on the owning host, including
-the registered worker behind a Claude attach client. It groups task IDs from
-standard output and error descriptor links without opening their targets.
-Subagents follow native conversation parent links independently of this tree.
-The active panel correlates foreground completion and waits with current
-native history. Goal and skill lookups run separately for that selection.
-The private frame carries optional observations and a resume sequence.
-Suspending the panel stops history polling and hint refreshes. The desktop
-can keep its last automatically linked page visible on return if the index
-still agrees. It waits for the matching resume sequence before enabling input.
-An explicit pin can also retain its page while a compatible host checks
-the client. A newer verified identity or clear supersedes the pin. Older
-hosts without a wake sequence and those that lose manual Codex choices
-keep a live subscription. Command completion edits a draft. Explicit
-handoff uses the desktop clipboard. The optional model catalog permits
-a typed setting on a live Codex thread. Its request shares acknowledgement
-ordering with sends and requires fresh target and provider validation.
-There is no general command execution request.
-The launcher and the observer share executable
-discovery for Claude Code and Codex unless the adapter has an explicit
-executable override. Foreground CLI names can reveal the switch
-without authorizing transcript reads or delivery.
-Claude foreground registrations are distinct from background jobs. For
-background jobs a Linux host checks the native attachment journal, process
-start ticks and watched worker registry. A journal-confirmed direct client
-additionally requires the exact eight-hex-digit `attach` argument. Only
-this client type triggers a bounded command-line check. No command line
-is retained or sent. The chooser needs one active client and one watched
-worker. Shared-service thread creation times narrow previews only.
+**Input.** The desktop reads the active screen of its own emulator
+(`terminal_engine/screen.rs`) and looks for the CLI's input line
+(`workspace/agent/prompt.rs`). `workspace/agent/typing.rs` puts an unsent text
+aside, writes the message in parts, each after the line shows the one before,
+and presses Enter only while the line holds this message and nothing else.
+Without an input line nothing is typed. A refusal returns the message to the
+composer in front of newer words, and nothing is typed twice. While the line is
+missing, the program status is `blocked` or the title names Claude's session
+list, the chat embeds the live terminal of the pane (`workspace/agent/live.rs`).
+The emulator and the PTY keep the size of the whole pane, so neither the chat
+nor a dialog resizes the program.
 
-The Linux and macOS PTY readers verify OSC 7577 resume reports against a
-per-terminal nonce generated at spawn. Each records only a frontend PID,
-its platform-specific birth identifier and
-an optional thread ID under a boot- and shell-specific key in a private
-cache. Clear reports revoke the previous ID. The sender can see the nonce.
-The host also checks foreground group, terminal ancestry and live native
-thread before linking, then repeats the checks for explicit sends.
-No reported command is executed. A keeper started before this capability
-continues to use the previous discovery paths.
+**Terminal reports.** The desktop passes title and program status (OSC 7501) of
+each agent terminal to the agent host, and the visible text only while a frame
+or row asks with `compare`. A host announces with `shown` in its frames that it
+takes the report of a chat. Reports in the overview's query are optional fields
+that older hosts ignore. A report that would exceed the message limit of an SSH
+bridge loses its largest texts first.
 
-The index uses opaque pane IDs. Each window revalidates the terminal binding.
-Bounded channels deliver the newest snapshot to each panel. History comes
-from native adapter reads. The terminal stream never drives message parsing.
-A prompt goes through an explicit exact-address send and receipt inspection.
-Only process evidence can carry an automatic association across a native
-conversation change. The workspace service never handles the conversation.
+**Identification.** `splitty-agent`'s `host/identity.rs` answers one question:
+which conversation does this terminal show? It combines the reports with the
+CLI's evidence, the strongest first (`judge`):
 
-The local profile response advertises installed interactive CLIs. A
-`new_agent_tab` operation validates the captured session and names an exact
-destination pane. The spawn effect resolves service-owned arguments and
-uses a normal interactive PTY. The `agentRoot` session marker keeps close
-assessment conservative even when the foreground group is the PTY root.
-Template extraction omits foreground commands for these tabs. Keeper
-adoption retains the running process. Fresh restore clears the marker and
-starts only the inherited shell. The originating window opens Chat once for
-the attached destination. Neither launch intent nor cwd proves an agent
-session identity.
+- *Claude Code* records its processes in `sessions/<pid>.json` and lists a
+  client in `daemon/attach-journal` only while it displays a session. A session
+  that no client displays is marked `unwatched`. A background session runs in a
+  worker whose private terminal has the size of the one that shows it. Clients
+  connect to one shared control socket, so their PIDs and sockets name nothing.
+- *Codex* reports its thread with OSC 7577 under a normal permission setup. The
+  PTY readers verify that report against a nonce generated at spawn and record
+  the frontend PID, its birth identifier and the thread ID under a boot- and
+  shell-specific key in a private cache. Otherwise the title names the thread.
+- *Antigravity* locks its conversation, which leads to the process on Linux.
+- A CLI that hosts its own session is matched by process ancestry, foreground
+  group and birth time.
+
+A likely answer is shown at once and confirmed with the visible text. It grants
+nothing: a choice of the user outweighs it, and a setting or an addressed
+message needs a certain link. The host compares word sequences with recent
+messages of the candidates and keeps no copy of the text. A short outage of a
+provider keeps the link. Every record of a CLI is optional: a missing field
+means unknown.
+
+**Hosts.** The `splitty-agent` worker shares one lazy status watch per provider.
+The Linux and macOS desktops embed it. The Windows app runs it in the prepared
+WSL distribution through the bundled backend's hidden `desktop-agents` command
+and a versioned private pipe. Compatible Linux SSH screens use the authenticated
+host bridge, scoped to attachments on that connection. No listener is added, and
+the desktop never looks up a remote PID locally: an optional `shellPid` on
+`attached` belongs to the current terminal binding and is passed to the owning
+host. A disconnect ends the subscriptions and has no effect on terminals.
+
+**Histories.** `vendor/agentctl` reads them. Each provider publishes its first
+snapshot atomically and independently of the others. Claude sessions come from
+Claude's records, and names from `claude agents --json` follow when it answers,
+because that command sometimes waits for seconds. The recent part of a long
+Codex thread is paged from its end. Panels refresh on status changes and at
+one-second intervals, and a stable revision allows reuse of a successful read.
+The frame also carries bounded observations: processes of a verified worker,
+subagents by native parent links, goals, skills, waits and settings. Process
+samples expire independently of the history. The terminal stream never drives
+message parsing.
+
+**Desktop.** The Agents overview subscribes when a terminal is attached, and
+open chats reuse its catalog. Suspending a chat stops history polling. On return
+it may paint the last page at once and replaces it when the host has resolved
+the conversation again under the matching resume sequence. The history is a
+cached view: typing, the caret and the sign of a working agent redraw only the
+composer. An optional model catalog permits a typed setting on a live Codex
+thread after fresh validation. All other settings are commands in the terminal.
+
+**Older versions.** A desktop that never reports is an older one. The host links
+it only on certain evidence or its explicit choice, suggests a likely
+conversation, accepts addressed messages at most once and keeps their receipts.
+A new desktop types on every host. With an older one the history follows that
+host's own link, or the user picks it.
+
+**Launchers.** The local profile response advertises installed interactive CLIs,
+found by the same search as the observer's. A `new_agent_tab` operation validates
+the captured session and names an exact destination pane. The spawn effect
+resolves service-owned arguments and uses a normal interactive PTY. The
+`agentRoot` session marker keeps close assessment conservative even when the
+foreground group is the PTY root. Template extraction omits foreground commands
+for these tabs. Keeper adoption retains the running process. Fresh restore clears
+the marker and starts only the inherited shell. The originating window opens Chat
+once for the attached destination.
 
 ## PTY Size
 
@@ -1194,10 +1200,11 @@ The native editor (`splitty-gpui`, `workspace/scratchpad.rs`, `ScratchpadVersion
 The agent composer keeps validated bytes in the addressed draft on the desktop.
 It uses the same source store on explicit send. A reply is usable only for
 the original request, source generation, terminal, session and unchanged draft.
-The current agent transport receives one message with host paths through
-the normal receipt machinery. No PTY input is generated. The adapter exposes
-bounded raster thumbnails from typed native records. The pane also retains
-a bounded in-memory preview cache keyed by send identity and address.
+The stored host paths are then typed into the input line of the CLI like a
+pasted path: Claude Code and Codex turn each into an attachment, other CLIs
+receive them in the text. The adapter exposes bounded raster thumbnails from
+typed native records. The pane also retains a bounded in-memory preview cache
+of sent images.
 
 The native client stores pasted images on the pane's own server, then inserts the returned path. The native workspace worker owns the transfer and captures the pane's source and connection generation; disconnect or replacement prevents insertion into another session.
 

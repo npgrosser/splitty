@@ -1,9 +1,12 @@
 //! Same-user observations from libproc. Process names only reveal the
 //! terminal shortcut. Session selection still needs a provider identity.
-use super::{index::cli, Identity, Session, StateSource};
+use super::{
+    index::{cli, installed},
+    tty_size, Identity,
+};
 use libagentctl::process::{ProcessTree, ProcessUsage};
 use splitty_core::pty::procinfo::{
-    darwin_children, darwin_cwd, darwin_process, darwin_usage, DarwinProcess,
+    darwin_children, darwin_cwd, darwin_path, darwin_process, darwin_usage, DarwinProcess,
 };
 use std::path::PathBuf;
 
@@ -65,7 +68,8 @@ pub(super) fn live_job(owner: &Identity, backend: Option<&str>) -> bool {
 
 fn command(p: &DarwinProcess) -> Option<&'static str> {
     // Prefer the full kernel name over the shorter, possibly truncated comm.
-    cli(if p.name.is_empty() { &p.comm } else { &p.name })
+    let name = if p.name.is_empty() { &p.comm } else { &p.name };
+    cli(name).or_else(|| installed(&darwin_path(p.pid)?))
 }
 
 pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
@@ -122,20 +126,24 @@ pub(super) fn launch_time(start: u64) -> Option<i64> {
     i64::try_from(start / 1_000_000).ok()
 }
 
+/// Columns and rows of the terminal a process belongs to.
+pub(super) fn terminal_size(pid: u32) -> Option<(u16, u16)> {
+    use std::os::unix::fs::MetadataExt;
+    let device = darwin_process(pid)?.tty?;
+    let path = PathBuf::from(format!("/dev/ttys{:03}", device & 0xff_ffff));
+    let found = std::fs::metadata(&path).ok()?.rdev();
+    (found == u64::from(device)).then(|| tty_size(&path))?
+}
+
 pub(super) fn cwd(owner: &Identity) -> Option<PathBuf> {
     let path = darwin_cwd(owner.pid)?;
     live_job(owner, None).then_some(path)
 }
 
-// Claude's native list command identifies the interactive PID. A launcher
-// such as Node can keep its own kernel name through a conversation switch.
-pub(super) async fn resumed(owner: &Identity, s: &Session) -> bool {
-    s.backend == "claude"
-        && super::root(s)
-        && s.state.source == Some(StateSource::Direct)
-        && s.pid == Some(owner.pid)
-        && s.ext.get("kind").and_then(|v| v.as_str()) == Some("interactive")
-        && live_job(owner, None)
+/// The kernel only reveals arguments through a private, unstable buffer. The
+/// terminal title and Claude's journal identify the session without them.
+pub(super) fn arguments(_: &Identity) -> Option<Vec<String>> {
+    None
 }
 
 pub(super) fn current(p: &ProcessUsage) -> bool {

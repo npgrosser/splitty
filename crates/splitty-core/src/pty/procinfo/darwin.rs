@@ -122,6 +122,20 @@ pub fn darwin_cwd(pid: u32) -> Option<PathBuf> {
     (path.is_absolute() && darwin_process(pid)? == before).then_some(path)
 }
 
+/// The running executable. A link in the search path is already resolved.
+pub fn darwin_path(pid: u32) -> Option<PathBuf> {
+    let before = darwin_process(pid)?;
+    let mut path = vec![0_u8; usize::try_from(libc::PROC_PIDPATHINFO_MAXSIZE).ok()?];
+    let size = u32::try_from(path.len()).ok()?;
+    // SAFETY: the buffer holds `size` writable bytes. libproc returns the
+    // length of the path or a value below one.
+    let length =
+        unsafe { libc::proc_pidpath(i32::try_from(pid).ok()?, path.as_mut_ptr().cast(), size) };
+    path.truncate(usize::try_from(length).ok()?);
+    let path = PathBuf::from(OsString::from_vec(path));
+    (path.is_absolute() && darwin_process(pid)? == before).then_some(path)
+}
+
 // XNU fill_taskprocinfo reports the totals in Mach absolute time, including
 // live threads. Convert to nanoseconds with the host ratio (Apple QA1398).
 fn cpu_micros(user: u64, system: u64, numer: u32, denom: u32) -> Option<u64> {
@@ -166,6 +180,13 @@ mod tests {
         assert_eq!(cpu_micros(10, 14, 125, 3), Some(1));
         assert_eq!(cpu_micros(1_000, 0, 0, 1), None);
         assert_eq!(cpu_micros(1_000, 0, 1, 0), None);
+    }
+
+    #[test]
+    fn the_path_names_the_executable_of_a_live_process() {
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(darwin_path(std::process::id()), Some(own));
+        assert_eq!(darwin_path(0), None);
     }
 
     #[test]

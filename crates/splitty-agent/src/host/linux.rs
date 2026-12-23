@@ -1,5 +1,8 @@
 //! Process evidence from agentctl and the foreground group on Linux.
-use super::{index::cli, Identity};
+use super::{
+    index::{cli, installed},
+    tty_size, Identity,
+};
 use libagentctl::process;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -47,7 +50,7 @@ pub(super) fn launch_time(start: u64) -> Option<i64> {
 }
 
 // comm may contain a closing parenthesis. Fields 5 and 8 are pgrp and
-// tpgid. Do not inspect argv, the environment or terminal text.
+// tpgid.
 fn stat(text: &str) -> Option<(&str, u32, u32)> {
     let (_, rest) = text.split_once(" (")?;
     let (comm, tail) = rest.rsplit_once(") ")?;
@@ -69,12 +72,18 @@ fn owns_foreground(text: &str) -> bool {
     stat(text).is_some_and(|(_, group, foreground)| group != 0 && group == foreground)
 }
 
+fn command(pid: u32, comm: &str) -> Option<&'static str> {
+    cli(comm).or_else(|| installed(&std::fs::read_link(format!("/proc/{pid}/exe")).ok()?))
+}
+
 pub(super) fn live_job(owner: &Identity, backend: Option<&str>) -> bool {
     let Ok(line) = std::fs::read_to_string(format!("/proc/{}/stat", owner.pid)) else {
         return false;
     };
     stat(&line).is_some_and(|(comm, group, fg)| {
-        group != 0 && group == fg && backend.is_none_or(|name| cli(comm) == Some(name))
+        group != 0
+            && group == fg
+            && backend.is_none_or(|name| command(owner.pid, comm) == Some(name))
     }) && line
         .rsplit_once(") ")
         .and_then(|(_, tail)| tail.split_whitespace().nth(19)?.parse::<u64>().ok())
@@ -103,7 +112,7 @@ pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
             continue;
         }
         if group == foreground {
-            if let Some(agent) = cli(comm) {
+            if let Some(agent) = command(pid, comm) {
                 return Some((agent, pid));
             }
         }
@@ -119,13 +128,32 @@ pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
     None
 }
 
+/// Columns and rows of the terminal a process reads from.
+pub(super) fn terminal_size(pid: u32) -> Option<(u16, u16)> {
+    let path = std::fs::read_link(format!("/proc/{pid}/fd/0")).ok()?;
+    path.starts_with("/dev/pts").then(|| tty_size(&path))?
+}
+
 pub(super) fn cwd(owner: &Identity) -> Option<PathBuf> {
     let path = std::fs::read_link(format!("/proc/{}/cwd", owner.pid)).ok()?;
     live_job(owner, None).then_some(path)
 }
 
-pub(super) async fn resumed(owner: &Identity, session: &super::Session) -> bool {
-    super::background(session) || super::claude::resumed(owner, session).await
+/// Read on the agent's own host to find a session named at launch. Never
+/// retained, logged or sent.
+pub(super) fn arguments(owner: &Identity) -> Option<Vec<String>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/proc/{}/cmdline", owner.pid))
+        .ok()?
+        .take(16 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let args = bytes
+        .split(|b| *b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    live_job(owner, None).then_some(args)
 }
 
 #[cfg(test)]

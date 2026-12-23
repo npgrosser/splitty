@@ -1,6 +1,8 @@
-//! Presentation only. Reading, pairing native calls and delivery stay in the worker.
+//! Presentation only. The worker reads and pairs native records. Messages go
+//! through the terminal.
 mod activity;
 mod completion;
+mod records;
 mod settings;
 pub(super) use settings::Settings;
 mod text;
@@ -10,11 +12,12 @@ use crate::terminal::{pasted, Pasted, PastedFile};
 use crate::workspace::shell_profiles::agent_color;
 use agentctl_protocol::Activity;
 use gpui_kit::component::input::Paste;
+use records::{record, Record};
 use time::Date;
 
 // Only unwrap exact, paired Claude CLI paste boundaries. Never interpret
 // arbitrary tags, partial records or examples in assistant output.
-fn claude_pastes(text: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn claude_pastes(text: &str) -> std::borrow::Cow<'_, str> {
     let mut clean = String::new();
     let mut start = 0;
     let mut offset = 0;
@@ -68,12 +71,14 @@ fn avatar(icon: IconName, accent: Hsla) -> Div {
 }
 
 // Keep the placeholder if the corresponding native image was unavailable.
-fn codex_caption(mut text: &str, count: usize) -> &str {
-    for index in 1..=count {
-        let marker = format!("[Image #{index}]");
-        let Some(rest) = text.strip_prefix(&marker) else {
-            break;
-        };
+fn without_markers(mut text: &str, count: usize) -> &str {
+    for _ in 0..count {
+        let rest = text
+            .trim_start()
+            .strip_prefix("[Image #")
+            .and_then(|rest| rest.split_once(']'))
+            .filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()));
+        let Some((_, rest)) = rest else { break };
         text = rest.trim_start();
     }
     text
@@ -90,11 +95,22 @@ fn clock(time: OffsetDateTime) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
-fn prompt(own: &OwnMessages, entry: &Entry) -> bool {
-    own.contains(entry)
-        || (entry.is_user_input()
-            && entry.author.kind != AuthorKind::Peer
-            && entry.envelope.is_none())
+fn prompt(entry: &Entry) -> bool {
+    entry.is_user_input()
+        && entry.author.kind != AuthorKind::Peer
+        && entry.envelope.is_none()
+        && matches!(record(entry), Record::Message | Record::Prompt(_))
+}
+
+/// Claude Code names a background session after its ID until it has a title.
+/// An unnamed background session of Claude has its task instead, as in
+/// Claude's own list.
+pub(super) fn session_name(s: &Session) -> Option<&str> {
+    s.name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !s.id.starts_with(name))
+        .or_else(|| s.ext.get("intent")?.as_str())
 }
 
 #[derive(Default)]
@@ -105,17 +121,12 @@ struct PromptSteps {
     count: usize,
 }
 
-fn prompt_steps(frame: &Frame, own: &OwnMessages, anchor: Option<&str>) -> PromptSteps {
+fn prompt_steps(frame: &Frame, anchor: Option<&str>) -> PromptSteps {
     let current = anchor
         .and_then(|id| frame.entries.iter().position(|e| e.id == id))
         .unwrap_or(frame.entries.len());
     let mut steps = PromptSteps::default();
-    for (i, _) in frame
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| prompt(own, e))
-    {
+    for (i, _) in frame.entries.iter().enumerate().filter(|(_, e)| prompt(e)) {
         steps.count += 1;
         if i < current {
             steps.previous = Some(i);
@@ -163,6 +174,8 @@ fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec
     }
     slots
 }
+
+pub(super) const QUEUED: Duration = Duration::from_millis(1500);
 
 fn name(s: &Session) -> &'static str {
     backend_name(&s.backend)
@@ -237,14 +250,21 @@ impl Panel {
         time: Option<OffsetDateTime>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mine = prompt(&self.own, e);
+        let record = record(e);
+        match &record {
+            Record::Command(line) => return self.note(e, true, line, cx),
+            Record::Output(text) => return self.note(e, false, text, cx),
+            Record::Hidden => return column(),
+            Record::Message | Record::Prompt(_) | Record::From(..) => {}
+        }
+        let mine = prompt(e);
         let peer = e.author.kind == AuthorKind::Peer || e.envelope.is_some();
         let system = e.role == Some(ConversationRole::System);
         let progress = matches!(e.phase, Some(Phase::Commentary | Phase::Partial));
-        let role = if self.own.contains(e) {
-            "Splitty"
-        } else if mine {
+        let role = if mine {
             "Prompt"
+        } else if let Record::From(name, _) = record {
+            name
         } else if peer {
             "Peer"
         } else if system {
@@ -254,20 +274,29 @@ impl Panel {
         };
         let expanded = self.expanded.contains(&e.id);
         let (source, sent) = self.media.message(e);
-        let clean = if mine && !peer && e.session.backend() == "claude" {
+        let source = match &record {
+            Record::Prompt(line) => line.as_str(),
+            Record::From(_, text) => text,
+            _ => source,
+        };
+        let recorded = self
+            .frame
+            .thumbnails
+            .iter()
+            .filter(|t| t.entry == e.id && self.images.contains_key(&t.key))
+            .count();
+        // The recorded images replace the ones kept while sending.
+        let sent = if recorded > 0 { &[] } else { sent };
+        let clean = if mine && e.session.backend() == "claude" {
             claude_pastes(source)
-        } else if mine && !peer && e.session.backend() == "codex" {
-            let count = self
-                .frame
-                .thumbnails
-                .iter()
-                .filter(|t| t.entry == e.id && self.images.contains_key(&t.key))
-                .count();
-            codex_caption(source, count).into()
         } else {
             source.into()
         };
-        let source = clean.as_ref();
+        let source = if mine {
+            without_markers(&clean, recorded.max(sent.len()))
+        } else {
+            clean.as_ref()
+        };
         let preview = message_preview(source, mine);
         let long = preview.len() < source.len();
         let text = if expanded { source } else { preview };
@@ -317,7 +346,7 @@ impl Panel {
                         } else {
                             cx.theme().foreground
                         })
-                        .child(role),
+                        .child(role.to_owned()),
                 )
             })
             .when_some(time, |d, t| d.child(caption(cx).child(clock(t))))
@@ -516,6 +545,73 @@ impl Panel {
             )
     }
 
+    /// A command that ran in the CLI, or what it printed.
+    fn note(&self, e: &Entry, command: bool, text: &str, cx: &mut Context<Self>) -> Div {
+        const LINES: usize = 8;
+        let cut = text.match_indices('\n').nth(LINES - 1);
+        let long = cut.filter(|_| !command).map(|(end, _)| end);
+        let expanded = self.expanded.contains(&e.id);
+        let shown = &text[..long.filter(|_| !expanded).unwrap_or(text.len())];
+        let id = e.id.clone();
+        let muted = cx.theme().muted_foreground;
+        let body = text::selectable(
+            &e.id,
+            text.to_owned().into(),
+            "Copy",
+            text::plain(shown.to_owned()),
+        );
+        row()
+            .items_start()
+            .gap_2()
+            .pl_1()
+            // Output belongs to the command right above it.
+            .when(!command, |d| d.mt(chrome_rems(-14.)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(chrome_rems(15.))
+                    .pt(chrome_rems(2.))
+                    .when(command, |d| {
+                        d.child(
+                            Icon::new(IconName::Terminal)
+                                .size(chrome_rems(15.))
+                                .text_color(muted),
+                        )
+                    }),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        caption(cx)
+                            .when(command, |d| d.text_color(cx.theme().foreground))
+                            .child(body),
+                    )
+                    .when_some(long, |d, end| {
+                        let label = if expanded {
+                            "Show less".to_owned()
+                        } else {
+                            disclosure_label(&text[end..])
+                        };
+                        d.child(
+                            row().child(
+                                Button::new(SharedString::from(format!("expand-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.expanded.remove(&id) {
+                                            this.expanded.insert(id.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    }),
+            )
+    }
+
     fn tools(&self, tools: &[&Activity], cx: &mut Context<Self>) -> Div {
         let id = tools[0].id.clone();
         let open = self.open_tools.contains(&id);
@@ -629,14 +725,60 @@ impl Panel {
     }
 
     fn step_prompt(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let steps = prompt_steps(&self.frame, &self.own, self.anchor.as_deref());
+        let steps = prompt_steps(&self.frame, self.anchor.as_deref());
         if let Some(i) = if forward { steps.next } else { steps.previous } {
             self.jump(Some(i), cx);
         }
     }
 
+    /// A click on the history or a button leaves no text field with the
+    /// keyboard. What is typed or pasted then belongs to the message.
+    fn stray_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let typing = self.draft.read(cx).focus_handle(cx).is_focused(window)
+            || self.search.read(cx).focus_handle(cx).is_focused(window);
+        if typing
+            || self.stage() != Stage::Chat
+            || self.restoring.is_some()
+            || self.prompts
+            || self.searching
+            || self.settings.open
+            || GlobalState::is_in_deferred_context(cx)
+        {
+            return false;
+        }
+        if key.key == "v" && key.modifiers == Modifiers::secondary_key(cx) {
+            self.focus_draft(window, cx);
+            window.dispatch_action(Box::new(Paste), cx);
+            return true;
+        }
+        // Option writes characters on macOS. Space and Enter press a button.
+        let plain = key.modifiers.is_subset_of(&Modifiers {
+            shift: true,
+            alt: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        });
+        let text = key
+            .key_char
+            .as_deref()
+            .filter(|text| plain && !text.trim().is_empty() && !text.chars().any(char::is_control));
+        let Some(text) = text else {
+            return false;
+        };
+        self.focus_draft(window, cx);
+        self.draft.update(cx, |d, cx| d.insert(text, window, cx));
+        true
+    }
+
     fn prompt_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.live.focused.get() {
+            return;
+        }
+        if self.stray_key(key, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.settings.open
             && key.key == "escape"
             && key.modifiers == Modifiers::default()
@@ -651,7 +793,7 @@ impl Panel {
             || !matches!(key.key.as_str(), "up" | "down")
             || self.prompts
             || self.searching
-            || self.frame.selected().is_none()
+            || self.frame.entries.is_empty()
             || GlobalState::is_in_deferred_context(cx)
             || self.owner.upgrade().is_none_or(|owner| {
                 let owner = owner.read(cx);
@@ -665,7 +807,7 @@ impl Panel {
     }
 
     fn prompt_navigation(&self, cx: &mut Context<Self>) -> Div {
-        let steps = prompt_steps(&self.frame, &self.own, self.anchor.as_deref());
+        let steps = prompt_steps(&self.frame, self.anchor.as_deref());
         let mut nav = row().justify_end().gap_2();
         if steps.count > 0 {
             let label = match steps.position {
@@ -723,6 +865,10 @@ impl Panel {
 
     fn history(&self, s: &Session, cx: &mut Context<Self>) -> AnyElement {
         let filtered = self.searching || self.prompts;
+        // Whoever reads the end keeps it in view while content grows below.
+        if !filtered && self.flash.is_none() && at_chat_end(&self.scroll) {
+            self.scroll.scroll_to_bottom();
+        }
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mode = if self.prompts {
             "agent-prompts-list"
@@ -752,9 +898,13 @@ impl Panel {
         for row in 0..n {
             let i = if filtered { n - row - 1 } else { row };
             let e = &self.frame.entries[i];
-            if (self.prompts && !prompt(&self.own, e))
+            if (self.prompts && !prompt(e))
                 || (self.searching && !query.is_empty() && !e.text.to_lowercase().contains(&query))
             {
+                continue;
+            }
+            let hidden = record(e) == Record::Hidden;
+            if hidden && (filtered || slots[i].is_empty()) {
                 continue;
             }
             empty = false;
@@ -771,18 +921,21 @@ impl Panel {
             list = list.child(centered(item.child(self.message(e, s, times[i], cx))));
         }
         let pending = self.pending.iter().filter(|p| p.entry.session == s.address);
-        if empty && (filtered || pending.clone().next().is_none()) {
+        if empty && (filtered || self.unclear() || pending.clone().next().is_none()) {
             list = list.child(centered(caption(cx).child(if filtered {
                 "No matching messages"
-            } else if !s.can_read && s.backend == "agy" {
-                "Send a message in Terminal. Antigravity history will appear here when the CLI writes its transcript."
-            } else if !s.can_read && worker::mode(s).is_some() {
-                "Start a conversation below. The transcript will appear here when the agent writes it."
-            } else if !s.can_read {
-                "No transcript yet. Check Terminal to continue."
+            } else if self.unclear() {
+                "Splitty cannot tell which conversation this is. Messages reach it anyway."
+            } else if self.unknown() || !self.frame.ready {
+                "Looking for this conversation…"
+            } else if self.frame.selected().is_none() {
+                "New conversation"
             } else {
                 "No messages yet"
             })));
+            if !filtered && self.unclear() {
+                list = list.child(self.candidates(s, cx));
+            }
         }
         let tail = &slots[self.frame.entries.len()];
         if !filtered && !tail.is_empty() {
@@ -794,13 +947,15 @@ impl Panel {
                     column()
                         .debug_selector(|| "agent-pending".into())
                         .child(self.message(&p.entry, s, timestamp(p.entry.at.as_deref()), cx))
-                        .child(row().justify_end().child(caption(cx).child(p.label))),
+                        .when_some(self.pending_label(p), |d, label| {
+                            d.child(
+                                row()
+                                    .justify_end()
+                                    .pr(chrome_rems(42.))
+                                    .child(caption(cx).child(label)),
+                            )
+                        }),
                 ));
-            }
-        }
-        if !filtered {
-            if let Some(line) = self.turn_indication(s, cx) {
-                list = list.child(centered(line));
             }
         }
         text::History {
@@ -812,22 +967,89 @@ impl Panel {
         .into_any_element()
     }
 
+    fn pending_label(&self, p: &Pending) -> Option<&'static str> {
+        match p.sent {
+            None => Some("Sending…"),
+            // The CLI records a message when it takes it up.
+            Some(at) if self.active() && at.elapsed() > QUEUED => Some("Waiting for its turn"),
+            Some(_) => None,
+        }
+    }
+
+    /// Conversations that could be the one in this terminal.
+    fn candidates(&self, s: &Session, cx: &mut Context<Self>) -> Div {
+        let mut sessions = self
+            .frame
+            .sessions
+            .iter()
+            .filter(|c| c.backend == s.backend && c.parent.is_none() && c.can_read)
+            .collect::<Vec<_>>();
+        sessions.sort_by_cached_key(|c| std::cmp::Reverse(session_time(c)));
+        let mut list = column().gap_1();
+        for session in sessions.into_iter().take(12) {
+            let address = session.address.clone();
+            let title = session_name(session);
+            let when = session_time(session).map(clock);
+            let place = session.cwd.as_deref().and_then(|p| p.rsplit('/').next());
+            let detail = [when.as_deref(), place]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            list = list.child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(title.unwrap_or(&session.id).to_owned()),
+                    )
+                    .child(caption(cx).child(detail))
+                    .child(
+                        Button::new(SharedString::from(format!("show-{address}")))
+                            .xsmall()
+                            .label("Show history")
+                            .debug_selector(|| "agent-candidate".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose(Some(address.clone()), cx)
+                            })),
+                    ),
+            );
+        }
+        centered(list)
+    }
+
+    fn state(&self, session: Option<&Session>, cx: &App) -> (String, Hsla) {
+        let theme = cx.theme();
+        if self.restoring.is_some() {
+            return ("Checking…".into(), theme.muted_foreground);
+        }
+        match self.stage() {
+            Stage::Looking => ("Connecting…".into(), theme.muted_foreground),
+            Stage::Nothing if self.launch.is_some() && !self.seen => {
+                ("Starting…".into(), theme.muted_foreground)
+            }
+            Stage::Nothing => ("Not running".into(), theme.muted_foreground),
+            Stage::List => ("Session list".into(), theme.muted_foreground),
+            Stage::Dialog if !self.blocked() => (self.question().0.into(), theme.info),
+            Stage::Dialog => (self.question().0.into(), theme.warning),
+            Stage::Chat if self.active() => {
+                let label = session.map_or("Working", |s| self.turn_label(s));
+                (label.into(), theme.info)
+            }
+            Stage::Chat => ("Ready".into(), theme.success),
+        }
+    }
+
     fn header(&self, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
         let owner = self.owner.clone();
         let route = self.route.clone();
         let mut head = agent_header(
-            session
-                .map(|s| s.backend.as_str())
-                .or_else(|| self.provider()),
-            session.map(|s| {
-                let label = if self.restoring.is_some() {
-                    "Checking session…".into()
-                } else {
-                    activity::turn_label(&self.frame, s)
-                };
-                (s, label)
-            }),
-            self.frame.target.as_ref().is_some_and(|t| !t.automatic()),
+            self.provider(),
+            Some(self.state(session, cx)),
+            session.and_then(session_name),
             self.launch,
             self.host.as_deref(),
             self.compact,
@@ -851,7 +1073,16 @@ impl Panel {
                     }),
             );
         }
-        if session.is_some() {
+        if self.stage() == Stage::Chat && matches!(self.cli(), Some("claude" | "codex" | "agy")) {
+            head = head.child(
+                icon_button("sessions", IconName::List, "Show the sessions of this CLI")
+                    .when(!self.compact, |b| b.label("Sessions"))
+                    .debug_selector(|| "agent-sessions".into())
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_sessions(window, cx))),
+            );
+        }
+        if !self.frame.entries.is_empty() {
             head = head
                 .child(
                     icon_button("prompts", IconName::MessagesSquare, "Recent prompts")
@@ -883,63 +1114,97 @@ impl Panel {
                     )),
                 );
         }
-        head.when(self.frame.suggestion.is_some(), |head| {
-            head.child(caption(cx).child("Preview"))
-        })
-        .when_some(self.frame.address(), |head, address| {
+        let chosen = self.frame.target.as_ref().is_some_and(|t| !t.automatic());
+        head.when(chosen, |head| {
             head.child(
-                icon_button("change", IconName::ArrowLeftRight, "Change session")
+                icon_button("change", IconName::ArrowLeftRight, "Show another history")
                     .disabled(self.sending)
-                    .tooltip(format!("Change session · {address}"))
                     .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
             )
         })
         .child(mode_switch(owner, &route, true, self.compact, cx))
     }
 
+    /// The agent needs more than a message. Its own dialog is right below.
+    fn call(&self, cx: &mut Context<Self>) -> Div {
+        let (heading, text) = self.question();
+        let color = cx.theme().warning;
+        let fills = self.dialog_height(cx).is_none();
+        let (heading, text) = match self.stage() {
+            Stage::List => ("Open a session. Its conversation appears here.", None),
+            _ if self.blocked() => (heading, text),
+            _ => ("The chat returns when this dialog closes.", None),
+        };
+        centered(
+            row()
+                .debug_selector(|| "agent-call".into())
+                .gap_2()
+                .py_2()
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .size(chrome_rems(16.))
+                        .text_color(color),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(heading),
+                )
+                .children(text.map(|text| {
+                    caption(cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(excerpt(text, 240).to_owned())
+                }))
+                .when(self.stage() == Stage::Dialog, |bar| {
+                    let (icon, tip) = if fills {
+                        (IconName::ChevronDown, "Show less of the terminal")
+                    } else {
+                        (IconName::ChevronUp, "Show the whole terminal")
+                    };
+                    bar.child(div().flex_1()).child(
+                        icon_button("agent-tall", icon, tip)
+                            .xsmall()
+                            .debug_selector(|| "agent-tall".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.live.tall = Some(!fills);
+                                this.place_focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+
+    fn terminal(&self, height: Option<Length>, cx: &mut Context<Self>) -> Div {
+        column()
+            .debug_selector(|| "agent-terminal".into())
+            .w_full()
+            .min_h_0()
+            // In a low pane it leaves the composer in sight.
+            .map(|d| match height {
+                Some(height) => d.h(height),
+                None => d.flex_1(),
+            })
+            .border_t_1()
+            .border_color(cx.theme().border.opacity(0.65))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.live.terminal.clone()),
+            )
+    }
+
     fn footer(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let mode = worker::mode(s);
         let mut area = column().pt_1().pb_4().gap_2().when(
             !self.prompts && !self.searching && !self.frame.entries.is_empty(),
             |d| d.child(self.prompt_navigation(cx)),
         );
-        if let Some(address) = &self.frame.suggestion {
-            let addr = address.clone();
-            area = area.child(
-                row()
-                    .gap_2()
-                    .child(caption(cx).flex_1().child(format!(
-                        "Preview · {} · {address}",
-                        s.cwd.as_deref().unwrap_or_default()
-                    )))
-                    .child(
-                        Button::new("link-preview")
-                            .small()
-                            .label("Link session")
-                            .disabled(self.sending)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.frame.suggestion.as_ref() == Some(&addr) {
-                                    this.problem = None;
-                                    this.choose(Some(addr.clone()), cx);
-                                }
-                            })),
-                    ),
-            );
-        }
-        if let Some(t) = &self.frame.target {
-            if !t.automatic() || self.details {
-                area = area.child(caption(cx).child(format!(
-                    "{} · {}",
-                    if t.automatic() {
-                        "Linked by process"
-                    } else {
-                        "Pinned manually"
-                    },
-                    t.address
-                )));
-            }
-        }
         area = area.child(self.activity(s, cx));
         if let Some(notice) = &self.settings.notice {
             area = area.child(
@@ -956,52 +1221,34 @@ impl Panel {
                     ),
             );
         }
-        if let Some(last) = self.frame.delivery.first() {
-            area = area.child(caption(cx).child(last.label.clone()));
-        }
-        let commands = !completion::builtin(&s.backend).is_empty()
-            && !waiting(s)
-            && self.frame.target.is_some()
-            && s.state.stale != Some(true)
-            && s.state.source != Some(StateSource::Cached);
-        if self.settings.open && commands {
+        if self.settings.open {
             area = area.child(self.settings_view(s, cx));
         }
-        if mode.is_some() || (commands && self.command_only) {
-            let queue = mode == Some(ReceiveMode::Queue);
+        {
             let native = self.native_draft(cx);
-            let empty = self.draft.read(cx).value().is_empty();
+            let empty = self.draft.read(cx).value().trim().is_empty();
             if let Some(choices) = self.choices_view(cx) {
                 area = area.child(choices);
             }
             let photos = self.draft_images();
-            let disabled = if native {
-                !self.handoff_ready(cx)
-            } else {
-                self.busy() || (photos.is_empty() && self.draft.read(cx).value().trim().is_empty())
-            };
-            let retry = self.requires_click(cx);
+            let active = self.active();
+            let stop = active && empty && photos.is_empty();
+            let ready = self.stage() == Stage::Chat;
+            let disabled = !ready || self.busy() || (!stop && photos.is_empty() && empty);
+            let retry = self.requires_click();
             if retry {
-                area = area.child(
-                    caption(cx)
-                        .text_color(cx.theme().warning)
-                        .child("Check history before retrying. Click the arrow to send again."),
-                );
+                area = area.child(caption(cx).text_color(cx.theme().warning).child(
+                    "Check the history before sending this again. Click the arrow to send.",
+                ));
             }
-            let suggestion = self.frame.suggestion.clone();
-            let manual = self.frame.target.as_ref().is_some_and(|t| !t.automatic());
-            let action = if native && manual {
-                "Copy command. Check the thread in Terminal before pasting."
+            let action = if stop {
+                "Stop"
             } else if native {
-                "Copy command and open Terminal. Paste there to run."
-            } else if suggestion.is_some() {
-                "Link & send"
+                "Run command"
             } else if retry {
-                "Retry message"
-            } else if queue {
-                "Queue message"
+                "Send again"
             } else {
-                "Send to inbox"
+                "Send"
             };
             let label = if self.media.reading {
                 "Reading images…"
@@ -1010,27 +1257,18 @@ impl Panel {
             } else if self.sending {
                 "Sending…"
             } else if self.restoring.is_some() {
-                "Checking session…"
-            } else if native {
-                if !commands {
-                    "Link the terminal to use commands"
-                } else if !photos.is_empty() {
-                    "Remove images to use commands"
-                } else if manual {
-                    "Check the thread before pasting"
-                } else {
-                    "Paste in Terminal to run"
-                }
-            } else if queue {
-                if working(s) {
-                    "Can queue"
-                } else {
-                    "Ready · Queue"
-                }
-            } else if working(s) {
-                "Inbox open"
+                "Checking…"
+            } else if native && !photos.is_empty() {
+                "Remove the images to run a command"
+            } else if !ready {
+                "Answer in the terminal above first"
+            } else if native && super::typing::clean(&self.draft.read(cx).value()).starts_with('!')
+            {
+                "Runs as a shell command"
+            } else if active && !empty {
+                "The agent is working and gets this next"
             } else {
-                "Ready · Inbox"
+                ""
             };
             area = area.child(
                 column()
@@ -1055,6 +1293,15 @@ impl Panel {
                             this.stage_images(files, cx);
                         }
                     }))
+                    // The whole box is the text field, not only its lines.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.focus_draft(window, cx);
+                            window.prevent_default();
+                        }),
+                    )
+                    .debug_selector(|| "agent-composer".into())
                     .rounded(chrome_rems(18.))
                     .px_3()
                     .py_2()
@@ -1121,13 +1368,11 @@ impl Panel {
                                     ),
                             );
                         }
-                        composer.child(strip).child(caption(cx).child(
-                            "Images will be saved on the agent host and sent as file paths.",
-                        ))
+                        composer.child(strip)
                     })
                     .child(
                         div()
-                            .h(chrome_rems(48.))
+                            .min_h(chrome_rems(48.))
                             // These actions run before raw keys reach the textarea.
                             .capture_action(cx.listener(
                                 |this, _: &gpui_kit::base::input::MoveUp, window, cx| {
@@ -1166,37 +1411,24 @@ impl Panel {
                                     .disabled(self.restoring.is_some())
                                     .appearance(false)
                                     .bordered(false)
-                                    .size_full()
+                                    .w_full()
                                     .aria_label("Message the agent"),
                             ),
                     )
                     .child(
                         row()
                             .gap_2()
-                            .when(
-                                commands && empty && !self.command_only && photos.is_empty(),
-                                |r| {
-                                    r.child(
-                                        Button::new("commands")
-                                            .xsmall()
-                                            .ghost()
-                                            .label("/")
-                                            .debug_selector(|| "agent-show-commands".into())
-                                            .tooltip("Browse commands and skills")
-                                            .accessibility_label("Browse commands and skills")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_commands(window, cx)
-                                            })),
-                                    )
-                                },
-                            )
-                            .when(self.command_only, |r| {
+                            .when(empty && photos.is_empty(), |r| {
                                 r.child(
-                                    icon_button("close-commands", IconName::X, "Close commands")
+                                    Button::new("commands")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("/")
+                                        .debug_selector(|| "agent-show-commands".into())
+                                        .tooltip("Browse commands and skills")
+                                        .accessibility_label("Browse commands and skills")
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.command_only = false;
-                                            this.focus.focus(window, cx);
-                                            cx.notify();
+                                            this.open_commands(window, cx)
                                         })),
                                 )
                             })
@@ -1213,102 +1445,59 @@ impl Panel {
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
                                 )
                             })
-                            .child(
-                                Icon::new(if native {
-                                    IconName::Terminal
-                                } else {
-                                    IconName::Inbox
-                                })
-                                .size(chrome_rems(15.))
-                                .text_color(muted),
-                            )
                             .child(caption(cx).min_w_0().truncate().child(label))
                             .child(div().flex_1())
-                            .when(commands && !native, |r| {
-                                r.child(self.settings_button(s, cx))
-                            })
+                            .child(
+                                icon_button(
+                                    "agent-peek",
+                                    IconName::Terminal,
+                                    if self.live.pinned {
+                                        "Hide the terminal below"
+                                    } else {
+                                        "Show the terminal here"
+                                    },
+                                )
+                                .xsmall()
+                                .text_color(muted)
+                                .selected(self.live.pinned)
+                                .debug_selector(|| "agent-peek".into())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.live.pinned = !this.live.pinned;
+                                        this.live.failing = false;
+                                        this.focus_draft(window, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(self.settings_button(s, cx))
                             .child(
                                 Button::new("send")
                                     .debug_selector(|| "agent-send".into())
-                                    .primary()
+                                    .when(!stop, |b| b.primary())
                                     .rounded(px(24.))
-                                    .when(suggestion.is_some() && !native, |b| {
-                                        b.label("Link & send")
-                                    })
-                                    .when(native && !self.compact, |b| {
-                                        b.label(if manual { "Copy" } else { "Copy & open" })
-                                    })
-                                    .icon(Icon::new(if native && manual {
-                                        IconName::Copy
-                                    } else if native {
-                                        IconName::Terminal
+                                    .icon(Icon::new(if stop {
+                                        IconName::Square
                                     } else {
                                         IconName::ArrowUp
                                     }))
                                     .accessibility_label(action)
-                                    .tooltip(if native || retry || suggestion.is_some() {
-                                        action.to_string()
+                                    .tooltip(if stop {
+                                        "Stop the agent".to_owned()
+                                    } else if retry {
+                                        action.to_owned()
                                     } else {
                                         format!("{action} · Enter   /   New line · Shift+Enter")
                                     })
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if native {
-                                            this.handoff(window, cx);
+                                        if stop {
+                                            this.interrupt(cx);
                                         } else {
-                                            this.submit_to(suggestion.as_ref(), window, cx);
+                                            this.submit(None, window, cx);
                                         }
                                     })),
                             ),
-                    ),
-            );
-        } else {
-            let wait = waiting(s);
-            let color = if wait { cx.theme().warning } else { muted };
-            let owner = self.owner.clone();
-            let route = self.route.clone();
-            area = area.child(
-                row()
-                    .rounded_lg()
-                    .p_3()
-                    .gap_2()
-                    .bg(color.opacity(0.10))
-                    .child(
-                        Icon::new(if wait {
-                            IconName::Clock
-                        } else {
-                            IconName::MessageSquare
-                        })
-                        .size(chrome_rems(16.))
-                        .text_color(color),
-                    )
-                    .child(div().flex_1().min_w_0().text_color(color).child(if wait {
-                        status(s, self.waiting)
-                    } else {
-                        "Read only".to_owned()
-                    }))
-                    .when(commands, |r| {
-                        r.child(self.settings_button(s, cx)).child(
-                            Button::new("commands")
-                                .small()
-                                .ghost()
-                                .label("/ Commands")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_commands(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("continue")
-                            .small()
-                            .icon(Icon::new(IconName::Terminal))
-                            .when(!self.compact, |b| b.label("Open terminal"))
-                            .accessibility_label("Open terminal")
-                            .tooltip("Open terminal")
-                            .on_click(move |_, window, cx| {
-                                let _ = owner
-                                    .update(cx, |owner, cx| owner.switch_agent(&route, window, cx));
-                            }),
                     ),
             );
         }
@@ -1319,8 +1508,8 @@ impl Panel {
 // Shared geometry keeps the switch in place across both surfaces.
 pub(super) fn agent_header(
     backend: Option<&str>,
-    session: Option<(&Session, String)>,
-    manual: bool,
+    state: Option<(String, Hsla)>,
+    name: Option<&str>,
     launch: Option<AgentLaunch>,
     host: Option<&str>,
     compact: bool,
@@ -1346,35 +1535,16 @@ pub(super) fn agent_header(
                 .child(format!("SSH · {}", hosts::display(host))),
         );
     }
-    let Some(backend) = backend else {
-        return head.child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate()
-                .child("Agent sessions"),
-        );
-    };
-    let (label, color) = match session {
-        Some((s, state)) => (
-            if manual {
-                format!("Manual link · {state}")
-            } else {
-                state
-            },
-            status_color(s, cx),
-        ),
-        None if launch.is_some() => ("Unlinked".to_string(), cx.theme().muted_foreground),
-        None => ("CLI detected".to_string(), cx.theme().muted_foreground),
-    };
-    head = head.when(!compact, |h| {
+    let title = backend.map_or("Agent", backend_name);
+    head.when(!compact, |h| {
+        let color = backend.map_or(cx.theme().muted_foreground, |b| agent_color(b, cx));
         h.child(
             Icon::new(IconName::Sparkles)
                 .size(chrome_rems(16.))
-                .text_color(agent_color(backend, cx)),
+                .text_color(color),
         )
-    });
-    head.when(launch.is_some_and(|l| l.expert), |head| {
+    })
+    .when(launch.is_some_and(|l| l.expert), |head| {
         head.child(
             caption(cx)
                 .text_color(cx.theme().danger)
@@ -1384,29 +1554,34 @@ pub(super) fn agent_header(
     })
     .child(
         div()
-            .truncate()
+            .flex_none()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(backend_name(backend)),
+            .child(title),
     )
-    .child(
-        div()
+    .children(state.map(|(label, color)| {
+        row()
             .flex_none()
-            .rounded_full()
-            .size(chrome_rems(6.))
-            .bg(color),
-    )
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_none()
+                    .rounded_full()
+                    .size(chrome_rems(6.))
+                    .bg(color),
+            )
+            .child(caption(cx).text_color(color).child(label))
+    }))
     .child(
         caption(cx)
             .min_w_0()
             .flex_1()
             .truncate()
-            .text_color(color)
-            .child(label),
+            .child(name.filter(|_| !compact).unwrap_or_default().to_owned()),
     )
 }
 
-fn status_color(s: &Session, cx: &App) -> Hsla {
+pub(super) fn status_color(s: &Session, cx: &App) -> Hsla {
     if s.state.stale == Some(true) {
         cx.theme().muted_foreground
     } else if waiting(s) {
@@ -1499,27 +1674,78 @@ fn message_preview(text: &str, prompt: bool) -> &str {
     text[..end].trim_end()
 }
 
+type Content = fn(&Panel, &Session, &mut Context<Panel>) -> Option<AnyElement>;
+
+/// A part of the panel with a view of its own. The history keeps its pixels
+/// while the caret blinks, a key is typed or the sign of a working agent
+/// turns: laying out a long one for each of them is slow. Any other change of
+/// the panel redraws all parts.
+pub(super) struct Part {
+    panel: WeakEntity<Panel>,
+    content: Content,
+    _watch: Subscription,
+}
+
+impl Part {
+    fn new(panel: &Entity<Panel>, content: Content, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| Self {
+            panel: panel.downgrade(),
+            content,
+            _watch: cx.observe(panel, |_, _, cx| cx.notify()),
+        })
+    }
+
+    pub(super) fn history(panel: &Entity<Panel>, cx: &mut App) -> Entity<Self> {
+        Self::new(panel, |panel, s, cx| Some(panel.history(s, cx)), cx)
+    }
+
+    /// The history can be scrolled. What the agent does stays in sight.
+    pub(super) fn turn(panel: &Entity<Panel>, cx: &mut App) -> Entity<Self> {
+        let content: Content = |panel, s, cx| {
+            let line = panel.turn_indication(s, cx)?;
+            Some(centered(line.pt_2()).into_any_element())
+        };
+        Self::new(panel, content, cx)
+    }
+}
+
+impl Render for Part {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.content;
+        let shown = self.panel.update(cx, |panel, cx| {
+            let session = panel.session()?.into_owned();
+            content(panel, &session, cx)
+        });
+        column().size_full().children(shown.ok().flatten())
+    }
+}
+
 impl Render for Panel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_focus(window, cx);
         let checking = matches!(self.restoring, Some((_, false)));
-        let session = self.frame.selected().filter(|_| !checking);
+        let session = self.session().filter(|_| !checking).map(|s| s.into_owned());
+        let session = session.as_ref();
         let owner = cx.entity().downgrade();
         let compact = self.compact;
         let scroll = self.scroll.clone();
         let was_at_end = at_chat_end(&scroll);
+        let room = self.room.clone();
         let viewport = scroll.bounds().size;
         let following = was_at_end && session.is_some() && !self.prompts && !self.searching;
         let mut root = column()
             .on_children_prepainted(move |children, window, cx| {
-                let Some(header) = children.first() else {
+                let (Some(header), Some(view)) = (children.first(), children.get(1)) else {
                     return;
                 };
+                let height = view.size.height - header.size.height;
+                let resized = room.replace(height) != height;
                 let narrow = header.size.width < window.rem_size() * 32.;
                 // Jumps, content changes and resizes clamp the scroll position
                 // during layout, after the Latest button has been rendered.
                 let at_end = at_chat_end(&scroll);
                 let follow_resize = following && viewport != scroll.bounds().size && !at_end;
-                if narrow != compact || was_at_end != at_end {
+                if narrow != compact || was_at_end != at_end || resized {
                     let owner = owner.clone();
                     let offset = scroll.offset();
                     cx.defer(move |cx| {
@@ -1550,11 +1776,12 @@ impl Render for Panel {
             .text_sm()
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
-            .child(self.header(session, cx));
+            .child(self.header(session, cx))
+            .child(div().absolute().inset_0());
         if checking {
             return root.child(centered(caption(cx).py_3().child("Checking terminal…")));
         }
-        if session.is_none() || self.searching || self.prompts {
+        if session.is_some() && (self.searching || self.prompts) {
             let mut strip = row().gap_2().py_2();
             if !self.prompts {
                 strip = strip
@@ -1567,8 +1794,8 @@ impl Render for Panel {
             } else {
                 strip = strip.child(div().flex_1().child("Recent prompts"));
             }
-            if session.is_some() {
-                strip = strip.child(
+            root = root.child(centered(
+                strip.child(
                     Button::new("close-filter")
                         .small()
                         .ghost()
@@ -1576,22 +1803,67 @@ impl Render for Panel {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.back_to_chat(None, window, cx)),
                         ),
-                );
+                ),
+            ));
+        }
+        let stage = self.stage();
+        let Some(s) = session else {
+            let text = match stage {
+                Stage::Looking => "Looking for the agent in this terminal…",
+                _ if self.launch.is_some() && !self.seen => "The agent is starting…",
+                _ => "No agent is running in this terminal.",
+            };
+            let owner = self.owner.clone();
+            let route = self.route.clone();
+            return root.child(centered(
+                column()
+                    .py_4()
+                    .gap_2()
+                    .items_start()
+                    .child(caption(cx).child(text))
+                    .child(
+                        Button::new("open-terminal")
+                            .small()
+                            .icon(Icon::new(IconName::Terminal))
+                            .label("Open terminal")
+                            .on_click(move |_, window, cx| {
+                                let _ = owner
+                                    .update(cx, |owner, cx| owner.switch_agent(&route, window, cx));
+                            }),
+                    ),
+            ));
+        };
+        let height = self.dialog_height(cx);
+        if stage == Stage::Chat || height.is_some() {
+            let fill = StyleRefinement::default().flex_1().min_h_0().w_full();
+            root = root.child(self.reading.clone().cached(fill));
+            if stage == Stage::Chat && !self.prompts && !self.searching {
+                root = root.child(div().flex_none().w_full().child(self.turn.clone()));
             }
-            root = root.child(centered(strip));
         }
         if let Some(problem) = self.problem.as_deref().or(self.frame.problem.as_deref()) {
             root = root.child(centered(
                 div()
+                    .py_1()
                     .text_color(cx.theme().warning)
                     .child(problem.to_owned()),
             ));
         }
-        if let Some(s) = session {
-            root.child(self.history(s, cx)).child(self.footer(s, cx))
-        } else {
-            root.child(self.picker(cx))
+        if stage != Stage::Chat {
+            root = root.child(self.call(cx));
         }
+        if self.shows_terminal() {
+            root = root.child(self.terminal(height, cx));
+        }
+        // A dialog can open in the middle of a sentence. The words stay in
+        // sight and keep the keyboard, so that none of them answers it. This
+        // includes the first letter after the last word was deleted.
+        let draft = self.draft.read(cx);
+        let writing = stage == Stage::Chat
+            || draft.focus_handle(cx).is_focused(window)
+            || !draft.value().is_empty()
+            || !self.draft_images().is_empty();
+        root.when(writing, |root| root.child(self.footer(s, cx)))
     }
 }
 
@@ -1667,7 +1939,7 @@ mod tests {
 
     #[test]
     fn native_paste_markers_and_agent_activity_are_scoped() {
-        use super::{claude_pastes, codex_caption, working, Session, Status};
+        use super::{claude_pastes, without_markers, working, Session, Status};
         let original =
             "Intro\n<pasted_content id=\"a1b2\">\nPasted\n</pasted_content id=\"a1b2\">\nEnd";
         assert_eq!(claude_pastes(original), "Intro\nPasted\nEnd");
@@ -1677,8 +1949,9 @@ mod tests {
         );
         let incomplete = original.replace("</pasted_content", "</example");
         assert_eq!(claude_pastes(&incomplete), incomplete);
-        assert_eq!(codex_caption("[Image #1] Look", 0), "[Image #1] Look");
-        assert_eq!(codex_caption("[Image #1] [Image #2] Look", 2), "Look");
+        assert_eq!(without_markers("[Image #1] Look", 0), "[Image #1] Look");
+        assert_eq!(without_markers("[Image #7] [Image #8] Look", 2), "Look");
+        assert_eq!(without_markers("[Image #x] Look", 1), "[Image #x] Look");
         let mut session = Session::new(
             Address::new("fake", "demo").unwrap(),
             agentctl_protocol::SessionState::new(Status::Busy),
@@ -1695,37 +1968,25 @@ mod tests {
     }
 
     #[test]
-    fn envelope_before_inspection_keeps_the_optimistic_prompt_on_the_right() {
-        use super::{prompt, prompt_steps, worker, OwnMessages, Pending};
+    fn messages_of_other_agents_are_not_prompts() {
+        use super::{prompt, prompt_steps};
         let address = Address::new("claude", "session").unwrap();
-        let mut native = Entry::new(
-            "native",
-            address.clone(),
-            Author::new(AuthorKind::Peer, false),
+        let mut own = Entry::new(
+            "own",
+            address,
+            Author::new(AuthorKind::Unknown, false),
             "hello",
         );
-        native.role = Some(ConversationRole::User);
-        native.envelope = Some(agentctl_protocol::Envelope::new("attempt", "external"));
-        let mut local = native.clone();
-        local.id = "attempt".into();
-        let mut pending = vec![Pending {
-            entry: local,
-            label: "Sending…",
-        }];
+        own.role = Some(ConversationRole::User);
+        let mut peer = own.clone();
+        peer.id = "peer".into();
+        peer.envelope = Some(agentctl_protocol::Envelope::new("attempt", "external"));
+        assert!(prompt(&own) && !prompt(&peer));
         let frame = Frame {
-            target: Some(worker::Target::manual(address)),
-            entries: vec![native.clone()],
+            entries: vec![own, peer],
             ..Default::default()
         };
-        let mut own = OwnMessages::default();
-        assert!(!prompt(&own, &native));
-        own.reconcile(&frame, &mut pending);
-        assert!(pending.is_empty());
-        assert!(prompt(&own, &native));
-        own.reconcile(&frame, &mut pending);
-        assert_eq!(prompt_steps(&frame, &own, None).count, 1);
-        native.session = Address::new("claude", "other").unwrap();
-        assert!(!prompt(&own, &native));
+        assert_eq!(prompt_steps(&frame, None).count, 1);
     }
 
     #[test]

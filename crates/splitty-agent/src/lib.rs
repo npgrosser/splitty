@@ -96,8 +96,55 @@ pub struct Skill {
     pub project: bool,
 }
 
+/// What a terminal reports about the program in it. The owner of the terminal
+/// passes this on. It holds no input and no scrollback.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Facts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<Report>,
+    /// Visible text, only while the host asks for a comparison.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+}
+
+/// The program status of the terminal (OSC 7501), by its server's clock.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Report {
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub updated_at: u64,
+}
+
+/// What a terminal shows, as its agent host sees it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Shown {
+    /// No agent in the foreground.
+    #[default]
+    Nothing,
+    Session,
+    /// The CLI's own list of sessions.
+    List,
+    /// An agent without a conversation.
+    New,
+    /// An agent whose conversation is not known.
+    #[serde(other)]
+    Unclear,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Frame {
+    /// Absent for hosts that do not take `Facts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Shown>,
+    /// The visible text of the terminal would settle or confirm the link.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compare: bool,
     /// Presence advertises support for the scoped SetModel control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelCatalog>,
@@ -244,6 +291,9 @@ pub enum Request {
 
 struct Client {
     shell: Option<u32>,
+    /// The latest report replaces an unread one. None from a desktop that does
+    /// not report anything. It takes every link for one it can send to.
+    facts: watch::Receiver<Option<Facts>>,
     requests: mpsc::Receiver<Request>,
     frames: watch::Sender<Arc<Frame>>,
 }
@@ -253,6 +303,20 @@ enum Subscriber {
     Index(watch::Receiver<Query>, watch::Sender<Arc<Index>>),
 }
 pub struct Hub(mpsc::Sender<Subscriber>);
+
+/// One open conversation view.
+pub struct Connection {
+    pub requests: mpsc::Sender<Request>,
+    pub facts: watch::Sender<Option<Facts>>,
+    pub frames: watch::Receiver<Arc<Frame>>,
+}
+
+/// Waits for the next report. A dropped sender never reports again.
+async fn reported(facts: &mut watch::Receiver<Option<Facts>>) {
+    if facts.changed().await.is_err() {
+        std::future::pending().await
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Tab {
@@ -266,11 +330,18 @@ pub struct Tab {
 pub struct Query {
     pub open: bool,
     pub tabs: Vec<Tab>,
+    /// By `Tab::route`. Older hosts ignore it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub facts: std::collections::BTreeMap<String, Facts>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Row {
     pub tab: Tab,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Shown>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compare: bool,
     pub backend: String,
     pub session: Option<Session>,
     pub preview: Option<String>,
@@ -289,13 +360,19 @@ fn background(s: &Session) -> bool {
     s.backend == "claude" && s.ext.get("kind").and_then(|v| v.as_str()) == Some("background")
 }
 
+/// A running conversation of its own, as far as the last listing knew. A
+/// short outage of its service does not end it.
+fn listed(s: &Session) -> bool {
+    s.parent.is_none() && s.state.status != Status::Offline
+}
+
 fn root_session(s: &Session) -> bool {
-    s.parent.is_none() && s.state.status != Status::Offline && s.state.stale != Some(true)
+    listed(s) && s.state.stale != Some(true)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn root(s: &Session) -> bool {
-    root_session(s) && !background(s)
+    listed(s) && !background(s)
 }
 
 pub fn mode(s: &Session) -> Option<ReceiveMode> {
@@ -369,17 +446,20 @@ impl Hub {
         (tx, rx)
     }
 
-    pub fn connect(
-        &self,
-        shell: Option<u32>,
-    ) -> (mpsc::Sender<Request>, watch::Receiver<Arc<Frame>>) {
+    pub fn connect(&self, shell: Option<u32>) -> Connection {
         let (tx, requests) = mpsc::channel(4);
         let (frames, rx) = watch::channel(Arc::default());
+        let (report, facts) = watch::channel(None);
         let _ = self.0.try_send(Subscriber::Panel(Client {
             shell,
+            facts,
             requests,
             frames,
         }));
-        (tx, rx)
+        Connection {
+            requests: tx,
+            facts: report,
+            frames: rx,
+        }
     }
 }

@@ -52,7 +52,7 @@ model {
 
     agent = container 'splitty-agent' {
       technology 'Rust library, crates/splitty-agent'
-      description 'Agent observation and explicit delivery on the owning Linux host, including WSL and SSH screens.'
+      description 'Agent observation on the owning host, including WSL and SSH screens: which conversation a terminal shows, its history and activity. Addressed delivery remains for older desktops.'
     }
 
     gpui = container 'splitty-gpui' {
@@ -82,7 +82,7 @@ model {
     technology 'MCP'
   }
   splitty.agent -> splitty.core 'resolve installed agent programs and PTY identities'
-  splitty.client_core -> splitty.agent 'uses source-scoped observations and explicit sends'
+  splitty.client_core -> splitty.agent 'uses source-scoped observations and passes on terminal reports'
   splitty.server -> splitty.agent 'runs WSL and SSH host adapters'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'

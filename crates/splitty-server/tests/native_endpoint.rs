@@ -202,7 +202,8 @@ fi
         .env("HOME", home.path())
         .arg("desktop-agents");
     let hub = splitty_agent::Hub::start_wsl(command);
-    let (_requests, mut frames) = hub.connect(Some(pid));
+    let mut panel = hub.connect(Some(pid));
+    let frames = &mut panel.frames;
     tokio::time::timeout(Duration::from_secs(15),async {
         frames.wait_for(|f| f.ready && f.target.is_some()).await.unwrap();
         {

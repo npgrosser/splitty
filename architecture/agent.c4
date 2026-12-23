@@ -3,8 +3,8 @@ model {
     agent_api = component 'Subscriptions' {
       metadata { module 'splitty_agent' }
     }
-    agent_host = component 'Linux and macOS adapters, session evidence and receipts' {
-      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Recheck the terminal on resume. Correlate sends using native receipts and revalidate explicit Codex model changes.'
+    agent_host = component 'Linux and macOS adapters, conversation on display and receipts' {
+      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
       metadata { module 'splitty_agent::host' }
     }
     agent_bridge = component 'Desktop and host transport' {
@@ -17,7 +17,7 @@ model {
   }
   splitty.agent.agent_host -> splitty.core.effect_runner 'Share executable discovery with the launcher'
   splitty.agent.agent_host -> splitty.core.mux 'Identify the installed CLI'
-  splitty.client_core.client_root -> splitty.agent.agent_api 'Observe local agents and submit explicit messages'
+  splitty.client_core.client_root -> splitty.agent.agent_api 'Observe local agents and pass on what their terminals report'
   splitty.server.main -> splitty.agent.agent_api 'Run the local WSL adapter'
   splitty.agent.agent_host -> splitty.core.pty 'Validate terminal process identity and Codex resume reports'
   splitty.client_core.client_workspace -> splitty.agent.agent_api 'Select the agent service for an attached host pane'

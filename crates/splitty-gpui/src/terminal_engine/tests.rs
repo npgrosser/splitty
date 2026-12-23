@@ -1116,3 +1116,31 @@ fn local_changes_release_a_held_frame() -> Result<()> {
     assert!(!engine.frame_held(), "a set query holds no frame");
     Ok(())
 }
+
+#[test]
+fn the_active_screen_keeps_row_positions_whatever_the_view_shows() -> Result<()> {
+    let mut engine = Engine::new(12, 5)?;
+    engine.feed(b"old\r\n".repeat(9).as_slice(), false)?;
+    engine.feed(
+        "\x1b[2J\x1b[H\r\n  é 界\r\n\r\n\x1b[2m❯\u{a0}abcdefghijklm".as_bytes(),
+        false,
+    )?;
+    let expected = Screen {
+        rows: ["", "  é 界", "", "❯\u{a0}abcdefghij", "klm"]
+            .map(str::to_owned)
+            .to_vec(),
+        cursor: (3, 4),
+        cursor_visible: true,
+    };
+    assert_eq!(engine.screen()?, expected);
+    engine.scroll(-4)?;
+    assert_eq!(engine.screen()?, expected);
+    assert!(engine.selection_text()?.is_none());
+    engine.feed(b"\x1b[?25l\x1b[2J\x1b[H", false)?;
+    let cleared = engine.screen()?;
+    assert!(cleared.rows.len() == 5 && cleared.rows.iter().all(String::is_empty));
+    assert_eq!((cleared.cursor, cleared.cursor_visible), ((0, 0), false));
+    engine.feed(b"\x1b[?1049h\x1b[3;2HTUI", false)?;
+    assert_eq!(engine.screen()?.rows[2], " TUI");
+    Ok(())
+}

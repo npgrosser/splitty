@@ -48,6 +48,9 @@ pub struct ReadQuery {
     pub include_images: bool,
     /// Collect observations for a selected conversation only.
     pub include_context: bool,
+    /// Load only the newest records where the native service can page them.
+    /// The returned cursor then belongs to this page and cannot continue it.
+    pub recent: bool,
 }
 impl Default for ReadQuery {
     fn default() -> Self {
@@ -60,6 +63,7 @@ impl Default for ReadQuery {
             include_activity: false,
             include_images: false,
             include_context: false,
+            recent: false,
         }
     }
 }

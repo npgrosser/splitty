@@ -3,7 +3,6 @@
 //! Screen and a host group show that a pane in them waits for the user. A `done`
 //! or failed mark goes once the pane is seen, as an unread notification does.
 use super::*;
-use gpui_kit::{pulsating_between, Animation, AnimationExt};
 use splitty_client_core::{
     notifications::Severity,
     workspace::{ProgramState, ProgramStatus},
@@ -84,15 +83,12 @@ pub(super) fn title_mark_glyph(mark: TitleMark, cx: &App) -> AnyElement {
         .text_color(color)
         .child(glyph);
     if mark == TitleMark::Status(ProgramState::Working) {
-        glyph
-            .with_animation(
-                "program-working",
-                Animation::new(WORKING_PULSE)
-                    .repeat()
-                    .with_easing(pulsating_between(WORKING_PULSE_LOW, 1.)),
-                |glyph, shown| glyph.opacity(shown),
-            )
-            .into_any_element()
+        super::working::Pulse {
+            glyph,
+            period: WORKING_PULSE,
+            low: WORKING_PULSE_LOW,
+        }
+        .into_any_element()
     } else {
         glyph.into_any_element()
     }

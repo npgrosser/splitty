@@ -7,6 +7,7 @@ pub async fn serve_stdio() -> io::Result<()> {
 enum Subscription {
     Panel {
         requests: mpsc::Sender<Request>,
+        facts: watch::Sender<Option<Facts>>,
         resume: Option<oneshot::Sender<()>>,
         serial: u64,
     },
@@ -108,10 +109,11 @@ async fn serve_routes(
                 highest = id;
                 let route = match open {
                     Input::Open(shell) => {
-                        let (requests, frames) = hub.connect(shell);
-                        tasks.spawn(snapshots(id, frames, Output::Frame, tx.clone()));
+                        let panel = hub.connect(shell);
+                        tasks.spawn(snapshots(id, panel.frames, Output::Frame, tx.clone()));
                         Subscription::Panel {
-                            requests,
+                            requests: panel.requests,
+                            facts: panel.facts,
                             resume: None,
                             serial: 0,
                         }
@@ -131,11 +133,15 @@ async fn serve_routes(
             (Some(Subscription::Index(query)), Input::Index(update)) => {
                 query.send(update).map_err(|_| invalid())?;
             }
+            (Some(Subscription::Panel { facts, .. }), Input::Observe(report)) => {
+                facts.send_replace(Some(report));
+            }
             (
                 Some(Subscription::Panel {
                     requests,
                     resume,
                     serial,
+                    ..
                 }),
                 command,
             ) => {
@@ -220,6 +226,13 @@ mod tests {
         (Hub(tx), subscribers, server)
     }
 
+    fn titled(title: &str) -> Facts {
+        Facts {
+            title: Some(title.into()),
+            ..Facts::default()
+        }
+    }
+
     fn target() -> Target {
         Target::manual(Address::new("fake", "a08d586d-bfda-57f4-b650-d812b66cf95f").unwrap())
     }
@@ -228,7 +241,11 @@ mod tests {
     async fn panel_and_index_share_one_stream_and_close_independently() {
         timeout(Duration::from_secs(3), async {
             let (hub, mut host, server) = pair();
-            let (tx, mut frames) = hub.connect(Some(42));
+            let Connection {
+                requests: tx,
+                facts,
+                mut frames,
+            } = hub.connect(Some(42));
             let (query, mut results) = hub.index(Query::default());
             let Some(Subscriber::Panel(mut client)) = host.recv().await else {
                 panic!()
@@ -243,6 +260,20 @@ mod tests {
             }));
             frames.changed().await.unwrap();
             assert_eq!(frames.borrow().target, Some(target()));
+            // Reports wait until the host announces them, then only the
+            // newest one crosses.
+            for title in ["one", "two", "three"] {
+                facts.send_replace(Some(titled(title)));
+            }
+            client.frames.send_replace(Arc::new(Frame {
+                shown: Some(Shown::Unclear),
+                ..Default::default()
+            }));
+            client.facts.changed().await.unwrap();
+            assert_eq!(*client.facts.borrow_and_update(), Some(titled("three")));
+            facts.send_replace(Some(titled("four")));
+            client.facts.changed().await.unwrap();
+            assert_eq!(*client.facts.borrow(), Some(titled("four")));
             let (resume, paused) = oneshot::channel();
             tx.send(Request::Suspend(paused)).await.unwrap();
             let Some(Request::Suspend(signal)) = client.requests.recv().await else {
@@ -305,7 +336,11 @@ mod tests {
     async fn lost_ack_closes_route_without_retry() {
         timeout(Duration::from_secs(3), async {
             let (hub, mut host, server) = pair();
-            let (tx, mut frames) = hub.connect(None);
+            let Connection {
+                requests: tx,
+                mut frames,
+                facts: _facts,
+            } = hub.connect(None);
             let Some(Subscriber::Panel(mut client)) = host.recv().await else {
                 panic!()
             };
@@ -334,8 +369,19 @@ mod tests {
             let (out, mut controls) = mpsc::channel(8);
             let (hub, remote) =
                 Hub::start_remote(move |command| out.try_send(command).map_err(|_| invalid()));
-            let (tx, mut frames) = hub.connect(Some(24));
-            let (other, mut other_frames) = hub.connect(Some(19));
+            let Connection {
+                requests: tx,
+                facts,
+                mut frames,
+            } = hub.connect(Some(24));
+            let Connection {
+                requests: other,
+                frames: mut other_frames,
+                facts: other_facts,
+            } = hub.connect(Some(19));
+            // Not a word to a host that has not announced it.
+            facts.send_replace(Some(titled("early")));
+            other_facts.send_replace(Some(titled("legacy")));
             assert_eq!(
                 controls.recv().await.unwrap(),
                 json!({"type":"agent.control","route":1,"input":{"Open":24}})
@@ -368,7 +414,32 @@ mod tests {
             assert!(result.await.is_err());
             assert!(other_frames.changed().await.is_err());
             assert!(controls.recv().await.is_none());
-            assert!(hub.connect(Some(19)).0.is_closed());
+            assert!(hub.connect(Some(19)).requests.is_closed());
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn large_texts_leave_a_remote_report_before_it_ends_the_connection() {
+        timeout(Duration::from_secs(3), async {
+            let (out, mut controls) = mpsc::channel(8);
+            let (hub, _remote) =
+                Hub::start_remote(move |command| out.try_send(command).map_err(|_| invalid()));
+            let mut query = Query::default();
+            for (route, size) in [("a", 90), ("b", 150), ("c", 100)] {
+                let mut facts = titled(route);
+                facts.screen = Some("x".repeat(size * 1024));
+                query.facts.insert(route.into(), facts);
+            }
+            let (queries, _results) = hub.index(query.clone());
+            let sent = controls.recv().await.unwrap()["input"]["Index"]["facts"].clone();
+            let texts = ["a", "b", "c"].map(|route| sent[route]["screen"].is_string());
+            assert_eq!(texts, [true, false, true]);
+            assert_eq!(sent["b"]["title"], "b");
+            query.facts.clear();
+            queries.send_replace(query);
+            assert!(controls.recv().await.is_some(), "the stream goes on");
         })
         .await
         .unwrap()

@@ -180,8 +180,8 @@ enum Turn {
     Quiet,
 }
 
-fn turn(frame: &Frame, s: &Session) -> Turn {
-    if !working(s) {
+fn turn(frame: &Frame, s: &Session, active: bool) -> Turn {
+    if !active {
         return Turn::Quiet;
     }
     if frame.waiting_for_background {
@@ -201,32 +201,42 @@ fn turn(frame: &Frame, s: &Session) -> Turn {
     Turn::Active
 }
 
-pub(super) fn turn_label(frame: &Frame, s: &Session) -> String {
-    match turn(frame, s) {
-        Turn::Background => "Main reply finished · Background work".into(),
-        Turn::WaitingForWork => "Waiting for background work".into(),
-        Turn::Active | Turn::Quiet => status(s, None),
-    }
-}
-
 impl Panel {
+    pub(super) fn turn_label(&self, s: &Session) -> &'static str {
+        match turn(&self.frame, s, self.active()) {
+            Turn::Background => "Replied · Background work continues",
+            Turn::WaitingForWork => "Waiting for background work",
+            Turn::Active => "Working",
+            Turn::Quiet => "Ready",
+        }
+    }
+
     pub(super) fn turn_indication(&self, s: &Session, cx: &App) -> Option<Div> {
         if self.restoring.is_some() {
             return None;
         }
         let line = row().gap_2().items_center();
         let accent = agent_color(&s.backend, cx);
-        Some(match turn(&self.frame, s) {
+        let doing = self
+            .live
+            .status
+            .as_ref()
+            .and_then(|status| status.message())
+            .map(|text| excerpt(text, 160).to_owned());
+        Some(match turn(&self.frame, s, self.active()) {
             Turn::Quiet => return None,
             Turn::Active => line
                 .debug_selector(|| "agent-working".into())
+                .child(crate::workspace::working::Turning {
+                    size: px(14.),
+                    color: accent,
+                })
                 .child(
-                    gpui_kit::component::spinner::Spinner::new()
-                        .icon(Icon::new(IconName::Loader))
-                        .with_size(px(14.))
-                        .color(accent),
-                )
-                .child(caption(cx).child(format!("{} · Turn in progress", super::name(s)))),
+                    caption(cx)
+                        .min_w_0()
+                        .truncate()
+                        .child(doing.unwrap_or_else(|| "Working…".to_owned())),
+                ),
             Turn::WaitingForWork | Turn::Background => line
                 .debug_selector(|| "agent-background".into())
                 .child(
@@ -234,11 +244,7 @@ impl Panel {
                         .size(chrome_rems(14.))
                         .text_color(accent),
                 )
-                .child(caption(cx).child(if self.frame.waiting_for_background {
-                    "Waiting for background work"
-                } else {
-                    "Main reply finished · Background work continues"
-                })),
+                .child(caption(cx).child(self.turn_label(s))),
         })
     }
 
@@ -356,7 +362,7 @@ impl Panel {
             } else if child.state.status == Status::Unknown {
                 "Activity unknown".to_string()
             } else {
-                status(child, None)
+                status(child)
             };
             body = body.child(
                 row()
@@ -396,9 +402,6 @@ impl Panel {
         if let Some(usage) = &self.frame.usage {
             body = body.child(caption(cx).child(usage.clone()));
         }
-        for receipt in self.frame.delivery.iter().skip(1) {
-            body = body.child(caption(cx).child(receipt.label.clone()));
-        }
         let inspector = column().gap_1().child(bar).child(
             div()
                 .id("session-details")
@@ -406,46 +409,20 @@ impl Panel {
                 .overflow_y_scroll()
                 .child(body),
         );
-        if self.frame.target.as_ref().is_some_and(|t| t.automatic())
-            && !commands(&s.backend).is_empty()
-        {
-            let mut actions = row()
-                .flex_wrap()
-                .gap_1()
-                .child(caption(cx).child("Copy and open Terminal"));
+        if self.stage() == Stage::Chat && !commands(&s.backend).is_empty() {
+            let mut actions = row().flex_wrap().gap_1();
             for &cmd in commands(&s.backend) {
-                let owner = self.owner.clone();
-                let route = self.route.clone();
-                let target = self.frame.target.clone();
                 actions = actions.child(
                     Button::new(cmd)
                         .xsmall()
                         .outline()
                         .label(cmd)
                         .debug_selector(move || format!("agent-native-{cmd}"))
-                        .tooltip(format!("Copy {cmd} and open Terminal. Paste to use it."))
-                        .on_click(move |_, window, cx| {
-                            // Switching suspends the panel. Release its read before the
-                            // workspace updates it and ignore clicks on expired routes.
-                            let _ = owner.update(cx, |owner, cx| {
-                                let valid = owner.agent_current(&route)
-                                    && owner
-                                        .panes
-                                        .get(&route.pane_key())
-                                        .filter(|pane| pane.show_agent && pane.route == route)
-                                        .and_then(|pane| pane.agent.as_ref())
-                                        .is_some_and(|panel| {
-                                            panel.read(cx).restoring.is_none()
-                                                && panel.read(cx).frame.target == target
-                                        });
-                                if valid {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        cmd.to_owned(),
-                                    ));
-                                    owner.switch_agent(&route, window, cx);
-                                }
-                            });
-                        }),
+                        .tooltip(format!("Run {cmd}"))
+                        .disabled(self.busy())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(cmd.to_owned(), window, cx)
+                        })),
                 );
             }
             return inspector.child(actions);
@@ -497,7 +474,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(status(found[1].1, None), "Working · Transcript");
+        assert_eq!(status(found[1].1), "Working");
         let ctx = worker::SessionContext {
             model: Some("Demo".into()),
             effort: Some("high".into()),
@@ -515,16 +492,19 @@ mod tests {
 
 #[cfg(test)]
 mod turn_tests {
-    use super::{turn, worker, Address, Frame, ReceiveMode, Session, StateSource, Status, Turn};
+    use super::{working, Address, Frame, Session, StateSource, Status, Turn};
     use agentctl_protocol::SessionState;
+
+    fn turn(frame: &Frame, s: &Session) -> Turn {
+        super::turn(frame, s, working(s))
+    }
+
     #[test]
     fn idle_turns_stay_ready_with_live_children_and_waits_need_evidence() {
         let mut parent = Session::new(
             Address::new("claude", "parent").unwrap(),
             SessionState::new(Status::Idle),
         );
-        parent.can_receive = true;
-        parent.receive_mode = Some(ReceiveMode::Inbox);
         let mut child = Session::new(
             Address::new("claude", "child").unwrap(),
             SessionState::new(Status::Busy),
@@ -535,20 +515,16 @@ mod turn_tests {
             ..Default::default()
         };
         assert_eq!(turn(&f, &parent), Turn::Quiet);
-        assert_eq!(worker::mode(&parent), Some(ReceiveMode::Inbox));
         parent.state.status = Status::Busy;
         assert_eq!(turn(&f, &parent), Turn::Active);
         f.foreground_finished = true;
         assert_eq!(turn(&f, &parent), Turn::Background);
-        assert!(super::turn_label(&f, &parent).starts_with("Main reply finished"));
         f.sessions[0].state.stale = Some(true);
         assert_eq!(turn(&f, &parent), Turn::Active);
         f.waiting_for_background = true;
         assert_eq!(turn(&f, &parent), Turn::WaitingForWork);
-        assert_eq!(worker::mode(&parent), Some(ReceiveMode::Inbox));
         parent.state.status = Status::Waiting;
         assert_eq!(turn(&f, &parent), Turn::Quiet);
-        assert_eq!(worker::mode(&parent), None);
         parent.state.status = Status::Busy;
         parent.state.source = Some(StateSource::Cached);
         assert_eq!(turn(&f, &parent), Turn::Quiet);

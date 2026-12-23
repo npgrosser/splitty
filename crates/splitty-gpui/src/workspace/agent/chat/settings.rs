@@ -1,5 +1,5 @@
-//! Session controls. Only a live catalog authorizes a typed model change.
-//! Commands on other hosts remain clipboard text until pasted in the CLI.
+//! Model and effort. A live Codex thread takes a typed change from its own
+//! service. Everything else is a command in the terminal.
 use super::*;
 use worker::{ModelCatalog, ModelChange, Target};
 
@@ -72,13 +72,6 @@ impl Panel {
                 name,
                 effort.map(|e| format!(" · {e}")).unwrap_or_default()
             )
-        } else if catalog.is_none() {
-            if s.backend == "opencode" {
-                "CLI /models"
-            } else {
-                "CLI /model"
-            }
-            .to_owned()
         } else {
             "Model".to_owned()
         };
@@ -98,11 +91,11 @@ impl Panel {
             .tooltip(if direct {
                 "Choose model and reasoning effort for this thread"
             } else {
-                "Model and effort commands for Terminal"
+                "Model and effort"
             })
             .disabled(self.busy())
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.frame.address() != Some(&id) || this.busy() {
+                if this.draft_for.as_ref() != Some(&id) || this.busy() {
                     return;
                 }
                 this.settings = Settings {
@@ -120,66 +113,12 @@ impl Panel {
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.frame.selected().and_then(worker::mode).is_some() {
+        if self.stage() == Stage::Chat {
             self.focus_draft(window, cx);
         } else {
             self.focus.focus(window, cx);
         }
         cx.notify();
-    }
-
-    pub(super) fn show_command_copied(&mut self, cx: &mut Context<Self>) {
-        self.settings.notice =
-            Some("Copied · Check the session in Terminal before pasting.".into());
-        cx.notify();
-    }
-
-    fn copy_setting(
-        &self,
-        cmd: String,
-        target: Option<Target>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let owner = self.owner.clone();
-        let route = self.route.clone();
-        let panel = cx.entity().downgrade();
-        let Some(target) = target else { return };
-        window.defer(cx, move |window, cx| {
-            let _ = owner.update(cx, |owner, cx| {
-                let Some(current) = owner
-                    .panes
-                    .get(&route.pane_key())
-                    .filter(|p| p.show_agent && p.route == route)
-                    .and_then(|p| p.agent.clone())
-                    .filter(|p| Some(p) == panel.upgrade().as_ref() && owner.agent_current(&route))
-                else {
-                    return;
-                };
-                let view = current.read(cx);
-                if view.frame.target.as_ref() != Some(&target)
-                    || !view.settings.open
-                    || view.busy()
-                    || view.frame.models.is_some()
-                    || !view
-                        .frame
-                        .selected()
-                        .is_some_and(|s| !waiting(s) && s.state.stale != Some(true))
-                {
-                    return;
-                }
-                cx.write_to_clipboard(ClipboardItem::new_string(cmd));
-                current.update(cx, |this, cx| {
-                    this.settings.open = false;
-                    if !target.automatic() {
-                        this.show_command_copied(cx);
-                    }
-                });
-                if target.automatic() {
-                    owner.switch_agent(&route, window, cx);
-                }
-            });
-        });
     }
 
     fn apply_model(&mut self, target: Option<Target>, pair: ModelChange, cx: &mut Context<Self>) {
@@ -232,15 +171,10 @@ impl Panel {
     pub(super) fn settings_view(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let target = self.frame.target.clone();
         let direct = self.frame.models.as_ref();
-        let verb = if target.as_ref().is_some_and(Target::automatic) {
-            "Copy command & open Terminal"
-        } else {
-            "Copy command for Terminal"
-        };
         let heading = if direct.is_some() {
             "Next turn · This Codex thread"
         } else {
-            verb
+            "Model and effort"
         };
         let mut panel = column()
             .gap_1()
@@ -365,25 +299,24 @@ impl Panel {
                     } else {
                         arg.strip_prefix("--reasoning=").unwrap_or(arg)
                     };
-                    let target = target.clone();
                     let selector = text.clone();
                     line = line.child(
                         Button::new(SharedString::from(format!("choose-{text}")))
                             .outline()
                             .xsmall()
                             .label(label)
-                            .tooltip(format!("{verb} · {text}"))
+                            .tooltip(format!("Run {text}"))
                             .debug_selector(move || format!("agent-setting-{selector}"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy_setting(text.clone(), target.clone(), window, cx)
+                                this.run(text.clone(), window, cx)
                             })),
                     );
                 }
                 options = options.child(line);
             }
-            panel = panel.child(options).child(
-                caption(cx).child("Paste to run. Available options depend on the CLI and model."),
-            );
+            panel = panel
+                .child(options)
+                .child(caption(cx).child("Available options depend on the CLI and model."));
         }
         panel
     }

@@ -1,5 +1,5 @@
 //! Draft images stay on the desktop until explicit submission. The source's
-//! existing paste store supplies paths for the text-only delivery transports.
+//! existing paste store supplies the paths that go into the terminal.
 use super::*;
 use crate::terminal::PastedFile;
 use crate::workspace::file_transfer::StoreTarget;
@@ -131,28 +131,19 @@ impl Media {
         self.reading || self.uploading
     }
 
-    pub fn has_draft(&self, address: &Address) -> bool {
-        self.drafts
-            .get(address)
-            .is_some_and(|photos| !photos.is_empty())
-    }
-
+    /// Pictures of a message that did not get through, before newer ones.
     pub fn restore(&mut self, address: &Address, photos: Vec<Photo>) {
         if !photos.is_empty() {
-            self.drafts.insert(address.clone(), photos);
+            let draft = self.drafts.entry(address.clone()).or_default();
+            draft.splice(0..0, photos);
         }
     }
 
-    pub fn submitted(
-        &mut self,
-        address: &Address,
-        id: &str,
-        paths: Option<Vec<String>>,
-    ) -> Vec<Photo> {
+    pub fn submitted(&mut self, address: &Address, id: &str, paths: &[String]) -> Vec<Photo> {
         let photos = self.drafts.remove(address).unwrap_or_default();
-        if let Some(paths) = paths {
-            // Retain thumbnails only, keyed by receipt identity. A path seen
-            // in message text is never permission to load another file.
+        if !paths.is_empty() {
+            // Retain thumbnails only. A path seen in message text is never
+            // permission to load another file.
             let mut count = self.sent.iter().map(|s| s.previews.len()).sum::<usize>();
             while count + photos.len() > 12 {
                 let Some(old) = self.sent.pop_front() else {
@@ -164,22 +155,26 @@ impl Media {
                 address: address.clone(),
                 attempt: id.to_owned(),
                 entry: None,
-                suffix: with_paths("", &paths),
+                suffix: with_paths("", paths),
                 previews: photos.iter().map(|p| p.preview.clone()).collect(),
             });
         }
         photos
     }
 
-    pub fn reconcile(&mut self, frame: &Frame) {
-        for sent in &mut self.sent {
-            if sent.entry.is_none() && frame.address() == Some(&sent.address) {
-                sent.entry = frame
-                    .entries
-                    .iter()
-                    .find(|e| frame.matches_attempt(e, &sent.attempt))
-                    .map(|e| e.id.clone());
-            }
+    /// The history shows the message `id` as `entry` from now on.
+    pub fn recorded(&mut self, id: &str, entry: &str) {
+        for sent in self.sent.iter_mut().filter(|s| s.attempt == id) {
+            sent.entry = Some(entry.to_owned());
+        }
+    }
+
+    pub fn rename(&mut self, old: &Address, new: &Address) {
+        if let Some(photos) = self.drafts.remove(old) {
+            self.drafts.entry(new.clone()).or_default().extend(photos);
+        }
+        for sent in self.sent.iter_mut().filter(|s| s.address == *old) {
+            sent.address = new.clone();
         }
     }
 
@@ -234,7 +229,7 @@ impl Panel {
     }
 
     pub(super) fn pick_images(&mut self, cx: &mut Context<Self>) {
-        let Some(addr) = self.frame.address().cloned() else {
+        let Some(addr) = self.draft_for.clone() else {
             return;
         };
         let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -246,7 +241,7 @@ impl Panel {
         cx.spawn(async move |panel, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = panel.update(cx, |panel, cx| {
-                    if panel.frame.address() == Some(&addr) {
+                    if panel.draft_for.as_ref() == Some(&addr) {
                         panel.stage_images(paths.into_iter().map(PastedFile::Path).collect(), cx);
                     }
                 });
@@ -256,14 +251,10 @@ impl Panel {
     }
 
     pub(super) fn stage_images(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
-        let Some(addr) = self.frame.address().cloned() else {
+        let Some(addr) = self.draft_for.clone() else {
             return;
         };
-        if files.is_empty()
-            || self.media.busy()
-            || self.draft_for.as_ref() != Some(&addr)
-            || self.frame.selected().and_then(worker::mode).is_none()
-        {
+        if files.is_empty() || self.media.busy() || self.stage() != Stage::Chat {
             return;
         }
         let current = self.draft_images();
@@ -282,7 +273,9 @@ impl Panel {
             .flatten()
             .map(|p| p.bytes.len())
             .sum();
-        let mut available = MAX_BYTES - current.iter().map(|p| p.bytes.len()).sum::<usize>();
+        // A returned message can have added more than one draft may have.
+        let mut available =
+            MAX_BYTES.saturating_sub(current.iter().map(|p| p.bytes.len()).sum::<usize>());
         available = available.min((3 * MAX_BYTES).saturating_sub(total));
         self.media.reading = true;
         self.problem = None;
@@ -300,7 +293,7 @@ impl Panel {
             let result = read.await;
             let _ = panel.update(cx, |this, cx| {
                 this.media.reading = false;
-                if this.frame.address() == Some(&addr) && this.draft_for.as_ref() == Some(&addr) {
+                if this.draft_for.as_ref() == Some(&addr) {
                     match result {
                         Ok(photos) => {
                             this.follow_draft_resize();
@@ -316,13 +309,7 @@ impl Panel {
         .detach();
     }
 
-    pub(super) fn store_images(
-        &mut self,
-        target: worker::Target,
-        manual: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn store_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -338,6 +325,7 @@ impl Panel {
         let (reply, result) = tokio::sync::oneshot::channel();
         let route = self.route.clone();
         let revision = self.media.revision;
+        let place = self.draft_for.clone();
         self.media.uploading = true;
         self.problem = None;
         owner.update(cx, |workspace, cx| {
@@ -354,15 +342,9 @@ impl Panel {
             let _ = panel.update_in(cx, |this, window, cx| {
                 this.media.uploading = false;
                 cx.notify();
-                let unchanged = if manual {
-                    this.frame.suggestion.as_ref() == Some(&target.address)
-                        && this.frame.target.is_none()
-                } else {
-                    this.frame.target.as_ref() == Some(&target)
-                };
-                if !unchanged
+                if this.draft_for != place
                     || this.media.revision != revision
-                    || this.frame.selected().and_then(worker::mode).is_none()
+                    || this.stage() != Stage::Chat
                 {
                     this.problem = Some("Message not sent. The draft or session changed.".into());
                     return;
@@ -379,7 +361,7 @@ impl Panel {
                     this.problem = Some("Images could not be stored. Message not sent.".into());
                     return;
                 };
-                this.submit_ready(manual.then_some(&target.address), Some(paths), window, cx);
+                this.submit(Some(paths), window, cx);
             });
         })
         .detach();

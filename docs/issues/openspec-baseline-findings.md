@@ -8,13 +8,26 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
-- **Windows startup can lose the appearance and profile reads** (2026-12-20,
-  `polish-agent-conversations`). One isolated Windows launch with a fresh
-  WSL profile and an active Codex terminal showed “transport byte budget
-  exhausted” for both reads. Chat still worked. Later launches with the
-  packaged desktop loaded the settings normally. Repeat with a fresh profile
-  and trace both stream admission and byte reservations during startup.
-  Both paths use the same error.
+- **A start can lose the appearance and profile reads** (2026-12-20,
+  `polish-agent-conversations`; cause found 2026-12-22,
+  `agent-chat-follows-terminal`). The drawer then shows “transport byte budget
+  exhausted” for both. The byte budget is not involved. The desktop opens more
+  than four streams to its local service
+  at once, and `DOMAIN_OPENING` in `crates/splitty-transport/src/admission.rs`
+  allows four per window. `Owner::open_context` in
+  `crates/splitty-remote/src/owner.rs` refuses the fifth with the same error
+  text. A trace on Linux with kept Screens showed one refusal in each of five
+  starts, usually without a visible effect. Let the desktop wait a bounded time
+  for a free slot, or retry a refused read, and give the refusal a text of its
+  own. Check with several starts in a row that no open is refused.
+
+- **A message can go out twice in one over a slow connection** (2026-12-23,
+  `agent-chat-follows-terminal`). The CLI's line holds an unsent text that equals
+  the message, the cursor stands in front of it, and the terminal answers later
+  than 120 ms. The chat then takes the old text for its own and sends both as
+  one (`go` becomes `gogo`). No question is answered and nothing is lost. The wait
+  is `MOVE` in `crates/splitty-gpui/src/workspace/agent/typing.rs`. Check with the
+  fake CLI of `workspace/command_tests.rs` and a delayed display.
 
 - **Fixed: the OSC 52 write toggle was not persisted.** The frontend exposed
   `terminal.allowOsc52Write`, but the server settings struct discarded it on PATCH.

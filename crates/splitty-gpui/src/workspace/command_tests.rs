@@ -2,7 +2,11 @@
 //! the path its pointer control takes.
 use crate::workspace::{chrome::view_tests::with_view, Command, Destination, WorkerCommand};
 use crate::workspace::{ScreenKey, Workspace};
-use gpui_kit::{Entity, Focusable, KeyUpEvent, Keystroke, VisualTestContext};
+use gpui_kit::{
+    point, px, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
+    VisualTestContext,
+};
+use splitty_client_core::agent::Shown;
 use splitty_client_core::workspace::WindowWorkspace;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -666,38 +670,763 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
     });
 }
 
+/// An agent CLI as its terminal sees it: an input line that echoes text,
+/// sends it on Enter and gives way to dialogs. Claude Code unless `codex`.
+#[derive(Default)]
+struct Cli {
+    codex: bool,
+    marker: Option<char>,
+    draft: String,
+    stash: String,
+    sent: Vec<String>,
+    keys: Vec<Vec<u8>>,
+    dialog: Option<&'static str>,
+    /// Opens on the next text, or after some inputs, and takes it.
+    surprise: Option<&'static str>,
+    calm: usize,
+    /// The cursor is in front of the draft.
+    home: bool,
+}
+
+impl Cli {
+    fn paint(&self, window: &mut VisualTestContext, terminal: &Entity<super::Terminal>) {
+        let rule = "─".repeat(40);
+        let line = self.draft.replace('\n', "\r\n  ");
+        let home = if self.home { "\r\x1b[2C" } else { "" };
+        let kept = match self.stash.is_empty() {
+            true => "",
+            false => "  draft stashed\r\n",
+        };
+        let screen = match self.dialog {
+            None if self.codex => {
+                format!("\x1b[2J\x1b[H\r\n› {line}\x1b7\r\n\r\n  ready\x1b8")
+            }
+            Some(dialog) => {
+                format!("\x1b[2J\x1b[H{rule}\r\n {dialog}\r\n ❯ 1. Yes\r\n   2. No\x1b[3;2H")
+            }
+            None => {
+                let marker = self.marker.unwrap_or('❯');
+                format!(
+                    "\x1b[2J\x1b[H{kept}{rule}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
+                )
+            }
+        };
+        window.update(|_, cx| {
+            terminal.update(cx, |terminal, cx| {
+                terminal.feed(b"\x1b[?2004h", false, cx);
+                terminal.feed(screen.as_bytes(), false, cx);
+            })
+        });
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        self.keys.push(bytes.to_vec());
+        if self.dialog.is_some() {
+            self.dialog = None;
+            return;
+        }
+        if self.surprise.is_some() && self.calm == 0 {
+            self.dialog = self.surprise.take();
+            return;
+        }
+        self.calm = self.calm.saturating_sub(1);
+        match bytes {
+            b"\r" if !self.draft.is_empty() => {
+                self.sent.push(std::mem::take(&mut self.draft));
+                self.draft = std::mem::take(&mut self.stash);
+            }
+            b"\x05" => self.home = false,
+            b"\x13" => self.stash = std::mem::take(&mut self.draft),
+            [first, ..] if *first >= 0x20 || *first == b'\n' => {
+                self.draft.push_str(std::str::from_utf8(bytes).unwrap())
+            }
+            _ => {
+                let text = std::str::from_utf8(bytes).unwrap();
+                if let Some(path) = text
+                    .strip_prefix("\x1b[200~")
+                    .and_then(|t| t.strip_suffix("\x1b[201~"))
+                {
+                    let image = path.ends_with(".png");
+                    self.draft.push_str(if image { "[Image #1]" } else { path });
+                }
+            }
+        }
+    }
+
+    /// Let the CLI and the chat react to each other for a while.
+    fn run(
+        &mut self,
+        window: &mut VisualTestContext,
+        receiver: &mut mpsc::Receiver<WorkerCommand>,
+        terminal: &Entity<super::Terminal>,
+    ) -> Vec<WorkerCommand> {
+        let mut others = Vec::new();
+        for _ in 0..40 {
+            let mut changed = false;
+            while let Ok(command) = receiver.try_recv() {
+                match command.kind() {
+                    Command::Input { bytes, .. } => {
+                        self.take(bytes);
+                        changed = true;
+                    }
+                    _ => others.push(command),
+                }
+            }
+            if changed {
+                self.paint(window, terminal);
+            }
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(30));
+            window.run_until_parked();
+        }
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        others
+    }
+}
+
+type OpenChat = (
+    Entity<super::agent::Panel>,
+    Entity<super::Terminal>,
+    mpsc::Receiver<super::agent::TestRequest>,
+);
+
+fn open_chat(
+    window: &mut VisualTestContext,
+    view: &Entity<Workspace>,
+    receiver: &mut mpsc::Receiver<WorkerCommand>,
+    cli: &mut Cli,
+) -> OpenChat {
+    use super::chrome::view_tests::click;
+    let terminal = update(window, view, |workspace, _, cx| {
+        workspace.fixture_agents_menu("p0", false, cx);
+        workspace.focused_terminal().unwrap()
+    });
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(window.debug_bounds("agent-strip").is_some());
+    assert!(window.debug_bounds("agents-overview").is_none());
+    cli.paint(window, &terminal);
+    click(window, "agent-toggle");
+    let (panel, requests) = update(window, view, |workspace, window, cx| {
+        let panel = workspace
+            .panes
+            .values()
+            .find_map(|p| p.agent.clone())
+            .unwrap();
+        let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
+        (panel, requests)
+    });
+    cli.run(window, receiver, &terminal);
+    assert!(cli.keys.is_empty(), "opening a chat types nothing");
+    (panel, terminal, requests)
+}
+
+fn attached_model() -> WindowWorkspace {
+    let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+    let owner = model.lifecycle_token();
+    model
+        .source_mut(owner.source_id())
+        .unwrap()
+        .observe_attached(owner.connection_id(), "s0");
+    model
+}
+
+/// The agent has been quiet since before the chat was opened.
 #[test]
-fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage() {
-    use super::agent::TestRequest;
+fn a_new_agent_chat_knows_what_its_terminal_reported_before() {
+    with_view(|window, view| {
+        let mut model = attached_model();
+        let owner = model.lifecycle_token();
+        let title = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+            "id":"work","revision":3,"root":tabs(&["p0"], "p0"),"floating":no_floats(),
+            "panes":{"p0":{"id":"p0","sessionId":"s0","title":"check the exporter | shop"}},
+            "sessions":{"s0":{"id":"s0","status":"running"}}
+        }});
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .apply_snapshot(owner.connection_id(), &title)
+            .unwrap();
+        let status = serde_json::json!({"type":"program_status.changed","id":"status-1",
+            "timestamp":1,"sessionId":"s0","paneId":"p0","screenId":"work",
+            "status":{"state":"done","updatedAt":1_700_000_000_000_u64},
+            "notify":true,"notice":{"kind":"program-status","severity":"success",
+                "title":"work: status","setting":"programStatus"}});
+        assert!(model
+            .ui_test_program_status(owner.source_id(), &status)
+            .unwrap());
+        let mut receiver = setup(window, &view, model);
+        let mut cli = Cli::default();
+        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|_, cx| {
+            let (title, state) = panel.read(cx).test_facts();
+            assert_eq!(title.as_deref(), Some("check the exporter | shop"));
+            assert_eq!(state.as_deref(), Some("done"));
+        });
+    });
+}
+
+#[test]
+fn agent_chat_types_into_its_terminal_and_waits_for_the_record() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        // Text waiting in the terminal is put aside and comes back.
+        cli.draft = "unsent".into();
+        cli.paint(window, &terminal);
+        assert!(inputs(&press(window, &mut receiver, "a shift-enter b")).is_empty());
+        assert!(cli.keys.is_empty());
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(panel.read(cx).draft_text(cx), "");
+        });
+        assert!(window.debug_bounds("agent-pending").is_some());
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["a\nb"]);
+        assert_eq!(cli.keys, [&b"\x13"[..], b"a\nb", b"\r"]);
+        assert_eq!(cli.draft, "unsent");
+        assert!(requests.try_recv().is_err(), "nothing goes to an inbox");
+        assert!(window.debug_bounds("agent-pending").is_some());
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.record_fixture("a\nb", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-pending").is_none());
+
+        // What comes back can contain the message or be the same text. It was
+        // not meant to be sent.
+        for unsent in ["do not go yet", "go"] {
+            cli.draft = unsent.into();
+            cli.paint(window, &terminal);
+            cli.run(window, &mut receiver, &terminal);
+            window.simulate_keystrokes("g o enter");
+            for _ in 0..6 {
+                cli.run(window, &mut receiver, &terminal);
+            }
+            assert_eq!(cli.sent.pop().as_deref(), Some("go"));
+            assert_eq!((cli.sent.len(), cli.draft.as_str()), (1, unsent));
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.record_fixture("go", window, cx));
+            });
+        }
+
+        // A command runs in the same line and leaves no message behind.
+        cli.draft.clear();
+        cli.paint(window, &terminal);
+        window.simulate_keystrokes("/ m o d e l escape enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("/model"));
+        assert!(window.debug_bounds("agent-pending").is_none());
+
+        // The line vanished between the last look and Enter.
+        let keys = cli.keys.len();
+        window.update(|_, cx| {
+            terminal.update(cx, |t, cx| t.feed(b"\x1b[2J\x1b[H$ ", false, cx));
+        });
+        window.simulate_keystrokes("l s enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys.len(), keys, "a shell never gets a message");
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ls"));
+        assert!(window.debug_bounds("agent-terminal").is_some());
+
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        click(window, "agent-send");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("ls"));
+
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.record_fixture("ls", window, cx));
+        });
+
+        // A question opens in the same moment. Enter would answer it.
+        cli.surprise = Some("Do you want to proceed?");
+        let keys = cli.keys.len();
+        window.simulate_keystrokes("g o enter");
+        for _ in 0..5 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.keys[keys..], [b"go".to_vec()]);
+        assert!(window.debug_bounds("agent-pending").is_none());
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "go"));
+
+        // It may have arrived after all, so a held Enter repeats nothing.
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        window.simulate_keystrokes("enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys.len(), keys + 1);
+        click(window, "agent-send");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("go"));
+    });
+}
+
+#[test]
+fn agent_chat_keeps_all_words_around_an_interrupted_message() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        // A new conversation has no address before its first message.
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.show_fixture(Some(Shown::New), window, cx);
+                p.focus_draft(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let draft = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+        };
+        // Only the first part of a long message is on its way when the agent
+        // asks. The rest could contain an answer.
+        let long = "a word ".repeat(30) + "y";
+        window.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(long.clone())));
+        window.simulate_keystrokes("secondary-v");
+        cli.surprise = Some("Do you want to proceed?");
+        window.simulate_keystrokes("enter");
+        // The next message is begun meanwhile.
+        window.simulate_keystrokes("n e x");
+        for _ in 0..5 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.keys.len(), 1, "{:?}", cli.keys);
+        assert!((100..=128).contains(&cli.keys[0].len()));
+        assert_eq!(draft(window), format!("{long}\n\nnex"));
+        window.simulate_keystrokes("t");
+        assert_eq!(draft(window), format!("{long}\n\nnext"));
+
+        // The conversation gets its address. Repeating still needs a click.
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.show_fixture(Some(Shown::Session), window, cx));
+        });
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(draft(window), format!("{long}\n\nnext"));
+        window.simulate_keystrokes("enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys.len(), 1);
+        super::chrome::view_tests::click(window, "agent-send");
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, [format!("{long}\n\nnext")]);
+        assert_eq!(draft(window), "");
+    });
+}
+
+/// Everything that a message from the chat causes in the terminal.
+fn typed_by(cli: &mut Cli, text: &str, meanwhile: &str) -> (Vec<Vec<u8>>, String) {
+    typed_with("claude", cli, text, meanwhile)
+}
+
+fn typed_with(
+    name: &'static str,
+    cli: &mut Cli,
+    text: &str,
+    meanwhile: &str,
+) -> (Vec<Vec<u8>>, String) {
+    let mut left = String::new();
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, cli);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                if name != "claude" {
+                    p.run_fixture(name, window, cx);
+                }
+                p.focus_draft(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cli.run(window, &mut receiver, &terminal);
+        window.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.into())));
+        window.simulate_keystrokes("secondary-v");
+        super::chrome::view_tests::click(window, "agent-send");
+        if !meanwhile.is_empty() {
+            window.simulate_keystrokes(meanwhile);
+        }
+        for _ in 0..8 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        left = window.update(|_, cx| panel.read(cx).draft_text(cx).to_string());
+    });
+    (std::mem::take(&mut cli.keys), left)
+}
+
+#[test]
+fn agent_chat_presses_enter_for_its_own_message_only() {
+    let enters = |keys: &[Vec<u8>]| keys.iter().filter(|k| *k == b"\r").count();
+    // The same words were put aside by hand before. They come back unsent.
+    let mut cli = Cli {
+        stash: "go".into(),
+        ..Cli::default()
+    };
+    let (keys, left) = typed_by(&mut cli, "go", "");
+    assert_eq!((enters(&keys), left.as_str()), (1, ""));
+    assert_eq!((cli.sent.len(), cli.draft.as_str()), (1, "go"));
+
+    // An old text behind the cursor looks like a hint.
+    let mut cli = Cli {
+        marker: Some('>'),
+        draft: "€".into(),
+        home: true,
+        ..Cli::default()
+    };
+    let (keys, left) = typed_with("agy", &mut cli, "pay £", "");
+    assert_eq!((keys, left.as_str()), (vec![b"\x05".to_vec()], "pay £"));
+
+    // A question opens while the chat looks whether it is a hint.
+    let mut cli = Cli {
+        draft: "Try something".into(),
+        home: true,
+        surprise: Some("Do you want to proceed?"),
+        ..Cli::default()
+    };
+    let (keys, left) = typed_by(&mut cli, "1", "");
+    assert_eq!((keys, left.as_str()), (vec![b"\x05".to_vec()], "1"));
+    assert!(cli.dialog.is_some());
+
+    // The second part looks like the first. A question takes it.
+    let part = "ab".repeat(64);
+    let mut cli = Cli {
+        surprise: Some("Do you want to proceed?"),
+        calm: 1,
+        ..Cli::default()
+    };
+    let (keys, left) = typed_by(&mut cli, &format!("{part}{part}y"), "");
+    assert_eq!(keys.len(), 2);
+    assert!(cli.dialog.is_some() && left.ends_with("baby"));
+
+    // A failed command does not take the next words along.
+    let mut cli = Cli {
+        surprise: Some("Do you want to proceed?"),
+        ..Cli::default()
+    };
+    let (keys, left) = typed_by(&mut cli, "!date", "p w d");
+    assert_eq!(keys, [b"!".to_vec()]);
+    assert_eq!(left, " !date\n\npwd");
+}
+
+/// The identification can come and go while messages are on their way.
+#[test]
+fn a_message_that_gets_through_does_not_clear_another_one() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let show = |window: &mut VisualTestContext, shown| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.show_fixture(Some(shown), window, cx);
+                    p.focus_draft(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+        };
+        show(window, Shown::Session);
+        cli.surprise = Some("Do you want to proceed?");
+        window.simulate_keystrokes("g o enter");
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        show(window, Shown::New);
+        window.simulate_keystrokes("h i enter");
+        show(window, Shown::Session);
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+        window.simulate_keystrokes("enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "go"));
+    });
+}
+
+/// The command came from the composer, the choice is made in the picker.
+#[test]
+fn a_picker_that_a_command_opens_has_the_keyboard() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
+        for _ in 0..2 {
+            cli.surprise = Some("Select model");
+            cli.calm = 1;
+            cli.keys.clear();
+            window.simulate_keystrokes("/ m o d e l escape enter");
+            for _ in 0..3 {
+                cli.run(window, &mut receiver, &terminal);
+            }
+            assert!(window.debug_bounds("agent-terminal").is_some());
+            assert!(window.debug_bounds("agent-composer").is_none());
+            window.simulate_keystrokes("1");
+            cli.run(window, &mut receiver, &terminal);
+            assert_eq!(cli.keys, [&b"/model"[..], b"\r", b"1"]);
+            cli.draft.clear();
+            cli.paint(window, &terminal);
+            cli.run(window, &mut receiver, &terminal);
+        }
+    });
+}
+
+/// Antigravity has no key that puts its text aside.
+#[test]
+fn agent_chat_leaves_unsent_text_that_the_agent_cannot_keep() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli {
+            marker: Some('>'),
+            ..Cli::default()
+        };
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.run_fixture("agy", window, cx);
+                panel.focus_draft(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cli.draft = "unsent".into();
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        window.simulate_keystrokes("h i enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert!(cli.keys.is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
+        assert!(window.debug_bounds("agent-terminal").is_some());
+
+        // Nothing was typed, so the same keys may try again.
+        cli.draft.clear();
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        window.simulate_keystrokes("enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+        assert!(window.debug_bounds("agent-terminal").is_none());
+    });
+}
+
+#[test]
+fn agent_chat_shows_the_terminal_while_the_agent_asks() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let rows =
+            window.update(|_, cx| terminal.update(cx, |t, _| t.screen().unwrap().rows.len()));
+        cli.dialog = Some("Do you want to proceed?");
+        cli.paint(window, &terminal);
+        let resized = cli.run(window, &mut receiver, &terminal);
+        assert!(window.debug_bounds("agent-call").is_some());
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        assert!(window.debug_bounds("agent-send").is_none());
+        // The program keeps its size. Its dialog must not be drawn anew.
+        assert!(resized.iter().all(|c| match c.kind() {
+            Command::ResizePane { rows: now, .. } => usize::from(*now) == rows,
+            _ => true,
+        }));
+        window.update(|_, cx| {
+            let now = terminal.update(cx, |t, _| t.screen().unwrap().rows.len());
+            assert_eq!(now, rows);
+        });
+        // The keyboard is where the question is, and returns to the chat.
+        window.simulate_keystrokes("1");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys, [b"1".to_vec()]);
+        assert!(window.debug_bounds("agent-call").is_none());
+        assert!(window.debug_bounds("agent-send").is_some());
+        assert!(inputs(&press(window, &mut receiver, "x")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "x"));
+
+        // A question must not pull the keyboard away from a half-written text.
+        cli.dialog = Some("Which format?");
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        assert!(window.debug_bounds("agent-call").is_some());
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        let keys = cli.keys.len();
+        // The chat hears of the same dialog twice: status and missing line.
+        window.simulate_keystrokes("secondary-a backspace");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.lose_fixture(cx));
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("x");
+        window.simulate_keystrokes("1 enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys.len(), keys, "no word answers the question");
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "x1"));
+        // Not even the first one after all others were deleted.
+        window.simulate_keystrokes("secondary-a backspace");
+        cli.run(window, &mut receiver, &terminal);
+        assert!(window.debug_bounds("agent-composer").is_some());
+        window.simulate_keystrokes("y 1");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys.len(), keys);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "y1"));
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "y1"));
+        window.simulate_keystrokes("secondary-a backspace");
+
+        // The session list belongs to the terminal, line or not.
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.show_fixture(Some(Shown::List), window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        assert!(window.debug_bounds("agent-send").is_none());
+        // A smaller pane counts at once. The top of the list would be out of
+        // sight otherwise. The terminal alone has the same size again.
+        let sizes = |commands: &[WorkerCommand]| {
+            let of = |c: &WorkerCommand| match c.kind() {
+                Command::ResizePane { cols, rows, .. } => Some((*cols, *rows)),
+                _ => None,
+            };
+            commands.iter().filter_map(of).collect::<Vec<_>>()
+        };
+        let whole = window.update(|window, _| window.viewport_size());
+        window.simulate_resize(gpui_kit::size(whole.width, whole.height * 0.6));
+        let mut resized = cli.run(window, &mut receiver, &terminal);
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        resized.extend(cli.run(window, &mut receiver, &terminal));
+        let small = *sizes(&resized).last().expect("the pane reports its size");
+        assert!(usize::from(small.1) < rows, "{small:?} of {rows}");
+        let toggle = modded(window, "shift-a");
+        for _ in 0..2 {
+            let mut same = press(window, &mut receiver, &toggle);
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            same.extend(press(window, &mut receiver, "f5"));
+            let same = sizes(&same);
+            assert!(same.iter().all(|size| *size == small), "{same:?}");
+        }
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.show_fixture(Some(Shown::Nothing), window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        assert!(window.debug_bounds("agent-send").is_none());
+        // The composer had the keyboard and is gone. Shortcuts still work.
+        let toggle = modded(window, "shift-a");
+        assert!(inputs(&press(window, &mut receiver, &toggle)).is_empty());
+        assert!(window.debug_bounds("agent-panel").is_none());
+        let typed = press(window, &mut receiver, "x");
+        assert_eq!(inputs(&typed), [b"x".to_vec()]);
+    });
+}
+
+/// An older host does not say that it cannot tell.
+#[test]
+fn an_unknown_conversation_takes_messages_and_offers_histories() {
+    use super::chrome::view_tests::click;
+    for shown in [Some(Shown::Unclear), None] {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, terminal, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.show_fixture(shown, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            // Mostly the answer follows at once. No choice flashes up before.
+            assert!(window.debug_bounds("agent-candidate").is_none());
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(3));
+            cli.run(window, &mut receiver, &terminal);
+            for key in ["h", "i", "enter"] {
+                window.simulate_keystrokes(key);
+            }
+            cli.run(window, &mut receiver, &terminal);
+            assert_eq!(cli.sent, ["hi"], "{shown:?}");
+            // The choice is about the history on display and types nothing.
+            let typed = cli.keys.len();
+            while requests.try_recv().is_ok() {}
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(20));
+            cli.run(window, &mut receiver, &terminal);
+            click(window, "agent-candidate");
+            cli.run(window, &mut receiver, &terminal);
+            assert!(matches!(
+                requests.try_recv(),
+                Ok(super::agent::TestRequest::Choose(Some(address))) if address.id() == "test"
+            ));
+            assert_eq!(cli.keys.len(), typed);
+        });
+    }
+}
+
+#[test]
+fn agent_chat_takes_text_after_a_click_beside_its_field() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let draft = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+        };
+        // The box around the field belongs to it.
+        let composer = window.debug_bounds("agent-composer").unwrap();
+        let edge = composer.bottom_left() + point(px(160.), px(-6.));
+        window.simulate_click(edge, Modifiers::default());
+        assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
+        assert_eq!(draft(window), "a");
+        // The history takes the click, but nothing there takes text.
+        let header = window.debug_bounds("agent-panel").unwrap();
+        let blank = header.origin + point(px(6.), header.size.height * 0.5);
+        window.simulate_click(blank, Modifiers::default());
+        window.update(|window, cx| {
+            let (_, _, focused) = panel.read(cx).test_draft_state(window, cx);
+            assert!(!focused);
+        });
+        assert!(inputs(&press(window, &mut receiver, "b")).is_empty());
+        press(window, &mut receiver, "c");
+        assert_eq!(draft(window), "abc");
+        window.simulate_click(blank, Modifiers::default());
+        window.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(" pasted".into())));
+        press(window, &mut receiver, "secondary-v");
+        assert_eq!(draft(window), "abc pasted");
+    });
+}
+
+#[test]
+fn agent_chat_attaches_images_after_confirmed_storage() {
     use super::chrome::view_tests::click;
     use gpui_kit::{ClipboardItem, Image, ImageFormat};
     use splitty_client_core::native_workspace::{FileUpdate, StoreItem};
     with_view(|window, view| {
-        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
-        let owner = model.lifecycle_token();
-        model
-            .source_mut(owner.source_id())
-            .unwrap()
-            .observe_attached(owner.connection_id(), "s0");
+        let model = attached_model();
+        let source = model.lifecycle_token();
         let mut receiver = setup(window, &view, model);
-        update(window, &view, |workspace, _, cx| {
-            workspace.fixture_agents_menu("p0", false, cx)
-        });
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(window.debug_bounds("agent-strip").is_some());
-        assert!(window.debug_bounds("agents-overview").is_none());
-        click(window, "agent-toggle");
-        let (panel, mut requests) = update(window, &view, |workspace, window, cx| {
-            let panel = workspace
-                .panes
-                .values()
-                .find_map(|p| p.agent.clone())
-                .unwrap();
-            let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
-            (panel, requests)
-        });
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        let source = owner;
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
         window.simulate_resize(gpui_kit::size(gpui_kit::px(830.), gpui_kit::px(440.)));
         window.update(|window, cx| window.draw(cx).clear(cx));
         click(window, "agent-latest");
@@ -768,9 +1497,9 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
             else {
                 panic!("expected a store")
             };
-            assert!(
-                matches!(items.as_slice(), [StoreItem::Image{extension:"png",bytes}] if bytes.starts_with(b"\x89PNG"))
-            );
+            assert!(!items.is_empty() && items.iter().all(|item| {
+                matches!(item, StoreItem::Image{extension:"png",bytes} if bytes.starts_with(b"\x89PNG"))
+            }));
             *request_id
         };
         let respond = |window: &mut VisualTestContext, event| {
@@ -780,13 +1509,7 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
             window.run_until_parked();
             window.update(|window, cx| window.draw(cx).clear(cx));
         };
-        let stored = |request_id| FileUpdate::Stored {
-            source,
-            request_id,
-            paths: vec!["/tmp/test paste.png".into()],
-        };
         let id = upload(window, &mut receiver);
-        assert!(requests.try_recv().is_err());
         respond(
             window,
             FileUpdate::StoreFailed {
@@ -796,70 +1519,91 @@ fn agent_chat_pastes_images_and_requires_current_session_and_confirmed_storage()
                 needs_update: false,
             },
         );
-        assert!(requests.try_recv().is_err());
+        cli.run(window, &mut receiver, &terminal);
+        assert!(cli.keys.is_empty());
         assert!(window.debug_bounds("agent-draft-image").is_some());
-        let id = upload(window, &mut receiver);
-        window.update(|_, cx| panel.update(cx, |p, cx| p.preview_fixture(cx)));
-        respond(window, stored(id));
-        assert!(requests.try_recv().is_err());
-        let mut requests =
-            window.update(|window, cx| panel.update(cx, |p, cx| p.fixture_chat(window, cx)));
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        let id = upload(window, &mut receiver);
-        assert!(requests.try_recv().is_err());
-        respond(window, stored(id));
-        let Ok(TestRequest::Send(target, text, ack)) = requests.try_recv() else {
-            panic!("image-only message")
+        let stored = |request_id| FileUpdate::Stored {
+            source,
+            request_id,
+            paths: vec!["/tmp/test paste.png".into()],
         };
-        assert_eq!(target.address.backend(), "fake");
-        assert_eq!(text, "Attached images on this host\n/tmp/test paste.png");
+        let path = b"\x1b[200~/tmp/test paste.png\x1b[201~";
+        // A question takes the path. Enter would answer it.
+        cli.surprise = Some("Do you want to proceed?");
+        let id = upload(window, &mut receiver);
+        respond(window, stored(id));
+        for _ in 0..4 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.keys, [path.to_vec()]);
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+        let send = window.debug_bounds("agent-send").unwrap();
+        let bottom = window.update(|window, _| window.viewport_size().height);
+        assert!(send.bottom() <= bottom, "the composer stays in sight");
+        cli.keys.clear();
+        // It may have arrived. New words do not change that.
+        let sent = press(window, &mut receiver, "x");
+        assert!(inputs(&sent).is_empty());
+        for command in press(window, &mut receiver, "enter") {
+            assert!(!matches!(command.kind(), Command::StoreFiles { .. }));
+        }
+        press(window, &mut receiver, "backspace");
+
+        let id = upload(window, &mut receiver);
+        respond(window, stored(id));
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.keys, [&path[..], b"\r"]);
+        assert_eq!(cli.sent, ["[Image #1]"]);
         assert!(window.debug_bounds("agent-draft-image").is_none());
         assert!(window.debug_bounds("agent-pending").is_some());
-        ack.send(Err("Delivery uncertain")).unwrap();
-        window.run_until_parked();
         window.update(|window, cx| {
-            panel.update(cx, |p, cx| p.focus_draft(window, cx));
+            panel.update(cx, |p, cx| p.record_fixture("[Image #1]", window, cx));
             window.draw(cx).clear(cx);
         });
-        assert!(window.debug_bounds("agent-draft-image").is_some());
-        let commands = press(window, &mut receiver, "enter");
-        assert!(inputs(&commands).is_empty());
-        assert!(commands
-            .iter()
-            .all(|c| !matches!(c.kind(), Command::StoreFiles { .. })));
-        assert!(requests.try_recv().is_err());
+        assert!(window.debug_bounds("agent-pending").is_none());
+
+        // The first of two pictures says nothing about the second.
+        for _ in 0..2 {
+            paste(
+                window,
+                &mut receiver,
+                image::ImageFormat::Bmp,
+                ImageFormat::Bmp,
+            );
+        }
+        cli.keys.clear();
+        cli.surprise = Some("Do you want to proceed?");
+        cli.calm = 1;
+        let request_id = upload(window, &mut receiver);
+        let mut paths: Vec<String> = vec!["/tmp/test paste.png".into()];
+        paths.push(paths[0].clone());
+        respond(
+            window,
+            FileUpdate::Stored {
+                source,
+                request_id,
+                paths,
+            },
+        );
+        for _ in 0..4 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.keys, [&path[..], &path[..]]);
+        assert!(cli.dialog.is_some());
     });
 }
 
 #[test]
-fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
-    use super::agent::TestRequest;
+fn agent_chat_jumps_to_prompts() {
     use super::chrome::view_tests::click;
     use gpui_kit::{point, px, size, ScrollDelta, ScrollEvent};
     with_view(|window, view| {
-        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
-        let owner = model.lifecycle_token();
-        model
-            .source_mut(owner.source_id())
-            .unwrap()
-            .observe_attached(owner.connection_id(), "s0");
-        let mut receiver = setup(window, &view, model);
-        update(window, &view, |workspace, _, cx| {
-            workspace.fixture_agents_menu("p0", false, cx)
-        });
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(window.debug_bounds("agent-strip").is_some());
-        assert!(window.debug_bounds("agents-overview").is_none());
-        click(window, "agent-toggle");
-        let (panel, mut requests) = update(window, &view, |workspace, window, cx| {
-            let panel = workspace
-                .panes
-                .values()
-                .find_map(|p| p.agent.clone())
-                .unwrap();
-            let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
-            (panel, requests)
-        });
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-thumbnail").is_some());
         click(window, "agent-prompts");
@@ -904,46 +1648,6 @@ fn agent_chat_jumps_to_prompts_and_requires_click_after_uncertain_delivery() {
             panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
             window.draw(cx).clear(cx);
         });
-        assert!(inputs(&press(window, &mut receiver, "shift-enter b")).is_empty());
-        assert!(requests.try_recv().is_err());
-        assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
-        let TestRequest::Send(_, text, reply) = requests.try_recv().unwrap() else {
-            panic!("expected message")
-        };
-        assert_eq!(text, "a\nb");
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(window.debug_bounds("agent-pending").is_some());
-        reply.send(Err("Delivery uncertain")).unwrap();
-        window.run_until_parked();
-        assert!(inputs(&press(window, &mut receiver, "enter enter")).is_empty());
-        assert!(requests.try_recv().is_err());
-        click(window, "agent-send");
-        let Ok(TestRequest::Send(_, retry, ack)) = requests.try_recv() else {
-            panic!("explicit retry")
-        };
-        assert_eq!(retry, text);
-        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
-        assert!(inputs(&press(window, &mut receiver, "z")).is_empty());
-        ack.send(Err("Delivery uncertain")).unwrap();
-        window.run_until_parked();
-        let mut preview = window.update(|window, cx| {
-            assert_eq!(panel.read(cx).draft_text(cx), "z");
-            panel.update(cx, |p, cx| {
-                let requests = p.fixture_chat(window, cx);
-                p.preview_fixture(cx);
-                p.focus_draft(window, cx);
-                requests
-            })
-        });
-        assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
-        assert!(preview.try_recv().is_err());
-        click(window, "agent-send");
-        let Ok(TestRequest::Choose(Some(selected))) = preview.try_recv() else {
-            panic!("confirm the preview")
-        };
-        assert!(
-            matches!(preview.try_recv(), Ok(TestRequest::Send(t, msg,_)) if t.address == selected && msg == "z")
-        );
     });
 }
 
@@ -1159,22 +1863,27 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         assert!(inputs(&press(window, &mut worker, "m o d enter")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "/model "));
         // Tab can also complete the argument. Dismiss the choices to keep
-        // editing a custom model name. Enter alone must never run it.
+        // editing a custom model name.
         assert!(window.debug_bounds("agent-commands").is_some());
-        assert!(inputs(&press(window, &mut worker, "escape enter")).is_empty());
-        assert!(window.debug_bounds("agent-panel").is_some());
+        let shell = window.update(|_, cx| {
+            let view = view.read(cx);
+            view.panes[&terminal.pane_key()].terminal.clone()
+        });
+        let mut cli = Cli {
+            codex: true,
+            ..Cli::default()
+        };
+        cli.paint(window, &shell);
+        window.simulate_keystrokes("escape enter");
+        cli.run(window, &mut worker, &shell);
+        assert_eq!(cli.sent, ["/model"]);
         click(window, "agent-activity");
         window.update(|window, cx| window.draw(cx).clear(cx));
         click(window, "agent-native-/model");
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert_eq!(
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .as_deref(),
-                Some("/model")
-            );
-        });
+        cli.run(window, &mut worker, &shell);
+        assert_eq!(cli.sent, ["/model", "/model"]);
+        assert!(window.debug_bounds("agent-panel").is_some());
+        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         assert!(window.debug_bounds("agent-panel").is_none());
         assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         frame.resume_sequence = Some(2);
@@ -1182,29 +1891,16 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         respond(&frame);
         wait_for_draft(window, true);
         assert!(window.debug_bounds("agent-goal").is_none());
-        assert!(inputs(&press(window, &mut worker, "a")).is_empty());
+        assert!(inputs(&press(window, &mut worker, "h i")).is_empty());
         click(window, "agent-send");
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert_eq!(
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .as_deref(),
-                Some("/model a")
-            );
-        });
-        assert!(window.debug_bounds("agent-panel").is_none());
-        let messages: Vec<_> = std::iter::from_fn(|| worker.try_recv().ok()).collect();
-        assert!(
-            inputs(&messages).is_empty(),
-            "Inspecting settings must not write to the PTY"
-        );
+        cli.run(window, &mut worker, &shell);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("hi"));
+        assert!(window.debug_bounds("agent-pending").is_some());
         for control in wire.try_iter() {
             assert!(control["input"].get("Send").is_none());
         }
         // An older host would drop a manual link when suspended. It sends
         // no fresh frame during these switches. The same draft must be usable.
-        assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         frame.target = Some(splitty_client_core::agent::Target::manual(address.clone()));
         frame.resume_sequence = None;
         respond(&frame);
@@ -1217,17 +1913,6 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
             wait_for_draft(window, true);
             window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "pin"));
         }
-        // A pinned link without selection capability can prepare commands
-        // without executing them or switching to the unverified terminal.
-        click(window, "agent-model-picker");
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        click(window, "agent-setting-/model --reasoning=high");
-        window.run_until_parked();
-        assert_eq!(
-            window.read_from_clipboard().unwrap().text().unwrap(),
-            "/model --reasoning=high"
-        );
-        assert!(window.debug_bounds("agent-panel").is_some());
         // A capable host advertises its model/effort pairs. Merely choosing
         // one preserves the draft. Only Apply sends a single typed control.
         frame.models = Some(serde_json::from_value(serde_json::json!({

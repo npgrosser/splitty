@@ -44,6 +44,7 @@ mod unread;
 mod viewer;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod windows_tests;
+mod working;
 
 use crate::appearance::edges::{Edged as _, Relief, Sides};
 use crate::appearance::{NativeAppearance, ThemeCatalog};
@@ -928,6 +929,8 @@ fn retry_pending_resize(
 struct PaneView {
     agent: Option<Entity<agent::Panel>>,
     show_agent: bool,
+    /// The chat shows this terminal and it has the keyboard.
+    terminal_focused: Rc<Cell<bool>>,
     // A replacement terminal always gets a new identity, even in the same pane.
     agent_route: String,
     route: TerminalToken,
@@ -945,7 +948,7 @@ impl PaneView {
     // Terminal subscriptions stay live while only the visible surface can
     // receive focus and local clipboard or scrollback commands.
     fn visible_terminal(&self) -> Option<Entity<Terminal>> {
-        if self.show_agent {
+        if self.show_agent && !self.terminal_focused.get() {
             return None;
         }
         Some(self.terminal.clone())
@@ -3905,6 +3908,7 @@ impl Workspace {
             PaneView {
                 agent: None,
                 show_agent: false,
+                terminal_focused: Rc::default(),
                 agent_route: Uuid::new_v4().to_string(),
                 route,
                 capture,
@@ -4237,6 +4241,7 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
+        self.follow_agent_terminals(window, cx);
         self.sync_agents(cx);
         self.reconcile_host_open(window, cx);
         self.reconcile_terminal_menu(window, cx);

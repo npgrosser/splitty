@@ -8,7 +8,17 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
-- **[Agent chat images](changes/agent-chat-images/design.md) ACI-1** (2026-12-20, provisional, tbd) Keep four images and 10 MiB per draft. Send file paths on the agent host and retain up to twelve sent previews per pane. A native multipart send would avoid the file-read step once available through the common API.
+- **[Agent chat follows its terminal](changes/agent-chat-follows-terminal/design.md) AFT-1 to AFT-9** (2026-12-22, provisional, tbd):
+  - **AFT-1:** the chat types messages into the terminal of its pane. Supersedes the delivery part of AT1, AR1, C1 and ACI-1. Alternative: the inbox or queue of each provider where one exists.
+  - **AFT-2:** unsent text in the input line of Claude Code or Codex is put aside with the CLI's own key before a message is typed. Alternative: refuse and show the terminal.
+  - **AFT-3:** texts up to 8,000 characters are typed for Claude Code, everything else is pasted. Alternative: always paste, which Claude Code trusts less.
+  - **AFT-4:** a likely conversation is shown before the visible text confirms it. Alternative: wait for the confirmation.
+  - **AFT-5:** the visible text of a terminal is passed to its own agent host while that host asks for a comparison. Alternative: let the user pick in such cases.
+  - **AFT-6:** text typed after a click beside the composer goes to the composer. Alternative: ignore it.
+  - **AFT-7:** a CLI without a known input line gets its history and the embedded terminal, and nothing is typed. Alternative: type at a visible cursor, which can be that of a shell.
+  - **AFT-8:** an unnamed Claude session is shown with the task that Claude recorded for it. Alternative: its ID.
+  - **AFT-9:** the Codex setting for the next turn stays a request to its service (C2). All other settings are commands in the terminal, which supersedes A1. Alternative: commands for Codex too.
+- **[Agent chat images](changes/agent-chat-images/design.md) ACI-1** (2026-12-20, provisional, tbd) Keep four images and 10 MiB per draft and retain up to twelve sent previews per pane. The delivery of the stored files follows AFT-1.
 
 - **`agent-session-view` ASV-2** (2026-12-19, provisional, tbd, design.md) Resolve installed CLIs once per Linux service and run the selected program as the PTY root. This avoids shell injection and stale input, at the cost of shell aliases and a prompt after exit. Alt+Shift-click opens a single-use bypass confirmation.
 - **`agent-session-view` ASV-1** (2026-12-19, provisional, tbd, design.md) Start with local Linux access, including the selected WSL distribution and a vendored library snapshot. A negotiated host service could extend access to remote terminals.
@@ -608,14 +618,11 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **LTI-2:** the desktop entry that installer writes names the executable and the icon by path. Alternative: by name, as in the packages.
   - **LTI-3:** the installer links the `splitty` command into `bin`, like `make install` (NIX-4).
 
-- AT1 (provisional, tbd), 2026-12-19, follow-agent-terminals — Use narrowly scoped Claude attachment evidence and keep shared-service previews subject to explicit confirmation.
-
-- AR1 (provisional, tbd) 2026-12-20. Use OSC 7577 and a private record bound to the PTY lifetime to identify a live Codex thread. See reliable-agent-routing.
+- AR1 (provisional, tbd) 2026-12-20. Use OSC 7577 and a private record bound to the PTY lifetime as the first evidence for a live Codex thread. See reliable-agent-routing. Without a report the terminal title counts (AFT-1).
 - AR2 (provisional, tbd) 2026-12-20. Negotiate agent access inside compatible SSH host bridges. See reliable-agent-routing.
 
-- 2026-12-20, inspect-agent-activity A1 (provisional, tbd). Use native terminal controls for observed settings. A future adapter with verified writes could offer inline editing.
-- 2026-12-20, polish-agent-conversations C1 (provisional, tbd). Assist CLI control drafts with explicit clipboard handoff. Keep execution in the terminal and report goal state without including goal contents.
+- 2026-12-20, polish-agent-conversations C1 (provisional, tbd). Report goal state without including goal contents. Commands follow AFT-1.
 
-- 2026-12-20, polish-agent-conversations C2 (provisional, tbd). Preserve a manual Codex pin on the same live client across view changes. Offer explicit model and effort changes for live Codex threads, with clipboard preparation on hosts lacking that capability. The alternatives are reselecting on every return and requiring CLI entry for all settings.
+- 2026-12-20, polish-agent-conversations C2 (provisional, tbd). Preserve a manually picked Codex history on the same live client across view changes. Offer explicit model and effort changes for live Codex threads, and the CLI's command elsewhere (AFT-9). The alternatives are reselecting on every return and requiring CLI entry for all settings.
 
 - 2026-12-21, macos-agent-desktop MD1 (provisional, tbd). Use the in-process observer for local macOS terminals and the negotiated bridge for Linux SSH hosts. Remote macOS agent hosting stays outside this change.

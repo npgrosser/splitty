@@ -1,5 +1,5 @@
-//! Native controls are interpreted by a CLI, outside message delivery.
-//! The menu edits the draft. Only an explicit handoff copies it to the clipboard.
+//! Commands and skills of the CLI. The menu only edits the draft. A command
+//! runs like any other message: typed into the terminal.
 use super::*;
 
 struct Choice<'a> {
@@ -68,10 +68,7 @@ pub(super) fn builtin(backend: &str) -> &'static [(&'static str, &'static str)] 
     }
 }
 
-fn choices<'a>(frame: &'a Frame, query: &str) -> Vec<Choice<'a>> {
-    let Some(s) = frame.selected() else {
-        return vec![];
-    };
+fn choices<'a>(frame: &'a Frame, cli: &str, query: &str) -> Vec<Choice<'a>> {
     if !query.starts_with(['/', '$']) || query.len() > 96 || query.contains(char::is_control) {
         return vec![];
     }
@@ -80,7 +77,7 @@ fn choices<'a>(frame: &'a Frame, query: &str) -> Vec<Choice<'a>> {
             return vec![];
         }
         let mut args = vec![];
-        if command == "/model" && s.backend == "codex" {
+        if command == "/model" && cli == "codex" {
             if let Some(list) = &frame.models {
                 args.extend(
                     list.choices
@@ -100,15 +97,15 @@ fn choices<'a>(frame: &'a Frame, query: &str) -> Vec<Choice<'a>> {
                 );
             }
         }
-        for &(name, options) in settings::native_options(&s.backend) {
+        for &(name, options) in settings::native_options(cli) {
             if name == command {
                 for arg in options.iter().filter(|arg| arg.starts_with(value)) {
                     args.push(Choice {
                         token: format!("{command} {arg}"),
                         description: if command == "/effort" || arg.starts_with("--reasoning=") {
-                            "Reasoning effort in Terminal"
+                            "Reasoning effort"
                         } else {
-                            "Model in Terminal"
+                            "Model"
                         },
                         source: "CLI",
                     });
@@ -117,7 +114,7 @@ fn choices<'a>(frame: &'a Frame, query: &str) -> Vec<Choice<'a>> {
         }
         return args;
     }
-    let builtins = builtin(&s.backend);
+    let builtins = builtin(cli);
     let known = builtins.iter().map(|(token, description)| Choice {
         token: (*token).to_owned(),
         description,
@@ -162,30 +159,21 @@ fn choices<'a>(frame: &'a Frame, query: &str) -> Vec<Choice<'a>> {
     list
 }
 
-fn control(frame: &Frame, draft: &str) -> bool {
-    let Some(s) = frame.selected() else {
-        return false;
-    };
-    if builtin(&s.backend).is_empty() {
+fn control(cli: &str, draft: &str) -> bool {
+    if builtin(cli).is_empty() {
         return false;
     }
-    let token = draft.split_whitespace().next().unwrap_or_default();
-    if frame.skills.iter().any(|skill| skill.token == token) {
+    // For the shell. It works like that only at the very beginning.
+    if draft.starts_with('!') {
         return true;
     }
-    if s.backend == "codex"
-        && token.starts_with('$')
-        && token[1..]
-            .bytes()
-            .next()
-            .is_none_or(|b| b.is_ascii_lowercase())
-    {
-        return token[1..]
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'));
+    let token = draft.split_whitespace().next().unwrap_or_default();
+    // A skill is part of a message, and the history records it as one.
+    if token.starts_with('$') {
+        return false;
     }
     // A native command may exist even when its plugin wasn't discovered.
-    // Keep absolute paths and ordinary prose on the normal message route.
+    // Absolute paths and ordinary prose are messages.
     token.starts_with('/')
         && !token[1..].contains('/')
         && token[1..]
@@ -195,27 +183,13 @@ fn control(frame: &Frame, draft: &str) -> bool {
 
 impl Panel {
     pub(in crate::workspace::agent) fn native_draft(&self, cx: &App) -> bool {
-        self.command_only || control(&self.frame, self.draft.read(cx).value().as_ref())
+        self.is_command(&self.draft.read(cx).value())
     }
 
-    pub(super) fn handoff_ready(&self, cx: &App) -> bool {
-        let text = self.draft.read(cx).value();
-        let text = text.trim();
-        !self.busy()
-            && self.draft_images().is_empty()
-            && self
-                .frame
-                .target
-                .as_ref()
-                .is_some_and(|t| self.draft_for.as_ref() == Some(&t.address))
-            && self.frame.selected().is_some_and(|s| {
-                !waiting(s)
-                    && s.state.stale != Some(true)
-                    && s.state.source != Some(StateSource::Cached)
-            })
-            && text.len() > 1
-            && !text.contains(char::is_control)
-            && control(&self.frame, text)
+    /// Judged by what reaches the CLI.
+    pub(in crate::workspace::agent) fn is_command(&self, draft: &str) -> bool {
+        let text = crate::workspace::agent::typing::clean(draft);
+        self.cli().is_some_and(|cli| control(cli, &text))
     }
 
     fn suggestions(&self, cx: &App) -> Vec<Choice<'_>> {
@@ -228,7 +202,9 @@ impl Panel {
         {
             return vec![];
         }
-        choices(&self.frame, &draft.value())
+        self.cli()
+            .map(|cli| choices(&self.frame, cli, &draft.value()))
+            .unwrap_or_default()
     }
 
     fn pick(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,7 +289,7 @@ impl Panel {
             let token = c.token.to_owned();
             let id = token.clone();
             let description = if c.description.is_empty() {
-                "Open in Terminal"
+                "Run in the terminal"
             } else {
                 c.description
             };
@@ -351,7 +327,6 @@ impl Panel {
 
     pub(super) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.open = false;
-        self.command_only = self.frame.selected().and_then(worker::mode).is_none();
         if self.draft.read(cx).value().is_empty() {
             self.draft.update(cx, |d, cx| d.insert("/", window, cx));
         }
@@ -361,57 +336,20 @@ impl Panel {
         self.follow_draft_resize();
         cx.notify();
     }
-
-    pub(in crate::workspace::agent) fn handoff(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.handoff_ready(cx) {
-            return;
-        }
-        let draft = self.draft.read(cx).value();
-        let owner = self.owner.clone();
-        let route = self.route.clone();
-        let target = self.frame.target.clone();
-        // Switching updates this panel. Run outside the current panel borrow.
-        window.defer(cx, move |window, cx| {
-            let _ = owner.update(cx, |owner, cx| {
-                if !owner.agent_current(&route) {
-                    return;
-                }
-                let Some(panel) = owner
-                    .panes
-                    .get(&route.pane_key())
-                    .filter(|pane| pane.show_agent && pane.route == route)
-                    .and_then(|pane| pane.agent.as_ref())
-                    .cloned()
-                else {
-                    return;
-                };
-                let p = panel.read(cx);
-                if p.frame.target != target
-                    || p.draft.read(cx).value() != draft
-                    || !p.handoff_ready(cx)
-                {
-                    return;
-                }
-                cx.write_to_clipboard(ClipboardItem::new_string(draft.trim().to_owned()));
-                if target.is_some_and(|t| !t.automatic()) {
-                    // A pinned destination need not own this terminal.
-                    panel.update(cx, |p, cx| {
-                        p.show_command_copied(cx);
-                    });
-                    return;
-                }
-                panel.update(cx, |p, cx| {
-                    p.command_only = false;
-                    p.draft.update(cx, |d, cx| d.set_value("", window, cx));
-                });
-                owner.switch_agent(&route, window, cx);
-            });
-        });
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_command_is_judged_by_what_reaches_the_cli() {
+        let is = |draft: &str| {
+            let text = crate::workspace::agent::typing::clean(draft);
+            super::control("codex", &text)
+        };
+        assert!(is("!pwd") && is("\u{7}!pwd") && is("/model") && is("\u{7}/model"));
+        assert!(!is(" !pwd") && !is("\n!pwd") && !is("a !pwd"));
+    }
+
     use super::{choices, control, worker, Address, Frame, Session, Status};
     use agentctl_protocol::SessionState;
 
@@ -443,23 +381,33 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(choices(&frame, "/model")[0].source, "CLI");
-        assert_eq!(choices(&frame, "/rep")[0].token, "$report");
-        assert_eq!(choices(&frame, "$sum")[0].description, "Summarize tests");
-        assert!(choices(&frame, "/other").is_empty());
-        assert!(choices(&frame, "/model arg").is_empty());
-        for command in ["/model", "$report example", "/internal-foo arg"] {
-            assert!(control(&frame, command));
+        assert_eq!(choices(&frame, "codex", "/model")[0].source, "CLI");
+        assert_eq!(choices(&frame, "codex", "/rep")[0].token, "$report");
+        assert_eq!(
+            choices(&frame, "codex", "$sum")[0].description,
+            "Summarize tests"
+        );
+        assert!(choices(&frame, "codex", "/other").is_empty());
+        assert!(choices(&frame, "codex", "/model arg").is_empty());
+        for command in ["/model", "/internal-foo arg"] {
+            assert!(control("codex", command));
         }
-        for text in ["/home/me/demo", "Describe /model", "hello", "$HOME"] {
-            assert!(!control(&frame, text));
+        for text in [
+            "/home/me/demo",
+            "Describe /model",
+            "hello",
+            "$HOME",
+            "$report x",
+        ] {
+            assert!(!control("codex", text));
         }
         assert_eq!(
-            choices(&frame, "/model --reasoning=h")[0].token,
+            choices(&frame, "codex", "/model --reasoning=h")[0].token,
             "/model --reasoning=high"
         );
-        assert!(choices(&frame, "/model --reasoning=h\n").is_empty());
+        assert!(choices(&frame, "codex", "/model --reasoning=h\n").is_empty());
+        // The commands do not depend on a known conversation.
         frame.target = None;
-        assert!(choices(&frame, "/").is_empty());
+        assert!(!choices(&frame, "codex", "/").is_empty());
     }
 }

@@ -203,6 +203,7 @@ impl Agents {
             | Input::Suspend
             | Input::Resume
             | Input::SetModel(..)
+            | Input::Observe(_)
             | Input::Send(..)
                 if panel && self.has_shell(self.panels[&route]) => {}
             _ => return Err(invalid()),

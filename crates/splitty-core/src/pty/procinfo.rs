@@ -6,7 +6,9 @@
 #[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(target_os = "macos")]
-pub use darwin::{darwin_children, darwin_cwd, darwin_process, darwin_usage, DarwinProcess};
+pub use darwin::{
+    darwin_children, darwin_cwd, darwin_path, darwin_process, darwin_usage, DarwinProcess,
+};
 
 /// Information about a running process.
 #[derive(Clone, Debug, Default)]

@@ -17,20 +17,30 @@ Workspace smoke runs use a fresh helper and leave existing desktops alone.
 
 On Linux, macOS and Windows with WSL, recognized local agents get a [Terminal / Chat switch](agent-sessions.md).
 Compatible Linux SSH screens use the bridge for the owning connection.
+[Architecture](architecture.md#agent-session-view) explains how input and history are separated. Keep that
+separation: a message goes only into the terminal of its pane, and nothing about the displayed history may
+decide who receives it.
+
+- `workspace/agent/prompt.rs` knows the input lines and dialogs of the CLIs. When a CLI changes its layout, add
+  its screen to the tests there. `typing.rs` types, `live.rs` decides between composer and embedded terminal.
+- `splitty-agent/src/host/identity.rs` decides which conversation a terminal shows, `host/claude.rs` reads
+  Claude's records about its processes. Test new evidence there first.
+- The CLIs used for verification: Claude Code 2.1.356, Codex 0.179.0, Antigravity 1.6.2 and OpenCode 2.0.29.
+  After an update of a CLI, check: start, first message, a message while it works, Stop, an approval, `/model`,
+  a new conversation, the session list, and for Claude Code `←`, `claude agents` and `claude attach` in two
+  terminals at once.
+- Not verified on a device: macOS and a real SSH host.
+
 The signed Mac app needs the four SSH server archives inside the adjacent
 `splitty` executable. It owns new desktop connections. The separately
 distributed macOS SSH host binary serves a different role. Run the signed
 helper test when packing the app, before creating its disk image.
-The tab picker starts advertised CLIs in Chat. Codex resume identity requires
-a new terminal with the per-PTY token and a live native thread. Keep the optional
-expert confirmation single-use and separate from profile inheritance.
+The tab picker starts advertised CLIs in Chat. Keep the optional expert confirmation
+single-use and separate from profile inheritance.
 The drawer's Agents overview also finds ordinary CLI tabs without opening chat.
 The agent composer stages images locally in `workspace/agent/media.rs` and
 rechecks the destination after the existing source paste operation. Preserve
 ordinary text paste, clipboard bitmaps on Windows, TIFF on macOS and the no-resend rule.
-The view lives under `workspace/agent`, the native adapter in `splitty-agent`. Keep source
-and terminal checks in place when changing focus or moving panes between
-windows. Receipts persist independently of terminal and window lifetime.
 
 ## Working on it
 

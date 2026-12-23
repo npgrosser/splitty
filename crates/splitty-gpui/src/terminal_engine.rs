@@ -5,6 +5,8 @@
 //! borrows the engine; its lending row/cell API prevents snapshot invalidation.
 mod ffi;
 mod links;
+mod screen;
+pub use screen::Screen;
 mod search;
 pub use search::{SearchHighlight, SearchProgress, SearchSnapshot};
 

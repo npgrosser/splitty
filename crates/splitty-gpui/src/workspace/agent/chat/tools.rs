@@ -77,6 +77,7 @@ fn summary(tool: &Activity, input: Option<&Activity>) -> String {
                 .or_else(|| v.get("arguments"))
                 .or_else(|| v.get(0))
                 .unwrap_or(v);
+            let object = object["questions"].get(0).unwrap_or(object);
             [
                 "command",
                 "file_path",
@@ -85,21 +86,31 @@ fn summary(tool: &Activity, input: Option<&Activity>) -> String {
                 "query",
                 "pattern",
                 "url",
+                "question",
+                "skill",
+                "subject",
                 "description",
                 "text",
+                "message",
+                "prompt",
             ]
             .iter()
             .find_map(|k| object[*k].as_str())
         })
-        .unwrap_or(raw);
+        // Structured input without a telling field is one click away.
+        .unwrap_or(if parsed.is_some() { "" } else { raw });
     let sample = excerpt(preview, 105)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let name = match tool.name.strip_prefix("mcp__") {
+        Some(name) => name.replacen("__", " · ", 1),
+        None => tool.name.clone(),
+    };
     if sample.is_empty() {
-        tool.name.clone()
+        name
     } else {
-        format!("{} · {sample}", tool.name)
+        format!("{name} · {sample}")
     }
 }
 
@@ -241,6 +252,11 @@ mod tests {
         tool.detail = Some(r#"{"input":{"path":"lib.rs"},"error":"denied"}"#.into());
         assert_eq!(summary(&tool, None), "Command · lib.rs");
         assert_eq!(parts(&tool, None)[1], ("Error", "denied".into()));
+        tool.detail = Some(r#"{"questions":[{"question":"Which format?","options":[]}]}"#.into());
+        assert_eq!(summary(&tool, None), "Command · Which format?");
+        tool.name = "mcp__tracker__list_issues".into();
+        tool.detail = Some(r#"{"limit":5}"#.into());
+        assert_eq!(summary(&tool, None), "tracker · list_issues");
         tool.truncated = true;
         tool.detail = Some("{partial".into());
         assert_eq!(parts(&tool, None), [("Partial detail", "{partial".into())]);

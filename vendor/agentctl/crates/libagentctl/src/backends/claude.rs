@@ -28,6 +28,10 @@ const ANCHOR_MAX_LEN: usize = 4096;
 const CONTINUATION_TAIL_BYTES: u64 = 256 * 1024;
 const DETAIL_MAX_BYTES: usize = 256;
 const TURN_MAP_LIMIT: usize = 65_536;
+/// Background moves followed to find a history.
+const MOVES: usize = 8;
+/// How long a listing waits for Claude to print a new name.
+const NAME_WAIT: Duration = Duration::from_millis(400);
 /// Explicit Claude adapter configuration. Defaults respect native environment.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -125,6 +129,27 @@ impl ClaudeBackend {
         serde_json::from_slice(&output.stdout)
             .map_err(|_| Error::incompatible("claude", "session/list"))
     }
+    /// Let Claude print names that have no redacted form yet. The records
+    /// already tell which sessions exist, and the command can wait seconds for
+    /// Claude's background service. It then teaches the names to a later
+    /// listing, and no session is missing meanwhile.
+    async fn printed_names(
+        &self,
+        input: &SessionListInput,
+        rows: &[registry::Row],
+    ) -> Option<Vec<Value>> {
+        if !self.names().ask(std::time::Instant::now()) {
+            return None;
+        }
+        let (this, input, rows) = (self.clone(), input.clone(), rows.to_vec());
+        let run = tokio::spawn(async move {
+            let printed = this.listed(&input).await.ok();
+            let now = std::time::Instant::now();
+            this.names().answer(&rows, printed.as_deref(), now);
+            printed
+        });
+        tokio::time::timeout(NAME_WAIT, run).await.ok()?.ok()?
+    }
     async fn registry(&self, session: &Session) -> Result<Value> {
         let pid = session.pid.ok_or_else(|| {
             Error::new(
@@ -149,34 +174,77 @@ impl ClaudeBackend {
         }
         Ok(value)
     }
-    async fn transcript(&self, session: &Session) -> Result<PathBuf> {
-        self.with_transcript(session, Ok).await
+    /// Find the session's transcript and use it, in one blocking task: a
+    /// watch asks for every session's transcript on every poll. The flag tells
+    /// whether the transcript is the session's own.
+    async fn find_and_use<T: Send + 'static>(
+        &self,
+        session: &Session,
+        use_it: impl FnOnce(PathBuf, bool) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (root_id, child) = transcript_identity(session)?;
+        let key = session.id.clone();
+        let (root_id, child) = (root_id.to_owned(), child.map(str::to_owned));
+        let root = self.root()?.to_owned();
+        let cache = Arc::clone(&self.transcripts);
+        tokio::task::spawn_blocking(move || {
+            let projects = root.join("projects");
+            let own = lookup_transcript_cached(&cache, &projects, &key, &root_id, child.as_deref());
+            match own {
+                Ok(path) => use_it(path, true),
+                Err(error) if child.is_some() => Err(error),
+                // Never cached: the next prompt creates the session's own file.
+                Err(error) => match earlier_transcript(&root, &root_id) {
+                    Some(path) => use_it(path, false),
+                    None => Err(error),
+                },
+            }
+        })
+        .await
+        .map_err(|_| Error::new(ErrorCode::Internal, "Claude transcript task failed"))?
     }
 
-    /// Find the session's transcript and use it, in one blocking task: a
-    /// watch asks for every session's transcript on every poll.
     async fn with_transcript<T: Send + 'static>(
         &self,
         session: &Session,
         use_it: impl FnOnce(PathBuf) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (root_id, child) = transcript_identity(session)?;
-        let key = session.id.clone();
-        let (root_id, child) = (root_id.to_owned(), child.map(str::to_owned));
-        let projects = self.root()?.join("projects");
-        let cache = Arc::clone(&self.transcripts);
-        tokio::task::spawn_blocking(move || {
-            use_it(lookup_transcript_cached(
-                &cache,
-                &projects,
-                &key,
-                &root_id,
-                child.as_deref(),
-            )?)
-        })
-        .await
-        .map_err(|_| Error::new(ErrorCode::Internal, "Claude transcript task failed"))?
+        self.find_and_use(session, |path, _| use_it(path)).await
     }
+}
+
+/// What Claude's supervisor keeps about a background session.
+fn job(root: &Path, id: &str) -> Option<Value> {
+    uuid::Uuid::parse_str(id).ok()?;
+    let path = root.join("jobs").join(id.get(..8)?).join("state.json");
+    let state: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (state["sessionId"] == id).then_some(state)
+}
+
+/// The task of a background session. Claude's own list shows it until the
+/// session has a name.
+fn intent(root: &Path, id: &str) -> Option<String> {
+    let state = job(root, id)?;
+    let text = state["displayIntent"]
+        .as_str()
+        .or(state["intent"].as_str())?;
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    Some(truncate_utf8(line.trim(), 160))
+}
+
+/// Moving a session to the background gives it a new ID, but no transcript
+/// until its next prompt. Until then it shows the history it came from.
+fn earlier_transcript(root: &Path, id: &str) -> Option<PathBuf> {
+    let projects = root.join("projects");
+    let mut id = id.to_owned();
+    for _ in 0..MOVES {
+        id = job(root, &id)?["movedFromSessionId"].as_str()?.to_owned();
+        uuid::Uuid::parse_str(&id).ok()?;
+        if let Ok(path) = find_transcript(&projects, &id, None) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn lookup_transcript_cached(
@@ -313,14 +381,13 @@ impl Backend for ClaudeBackend {
             .and_then(|rows| self.names().show(rows, std::time::Instant::now()));
         let rows = match shown {
             Some(rows) => rows,
-            None => {
-                let printed = self.listed(input).await?;
-                if let Some(rows) = &native {
-                    self.names()
-                        .learn(rows, &printed, std::time::Instant::now());
-                }
-                printed
-            }
+            None => match &native {
+                None => self.listed(input).await?,
+                Some(rows) => match self.printed_names(input, rows).await {
+                    Some(printed) => printed,
+                    None => self.names().show_known(rows),
+                },
+            },
         };
         let mut sessions = vec![];
         for row in rows {
@@ -379,6 +446,12 @@ impl Backend for ClaudeBackend {
             }
             if let Some(id) = row["id"].as_str() {
                 session.ext.insert("background_id".into(), id.into());
+                if session.name.as_deref().is_none_or(|name| name == id) {
+                    // Native text without Claude's redaction, so not a name.
+                    if let Some(text) = intent(self.root()?, &session.id) {
+                        session.ext.insert("intent".into(), text.into());
+                    }
+                }
             }
             let reg = self.registry(&session).await.ok();
             let status_updated_at = native_row
@@ -406,9 +479,11 @@ impl Backend for ClaudeBackend {
             } else {
                 ReceiveMode::None
             });
-            let transcript = self.transcript(&session).await.ok();
+            let transcript = self.find_and_use(&session, |path, own| Ok((path, own)));
+            let transcript = transcript.await.ok();
             session.can_read = transcript.is_some();
-            if let Some(path) = transcript {
+            // Subagents belong to the session that started them.
+            if let Some((path, true)) = transcript {
                 let parent = session.clone();
                 let check_continuation = session.state.status == Status::Offline;
                 let directory = path.with_extension("").join("subagents");
@@ -1658,13 +1733,15 @@ fn image_companion(value: &Value) -> bool {
 // Only number a one-to-one set of direct user attachments. A missing
 // source or tool result must not shift numbers onto unrelated images.
 fn paste_numbers(value: &Value) -> Vec<u32> {
-    let Some(ids) = value["imagePasteIds"].as_array() else {
+    let queued = value["type"] == "attachment";
+    let record = if queued { &value["attachment"] } else { value };
+    let Some(ids) = record["imagePasteIds"].as_array() else {
         return vec![];
     };
-    let Some(blocks) = value["message"]["content"].as_array() else {
+    let Some(blocks) = content(value).as_array() else {
         return vec![];
     };
-    if value["type"] != "user"
+    if !(queued || value["type"] == "user")
         || ids.len() > 128
         || blocks.iter().any(|b| b["type"] == "tool_result")
         || blocks.iter().filter(|b| b["type"] == "image").count() != ids.len()
@@ -1685,8 +1762,16 @@ fn paste_numbers(value: &Value) -> Vec<u32> {
     numbers
 }
 
+fn content(value: &Value) -> &Value {
+    if value["type"] == "attachment" {
+        &value["attachment"]["prompt"]
+    } else {
+        &value["message"]["content"]
+    }
+}
+
 fn image_sources(value: &Value) -> impl Iterator<Item = &Value> {
-    value["message"]["content"]
+    content(value)
         .as_array()
         .into_iter()
         .flatten()
@@ -1719,7 +1804,11 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
     }
     let kind = value["type"].as_str().unwrap_or("");
     // Auto-compaction writes its context recap with a synthetic user role.
-    if kind == "user" && (value["isCompactSummary"] == true || image_companion(value)) {
+    // Loaded skills, reminders and image paths are context for the model too.
+    if kind == "user"
+        && (value["isCompactSummary"] == true
+            || (value["isMeta"] == true && value["origin"].is_null()))
+    {
         return Ok(None);
     }
     let attachment = &value["attachment"];
@@ -1734,6 +1823,11 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
                 .filter_map(|b| b["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            // Claude Code completes an interrupted turn with this on resume
+            // and does not show it.
+            if value["message"]["model"] == "<synthetic>" && text == "No response requested." {
+                return Ok(None);
+            }
             if text.is_empty() {
                 if !images || image_sources(value).next().is_none() {
                     return Ok(None);
@@ -1844,10 +1938,24 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
                 ),
                 _ => return Ok(None),
             };
-            let text = attachment["prompt"]
-                .as_str()
-                .ok_or_else(|| Error::incompatible("claude", "queued command"))?
-                .to_string();
+            // A message sent during a turn has the same blocks as any other.
+            let text = match &attachment["prompt"] {
+                Value::String(text) => text.clone(),
+                Value::Array(blocks) => {
+                    let text = blocks
+                        .iter()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if text.is_empty() && blocks.iter().any(|b| b["type"] == "image") {
+                        "[Image]".to_owned()
+                    } else {
+                        text
+                    }
+                }
+                _ => return Err(Error::incompatible("claude", "queued command")),
+            };
             if text.is_empty() {
                 return Ok(None);
             }

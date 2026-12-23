@@ -29,6 +29,9 @@ pub enum Input {
     Send(u64, Target, String),
     SetModel(u64, Target, ModelChange),
     Close,
+    /// Only for hosts whose frames carry `shown`. Others end the stream on
+    /// an input they do not know.
+    Observe(Facts),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +228,23 @@ impl Remote {
     }
 }
 
+/// Visible text only helps to find a conversation. Many large terminals can
+/// have too much of it for one message.
+fn drop_largest_screen(input: &mut Input) -> bool {
+    let facts: Vec<&mut Facts> = match input {
+        Input::Observe(facts) => vec![facts],
+        Input::Index(query) => query.facts.values_mut().collect(),
+        _ => return false,
+    };
+    facts
+        .into_iter()
+        .map(|facts| &mut facts.screen)
+        .filter(|screen| screen.is_some())
+        .max_by_key(|screen| screen.as_ref().map_or(0, String::len))
+        .and_then(Option::take)
+        .is_some()
+}
+
 impl Hub {
     pub fn start_remote(
         send: impl Fn(serde_json::Value) -> io::Result<()> + Send + 'static,
@@ -235,10 +255,18 @@ impl Hub {
         let hub = Self::run(move |clients| async move {
             let (tx, mut controls) = mpsc::channel(16);
             let dispatch = async move {
-                while let Some((id, input)) = controls.recv().await {
-                    let message =
-                        serde_json::json!({"type":"agent.control","route":id,"input":input});
-                    if serde_json::to_writer(Remaining(256 * 1024), &message).is_err() {
+                while let Some((id, mut input)) = controls.recv().await {
+                    let envelope = |input: &Input| {
+                        let message =
+                            serde_json::json!({"type":"agent.control","route":id,"input":input});
+                        let fits = serde_json::to_writer(Remaining(256 * 1024), &message).is_ok();
+                        (message, fits)
+                    };
+                    let (mut message, mut fits) = envelope(&input);
+                    while !fits && drop_largest_screen(&mut input) {
+                        (message, fits) = envelope(&input);
+                    }
+                    if !fits {
                         let (Input::Send(seq, _, _) | Input::SetModel(seq, _, _)) = input else {
                             return Err(invalid());
                         };
@@ -302,12 +330,17 @@ async fn desktop_routes(
                 message = &mut incoming => {
                     let (id, output) = message?.ok_or_else(invalid)?;
                     match (routes.get(&id), output) {
-                        (Some(Route::Panel(frames,_)), Output::Frame(frame)) => { let _ = frames.send(frame); }
+                        (Some(Route::Panel(frames,_,takes)), Output::Frame(frame)) => {
+                            takes.send_if_modified(|old| {
+                                !std::mem::replace(old, frame.shown.is_some()) && *old
+                            });
+                            let _ = frames.send(frame);
+                        }
                         (Some(Route::Index(results)), Output::Index(index)) => { let _ = results.send(index); }
-                        (Some(Route::Panel(_,ack)), Output::Ack(seq,result)) => {
+                        (Some(Route::Panel(_,ack,_)), Output::Ack(seq,result)) => {
                             if let Err(mpsc::error::TrySendError::Full(_)) = ack.try_send((seq,result)) { return Err(invalid()); }
                         }
-                        (Some(Route::Panel(_, _)), Output::Closed) => { routes.remove(&id); }
+                        (Some(Route::Panel(..)), Output::Closed) => { routes.remove(&id); }
                         // A final update may cross a close on the wire.
                         (None, _) if id > 0 && id <= next => {}
                         _ => return Err(invalid()),
@@ -337,7 +370,12 @@ async fn desktop_routes(
 
 type Ack = (u64, Result<(), String>);
 enum Route {
-    Panel(watch::Sender<Arc<Frame>>, mpsc::Sender<Ack>),
+    /// The last part tells the forwarder that this host takes `Facts`.
+    Panel(
+        watch::Sender<Arc<Frame>>,
+        mpsc::Sender<Ack>,
+        watch::Sender<bool>,
+    ),
     Index(watch::Sender<Arc<Index>>),
 }
 
@@ -350,9 +388,10 @@ fn attach(
     match client {
         Subscriber::Panel(client) => {
             let (ack, replies) = mpsc::channel(1);
-            let route = Route::Panel(client.frames.clone(), ack);
+            let (takes_facts, takes) = watch::channel(false);
+            let route = Route::Panel(client.frames.clone(), ack, takes_facts);
             tasks.spawn(async move {
-                forward(id, client, &tx, replies).await?;
+                forward(id, client, &tx, replies, takes).await?;
                 tx.send((id, Input::Close)).await.map_err(|_| invalid())?;
                 Ok(id)
             });
@@ -386,15 +425,30 @@ async fn forward(
     mut client: Client,
     tx: &Upstream,
     mut replies: mpsc::Receiver<Ack>,
+    mut takes: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let send = |input| async move { tx.send((id, input)).await.map_err(|_| invalid()) };
 
     let mut serial = 0u64;
+    let mut reported = None;
     loop {
+        let takes_facts = *takes.borrow_and_update();
+        let facts = client.facts.borrow_and_update().clone();
+        if let Some(facts) = facts.filter(|_| takes_facts) {
+            if reported.as_ref() != Some(&facts) {
+                send(Input::Observe(facts.clone())).await?;
+                reported = Some(facts);
+            }
+        }
         let request = tokio::select! {
             _ = client.frames.closed() => return Ok(()),
             _ = replies.recv() => return Ok(()),
             request = client.requests.recv() => request,
+            _ = super::reported(&mut client.facts), if takes_facts => continue,
+            result = takes.changed(), if !takes_facts => match result {
+                Ok(()) => continue,
+                Err(_) => return Ok(()),
+            },
         };
         match request {
             None => return Ok(()),
