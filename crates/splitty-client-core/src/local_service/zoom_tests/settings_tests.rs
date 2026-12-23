@@ -75,7 +75,8 @@ fn edit(field: F) -> SettingsEdit {
             F::AutoForwardPorts => V::Bool(true),
             F::TabsShowSplit | F::TabsShowFloat | F::TabsShowMaximize => V::Bool(false),
             F::TabsCloseButton => V::Text("active".into()),
-            F::TabsLocked => V::Bool(true),
+            F::TabsLocked | F::AgentsOpenInChat => V::Bool(true),
+            F::AgentsEnabled => V::Bool(false),
             F::EditorFile | F::EditorFolder => V::Text("zed".into()),
             F::DrawerWidth => V::Number(240.0),
             F::NotificationEnabled

@@ -901,7 +901,7 @@ impl Backend for ClaudeBackend {
         })
         .await
     }
-    async fn active_goal(&self, session: &Session) -> Result<Option<bool>> {
+    async fn goal(&self, session: &Session) -> Result<Option<crate::Goal>> {
         let (root, child) = transcript_identity(session)?;
         if child.is_some() || session.continued_in.is_some() {
             return Ok(None);
@@ -1429,7 +1429,7 @@ fn record_prompt_id(value: &Value) -> Option<&str> {
 
 // Claude Code 2.1.353 writes goal_status on set, evaluation and clear.
 // Only inspect complete, recent records. The goal can predate a chat page.
-fn read_goal(path: &Path, id: &str) -> Result<Option<bool>> {
+fn read_goal(path: &Path, id: &str) -> Result<Option<crate::Goal>> {
     const LIMIT: u64 = 4 << 20;
     let mut file = open_owned_file(path)?;
     let length = file
@@ -1476,7 +1476,9 @@ fn read_goal(path: &Path, id: &str) -> Result<Option<bool>> {
             Some("attachment") => match attachment["type"].as_str() {
                 Some("goal_status") => {
                     return Ok(attachment["met"].as_bool().map(|met| {
-                        !met && attachment["failed"] != true && attachment["paused"] != true
+                        let active =
+                            !met && attachment["failed"] != true && attachment["paused"] != true;
+                        crate::Goal::new(active, attachment["condition"].as_str())
                     }));
                 }
                 Some("max_turns_reached" | "hook_non_blocking_error") => return Ok(None),

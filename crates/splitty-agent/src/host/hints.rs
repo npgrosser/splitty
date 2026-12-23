@@ -5,7 +5,7 @@ use std::time::Instant;
 
 #[derive(Default)]
 struct Values {
-    goal: Option<(bool, Instant)>,
+    goal: Option<(libagentctl::Goal, Instant)>,
     skills: Vec<Skill>,
     models: Option<ModelCatalog>,
 }
@@ -80,7 +80,10 @@ impl Hints {
             let values = hints.values.borrow();
             frame.skills.clone_from(&values.skills);
             frame.models.clone_from(&values.models);
-            frame.active_goal = fresh(values.goal);
+            let goal = fresh(&values.goal);
+            frame.active_goal = goal.map(|g| g.active);
+            let active = goal.filter(|g| g.active);
+            frame.goal = active.and_then(|g| g.objective.clone());
         }
     }
 }
@@ -138,9 +141,9 @@ fn bounded_models(raw: libagentctl::NativeModels) -> Option<ModelCatalog> {
     })
 }
 
-fn fresh(goal: Option<(bool, Instant)>) -> Option<bool> {
-    goal.filter(|(_, at)| at.elapsed() < Duration::from_secs(8))
-        .map(|(active, _)| active)
+fn fresh<T>(goal: &Option<(T, Instant)>) -> Option<&T> {
+    let goal = goal.as_ref()?;
+    (goal.1.elapsed() < Duration::from_secs(8)).then_some(&goal.0)
 }
 
 async fn goals(host: Arc<Host>, session: Session, tx: &watch::Sender<Values>) {
@@ -148,13 +151,14 @@ async fn goals(host: Arc<Host>, session: Session, tx: &watch::Sender<Values>) {
         return;
     };
     loop {
-        let goal = tokio::time::timeout(Duration::from_secs(2), backend.active_goal(&session))
+        let goal = tokio::time::timeout(Duration::from_secs(2), backend.goal(&session))
             .await
             .ok()
             .and_then(Result::ok)
             .flatten();
+        let pause = if goal.is_some() { 3 } else { 6 };
         tx.send_modify(|v| v.goal = goal.map(|value| (value, Instant::now())));
-        tokio::time::sleep(Duration::from_secs(if goal.is_some() { 3 } else { 6 })).await;
+        tokio::time::sleep(Duration::from_secs(pause)).await;
     }
 }
 
@@ -219,8 +223,8 @@ mod tests {
     #[test]
     fn expired_goals_are_never_reported_as_active() {
         let now = Instant::now();
-        assert_eq!(fresh(Some((true, now))), Some(true));
-        assert_eq!(fresh(Some((false, now))), Some(false));
-        assert_eq!(fresh(Some((true, now - Duration::from_secs(9)))), None);
+        assert_eq!(fresh(&Some((true, now))), Some(&true));
+        assert_eq!(fresh(&Some((false, now))), Some(&false));
+        assert_eq!(fresh(&Some((true, now - Duration::from_secs(9)))), None);
     }
 }

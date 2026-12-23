@@ -12,7 +12,7 @@ use super::*;
 use crate::terminal::{pasted, Pasted, PastedFile};
 use crate::workspace::shell_profiles::agent_color;
 use agentctl_protocol::Activity;
-use gpui_kit::component::input::Paste;
+use gpui_kit::component::input::{InlineTokenClickEvent, Paste};
 use records::{record, Record};
 use time::Date;
 
@@ -569,7 +569,7 @@ impl Panel {
                     .child(
                         gpui_kit::img(t.image)
                             .size_full()
-                            .object_fit(gpui_kit::ObjectFit::Contain),
+                            .object_fit(gpui_kit::ObjectFit::Cover),
                     )
                     .when_some(number, |image, n| {
                         image.child(
@@ -712,7 +712,16 @@ impl Panel {
             row()
                 .gap_2()
                 .pl_1()
-                .child(Icon::new(icon).size(chrome_rems(15.)).text_color(color))
+                .child(if self.steps_run(tools) {
+                    let place = self.running.clone();
+                    crate::workspace::working::turning_room(chrome_rems(15.), place)
+                        .into_any_element()
+                } else {
+                    Icon::new(icon)
+                        .size(chrome_rems(15.))
+                        .text_color(color)
+                        .into_any_element()
+                })
                 .child(
                     Button::new(SharedString::from(format!("tools-{id}")))
                         .ghost()
@@ -982,6 +991,7 @@ impl Panel {
 
     fn history(&self, s: &Session, cx: &mut Context<Self>) -> AnyElement {
         let filtered = self.searching || self.prompts;
+        self.running.set(None);
         // Whoever reads the end keeps it in view while content grows below.
         if !filtered && self.flash.is_none() && at_chat_end(&self.scroll) {
             self.scroll.scroll_to_bottom();
@@ -1182,7 +1192,7 @@ impl Panel {
             Stage::Dialog if !self.blocked() => (self.question().0.into(), theme.info),
             Stage::Dialog => (self.question().0.into(), theme.warning),
             Stage::Chat if self.active() => {
-                let label = session.map_or("Working", |s| self.turn_label(s));
+                let label = session.map_or("Working", |s| self.turn_word(s));
                 (label.into(), theme.info)
             }
             Stage::Chat => ("Ready".into(), theme.success),
@@ -1202,24 +1212,6 @@ impl Panel {
             self.compact,
             cx,
         );
-        if self.restoring.is_none()
-            && self.frame.active_goal == Some(true)
-            && session.is_some_and(|s| {
-                s.state.stale != Some(true) && s.state.source != Some(StateSource::Cached)
-            })
-        {
-            let transcript = session.is_some_and(|s| s.backend == "claude");
-            head = head.child(
-                caption(cx)
-                    .debug_selector(|| "agent-goal".into())
-                    .text_color(cx.theme().info)
-                    .child(if transcript {
-                        "Goal · transcript"
-                    } else {
-                        "Goal active"
-                    }),
-            );
-        }
         if self.stage() == Stage::Chat && matches!(self.cli(), Some("claude" | "codex" | "agy")) {
             head = head.child(
                 icon_button("sessions", IconName::List, "Show the sessions of this CLI")
@@ -1353,7 +1345,9 @@ impl Panel {
             !self.prompts && !self.searching && !self.frame.entries.is_empty(),
             |d| d.child(self.prompt_navigation(cx)),
         );
-        area = area.child(self.activity(s, cx));
+        area = area
+            .children(self.goal_text(s, cx))
+            .child(self.activity(s, cx));
         if let Some(notice) = &self.settings.notice {
             area = area.child(
                 row()
@@ -1378,6 +1372,21 @@ impl Panel {
             if let Some(choices) = self.choices_view(cx) {
                 area = area.child(choices);
             }
+            let panel = cx.entity().downgrade();
+            let open_marked =
+                move |click: &InlineTokenClickEvent, window: &mut Window, cx: &mut App| {
+                    let number = click.token().id().parse::<usize>().unwrap_or_default();
+                    let _ = panel.update(cx, |panel, cx| {
+                        let photo = number
+                            .checked_sub(1)
+                            .and_then(|i| panel.draft_images().get(i));
+                        let Some(preview) = photo.map(|p| p.preview.clone()) else {
+                            return;
+                        };
+                        let source = picture::Source::Draft(preview.key);
+                        panel.open_picture(preview.image, source, window, cx);
+                    });
+                };
             let photos = self.draft_images();
             let active = self.active();
             let stop = active && empty && photos.is_empty();
@@ -1464,38 +1473,33 @@ impl Panel {
                             let key = photo.preview.key.clone();
                             let image = photo.preview.image.clone();
                             let source = picture::Source::Draft(key.clone());
-                            let width = photo.preview.width as f32;
-                            let height = photo.preview.height as f32;
-                            let fit = (64. / width).min(44. / height);
+                            // Every picture gets a tile of the same height. A wide or
+                            // tall one shows its middle, a click all of it.
+                            let shape = photo.preview.width as f32 / photo.preview.height as f32;
+                            let width = (TILE * shape).clamp(TILE, TILE * 2.);
                             strip = strip.child(
-                                row()
-                                    .gap_1()
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .w(chrome_rems(width))
                                     .child(
                                         div()
                                             .id(SharedString::from(key.clone()))
                                             .debug_selector(|| "agent-draft-image".into())
-                                            .relative()
-                                            .rounded_md()
+                                            .w_full()
+                                            .h(chrome_rems(TILE))
+                                            .rounded(chrome_rems(8.))
                                             .overflow_hidden()
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .bg(cx.theme().background)
                                             .cursor_pointer()
-                                            .w(chrome_rems((fit * width).max(1.)))
-                                            .max_w_full()
-                                            .h(chrome_rems((fit * height).max(1.)))
+                                            .hover(|d| d.border_color(cx.theme().info))
                                             .child(
                                                 gpui_kit::img(photo.preview.image.clone())
                                                     .size_full()
-                                                    .object_fit(gpui_kit::ObjectFit::Contain),
-                                            )
-                                            .child(
-                                                caption(cx)
-                                                    .absolute()
-                                                    .bottom_0()
-                                                    .left_0()
-                                                    .px_1()
-                                                    .rounded_md()
-                                                    .bg(cx.theme().background.opacity(0.94))
-                                                    .text_color(cx.theme().foreground)
-                                                    .child(format!("#{}", i + 1)),
+                                                    .rounded(chrome_rems(7.))
+                                                    .object_fit(gpui_kit::ObjectFit::Cover),
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_picture(
@@ -1507,21 +1511,36 @@ impl Panel {
                                             })),
                                     )
                                     .child(
-                                        icon_button(
-                                            format!("remove-{key}"),
-                                            IconName::X,
-                                            "Remove image",
-                                        )
-                                        .debug_selector(|| "agent-remove-image".into())
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(self.media.busy())
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.remove_image(&key, window, cx);
-                                                this.focus_draft(window, cx);
-                                            }),
-                                        ),
+                                        caption(cx)
+                                            .text_center()
+                                            .child(format!("Image #{}", i + 1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            // Not a click on the picture below.
+                                            .occlude()
+                                            .top(chrome_rems(3.))
+                                            .right(chrome_rems(3.))
+                                            .rounded_full()
+                                            .bg(cx.theme().background.opacity(0.88))
+                                            .child(
+                                                icon_button(
+                                                    format!("remove-{key}"),
+                                                    IconName::X,
+                                                    "Remove image",
+                                                )
+                                                .debug_selector(|| "agent-remove-image".into())
+                                                .xsmall()
+                                                .compact()
+                                                .disabled(self.media.busy())
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.remove_image(&key, window, cx);
+                                                        this.focus_draft(window, cx);
+                                                    },
+                                                )),
+                                            ),
                                     ),
                             );
                         }
@@ -1565,6 +1584,25 @@ impl Panel {
                             })
                             .child(
                                 Textarea::new(&self.draft)
+                                    .token(|mark, _, cx| {
+                                        let color = cx.theme().info;
+                                        div()
+                                            .debug_selector(|| "agent-draft-mark".into())
+                                            .h(mark.line_height() * 0.9)
+                                            .flex()
+                                            .items_center()
+                                            .px_1p5()
+                                            .rounded(chrome_rems(6.))
+                                            .cursor_pointer()
+                                            .bg(color.opacity(if mark.is_selected() {
+                                                0.45
+                                            } else {
+                                                0.18
+                                            }))
+                                            .text_color(color)
+                                            .child(mark.token().label().clone())
+                                    })
+                                    .on_token_click(open_marked)
                                     .disabled(self.restoring.is_some())
                                     .appearance(false)
                                     .bordered(false)
@@ -1664,23 +1702,21 @@ impl Panel {
     }
 }
 
-// Shared geometry keeps the switch in place across both surfaces.
-/// Whether a session goes on without its terminal. None if nothing shows it.
-fn lifetime(s: &Session) -> Option<(&'static str, &'static str)> {
-    const TERMINAL: &str = "This terminal";
-    const BACKGROUND: &str = "Background";
+/// Whether a session goes on without its terminal, and what that means. None
+/// if nothing shows it.
+fn lifetime(s: &Session) -> Option<(bool, &'static str)> {
     if worker::is_subagent(s) {
         return None;
     }
     let kind = s.ext.get("kind").and_then(|v| v.as_str());
     match (s.backend.as_str(), kind) {
         ("claude", Some("background")) => Some((
-            BACKGROUND,
+            true,
             "Runs in the background service of the agent. It goes on when you close this tab or \
              quit Splitty, and you can open it again from its session list.",
         )),
         ("claude", Some("interactive")) => Some((
-            TERMINAL,
+            false,
             "Runs in this terminal and ends with it. /background lets it go on without.",
         )),
         // The service answers for the threads that it runs itself.
@@ -1688,41 +1724,33 @@ fn lifetime(s: &Session) -> Option<(&'static str, &'static str)> {
             if s.state.source == Some(StateSource::Direct) && s.state.stale != Some(true) =>
         {
             Some((
-                BACKGROUND,
+                true,
                 "Runs in the service of Codex. A reply in progress is finished when you close \
                  this tab or quit Splitty, and you can resume the thread.",
             ))
         }
-        ("agy", _) => Some((TERMINAL, "Runs in this terminal and ends with it.")),
+        ("agy", _) => Some((false, "Runs in this terminal and ends with it.")),
         _ => None,
     }
 }
 
-/// `own` is a session that was found in this terminal. A history that the user
-/// picked can belong to another one.
-fn lifetime_badge(s: &Session, own: bool, cx: &App) -> Option<impl IntoElement> {
-    let (label, tip) = lifetime(s).filter(|(label, _)| own || *label == "Background")?;
-    let color = match label {
-        "Background" => cx.theme().info,
-        _ => cx.theme().muted_foreground,
-    };
-    Some(
-        caption(cx)
-            .id("agent-lifetime")
-            .debug_selector(move || format!("agent-lifetime-{label}"))
-            .flex_none()
-            .px_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(color.opacity(0.5))
-            .text_color(color)
-            .child(label)
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-            }),
-    )
+/// Only a session that outlives its tab is worth a word in the bar.
+fn lifetime_badge(tip: &'static str, cx: &App) -> impl IntoElement {
+    caption(cx)
+        .id("agent-lifetime")
+        .debug_selector(|| "agent-keeps-running".into())
+        .flex_none()
+        .px_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child("Keeps running")
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
 }
 
+// Shared geometry keeps the switch in place across both surfaces.
 /// `session` comes with whether it was found in this terminal.
 pub(super) fn agent_header(
     backend: Option<&str>,
@@ -1754,6 +1782,10 @@ pub(super) fn agent_header(
         );
     }
     let title = backend.map_or("Agent", backend_name);
+    // A history that the user picked can belong to another terminal.
+    let life = session.and_then(|(s, own)| Some((lifetime(s)?, own)));
+    let goes_on = life.and_then(|((outlives, tip), _)| outlives.then_some(tip));
+    let ends = life.and_then(|((outlives, tip), own)| (own && !outlives).then_some(tip));
     head.when(!compact, |h| {
         let color = backend.map_or(cx.theme().muted_foreground, |b| agent_color(b, cx));
         h.child(
@@ -1778,7 +1810,20 @@ pub(super) fn agent_header(
             .child(title),
     )
     .children(state.map(|(label, color)| {
+        // The dot is enough for what needs nobody.
+        let calm = color == cx.theme().info || color == cx.theme().success;
+        let text = if calm {
+            cx.theme().muted_foreground
+        } else {
+            color
+        };
         row()
+            .id("agent-state")
+            .when_some(ends, |state, tip| {
+                state.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
+            })
             .flex_none()
             .gap_1p5()
             .child(
@@ -1788,14 +1833,15 @@ pub(super) fn agent_header(
                     .size(chrome_rems(6.))
                     .bg(color),
             )
-            .child(caption(cx).text_color(color).child(label))
+            .child(caption(cx).text_color(text).child(label))
     }))
-    .children(session.and_then(|(s, own)| lifetime_badge(s, own, cx)))
+    .children(goes_on.map(|tip| lifetime_badge(tip, cx)))
     .child(
         caption(cx).min_w_0().flex_1().truncate().child(
             session
+                // The tab has the name of what its terminal shows.
+                .filter(|(_, own)| !own && !compact)
                 .and_then(|(s, _)| session_name(s))
-                .filter(|_| !compact)
                 .unwrap_or_default()
                 .to_owned(),
         ),
@@ -1821,9 +1867,9 @@ fn picture_size(width: u32, height: u32, multiple: bool) -> (f32, f32) {
     let (max_w, max_h) = if multiple { (148., 92.) } else { (340., 145.) };
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.);
-    // The image itself uses Contain. Keep a useful hit target for panoramas
-    // and very narrow screenshots, with room for the original paste number.
-    ((w * scale).max(44.), (h * scale).max(40.))
+    // A panorama or a very narrow screenshot would shrink to a line. It gets
+    // more room and shows its middle, a click all of it.
+    ((w * scale).max(56.), (h * scale).max(56.))
 }
 
 fn preview_end(text: &str, chars: usize, lines: usize) -> usize {
@@ -1890,6 +1936,9 @@ fn message_preview(text: &str, prompt: bool) -> &str {
 }
 
 type Content = fn(&Panel, &Session, &mut Context<Panel>) -> Option<AnyElement>;
+
+/// The height of a picture that waits in the composer.
+const TILE: f32 = 64.;
 
 /// A part of the panel with a view of its own. The history keeps its pixels
 /// while the caret blinks, a key is typed or the sign of a working agent
@@ -2116,12 +2165,12 @@ mod tests {
             let address = Address::new(cli, "one").unwrap();
             Session::new(address, SessionState::new(Status::Idle))
         };
-        let label = |s: &Session| lifetime(s).map(|(label, _)| label);
+        let label = |s: &Session| lifetime(s).map(|(outlives, _)| outlives);
         let mut claude = session("claude");
         assert_eq!(label(&claude), None);
         for (kind, shown) in [
-            ("background", Some("Background")),
-            ("interactive", Some("This terminal")),
+            ("background", Some(true)),
+            ("interactive", Some(false)),
             ("later", None),
         ] {
             claude.ext.insert("kind".into(), kind.into());
@@ -2131,7 +2180,7 @@ mod tests {
         let mut codex = session("codex");
         assert_eq!(label(&codex), None);
         codex.state.source = Some(StateSource::Direct);
-        assert_eq!(label(&codex), Some("Background"));
+        assert_eq!(label(&codex), Some(true));
         codex.state.stale = Some(true);
         assert_eq!(label(&codex), None);
         assert_eq!(label(&session("opencode")), None);

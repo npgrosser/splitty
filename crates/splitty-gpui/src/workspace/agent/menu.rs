@@ -226,6 +226,10 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sync_agents(&mut self, cx: &mut Context<Self>) {
+        if !self.tab_prefs.agents {
+            self.agents = Agents::default();
+            return;
+        }
         // Never send another source's process IDs, links or query to a host.
         let mut queries = HashMap::<SourceToken, (Endpoint, Query)>::new();
         let keys = self.panes.keys().cloned().collect::<Vec<_>>();
@@ -319,6 +323,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.tab_prefs.agents {
+            return;
+        }
         if self.agents.open {
             self.open_agents(false, cx);
             self.focus_current(window, cx);
@@ -354,6 +361,14 @@ impl Workspace {
             .find(|r| r.tab == tab)
     }
 
+    /// Whether an agent runs in this terminal. `None` while its host has no
+    /// answer.
+    pub(super) fn agent_runs(&self, view: &PaneView) -> Option<bool> {
+        let source = self.agents.sources.get(&view.route.source_token())?;
+        let index = Some(&source.index).filter(|i| i.ready && !i.failed)?;
+        Some(index.rows.iter().any(|r| r.tab.route == view.agent_route))
+    }
+
     /// The agent in the foreground of a terminal, whichever surface it shows.
     pub(in crate::workspace) fn pane_agent<'a>(
         &'a self,
@@ -378,7 +393,7 @@ impl Workspace {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if view.show_agent {
+        if view.show_agent || !self.tab_prefs.agents {
             return None;
         }
         let row = self.detected_agent(view, cx);
@@ -783,6 +798,23 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-test-support"))]
 impl Workspace {
+    /// The answer of a host that finds no agent.
+    pub(in crate::workspace) fn fixture_no_agents(&mut self, cx: &mut Context<Self>) {
+        for view in self.panes.values() {
+            let index = Arc::new(Index {
+                ready: true,
+                ..Default::default()
+            });
+            let answer = Subscription {
+                index,
+                ..Default::default()
+            };
+            let source = view.route.source_token();
+            self.agents.sources.insert(source, answer);
+        }
+        cx.notify();
+    }
+
     pub(in crate::workspace) fn fixture_agents_menu(
         &mut self,
         pane: &str,

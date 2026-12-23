@@ -127,6 +127,7 @@ fn build(
         terminal: serde_json::from_value(terminal).expect("test terminal preferences"),
         remote: Default::default(),
         native_tabs: Default::default(),
+        agents: Default::default(),
         editors: Default::default(),
     };
     let metadata_error = metadata

@@ -11,6 +11,10 @@
 - [x] 1.8 Independent review by a non-builder from a different model family, with a recheck of confirmed blockers.
 - [x] 1.9 Full check before merge as listed in AGENTS.md, including the GPUI UI tests.
 - [x] 1.11 Read the summaries of Claude Code (`host/tests.rs`, in-process; checked on a copy of a real transcript).
+- [x] 1.12 Open the chat with the agent (`agents.openInChat`) and return to the terminal when it ends (`command_tests.rs`, in-process; window test).
+- [x] 1.13 Settings section for the agents with an off switch for the whole integration (`agents.enabled`; `settings.rs`, unit; `command_tests.rs`, in-process).
+- [x] 1.14 Picture marks as units of the composer, tiles of one height, and turning signs that can be seen to turn (`command_tests.rs`, `media.rs`, `working.rs`).
+- [x] 1.15 Quieter bar, and the text of an active goal above the composer (`host/tests.rs`, `command_tests.rs`, in-process).
 
 ## Review record
 

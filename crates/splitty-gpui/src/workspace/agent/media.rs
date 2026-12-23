@@ -3,6 +3,7 @@
 use super::*;
 use crate::terminal::PastedFile;
 use crate::workspace::file_transfer::StoreTarget;
+use gpui_kit::base::input::{InlineToken, InputContent};
 use gpui_kit::PathPromptOptions;
 use image::{ImageFormat, ImageReader, Limits};
 use std::io::{Cursor, Read};
@@ -137,6 +138,33 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
 /// Stands for a picture of the draft in its text. The CLIs use the same mark.
 pub(super) fn mark(number: usize) -> String {
     format!("[Image #{number}]")
+}
+
+/// The mark as one unit of the text field, which cannot lose a part of it. The
+/// ID is the number: the pictures can change places.
+fn token(number: usize) -> InlineToken {
+    InlineToken::new(number.to_string(), mark(number)).with_label(format!("Image #{number}"))
+}
+
+/// A draft of `count` pictures for the text field.
+pub(super) fn content(text: &str, count: usize) -> InputContent {
+    let mut content = InputContent::new(text.to_owned());
+    let mut at = 0;
+    for piece in pieces(text, count) {
+        let end = at
+            + match piece {
+                Piece::Text(text) => text.len(),
+                Piece::Image(i) => mark(i + 1).len(),
+            };
+        if let Piece::Image(i) = piece {
+            // Beside a combining sign a mark stays plain text.
+            if let Ok(marked) = content.clone().with_token(at..end, token(i + 1)) {
+                content = marked;
+            }
+        }
+        at = end;
+    }
+    content
 }
 
 /// A piece of a text, or the index of the picture marked there.
@@ -455,12 +483,20 @@ impl Panel {
                         Ok(photos) => {
                             this.follow_draft_resize();
                             let first = this.media.count(&addr) + 1;
-                            let marks = (first..first + photos.len())
-                                .map(|n| mark(n) + " ")
-                                .collect::<String>();
+                            let numbers = first..first + photos.len();
                             this.media.drafts.entry(addr).or_default().extend(photos);
-                            this.draft
-                                .update(cx, |draft, cx| draft.insert(marks, window, cx));
+                            this.draft.update(cx, |draft, cx| {
+                                for n in numbers {
+                                    let at = draft.cursor();
+                                    let token = token(n);
+                                    let placed =
+                                        draft.replace_range_with_token(at..at, token, window, cx);
+                                    if placed.is_err() {
+                                        draft.insert(mark(n), window, cx);
+                                    }
+                                    draft.insert(" ", window, cx);
+                                }
+                            });
                             this.media.changed();
                         }
                         Err(error) => this.problem = Some(error.into()),
@@ -585,6 +621,11 @@ mod tests {
             ]
         );
         assert_eq!(pieces("[Image #1]", 0), [Piece::Text("[Image #1]")]);
+        let draft = super::content(text, 2);
+        assert_eq!(draft.text().as_ref(), text);
+        let marks = draft.tokens().iter().map(|t| &text[t.range()]);
+        let expected = ["[Image #2]", "[Image #1]", "[Image #2]"];
+        assert_eq!(marks.collect::<Vec<_>>(), expected);
         let less = |n| (n != 1).then(|| n - 1);
         assert_eq!(
             renumber("x [Image #1] y [Image #2] z", 2, less),

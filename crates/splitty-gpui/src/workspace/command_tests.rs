@@ -1471,9 +1471,25 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
             image::ImageFormat::Bmp,
             ImageFormat::Bmp,
         );
+        // Its mark in the text goes and comes back as a whole.
+        let draft = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+        };
+        assert_eq!(draft(window), "[Image #1] ");
+        assert!(window.debug_bounds("agent-draft-mark").is_some());
+        press(window, &mut receiver, "backspace");
+        press(window, &mut receiver, "backspace");
+        assert_eq!(draft(window), "");
+        press(window, &mut receiver, "secondary-z");
+        press(window, &mut receiver, "secondary-z");
+        assert_eq!(draft(window), "[Image #1] ");
+        assert!(window.debug_bounds("agent-draft-mark").is_some());
+
         click(window, "agent-remove-image");
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-draft-image").is_none());
+        assert!(window.debug_bounds("agent-draft-mark").is_none());
+        window.update(|_, cx| assert_eq!(panel.read(cx).picture_state(), None));
         paste(
             window,
             &mut receiver,
@@ -1652,6 +1668,152 @@ fn a_summary_is_marked_as_one() {
     });
 }
 
+fn pass(window: &mut VisualTestContext, millis: u64) {
+    window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(millis));
+    window.run_until_parked();
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    window.run_until_parked();
+}
+
+#[test]
+fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
+    for on in [false, true] {
+        with_view(|window, view| {
+            let _receiver = setup(window, &view, attached_model());
+            let shown = |window: &mut VisualTestContext| {
+                update(window, &view, |w, _, _| {
+                    w.panes.values().any(|p| p.show_agent)
+                })
+            };
+            let agent = |window: &mut VisualTestContext, runs: bool| {
+                update(window, &view, |w, _, cx| {
+                    w.tab_prefs.agent_chat = Some(on);
+                    if runs {
+                        w.fixture_agents_menu("p0", false, cx);
+                    } else {
+                        w.fixture_no_agents(cx);
+                    }
+                });
+                pass(window, 0);
+            };
+            // A command that ends at once is no agent to talk to.
+            agent(window, true);
+            pass(window, 500);
+            agent(window, false);
+            pass(window, 2000);
+            assert!(!shown(window));
+
+            agent(window, true);
+            pass(window, 1100);
+            assert_eq!(shown(window), on);
+            if !on {
+                return;
+            }
+            // Back in the terminal, it stays there until the next start.
+            update(window, &view, |w, window, cx| {
+                w.toggle_focused_agent(window, cx)
+            });
+            pass(window, 3000);
+            assert!(!shown(window));
+            agent(window, false);
+            agent(window, true);
+            pass(window, 1100);
+            assert!(shown(window));
+        });
+    }
+}
+
+#[test]
+fn the_terminal_comes_back_when_the_agent_has_ended() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _) = open_chat(window, &view, &mut receiver, &mut cli);
+        let shown = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.panes.values().any(|p| p.show_agent)
+            })
+        };
+        let show = |window: &mut VisualTestContext, what: Shown| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.show_fixture(Some(what), window, cx));
+            });
+        };
+        // A restart of the CLI is no end.
+        show(window, Shown::Nothing);
+        pass(window, 500);
+        show(window, Shown::Session);
+        pass(window, 2000);
+        assert!(shown(window));
+
+        show(window, Shown::Nothing);
+        pass(window, 1100);
+        assert!(!shown(window));
+        assert!(window.update(|window, cx| terminal.read(cx).has_focus(window)));
+
+        // Whoever opens the chat without an agent sees that there is none.
+        update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx)
+        });
+        show(window, Shown::Nothing);
+        pass(window, 3000);
+        assert!(shown(window));
+    });
+}
+
+#[test]
+fn without_the_integration_nothing_of_the_agents_shows() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        open_chat(window, &view, &mut receiver, &mut cli);
+        let switch = |window: &mut VisualTestContext, on: bool| {
+            update(window, &view, |w, _, cx| {
+                w.tab_prefs.agents = on;
+                w.agents_switched(cx);
+            });
+            pass(window, 0);
+        };
+        assert!(window.debug_bounds("agent-composer").is_some());
+        switch(window, false);
+        for part in ["agent-composer", "agent-strip", "drawer-agents"] {
+            assert!(window.debug_bounds(part).is_none(), "{part}");
+        }
+        update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx);
+            assert!(w.panes.values().all(|p| p.agent.is_none()));
+        });
+        // The terminal has the keyboard and all keys of its own.
+        cli.keys.clear();
+        switch(window, true);
+        update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx);
+            assert!(w.panes.values().any(|p| p.show_agent));
+        });
+    });
+}
+
+#[test]
+fn a_step_has_a_turning_sign_while_it_runs() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
+        let runs = |window: &mut VisualTestContext, status| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.step_fixture(status, window, cx));
+            });
+            pass(window, 0);
+            window.update(|_, cx| panel.read(cx).turns())
+        };
+        assert!(runs(window, agentctl_protocol::ActivityStatus::Started));
+        assert!(window.debug_bounds("agent-working").is_some());
+        assert!(!runs(window, agentctl_protocol::ActivityStatus::Completed));
+    });
+}
+
 /// Every move of a drag redraws the whole window.
 #[test]
 fn a_drag_lays_out_only_the_messages_in_sight() {
@@ -1744,7 +1906,7 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         };
         show(window, &main);
         assert!(window.debug_bounds("agent-context").is_some());
-        assert!(window.debug_bounds("agent-lifetime-Background").is_some());
+        assert!(window.debug_bounds("agent-keeps-running").is_some());
         window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
         assert!(inputs(&press(window, &mut receiver, "d r a f t")).is_empty());
 
@@ -1755,7 +1917,7 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         assert!(window.debug_bounds("agent-composer").is_none());
         assert!(inputs(&press(window, &mut receiver, "h i enter")).is_empty());
 
-        assert!(window.debug_bounds("agent-lifetime-Background").is_none());
+        assert!(window.debug_bounds("agent-keeps-running").is_none());
 
         // Its own question is not one of the terminal.
         window.update(|window, cx| {
@@ -1860,7 +2022,7 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
         // A question that opens behind the picture does not get the draft's
         // next key.
         drop(open(window, &mut requests));
-        cli.dialog = Some("Do you want to proceed?".into());
+        cli.dialog = Some("Do you want to proceed?");
         cli.paint(window, &terminal);
         draw(window);
         press(window, &mut receiver, "escape");
@@ -2133,6 +2295,7 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         assert!(window.debug_bounds("agent-send").is_none());
         frame.resume_sequence = Some(1);
         frame.active_goal = Some(true);
+        frame.goal = Some("Ship the export".into());
         frame.skills.push(splitty_client_core::agent::Skill {
             token: "$report".into(),
             description: "Summarize test results".into(),
@@ -2140,7 +2303,11 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         });
         respond(&frame);
         wait_for_draft(window, true);
-        assert!(window.debug_bounds("agent-goal").is_some());
+        assert!(window.debug_bounds("agent-goal-text").is_none());
+        click(window, "agent-goal");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-goal-text").is_some());
+        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
         assert!(inputs(&press(window, &mut worker, "b")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ab"));
         assert!(inputs(&press(window, &mut worker, "backspace backspace")).is_empty());

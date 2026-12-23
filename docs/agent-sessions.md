@@ -105,18 +105,22 @@ sending it to the background keeps its earlier messages in the chat.
 
 ## What goes on without Splitty
 
-The bar of an agent says where its session runs.
+**Keeps running** in the bar of an agent marks a session that goes on when the
+tab closes or Splitty quits. Claude Code sessions do so after `/background` and
+open again from `claude agents`. Opening one in a tab does not bind it to that
+tab. Codex finishes a reply in its own service, and `codex resume` returns to
+the thread.
 
-- **This terminal** ends with its tab: Claude Code as you start it, and
-  Antigravity.
-- **Background** goes on when the tab closes or Splitty quits. Claude Code
-  sessions run there after `/background` and open again from `claude agents`.
-  Opening one in a tab does not bind it to that tab. Codex finishes a reply in
-  its own service, and `codex resume` returns to the thread.
+Without that mark a session ends with its tab: Claude Code as you start it, and
+Antigravity. Commands and subagents that an agent started and that still run
+after its reply are something else: the bar then says **Tasks running**.
 
 OpenCode ends with its tab too, unless it is connected to a server of its own.
 
 ## Activity and settings
+
+While a goal that you set with `/goal` is active, **Goal active** stands beside
+**Activity**. A click shows its text, and `/goal clear` ends it.
 
 Next to the composer the chat shows the tokens in the context of the model.
 Codex also records the size of its window, so there a bar shows how full it is.
@@ -142,7 +146,19 @@ including hidden tabs and other Screens. **Needs you** opens the terminal that
 waits. Other rows open the chat, and the terminal icon always opens the
 terminal. Detached processes and terminals of older services can be missing.
 
-## Start in Chat
+## Start and leave in Chat
+
+With **Open agents in chat** (Settings, Agents, `agents.openInChat`, off by
+default) the chat opens by itself when an agent starts in a terminal, also
+when you type `claude` there. Go back to **Terminal**, and it stays there until
+the next start.
+
+**Agent integration** (`agents.enabled`) turns all of this off: Splitty then
+looks for no agents and shows no chat, no **Agents** entry and no agents in the
+menu for new tabs. Agents in your terminals go on as before.
+
+To leave an agent, send `/exit`. The pane then shows its terminal again, with
+the shell that the agent was started from.
 
 Open the arrow next to **+** and choose an agent under **Agents**. Splitty
 starts the installed CLI in a new tab and opens its chat. If it asks for a

@@ -155,6 +155,9 @@ pub struct Frame {
     pub skills: Vec<Skill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_goal: Option<bool>,
+    /// The words of an active goal. Absent for legacy hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_background: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

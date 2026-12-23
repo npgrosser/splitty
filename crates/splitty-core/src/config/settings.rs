@@ -119,6 +119,8 @@ pub struct HomeConfig {
     #[serde(default)]
     pub native_tabs: NativeTabSettings,
     #[serde(default)]
+    pub agents: AgentSettings,
+    #[serde(default)]
     pub shells: ShellSettings,
 }
 
@@ -143,6 +145,7 @@ impl HomeConfig {
             notifications: NotificationSettings::default(),
             remote: RemoteSettings::default(),
             native_tabs: NativeTabSettings::default(),
+            agents: AgentSettings::default(),
             shells,
         }
     }
@@ -335,6 +338,24 @@ impl Default for NativeTabSettings {
             show_maximize: true,
             close_button: "always".into(),
             locked: false,
+        }
+    }
+}
+
+/// What the desktop app does with the coding agents in its terminals.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentSettings {
+    /// Off: no agent is looked for, and nothing of the integration shows.
+    pub enabled: bool,
+    /// An agent that starts in a terminal shows its chat.
+    pub open_in_chat: bool,
+}
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            open_in_chat: false,
         }
     }
 }
@@ -1585,6 +1606,24 @@ mod tests {
             err,
             ConfigError::InvalidField { field, .. } if field == "notifications.programStatus"
         ));
+    }
+
+    #[test]
+    fn test_agent_settings_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        // A configuration from before the section keeps the integration.
+        fs::write(&path, "[terminal]\ntheme = \"dark\"\n").unwrap();
+        assert_eq!(load_from(&path).agents, AgentSettings::default());
+        assert!(AgentSettings::default().enabled);
+
+        let partial = serde_json::json!({"agents": {"enabled": false}});
+        assert!(!update_at(&path, partial).unwrap().agents.enabled);
+        let partial = serde_json::json!({"agents": {"openInChat": true}});
+        assert!(update_at(&path, partial).unwrap().agents.open_in_chat);
+        assert!(!load_from(&path).agents.enabled);
+        let toml = fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("open_in_chat = true"), "{toml}");
     }
 
     #[test]

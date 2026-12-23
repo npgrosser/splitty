@@ -1010,6 +1010,28 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_goal_comes_with_its_words_until_it_is_met() {
+    use serde_json::json;
+    let id = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/example");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    let backend = libagentctl::ClaudeBackend::new(options);
+    let mut rows = String::new();
+    for met in [false, true] {
+        let row = json!({"type":"attachment","sessionId":id,"timestamp":"2026-01-01T00:00:00.000Z",
+            "attachment":{"type":"goal_status","met":met,"condition":" All tests pass "}});
+        rows.push_str(&format!("{row}\n"));
+        std::fs::write(project.join(format!("{id}.jsonl")), &rows).unwrap();
+        let goal = backend.goal(&session("claude", id)).await.unwrap().unwrap();
+        assert_eq!(goal.active, !met);
+        assert_eq!(goal.objective.as_deref(), Some("All tests pass"));
+    }
+}
+
 /// Claude Code shows some words between its steps as a summary and keeps them
 /// with its thinking.
 #[tokio::test]

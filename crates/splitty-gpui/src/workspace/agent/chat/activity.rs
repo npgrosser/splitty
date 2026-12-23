@@ -236,6 +236,20 @@ fn turn(frame: &Frame, s: &Session, active: bool) -> Turn {
     Turn::Active
 }
 
+/// A name for a small label, cut at the end of a word where there is one.
+fn shortened(text: &str, max: usize) -> String {
+    let start = excerpt(text, max);
+    if start.len() == text.len() {
+        return text.to_owned();
+    }
+    let word = start.rfind(' ').filter(|at| *at * 2 > start.len());
+    let start = match text[start.len()..].starts_with(' ') {
+        true => start,
+        false => word.map_or(start, |at| &start[..at]),
+    };
+    format!("{}…", start.trim_end())
+}
+
 impl Panel {
     fn active_in(&self, s: &Session) -> bool {
         if worker::is_subagent(s) {
@@ -282,7 +296,7 @@ impl Panel {
                     .xsmall()
                     .outline()
                     .icon(Icon::new(IconName::GitFork))
-                    .label(excerpt(name(a), 28).to_owned())
+                    .label(shortened(name(a), if self.compact { 18 } else { 28 }))
                     .tooltip(format!("{}: {}", status(a), excerpt(name(a), 160)))
                     .debug_selector(|| "agent-subagent-chip".into())
                     .on_click(
@@ -327,13 +341,35 @@ impl Panel {
         )
     }
 
+    /// One or two words for the bar. The line above the composer says more.
+    pub(super) fn turn_word(&self, s: &Session) -> &'static str {
+        match turn(&self.frame, s, self.active_in(s)) {
+            Turn::Background => "Tasks running",
+            Turn::WaitingForWork | Turn::Active => "Working",
+            Turn::Quiet => "Ready",
+        }
+    }
+
     pub(super) fn turn_label(&self, s: &Session) -> &'static str {
         match turn(&self.frame, s, self.active_in(s)) {
-            Turn::Background => "Replied · Background work continues",
-            Turn::WaitingForWork => "Waiting for background work",
+            Turn::Background => "Replied · Tasks it started are still running",
+            Turn::WaitingForWork => "Waiting for tasks it started",
             Turn::Active => "Working",
             Turn::Quiet => "Ready",
         }
+    }
+
+    /// Whether one of these steps runs. A step without a result further up was
+    /// interrupted.
+    pub(super) fn steps_run(&self, steps: &[&Activity]) -> bool {
+        let last = self.frame.tools.last().map(|t| &t.id);
+        self.stage() == Stage::Chat
+            && !(self.searching || self.prompts)
+            && steps.last().map(|t| &t.id) == last
+            && steps.iter().any(|t| t.status == ActivityStatus::Started)
+            && self
+                .session()
+                .is_some_and(|s| turn(&self.frame, &s, self.active_in(&s)) == Turn::Active)
     }
 
     pub(super) fn turn_indication(&self, s: &Session, cx: &App) -> Option<Div> {
@@ -360,6 +396,11 @@ impl Panel {
                     size: px(14.),
                     color: accent,
                 })
+                .child(crate::workspace::working::TurningAt {
+                    place: self.running.clone(),
+                    clip: self.scroll.clone(),
+                    color: accent,
+                })
                 .child(
                     caption(cx)
                         .min_w_0()
@@ -374,6 +415,49 @@ impl Panel {
                         .text_color(accent),
                 )
                 .child(caption(cx).child(self.turn_label(s))),
+        })
+    }
+
+    /// The agent goes on until a goal is met or cleared.
+    fn has_goal(&self, s: &Session) -> bool {
+        self.restoring.is_none() && self.frame.active_goal == Some(true) && current(s)
+    }
+
+    fn goal_toggle(&self, s: &Session, cx: &mut Context<Self>) -> Option<Button> {
+        let toggle = Button::new("goal")
+            .ghost()
+            .xsmall()
+            .debug_selector(|| "agent-goal".into())
+            .icon(Icon::new(if self.goal_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            }))
+            .label("Goal active")
+            .tooltip("The agent goes on until its goal is met. Click to read it")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.goal_open = !this.goal_open;
+                cx.notify();
+            }));
+        self.has_goal(s).then_some(toggle)
+    }
+
+    pub(super) fn goal_text(&self, s: &Session, cx: &App) -> Option<impl IntoElement> {
+        let text = self.frame.goal.as_deref();
+        let text = text.unwrap_or("The host does not report the text of this goal.");
+        (self.goal_open && self.has_goal(s)).then(|| {
+            div()
+                .id("agent-goal-text")
+                .debug_selector(|| "agent-goal-text".into())
+                .max_h(chrome_rems(120.))
+                .overflow_y_scroll()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().muted.opacity(0.4))
+                .text_sm()
+                .child(text.to_owned())
+                .child(caption(cx).pt_1().child("/goal clear ends it"))
         })
     }
 
@@ -446,7 +530,14 @@ impl Panel {
             }));
         let summary = summary.join("  ·  ");
         let room_for_settings = !self.compact || summary.is_empty();
-        let mut bar = row().gap_2().child(toggle).children(chips);
+        // A narrow pane gives the chips lines of their own.
+        let mut bar = row()
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_1()
+            .child(toggle)
+            .children(self.goal_toggle(s, cx))
+            .children(chips);
         if !summary.is_empty() {
             bar = bar.child(
                 caption(cx)
@@ -652,6 +743,20 @@ mod turn_tests {
 
     fn turn(frame: &Frame, s: &Session) -> Turn {
         super::turn(frame, s, working(s))
+    }
+
+    #[test]
+    fn a_long_name_ends_after_a_word() {
+        use super::shortened;
+        assert_eq!(shortened("Review the parser", 28), "Review the parser");
+        let long = "Fresh reader answers questions about the text";
+        assert_eq!(shortened(long, 28), "Fresh reader answers…");
+        assert_eq!(shortened(long, 20), "Fresh reader answers…");
+        assert_eq!(
+            shortened("a_name_without_any_blank_in_it", 10),
+            "a_name_wit…"
+        );
+        assert_eq!(shortened("a very_long_second_word", 10), "a very_lon…");
     }
 
     #[test]

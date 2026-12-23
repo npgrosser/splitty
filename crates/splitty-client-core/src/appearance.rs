@@ -49,6 +49,7 @@ pub(crate) struct HomePresentation {
     pub terminal: TerminalPreferences,
     pub remote: RemoteSettings,
     pub native_tabs: splitty_core::config::NativeTabSettings,
+    pub agents: splitty_core::config::AgentSettings,
     pub editors: splitty_core::config::EditorSettings,
 }
 
@@ -202,6 +203,8 @@ impl AppearanceSnapshot {
             F::TabsShowMaximize => V::Bool(self.settings.native_tabs.show_maximize),
             F::TabsCloseButton => V::Text(self.settings.native_tabs.close_button.clone()),
             F::TabsLocked => V::Bool(self.settings.native_tabs.locked),
+            F::AgentsEnabled => V::Bool(self.settings.agents.enabled),
+            F::AgentsOpenInChat => V::Bool(self.settings.agents.open_in_chat),
             F::EditorFile => V::Text(self.settings.editors.file.clone()),
             F::EditorFolder => V::Text(self.settings.editors.folder.clone()),
             F::NotificationEnabled
@@ -309,6 +312,7 @@ mod tests {
             .unwrap(),
             remote: Default::default(),
             native_tabs: Default::default(),
+            agents: Default::default(),
             editors: Default::default(),
         };
         let metadata = metadata.map(|value| {

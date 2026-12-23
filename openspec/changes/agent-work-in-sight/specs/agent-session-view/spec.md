@@ -16,7 +16,7 @@ The chat SHALL offer the history of each readable subagent of the conversation o
 
 ### Requirement: Say what outlives the terminal
 
-For a session whose CLI or service reports it, the view SHALL say whether the session ends with its terminal or runs in the background service of the agent. Opening a background session in a terminal SHALL NOT change that statement.
+For a session whose CLI or service reports it, the view SHALL mark a session that goes on without its terminal and SHALL say on request why the others end with it. Opening a background session in a terminal SHALL NOT change that statement.
 
 #### Scenario: A background session is opened from the session list
 - **WHEN** a session was sent to the background and is opened again in a terminal
@@ -29,6 +29,34 @@ The history SHALL contain the texts that Claude Code shows between its steps as 
 #### Scenario: A summary stands between two commands
 - **WHEN** a transcript holds a thinking record marked for display and one that is not
 - **THEN** the history shows the first as a summary of the agent and nothing of the second
+
+### Requirement: The view follows the start and the end of an agent
+
+With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent that starts in a visible terminal and runs for a second. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
+
+#### Scenario: Leaving the agent
+- **WHEN** the user sends `/exit` in the chat and the shell is back in the foreground
+- **THEN** the pane shows the terminal and the shell has the keyboard
+
+#### Scenario: Back to the terminal
+- **WHEN** the setting is on and the user switches from the chat to the terminal while the agent runs
+- **THEN** the chat does not open again by itself until another agent starts there
+
+### Requirement: The integration can be turned off
+
+With `agents.enabled` off, the app SHALL ask no host for agents, close open chats and offer no entry point to them. Running agents and their terminals SHALL NOT be affected. The setting SHALL be on by default.
+
+#### Scenario: Turned off with an open chat
+- **WHEN** a chat is open and the user turns the integration off
+- **THEN** the pane shows its terminal and the agent goes on
+
+### Requirement: The active goal is in sight
+
+While the CLI reports a goal of the shown session as active, the view SHALL say so next to the composer and show its text on request. A goal that is met, paused or cleared SHALL NOT appear.
+
+#### Scenario: A goal is met
+- **WHEN** the CLI records that the goal is met
+- **THEN** the goal leaves the view
 
 ### Requirement: Links in messages
 

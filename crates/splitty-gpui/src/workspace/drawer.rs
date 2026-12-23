@@ -4409,7 +4409,9 @@ impl Workspace {
                     .px(chrome_rems(NAV_PADDING[1]))
                     .pb(chrome_rems(NAV_PADDING[2]))
                     .edged_subtle(&self.appearance, Relief::Etched, Sides::TOP)
-                    .child(self.agents_navigation(window, cx))
+                    .when(self.tab_prefs.agents, |nav| {
+                        nav.child(self.agents_navigation(window, cx))
+                    })
                     .child(self.render_hosts_navigation(window, cx))
                     .child(templates)
                     .child(

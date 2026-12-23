@@ -61,6 +61,10 @@ const WORKSPACE: &[SettingsField] = &[
     SettingsField::EditorFile,
     SettingsField::EditorFolder,
 ];
+const AGENTS: &[SettingsField] = &[
+    SettingsField::AgentsEnabled,
+    SettingsField::AgentsOpenInChat,
+];
 const REMOTE: &[SettingsField] = &[SettingsField::AutoForwardPorts];
 const NOTIFICATIONS: &[SettingsField] = &[
     SettingsField::NotificationEnabled,
@@ -90,6 +94,8 @@ fn is_switch(field: SettingsField) -> bool {
             | SettingsField::TabsShowFloat
             | SettingsField::TabsShowMaximize
             | SettingsField::TabsLocked
+            | SettingsField::AgentsEnabled
+            | SettingsField::AgentsOpenInChat
     ) || field.domain() == SettingsDomain::Notifications
 }
 
@@ -102,6 +108,7 @@ enum Section {
     Appearance,
     Terminal,
     Workspace,
+    Agents,
     Remote,
     Notifications,
     /// The keys of the window's commands: the application's own bindings
@@ -114,10 +121,11 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Terminal,
         Self::Workspace,
+        Self::Agents,
         Self::Remote,
         Self::Notifications,
         Self::Keyboard,
@@ -128,6 +136,7 @@ impl Section {
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
             Self::Workspace => "workspace",
+            Self::Agents => "agents",
             Self::Remote => "remote",
             Self::Notifications => "notifications",
             Self::Keyboard => "keyboard",
@@ -141,6 +150,7 @@ impl Section {
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Workspace => "Workspace",
+            Self::Agents => "Agents",
             Self::Remote => "Remote",
             Self::Notifications => "Notifications",
             Self::Keyboard => "Keyboard",
@@ -154,6 +164,7 @@ impl Section {
             Self::Appearance => APPEARANCE,
             Self::Terminal => TERMINAL,
             Self::Workspace => WORKSPACE,
+            Self::Agents => AGENTS,
             Self::Remote => REMOTE,
             Self::Notifications => NOTIFICATIONS,
             Self::Keyboard | Self::Wsl | Self::About => &[],
@@ -165,6 +176,7 @@ impl Section {
             Self::Appearance => "Interface colors, type and display scale",
             Self::Terminal => "Terminal colors, font and exit behavior",
             Self::Workspace => "Drawer placement and size",
+            Self::Agents => "Claude Code, Codex and others in your terminals",
             Self::Remote => "Hosts and their ports",
             Self::Notifications => "Activity from other terminals",
             Self::Keyboard => "The keys of the window's commands",
@@ -883,6 +895,8 @@ impl SettingsView {
             | SettingsField::TabsShowFloat
             | SettingsField::TabsShowMaximize
             | SettingsField::TabsLocked
+            | SettingsField::AgentsEnabled
+            | SettingsField::AgentsOpenInChat
             | SettingsField::BackgroundImage
             | SettingsField::NotificationEnabled
             | SettingsField::NotificationToasts
@@ -1656,6 +1670,8 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::TabsShowMaximize => "Maximize button",
         SettingsField::TabsCloseButton => "Tab close button",
         SettingsField::TabsLocked => "Lock tabs",
+        SettingsField::AgentsEnabled => "Agent integration",
+        SettingsField::AgentsOpenInChat => "Open agents in chat",
         SettingsField::EditorFile => "Editor for files",
         SettingsField::EditorFolder => "Editor for folders",
         SettingsField::NotificationEnabled => "Enable notifications",
@@ -1724,6 +1740,8 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::TabsShowMaximize => "Show the maximize button in each group's tab bar",
         SettingsField::TabsCloseButton => "On every tab or only the selected one",
         SettingsField::TabsLocked => "Tabs keep their place; no drag and drop",
+        SettingsField::AgentsEnabled => "Find coding agents in terminals and offer their chat",
+        SettingsField::AgentsOpenInChat => "Show the chat when an agent starts in a terminal",
         SettingsField::EditorFile => "Opens a file a terminal asks for, after you confirm",
         SettingsField::EditorFolder => "Opens a folder a terminal asks for, after you confirm",
         SettingsField::NotificationEnabled => "Show activity from other terminals in the drawer",

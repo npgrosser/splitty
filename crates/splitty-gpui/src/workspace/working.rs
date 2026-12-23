@@ -2,17 +2,18 @@
 //! An agent can work for hours. A sign that moves with every frame would lay
 //! out and draw the whole window all that time, so these move in steps.
 use gpui_kit::{
-    component::{Icon, IconName, Sizable as _},
-    prelude::*,
-    App, Context, Div, Hsla, IntoElement, Pixels, Task, Window,
+    canvas, point, prelude::*, App, Bounds, ContentMask, Context, Div, Hsla, IntoElement,
+    PathBuilder, Pixels, Rems, ScrollHandle, Task, Window,
 };
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
 const STEP: Duration = Duration::from_millis(125);
-const TURN: usize = 8;
+const SPOKES: usize = 8;
 
 /// All signs change at the same instants and share the frame for it.
 struct Clock {
@@ -71,21 +72,97 @@ impl RenderOnce for Pulse {
     }
 }
 
-/// A turning loader.
+/// Spokes around a centre. The brightest one goes round and the others fade
+/// behind it: eight equal spokes that turn by an eighth look the same.
 #[derive(IntoElement)]
 pub(super) struct Turning {
     pub size: Pixels,
     pub color: Hsla,
 }
 
+/// How bright a spoke is, clockwise from the top.
+fn spoke(at: usize, step: usize) -> f32 {
+    let behind = (step + SPOKES - at) % SPOKES;
+    1. - 0.82 * behind as f32 / (SPOKES - 1) as f32
+}
+
+fn paint_spokes(bounds: Bounds<Pixels>, color: Hsla, step: Option<usize>, window: &mut Window) {
+    let (centre, size) = (bounds.center(), bounds.size.width);
+    for at in 0..SPOKES {
+        let angle = at as f32 / SPOKES as f32 * std::f32::consts::TAU;
+        let end = |far: f32| {
+            point(
+                centre.x + size * (far * angle.sin()),
+                centre.y - size * (far * angle.cos()),
+            )
+        };
+        let mut line = PathBuilder::stroke(size * 0.1);
+        line.move_to(end(0.24));
+        line.line_to(end(0.44));
+        if let Ok(path) = line.build() {
+            window.paint_path(path, color.opacity(step.map_or(1., |step| spoke(at, step))));
+        }
+    }
+}
+
+/// The step to paint, or none where nothing may move.
+fn turning(window: &mut Window, cx: &mut App) -> Option<usize> {
+    let step = Clock::read(window, cx) % SPOKES;
+    (!cx.reduce_motion()).then_some(step)
+}
+
 impl RenderOnce for Turning {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let step = Clock::read(window, cx) % TURN;
-        let angle = step as f32 / TURN as f32 * std::f32::consts::TAU;
-        Icon::new(IconName::Loader)
-            .with_size(self.size)
-            .text_color(self.color)
-            .rotate(gpui_kit::radians(angle))
+        let step = turning(window, cx);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| paint_spokes(bounds, self.color, step, window),
+        )
+        .size(self.size)
+        .flex_none()
+    }
+}
+
+/// Where a sign belongs that another view paints.
+pub(super) type Place = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// Room for the sign of [`TurningAt`] in a view that is slow to lay out.
+pub(super) fn turning_room(size: Rems, place: Place) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| place.set(Some(bounds)),
+        |_, (), _, _| (),
+    )
+    .size(size)
+    .flex_none()
+}
+
+/// The sign in the room of a view that is painted before this one, as far as
+/// `clip` shows it.
+#[derive(IntoElement)]
+pub(super) struct TurningAt {
+    pub place: Place,
+    pub clip: ScrollHandle,
+    pub color: Hsla,
+}
+
+impl RenderOnce for TurningAt {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let step = turning(window, cx);
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                if let Some(bounds) = self.place.get() {
+                    let mask = ContentMask {
+                        bounds: self.clip.bounds(),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        paint_spokes(bounds, self.color, step, window);
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_0()
     }
 }
 
@@ -101,5 +178,13 @@ mod tests {
         assert_eq!(brightness(16, period, 0.4), 1.);
         // A period below one step stays bright.
         assert_eq!(brightness(3, STEP / 2, 0.4), 1.);
+    }
+    #[test]
+    fn every_step_of_the_turning_sign_looks_different() {
+        let look = |step| (0..SPOKES).map(|at| spoke(at, step)).collect::<Vec<_>>();
+        for step in 0..SPOKES {
+            assert_eq!(spoke(step, step), 1.);
+            assert_ne!(look(step), look((step + 1) % SPOKES));
+        }
     }
 }

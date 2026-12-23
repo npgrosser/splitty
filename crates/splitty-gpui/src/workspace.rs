@@ -328,6 +328,11 @@ pub(crate) struct TabPrefs {
     close_selected_only: bool,
     /// Tabs keep their place: no drag and drop.
     locked: bool,
+    /// Look for agents and offer their chat.
+    agents: bool,
+    /// An agent that starts in a terminal shows its chat. `None` until the
+    /// settings are there.
+    agent_chat: Option<bool>,
 }
 impl Default for TabPrefs {
     fn default() -> Self {
@@ -337,6 +342,8 @@ impl Default for TabPrefs {
             show_maximize: true,
             close_selected_only: false,
             locked: false,
+            agents: true,
+            agent_chat: None,
         }
     }
 }
@@ -368,6 +375,14 @@ impl TabPrefs {
                 splitty_client_core::settings::SettingsField::TabsLocked,
                 false,
             ),
+            agents: on(
+                splitty_client_core::settings::SettingsField::AgentsEnabled,
+                true,
+            ),
+            agent_chat: Some(on(
+                splitty_client_core::settings::SettingsField::AgentsOpenInChat,
+                false,
+            )),
         }
     }
 }
@@ -929,6 +944,7 @@ fn retry_pending_resize(
 struct PaneView {
     agent: Option<Entity<agent::Panel>>,
     show_agent: bool,
+    agent_start: agent::Start,
     /// The chat shows this terminal and it has the keyboard.
     terminal_focused: Rc<Cell<bool>>,
     // A replacement terminal always gets a new identity, even in the same pane.
@@ -2278,7 +2294,10 @@ impl Workspace {
                 terminal.set_clipboard_writes(clipboard_writes);
             });
         }
-        self.tab_prefs = TabPrefs::read(snapshot);
+        let agents = std::mem::replace(&mut self.tab_prefs, TabPrefs::read(snapshot)).agents;
+        if agents != self.tab_prefs.agents {
+            self.agents_switched(cx);
+        }
         self.editor_prefs = snapshot.editors().clone();
         self.confirmed_appearance = Some(snapshot.clone());
         self.appearance_generation = snapshot.generation();
@@ -3908,6 +3927,7 @@ impl Workspace {
             PaneView {
                 agent: None,
                 show_agent: false,
+                agent_start: agent::Start::default(),
                 terminal_focused: Rc::default(),
                 agent_route: Uuid::new_v4().to_string(),
                 route,
@@ -4775,6 +4795,9 @@ impl Workspace {
         ) {
             if event.is_held {
                 cx.stop_propagation();
+                return;
+            }
+            if !self.tab_prefs.agents {
                 return;
             }
             // Only the overview's own shortcut may dismiss this popover.
@@ -7631,6 +7654,7 @@ impl Render for Workspace {
         }
         self.sample_screen_motion(window, cx);
         self.expire_screen_drag(cx);
+        self.watch_agent_starts(window, cx);
         let mut messages = Vec::new();
         if !self.status.is_empty() {
             messages.push(self.status.clone());

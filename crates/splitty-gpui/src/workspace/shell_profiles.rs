@@ -790,7 +790,9 @@ impl Workspace {
                 },
             ));
         }
-        let agents = if remote {
+        let agents = if !self.tab_prefs.agents {
+            Vec::new()
+        } else if remote {
             self.selected_model()?.remote_agent_launchers().to_vec()
         } else {
             self.profiles.iter().flat_map(|s| s.agents()).collect()

@@ -138,6 +138,24 @@ fn mode_switch(
     .child(button(true, "Chat", IconName::MessageSquare))
 }
 
+/// How long an agent has to run before its chat opens by itself, and to be
+/// gone before the terminal comes back. `claude --version` is no start, and an
+/// update that restarts the CLI no end.
+const STEADY: Duration = Duration::from_secs(1);
+
+/// The agent in a terminal, for the setting that opens its chat.
+#[derive(Default)]
+pub(super) enum Start {
+    #[default]
+    None,
+    /// It has just appeared.
+    New { _wait: gpui::Task<()> },
+    /// It runs, and its terminal was not in sight since.
+    Steady,
+    /// The user has the last word until the agent ends.
+    Settled,
+}
+
 /// The terminal has its pane for itself again.
 fn release_terminal(view: &PaneView, cx: &mut App) {
     view.terminal_focused.set(false);
@@ -165,11 +183,26 @@ impl Workspace {
         }
     }
 
+    /// The integration was turned on or off. Agents go on either way.
+    pub(super) fn agents_switched(&mut self, cx: &mut Context<Self>) {
+        if !self.tab_prefs.agents {
+            for view in self.panes.values_mut().filter(|v| v.agent.is_some()) {
+                view.show_agent = false;
+                release_terminal(view, cx);
+                view.agent = None;
+                view.agent_route = Uuid::new_v4().to_string();
+            }
+        }
+        self.sync_agents(cx);
+        cx.notify();
+    }
+
     pub(super) fn agent_current(&self, route: &TerminalToken) -> bool {
         self.model
             .as_ref()
             .and_then(|model| endpoint(model, route))
             .is_some()
+            && self.tab_prefs.agents
             && self.visible.contains(&route.pane_key())
             && self.destination == Destination::Screens
     }
@@ -184,6 +217,81 @@ impl Workspace {
         if let Some(view) = self.panes.get(&model.pane_key(pane)) {
             let route = view.route.clone();
             self.switch_agent(&route, window, cx);
+        }
+    }
+
+    /// With the setting on, an agent that starts opens its chat once.
+    pub(super) fn watch_agent_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut open = Vec::new();
+        for key in self.panes.keys().cloned().collect::<Vec<_>>() {
+            let Some(view) = self.panes.get(&key) else {
+                continue;
+            };
+            let running = self.agent_runs(view);
+            let next = match (&view.agent_start, running) {
+                (Start::Settled, _) if view.show_agent => continue,
+                _ if view.show_agent => Start::Settled,
+                (Start::None, Some(false)) | (_, None) => continue,
+                (_, Some(false)) => Start::None,
+                (Start::None, _) => {
+                    let key = key.clone();
+                    Start::New {
+                        _wait: cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(STEADY).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if let Some(view) = this.panes.get_mut(&key) {
+                                    view.agent_start = Start::Steady;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    }
+                }
+                (Start::Steady, _) => {
+                    let Some(chat) = self.tab_prefs.agent_chat else {
+                        continue;
+                    };
+                    if chat {
+                        if !self.agent_current(&view.route) {
+                            continue;
+                        }
+                        open.push(view.route.clone());
+                    }
+                    Start::Settled
+                }
+                _ => continue,
+            };
+            if let Some(view) = self.panes.get_mut(&key) {
+                view.agent_start = next;
+            }
+        }
+        if !open.is_empty() {
+            cx.defer_in(window, move |this, window, cx| {
+                for route in open {
+                    this.show_agent_surface(&route, true, window, cx);
+                }
+            });
+        }
+    }
+
+    /// Changes the surface without the user. The keyboard follows only where
+    /// it was in this pane already.
+    fn show_agent_surface(
+        &mut self,
+        route: &TerminalToken,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.panes.get(&route.pane_key());
+        let Some(view) = view.filter(|v| v.route == *route && v.show_agent != show) else {
+            return;
+        };
+        let typing = view.terminal.read(cx).has_focus(window)
+            || (view.agent.as_ref()).is_some_and(|p| p.read(cx).has_focus(window, cx));
+        self.toggle_agent_surface(route, window, cx);
+        if typing {
+            self.focus_current(window, cx);
         }
     }
 
@@ -340,7 +448,14 @@ pub(super) struct Panel {
     /// Height below the header in the last frame. A terminal alone in the
     /// pane has as much.
     room: Rc<Cell<Pixels>>,
+    /// The running step in the history. Its sign turns, which must not lay
+    /// out the history again.
+    running: crate::workspace::working::Place,
     seen: bool,
+    /// The whole goal is on display, not only its first line.
+    goal_open: bool,
+    /// Running while the end of the agent has to prove itself.
+    ending: Option<gpui::Task<()>>,
     settings: chat::Settings,
     command_only: bool,
     completion: usize,
@@ -490,7 +605,10 @@ impl Panel {
             live,
             refocus: true,
             room: Rc::default(),
+            running: Default::default(),
             seen: false,
+            goal_open: false,
+            ending: None,
             settings: Default::default(),
             command_only: false,
             completion: 0,
@@ -612,6 +730,7 @@ impl Panel {
         self.scan_soon(cx);
         self.moved(before, window, cx);
         self.refocus |= self.focus.is_focused(window);
+        self.leave_ended(window, cx);
         if changed {
             let owner = self.owner.clone();
             cx.defer(move |cx| {
@@ -622,6 +741,26 @@ impl Panel {
             self.turn.update(cx, |_, cx| cx.notify());
         } else {
             cx.notify();
+        }
+    }
+
+    /// The agent that was here has ended, so the pane is a terminal again. A
+    /// chat that was opened without an agent stays.
+    fn leave_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.seen || self.stage() != Stage::Nothing {
+            self.ending = None;
+        } else if self.ending.is_none() {
+            let (owner, route) = (self.owner.clone(), self.route.clone());
+            self.ending = Some(cx.spawn_in(window, async move |panel, cx| {
+                cx.background_executor().timer(STEADY).await;
+                let _ = panel.update(cx, |panel, _| {
+                    panel.seen = false;
+                    panel.launch = None;
+                });
+                let _ = owner.update_in(cx, |owner, window, cx| {
+                    owner.show_agent_surface(&route, false, window, cx);
+                });
+            }));
         }
     }
 
@@ -798,6 +937,29 @@ impl Panel {
         self.receive(Arc::new(next), window, cx);
     }
 
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn step_fixture(
+        &mut self,
+        status: ActivityStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use agentctl_protocol::{Activity, ActivityKind};
+        let mut next = (*self.frame).clone();
+        let address = next.entries[0].session.clone();
+        let step = Activity::new("run", address, ActivityKind::ToolCall, status, "Bash");
+        next.tools = vec![step];
+        for s in &mut next.sessions {
+            s.state.status = agentctl_protocol::Status::Busy;
+        }
+        self.receive(Arc::new(next), window, cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn turns(&self) -> bool {
+        self.running.get().is_some()
+    }
+
     /// A subagent at work, and the history the host shows.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn subagent_fixture(
@@ -967,9 +1129,15 @@ impl Panel {
 
     /// Put a text into the composer, ready to be continued at its end.
     fn set_draft(&self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let content = media::content(&text, self.draft_images().len());
         self.draft.update(cx, |draft, cx| {
             draft.set_value("", window, cx);
-            draft.insert(text, window, cx);
+            if content.tokens().is_empty() {
+                draft.insert(text, window, cx);
+            } else {
+                draft.set_value(content, window, cx);
+                draft.set_selected_range(text.len()..text.len(), cx);
+            }
         });
     }
 

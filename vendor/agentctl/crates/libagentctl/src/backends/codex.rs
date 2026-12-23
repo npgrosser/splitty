@@ -757,12 +757,12 @@ impl Backend for CodexBackend {
         }
         client.change_model(&session.id, model, effort).await
     }
-    async fn active_goal(&self, session: &Session) -> Result<Option<bool>> {
+    async fn goal(&self, session: &Session) -> Result<Option<crate::Goal>> {
         check_identity(session)?;
         let response = self
             .rpc("thread/goal/get", json!({"threadId": session.id}))
             .await?;
-        goal_active(&response, &session.id)
+        read_goal(&response, &session.id)
     }
     async fn skills(&self, session: &Session) -> Result<Vec<crate::NativeSkill>> {
         check_identity(session)?;
@@ -1046,21 +1046,22 @@ fn check_identity(session: &Session) -> Result<()> {
     Ok(())
 }
 
-fn goal_active(response: &Value, id: &str) -> Result<Option<bool>> {
+fn read_goal(response: &Value, id: &str) -> Result<Option<crate::Goal>> {
     let Some(goal) = response.get("goal") else {
         return Ok(None);
     };
     if goal.is_null() {
-        return Ok(Some(false));
+        return Ok(Some(crate::Goal::default()));
     }
     if goal["threadId"] != id {
         return Err(Error::incompatible("codex", "thread/goal/get identity"));
     }
-    Ok(match goal["status"].as_str() {
-        Some("active") => Some(true),
-        Some("paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete") => Some(false),
-        _ => None,
-    })
+    let active = match goal["status"].as_str() {
+        Some("active") => true,
+        Some("paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete") => false,
+        _ => return Ok(None),
+    };
+    Ok(Some(crate::Goal::new(active, goal["objective"].as_str())))
 }
 
 fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<crate::NativeSkill>> {

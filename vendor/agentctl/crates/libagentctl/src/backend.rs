@@ -312,6 +312,27 @@ impl std::fmt::Debug for NativeSkill {
     }
 }
 
+/// What a session works towards until it is met.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Goal {
+    /// The agent goes on until it is met.
+    pub active: bool,
+    /// The words of the user, at most [`Goal::MAX`] characters of them.
+    pub objective: Option<String>,
+}
+impl Goal {
+    /// Characters of an objective that are returned.
+    pub const MAX: usize = 2000;
+    pub(crate) fn new(active: bool, objective: Option<&str>) -> Self {
+        let objective = objective.map(str::trim).filter(|text| !text.is_empty());
+        Self {
+            active,
+            objective: objective.map(|text| text.chars().take(Self::MAX).collect()),
+        }
+    }
+}
+
 /// One page of native conversation records and its exclusive cursor.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -417,10 +438,10 @@ pub trait Backend: Send + Sync {
             "Model selection is unavailable",
         ))
     }
-    /// Experimental, read-only goal indicator. None means no reliable evidence.
+    /// Experimental, read-only goal. None means no reliable evidence.
     /// Claude reports the last recorded goal state, which can include a paused
-    /// goal. Neither the objective nor evaluation text is returned.
-    async fn active_goal(&self, _session: &Session) -> Result<Option<bool>> {
+    /// goal. Evaluation text is not returned.
+    async fn goal(&self, _session: &Session) -> Result<Option<Goal>> {
         Ok(None)
     }
     /// Experimental, read-only skill metadata for the session's workspace.

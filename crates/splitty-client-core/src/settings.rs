@@ -46,6 +46,9 @@ pub enum SettingsField {
     TabsShowMaximize,
     TabsCloseButton,
     TabsLocked,
+    /// The agents in the terminals (`agents`).
+    AgentsEnabled,
+    AgentsOpenInChat,
     /// The editor a pane's request opens a file or a folder in.
     EditorFile,
     EditorFolder,
@@ -59,7 +62,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -92,6 +95,8 @@ impl SettingsField {
         Self::TabsShowMaximize,
         Self::TabsCloseButton,
         Self::TabsLocked,
+        Self::AgentsEnabled,
+        Self::AgentsOpenInChat,
         Self::EditorFile,
         Self::EditorFolder,
         Self::NotificationEnabled,
@@ -148,6 +153,8 @@ impl SettingsField {
             Self::TabsShowMaximize => "nativeTabs.showMaximize",
             Self::TabsCloseButton => "nativeTabs.closeButton",
             Self::TabsLocked => "nativeTabs.locked",
+            Self::AgentsEnabled => "agents.enabled",
+            Self::AgentsOpenInChat => "agents.openInChat",
             Self::EditorFile => "editors.file",
             Self::EditorFolder => "editors.folder",
             Self::NotificationEnabled => "notifications.enabled",
@@ -201,6 +208,8 @@ impl SettingsField {
                 | Self::TabsShowMaximize
                 | Self::TabsCloseButton
                 | Self::TabsLocked
+                | Self::AgentsEnabled
+                | Self::AgentsOpenInChat
                 | Self::TerminalThemeDark
                 | Self::TerminalThemeLight
                 | Self::TerminalFontFamily
@@ -247,6 +256,8 @@ impl SettingsEdit {
                 | F::TabsShowFloat
                 | F::TabsShowMaximize
                 | F::TabsLocked
+                | F::AgentsEnabled
+                | F::AgentsOpenInChat
                 | F::NotificationEnabled
                 | F::NotificationToasts
                 | F::NotificationDesktop
