@@ -15,6 +15,9 @@
 - [x] 1.13 Settings section for the agents with an off switch for the whole integration (`agents.enabled`; `settings.rs`, unit; `command_tests.rs`, in-process).
 - [x] 1.14 Picture marks as units of the composer, tiles of one height, and turning signs that can be seen to turn (`command_tests.rs`, `media.rs`, `working.rs`).
 - [x] 1.15 Quieter bar, and the text of an active goal above the composer (`host/tests.rs`, `command_tests.rs`, in-process).
+- [x] 1.16 Take waiting messages back into the composer (`typing.rs`; `command_tests.rs`, in-process; checked against the real CLI).
+- [x] 1.17 A picture opens at the size that it keeps (`picture.rs`; `command_tests.rs`, in-process).
+- [x] 1.18 Independent review of 1.11 to 1.17.
 
 ## Review record
 
@@ -22,3 +25,5 @@ Scope: the difference to the commit before, in a disposable copy. Reviewer: a mo
 
 - **Review.** Probe: a waiting subagent is on display, the user types and presses Enter. Expected: nothing reaches a terminal. Observed: the terminal of the conversation got the text. Six findings, all fixed: subagents without a recorded parent, a subagent that replaced a picked conversation, links opened by a drag, Shift or replaced text, a repeated Back, and a badge that claimed another terminal.
 - **Rechecks.** Three rounds closed the remaining sequences and found no defect in the layout during a drag. Accepted: a link whose address is still being parsed while the button is down opens in its final form. It is the same link, and the time is that of one parse.
+- **Review of 1.11 to 1.17.** Same rules, with probes against the matcher of the input line and the UI tests. Probe: two messages wait, the first is taken up, and the text is scrolled when they are taken back. Expected: the second message only. Observed: both. Five findings, all fixed: comparing and emptying a line that is not fully in sight, going on while somebody types there, hidden agent choices in the menu for new tabs, and a late move of the keyboard.
+- **Rechecks.** Two rounds. The first found emoji that were taken for one another, a picture added while the line was emptied, and drafts lost when the integration is turned off. All fixed, the last round passed.

@@ -20,6 +20,8 @@ pub(super) struct Preview {
     pub image: Arc<gpui_kit::RenderImage>,
     pub width: u32,
     pub height: u32,
+    /// Size of the picture itself, if known.
+    pub full: Option<(u32, u32)>,
 }
 
 pub(super) struct Photo {
@@ -128,6 +130,7 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
             key: Uuid::new_v4().to_string(),
             width: small.width(),
             height: small.height(),
+            full: Some((image.width(), image.height())),
             image: textured(small.to_rgba8()),
         },
         bytes,
@@ -282,6 +285,10 @@ impl Media {
             let draft = self.drafts.entry(address.clone()).or_default();
             draft.splice(0..0, photos);
         }
+    }
+
+    pub fn has_drafts(&self) -> bool {
+        self.drafts.values().any(|photos| !photos.is_empty())
     }
 
     pub fn count(&self, address: &Address) -> usize {

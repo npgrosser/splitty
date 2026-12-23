@@ -219,6 +219,7 @@ mod tests {
             key: "test".into(),
             width: 1,
             height: 1,
+            full: None,
             pixels: "AAAAAA==".into(),
         }));
         let original = Arc::new(frame);

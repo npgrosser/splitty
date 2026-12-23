@@ -119,6 +119,7 @@ fn thumbnail(
         key,
         width: rgba.width(),
         height: rgba.height(),
+        full: Some((image.width(), image.height())),
         pixels: STANDARD.encode(rgba.as_raw()),
     })
 }

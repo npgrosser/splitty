@@ -58,6 +58,14 @@ While the CLI reports a goal of the shown session as active, the view SHALL say 
 - **WHEN** the CLI records that the goal is met
 - **THEN** the goal leaves the view
 
+### Requirement: Waiting messages can be taken back
+
+Where the CLI returns messages that wait to its input line, the view SHALL offer to take them back into the composer with their pictures. It SHALL empty the input line only while the line holds nothing but messages of this view. Anything else SHALL stay in the terminal, in sight of the user.
+
+#### Scenario: One message was taken up meanwhile
+- **WHEN** two messages wait, the agent takes up the first and the user takes the messages back
+- **THEN** the composer holds the second one only
+
 ### Requirement: Links in messages
 
 A deliberate click on a link in a message SHALL open HTTP and HTTPS addresses under the rules for links of the same terminal, including addresses that mean the machine of a remote terminal. Any other target SHALL NOT be opened, and the user SHALL learn what happened instead.

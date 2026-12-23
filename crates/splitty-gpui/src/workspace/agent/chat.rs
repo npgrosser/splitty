@@ -531,6 +531,7 @@ impl Panel {
                 key: t.key.clone(),
                 width: t.width,
                 height: t.height,
+                full: t.full,
                 image: self.images.get(&t.key)?.clone(),
             };
             let source = picture::Source::History(t.entry.clone(), t.key.clone());
@@ -553,7 +554,7 @@ impl Panel {
             .gap_2();
         for (index, (t, number, source)) in images.into_iter().enumerate() {
             let (width, height) = picture_size(t.width, t.height, several);
-            let image = t.image.clone();
+            let (image, full) = (t.image.clone(), t.full);
             pictures = pictures.child(
                 div()
                     .id(SharedString::from(format!("image-{id}-{index}-{}", t.key)))
@@ -587,7 +588,7 @@ impl Panel {
                         )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_picture(image.clone(), source.clone(), window, cx)
+                        this.open_picture(image.clone(), full, source.clone(), window, cx)
                     })),
             );
         }
@@ -1101,8 +1102,29 @@ impl Panel {
                             d.child(
                                 row()
                                     .justify_end()
+                                    .gap_1()
                                     .pr(chrome_rems(42.))
-                                    .child(caption(cx).child(label)),
+                                    .child(caption(cx).child(label))
+                                    .when(self.can_take_back(p), |line| {
+                                        line.child(
+                                            Button::new(SharedString::from(format!(
+                                                "take-back-{}",
+                                                p.entry.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .debug_selector(|| "agent-take-back".into())
+                                            .icon(Icon::new(IconName::Pencil))
+                                            .label("Edit")
+                                            .tooltip(
+                                                "Take the messages that wait back into the \
+                                                 input box",
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.take_back(window, cx)
+                                            })),
+                                        )
+                                    }),
                             )
                         }),
                 ));
@@ -1123,10 +1145,19 @@ impl Panel {
     fn pending_label(&self, p: &Pending) -> Option<&'static str> {
         match p.sent {
             None => Some("Sending…"),
-            // The CLI records a message when it takes it up.
-            Some(at) if self.active() && at.elapsed() > QUEUED => Some("Waiting for its turn"),
+            Some(_) if self.waits(p) => Some("Waiting for its turn"),
             Some(_) => None,
         }
+    }
+
+    /// The CLI records a message when it takes it up.
+    fn waits(&self, p: &Pending) -> bool {
+        self.active() && p.sent.is_some_and(|at| at.elapsed() > QUEUED)
+    }
+
+    /// Only Claude Code is known to return its queue to the input line.
+    fn can_take_back(&self, p: &Pending) -> bool {
+        self.waits(p) && self.cli() == Some("claude") && self.stage() == Stage::Chat && !self.busy()
     }
 
     /// Conversations that could be the one in this terminal.
@@ -1384,7 +1415,7 @@ impl Panel {
                             return;
                         };
                         let source = picture::Source::Draft(preview.key);
-                        panel.open_picture(preview.image, source, window, cx);
+                        panel.open_picture(preview.image, preview.full, source, window, cx);
                     });
                 };
             let photos = self.draft_images();
@@ -1472,6 +1503,7 @@ impl Panel {
                         for (i, photo) in photos.iter().enumerate() {
                             let key = photo.preview.key.clone();
                             let image = photo.preview.image.clone();
+                            let full = photo.preview.full;
                             let source = picture::Source::Draft(key.clone());
                             // Every picture gets a tile of the same height. A wide or
                             // tall one shows its middle, a click all of it.
@@ -1504,6 +1536,7 @@ impl Panel {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_picture(
                                                     image.clone(),
+                                                    full,
                                                     source.clone(),
                                                     window,
                                                     cx,

@@ -27,6 +27,8 @@ const LOST: Duration = Duration::from_millis(600);
 const ACCEPT: Duration = Duration::from_millis(900);
 /// The CLIs move their cursor within a few milliseconds.
 const MOVE: Duration = Duration::from_millis(120);
+/// More rows than any message has that was typed here.
+const MAX_ROWS: usize = 1000;
 /// A completion menu can take the first Enter for itself.
 const MENU: usize = 3;
 
@@ -160,7 +162,7 @@ pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {
     }
     // Other CLIs read some typed characters as keys. Antigravity takes `ß` for
     // Option+S on a Mac.
-    let typed = cli == "claude" && text.chars().count() <= MAX_TYPED;
+    let typed = cli == "claude" && !pastes(&text);
     writes.push(if typed {
         // A tab would move the focus or complete a word.
         Write::Text(text.replace('\t', "    "))
@@ -168,6 +170,11 @@ pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {
         Write::Paste(text)
     });
     writes
+}
+
+/// Too long to be typed.
+pub(super) fn pastes(text: &str) -> bool {
+    text.chars().count() > MAX_TYPED
 }
 
 fn chunks(text: &str) -> impl Iterator<Item = &str> {
@@ -391,6 +398,68 @@ pub(super) async fn deliver(
         }
     }
     line.enter(&typed, &aside, cx).await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Returned {
+    /// The messages from this index on. The line is empty again.
+    From(usize),
+    /// The same, but the line shows something that nobody expected.
+    Partly(usize),
+    /// The CLI had taken them up.
+    Nothing,
+    /// The line holds something else, and it is still there.
+    Other,
+}
+
+/// Claude Code returns all messages that wait to its input line. `waiting`
+/// are the ones that can be there, oldest first. It takes them up in this
+/// order, so the first ones can be missing.
+pub(super) async fn take_back(
+    terminal: WeakEntity<Terminal>,
+    waiting: Vec<Typed>,
+    cx: &mut AsyncApp,
+) -> Result<Returned, Refusal> {
+    let line = Line {
+        terminal: &terminal,
+        cli: "claude",
+    };
+    let queues = (0..waiting.len())
+        .map(|from| Typed::joined(&waiting[from..]))
+        .collect::<Vec<_>>();
+    let found = |p: Option<&Prompt>| p.and_then(|p| queues.iter().position(|q| p.shows(q)));
+    line.clear(cx).await?;
+    line.press("up", false, cx)?;
+    let shown = line.until(ACCEPT, cx, |p| found(p).is_some()).await?;
+    let shown = shown.flatten();
+    let Some((from, mut shown)) = found(shown.as_ref()).zip(shown) else {
+        let empty = line.read(cx)?.is_none_or(|p| p.is_empty());
+        return Ok(if empty {
+            Returned::Nothing
+        } else {
+            Returned::Other
+        });
+    };
+    // This key removes one row at a time and leaves the agent alone. From the
+    // first one on, only the composer has the whole messages.
+    for _ in 0..MAX_ROWS {
+        if shown.is_empty() {
+            return Ok(Returned::From(from));
+        }
+        if line.press("u", true, cx).is_err() {
+            break;
+        }
+        let less = |p: Option<&Prompt>| p.is_some_and(|p| *p != shown);
+        if line.until(MOVE, cx, less).await.is_err() {
+            break;
+        }
+        match line.read(cx) {
+            Ok(Some(next)) if next.rest_of(&shown) => shown = next,
+            // Somebody types there, or the agent asks something.
+            _ => break,
+        }
+    }
+    Ok(Returned::Partly(from))
 }
 
 /// A key that the CLI understands in an empty line only.

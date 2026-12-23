@@ -189,8 +189,13 @@ impl Workspace {
             for view in self.panes.values_mut().filter(|v| v.agent.is_some()) {
                 view.show_agent = false;
                 release_terminal(view, cx);
-                view.agent = None;
-                view.agent_route = Uuid::new_v4().to_string();
+                // Drafts are there again when the integration is.
+                if let Some(panel) = view.agent.as_ref().filter(|p| p.read(cx).has_drafts(cx)) {
+                    panel.update(cx, |panel, _| panel.suspend());
+                } else {
+                    view.agent = None;
+                    view.agent_route = Uuid::new_v4().to_string();
+                }
             }
         }
         self.sync_agents(cx);
@@ -356,11 +361,8 @@ impl Workspace {
                         panel.scan_soon(cx);
                         cx.notify();
                     }
-                } else if panel.can_suspend() {
-                    let (resume, rx) = tokio::sync::oneshot::channel();
-                    if panel.requests.try_send(Request::Suspend(rx)).is_ok() {
-                        panel.resume = Some(resume);
-                    }
+                } else {
+                    panel.suspend();
                 }
             });
         }
@@ -379,6 +381,8 @@ struct Pending {
     /// Older messages with the same text cannot stand for this one.
     earlier: HashSet<String>,
     sent: Option<Instant>,
+    /// Its pictures, until the CLI has taken it up.
+    photos: Vec<media::Photo>,
 }
 
 /// Allowed difference between the clocks of this machine and the agent's.
@@ -644,6 +648,23 @@ impl Panel {
             copied: None,
             expanded: HashSet::new(),
         }
+    }
+
+    /// The host has nothing to do for a panel out of sight.
+    fn suspend(&mut self) {
+        if self.resume.is_some() || !self.can_suspend() {
+            return;
+        }
+        let (resume, rx) = tokio::sync::oneshot::channel();
+        if self.requests.try_send(Request::Suspend(rx)).is_ok() {
+            self.resume = Some(resume);
+        }
+    }
+
+    /// Something that nobody has sent yet.
+    fn has_drafts(&self, cx: &App) -> bool {
+        let text = self.draft.read(cx).value();
+        !text.trim().is_empty() || !self.drafts.is_empty() || self.media.has_drafts()
     }
 
     fn can_suspend(&self) -> bool {
@@ -1292,6 +1313,7 @@ impl Panel {
                 earlier: self.frame.entries.iter().map(|e| e.id.clone()).collect(),
                 text: recorded,
                 sent: None,
+                photos: Vec::new(),
             });
         }
         self.sending = true;
@@ -1318,6 +1340,7 @@ impl Panel {
                         }
                         if let Some(p) = own.and_then(|i| this.pending.get_mut(i)) {
                             p.sent = Some(Instant::now());
+                            p.photos = photos;
                             this.expire(id.clone(), cx);
                         }
                     }
@@ -1337,6 +1360,79 @@ impl Panel {
                                 );
                             this.give_back(place, text, photos, doubtful, window, cx);
                         }
+                    }
+                }
+                this.scan_soon(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Bring the messages that the agent has not taken up yet back into the
+    /// composer, as one draft.
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.stage() != Stage::Chat {
+            return;
+        }
+        let sent = self.pending.iter().filter(|p| p.sent.is_some());
+        let (ids, waiting): (Vec<_>, Vec<_>) = sent
+            .map(|p| {
+                let text = typing::clean(&p.entry.text);
+                let marked = media::pieces(&text, p.photos.len()).into_iter();
+                let marked = marked.filter(|piece| matches!(piece, media::Piece::Image(_)));
+                let typed = prompt::Typed {
+                    images: p.photos.len().saturating_sub(marked.count()),
+                    pasted: typing::pastes(&text),
+                    text,
+                };
+                (p.entry.id.clone(), typed)
+            })
+            .unzip();
+        self.focus_draft(window, cx);
+        self.sending = true;
+        self.problem = None;
+        cx.notify();
+        let terminal = self.live.terminal.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = typing::take_back(terminal, waiting, cx).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let before = this.stage();
+                this.sending = false;
+                this.moved(before, window, cx);
+                match result {
+                    Ok(
+                        returned
+                        @ (typing::Returned::From(first) | typing::Returned::Partly(first)),
+                    ) => {
+                        // The newest first: each one goes in front of the draft.
+                        for id in ids[first..].iter().rev() {
+                            let at = this.pending.iter().position(|p| p.entry.id == *id);
+                            let Some(at) = at else {
+                                continue;
+                            };
+                            let p = this.pending.remove(at);
+                            let (place, text) = (p.entry.session, p.entry.text);
+                            this.give_back(Some(place), text, p.photos, false, window, cx);
+                        }
+                        if returned == typing::Returned::Partly(first) {
+                            this.live.pinned = true;
+                            this.problem = Some("Check the input line of the terminal.".into());
+                        }
+                    }
+                    Ok(typing::Returned::Nothing) => {
+                        this.problem = Some("The agent has already taken this up.".into());
+                    }
+                    Ok(typing::Returned::Other) | Err(typing::Refusal::Unsent) => {
+                        this.live.pinned = true;
+                        this.problem =
+                            Some("The messages are in the input line of the terminal.".into());
+                    }
+                    Err(refusal) => {
+                        this.problem = Some(match refusal {
+                            typing::Refusal::Gone => refusal.message().into(),
+                            _ => "The terminal shows something else right now.".into(),
+                        });
                     }
                 }
                 this.scan_soon(cx);
@@ -1520,6 +1616,7 @@ mod tests {
                 .map(|id| (*id).to_owned())
                 .collect::<HashSet<_>>(),
             sent: None,
+            photos: Vec::new(),
         };
         let old = entry("old", "Continue", AuthorKind::Unknown);
         let echo = entry("echo", "Continue", AuthorKind::Assistant);

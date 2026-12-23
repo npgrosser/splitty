@@ -686,6 +686,10 @@ struct Cli {
     calm: usize,
     /// The cursor is in front of the draft.
     home: bool,
+    /// Messages wait here while the agent works.
+    queue: Option<Vec<String>>,
+    /// Somebody types this after the first row was removed.
+    typed: Option<&'static str>,
 }
 
 impl Cli {
@@ -732,10 +736,22 @@ impl Cli {
         self.calm = self.calm.saturating_sub(1);
         match bytes {
             b"\r" if !self.draft.is_empty() => {
-                self.sent.push(std::mem::take(&mut self.draft));
+                let message = std::mem::take(&mut self.draft);
+                self.queue.as_mut().unwrap_or(&mut self.sent).push(message);
                 self.draft = std::mem::take(&mut self.stash);
             }
             b"\x05" => self.home = false,
+            b"\x1b[A" | b"\x1bOA" => {
+                let queue = self.queue.as_mut().map(std::mem::take);
+                self.draft = queue.unwrap_or_default().join("\n");
+            }
+            b"\x15" => {
+                let start = self.draft.rfind('\n').map_or(0, |at| at + 1);
+                let at_start = start == self.draft.len();
+                self.draft
+                    .truncate(start - usize::from(at_start && start > 0));
+                self.draft.push_str(self.typed.take().unwrap_or_default());
+            }
             b"\x13" => self.stash = std::mem::take(&mut self.draft),
             [first, ..] if *first >= 0x20 || *first == b'\n' => {
                 self.draft.push_str(std::str::from_utf8(bytes).unwrap())
@@ -1444,7 +1460,7 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
                      format,
                      clipboard| {
             let mut bytes = std::io::Cursor::new(Vec::new());
-            image::RgbaImage::from_pixel(120, 80, image::Rgba([1, 2, 3, 255]))
+            image::RgbaImage::from_pixel(1200, 800, image::Rgba([1, 2, 3, 255]))
                 .write_to(&mut bytes, format)
                 .unwrap();
             let image = Image::from_bytes(clipboard, bytes.into_inner());
@@ -1471,6 +1487,21 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
             image::ImageFormat::Bmp,
             ImageFormat::Bmp,
         );
+        // It opens at the size that it keeps once the file is there.
+        let scale = |window: &mut VisualTestContext| {
+            window
+                .update(|_, cx| panel.read(cx).picture_state())
+                .unwrap()
+                .0
+        };
+        let tile = window.debug_bounds("agent-draft-image").unwrap().center();
+        window.simulate_click(tile, gpui_kit::Modifiers::default());
+        let first = scale(window);
+        pass(window, 2000);
+        assert_eq!(scale(window), first);
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+
         // Its mark in the text goes and comes back as a whole.
         let draft = |window: &mut VisualTestContext| {
             window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
@@ -1792,6 +1823,28 @@ fn without_the_integration_nothing_of_the_agents_shows() {
             w.toggle_focused_agent(window, cx);
             assert!(w.panes.values().any(|p| p.show_agent));
         });
+        // Words that were not sent wait for the integration to come back.
+        pass(window, 0);
+        let panel = update(window, &view, |w, window, cx| {
+            let panel = w.panes.values().find_map(|p| p.agent.clone()).unwrap();
+            panel.update(cx, |p, cx| {
+                p.fixture_chat(window, cx);
+                p.focus_draft(window, cx);
+            });
+            panel
+        });
+        pass(window, 0);
+        window.simulate_keystrokes("a b");
+        switch(window, false);
+        assert!(window.debug_bounds("agent-composer").is_none());
+        switch(window, true);
+        update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx);
+        });
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ab"));
+        update(window, &view, |w, _, _| {
+            assert!(w.panes.values().any(|p| p.agent.as_ref() == Some(&panel)));
+        });
     });
 }
 
@@ -1811,6 +1864,102 @@ fn a_step_has_a_turning_sign_while_it_runs() {
         assert!(runs(window, agentctl_protocol::ActivityStatus::Started));
         assert!(window.debug_bounds("agent-working").is_some());
         assert!(!runs(window, agentctl_protocol::ActivityStatus::Completed));
+    });
+}
+
+#[test]
+fn messages_that_wait_come_back_into_the_composer() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.step_fixture(agentctl_protocol::ActivityStatus::Started, window, cx);
+                p.focus_draft(window, cx);
+            });
+        });
+        let draft = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+        };
+        let send = |window: &mut VisualTestContext,
+                    receiver: &mut mpsc::Receiver<WorkerCommand>,
+                    cli: &mut Cli,
+                    keys: &str| {
+            window.simulate_keystrokes(keys);
+            for _ in 0..3 {
+                cli.run(window, receiver, &terminal);
+            }
+        };
+        cli.queue = Some(Vec::new());
+        send(
+            window,
+            &mut receiver,
+            &mut cli,
+            "o n e shift-enter t w o enter",
+        );
+        send(window, &mut receiver, &mut cli, "t h r e e enter");
+        assert_eq!(cli.queue.as_deref().unwrap(), ["one\ntwo", "three"]);
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        pass(window, 0);
+        window.simulate_keystrokes("n e w");
+        // The first one is taken up in the same moment.
+        cli.queue.as_mut().unwrap().remove(0);
+        click(window, "agent-take-back");
+        for _ in 0..6 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!((cli.draft.as_str(), cli.sent.len()), ("", 0));
+        assert_eq!(draft(window), "three\n\nnew");
+    });
+}
+
+#[test]
+fn text_from_elsewhere_stays_in_the_terminal() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.step_fixture(agentctl_protocol::ActivityStatus::Started, window, cx);
+                p.focus_draft(window, cx);
+            });
+        });
+        let draft = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+        };
+        cli.queue = Some(Vec::new());
+        window.simulate_keystrokes("o n e shift-enter t w o enter");
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        pass(window, 0);
+        cli.queue = Some(vec!["typed in the terminal".into(), "one\ntwo".into()]);
+        click(window, "agent-take-back");
+        for _ in 0..6 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.draft, "typed in the terminal\none\ntwo");
+        assert_eq!(draft(window), "");
+        // Somebody types there meanwhile. The message is not lost.
+        cli.draft.clear();
+        cli.paint(window, &terminal);
+        cli.queue = Some(vec!["one\ntwo".into()]);
+        cli.typed = Some("other words");
+        click(window, "agent-take-back");
+        for _ in 0..6 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.draft, "one\nother words");
+        assert_eq!(draft(window), "one\ntwo");
+        assert!(window.debug_bounds("agent-take-back").is_none());
+        assert!(window.debug_bounds("agent-terminal").is_some());
     });
 }
 

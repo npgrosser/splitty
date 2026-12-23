@@ -47,6 +47,23 @@ impl Prompt {
         self
     }
 
+    /// All of this text is in sight, and nothing else.
+    pub fn shows(&self, typed: &Typed) -> bool {
+        // Terminals change emoji, so any two of them count as alike elsewhere.
+        // Here one message must not stand for another.
+        let exact = || solid(&unmarked(&self.draft)) == solid(&unmarked(&typed.text));
+        let plain = |text: &str| !text.contains(emoji);
+        !self.cut
+            && !typed.pasted
+            && holds(self, typed)
+            && (plain(&self.draft) && plain(&typed.text) || exact())
+    }
+
+    /// What is left after some of the text was removed at its end.
+    pub fn rest_of(&self, before: &Self) -> bool {
+        !self.cut && solid(&before.draft).starts_with(&solid(&self.draft))
+    }
+
     /// Ready for a message.
     pub fn is_empty(&self) -> bool {
         self.draft.is_empty() && !self.shell
@@ -279,6 +296,33 @@ pub(super) struct Typed {
     /// Files that became attachments.
     pub images: usize,
     pub pasted: bool,
+}
+
+/// Rows are wrapped anywhere.
+fn solid(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// Without the marks of pictures. The CLI numbers them in its own way.
+fn unmarked(text: &str) -> String {
+    let mut parts = text.split("[Image #");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        plain.push_str(part.split_once(']').map_or(part, |(_, rest)| rest));
+    }
+    plain
+}
+
+impl Typed {
+    /// Several messages in one line.
+    pub fn joined(all: &[Self]) -> Self {
+        let texts = all.iter().map(|t| t.text.as_str()).collect::<Vec<_>>();
+        Self {
+            text: texts.join("\n"),
+            images: all.iter().map(|t| t.images).sum(),
+            pasted: all.iter().any(|t| t.pasted),
+        }
+    }
 }
 
 /// Codex plays with these dots around its line until something is typed.
@@ -777,5 +821,33 @@ mod tests {
             "one row is not a list"
         );
         assert_eq!(line(&["• Done", "", "› "], (2, 2)), None);
+    }
+
+    #[test]
+    fn only_a_text_in_full_sight_can_be_taken_back() {
+        let line = |draft: &str| Prompt::new(false, draft.into());
+        let text = Typed {
+            text: "a message with a few words".into(),
+            ..Typed::default()
+        };
+        assert!(line("a message with a few words").shows(&text));
+        // More text can stand above, and a folded paste can be any text.
+        assert!(!line("a message with a few words").cut(true).shows(&text));
+        let pasted = Typed {
+            pasted: true,
+            ..Typed::default()
+        };
+        assert!(!line("[Pasted text #1 +20 lines]").shows(&pasted));
+        assert!(line("one\ntw").rest_of(&line("one\ntwo")));
+        assert!(line("").rest_of(&line("one")));
+        assert!(!line("one x").rest_of(&line("one\ntwo")));
+        assert!(!line("one\n[Image #1]").rest_of(&line("one\ntwo")));
+        let of = |text: &str| Typed {
+            text: text.into(),
+            ..Typed::default()
+        };
+        assert!(line("fine 👍").shows(&of("fine 👍")));
+        assert!(!line("👍\n👎").shows(&of("👎")) && !line("👎").shows(&of("👍\n👎")));
+        assert!(line("[Image #7] 👍 look").shows(&of("[Image #1] 👍 look")));
     }
 }

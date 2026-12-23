@@ -9,14 +9,14 @@ enum Choice {
     Agent(AgentCli),
 }
 
-fn available(snapshot: &ShellProfilesSnapshot) -> Vec<Choice> {
+fn available(snapshot: &ShellProfilesSnapshot, agents: bool) -> Vec<Choice> {
     snapshot
         .state()
         .profiles
         .iter()
         .filter(|p| p.enabled && p.available)
         .map(|p| Choice::Shell(p.id.clone()))
-        .chain(snapshot.agents().map(Choice::Agent))
+        .chain(snapshot.agents().filter(|_| agents).map(Choice::Agent))
         .collect()
 }
 
@@ -282,7 +282,7 @@ impl Workspace {
         if let Some(picker) = self.profile_picker.as_mut().filter(|picker| {
             picker.source.route.source_token().connection_id() == snapshot.connection_id()
         }) {
-            let choices = available(&snapshot);
+            let choices = available(&snapshot, self.tab_prefs.agents);
             if !picker
                 .selected
                 .as_ref()
@@ -380,7 +380,7 @@ impl Workspace {
             return;
         };
         let remote = self.is_remote_selected();
-        if remote && model.remote_agent_launchers().is_empty() {
+        if remote && (!self.tab_prefs.agents || model.remote_agent_launchers().is_empty()) {
             return;
         }
         let Some(screen) = model.shown_screen_id() else {
@@ -449,7 +449,8 @@ impl Workspace {
             .as_ref()
             .filter(|_| !self.is_remote_selected());
         let choices = match snapshot {
-            Some(snapshot) => available(snapshot),
+            Some(snapshot) => available(snapshot, self.tab_prefs.agents),
+            None if !self.tab_prefs.agents => Vec::new(),
             None => model
                 .remote_agent_launchers()
                 .iter()
@@ -587,6 +588,7 @@ impl Workspace {
         let source = route.source_token();
         let available = self.selected_model().is_some_and(|model| {
             picker.valid_for(model)
+                && self.tab_prefs.agents
                 && if self.is_remote_selected() {
                     confirmed.is_none() && model.remote_agent_launchers().contains(&cli)
                 } else {

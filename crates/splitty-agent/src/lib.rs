@@ -205,6 +205,9 @@ pub struct Thumbnail {
     pub key: String,
     pub width: u32,
     pub height: u32,
+    /// Width and height of the picture itself. Absent for legacy hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<(u32, u32)>,
     pixels: String,
 }
 impl Thumbnail {

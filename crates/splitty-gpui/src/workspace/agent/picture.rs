@@ -127,6 +127,7 @@ impl Panel {
     pub(super) fn open_picture(
         &mut self,
         image: Arc<RenderImage>,
+        full: Option<(u32, u32)>,
         source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -143,6 +144,23 @@ impl Panel {
             }
         };
         let loading = bytes.is_some();
+        let sized = full.is_some();
+        let natural_size = match full {
+            Some((width, height)) => {
+                let side = |side: u32| (side as f32 / window.scale_factor()).max(0.1);
+                Size {
+                    width: side(width),
+                    height: side(height),
+                }
+            }
+            // An older host does not tell the size. Whatever was made smaller
+            // for the history fills the window.
+            None => {
+                let size = natural(&image, window);
+                let reduced = loading && size.width.max(size.height) > 100.;
+                size.map(|side| if reduced { side * 8. } else { side })
+            }
+        };
         let load = bytes.map(|bytes| {
             cx.spawn_in(window, async move |panel, cx| {
                 let full = cx
@@ -154,7 +172,10 @@ impl Panel {
                     };
                     viewer.note = full.is_none().then_some("Preview only");
                     if let Some(full) = full {
-                        viewer.view.replace(natural(&full, window));
+                        // At its known size the preview already had its place.
+                        if !sized {
+                            viewer.view.replace(natural(&full, window));
+                        }
                         viewer.image = full;
                         viewer.own = true;
                     }
@@ -164,7 +185,7 @@ impl Panel {
         });
         self.viewer = Some(Viewer {
             view: View {
-                natural: natural(&image, window),
+                natural: natural_size,
                 room: window.viewport_size().map(f32::from),
                 scale: None,
                 offset: Point::default(),
