@@ -1,6 +1,6 @@
 //! The application's keymap as every view reads it, and the chord of a key
 //! event. The workspace replaces the keymap when the user's bindings change.
-use gpui_kit::{App, Global, Keystroke, SharedString};
+use gpui_kit::{App, Global, KeyDownEvent, Keystroke, SharedString};
 use splitty_client_core::keymap::{Chord, Command, Keymap, Platform};
 use std::{cell::RefCell, rc::Rc};
 
@@ -110,6 +110,17 @@ pub(crate) fn chord(keystroke: &Keystroke, raw_shift: bool, layout: &str) -> Opt
         }
     }
     Some(chord)
+}
+
+/// Windows reports AltGr as Ctrl+Alt. Such a key types a character, `@` with
+/// AltGr+Q on a German keyboard, and is neither a command nor a control key.
+/// Left alone, it comes back as text through the input handler.
+pub(crate) fn types_with_alt_gr(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    event.prefer_character_input
+        && key.modifiers.control
+        && key.modifiers.alt
+        && key.key_char.is_some()
 }
 
 // GPUI's XKB conversion clears Keystroke.modifiers.shift for punctuation.

@@ -142,3 +142,44 @@ fn an_override_moves_the_command_to_its_new_key_and_frees_the_old_one() {
         });
     });
 }
+
+fn sent(receiver: &mut mpsc::Receiver<WorkerCommand>) -> Vec<Vec<u8>> {
+    let commands = std::iter::from_fn(|| receiver.try_recv().ok());
+    commands
+        .filter_map(|command| match command.kind() {
+            Command::Input { bytes, .. } => Some(bytes.to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Windows sends AltGr as Ctrl+Alt and says that a character is meant.
+#[test]
+fn a_character_typed_with_alt_gr_is_no_control_key() {
+    use gpui_kit::{KeyDownEvent, Keystroke};
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view);
+        for (key, typed) in [("q", "@"), ("e", "€"), ("7", "{"), ("ß", "\\")] {
+            let mut keystroke = Keystroke::parse("ctrl-alt-q").unwrap();
+            keystroke.key = key.into();
+            keystroke.key_char = Some(typed.into());
+            let mut event = KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: true,
+            };
+            window.simulate_event(event.clone());
+            assert_eq!(sent(&mut receiver), Vec::<Vec<u8>>::new(), "{typed}");
+            // The system answers the untouched key with its text.
+            window.simulate_input(typed);
+            assert_eq!(sent(&mut receiver), [typed.as_bytes()]);
+            // On a layout without such a character it stays a control key.
+            event.prefer_character_input = false;
+            event.keystroke.key_char = None;
+            if key == "q" {
+                window.simulate_event(event);
+                assert_eq!(sent(&mut receiver), [b"\x1b\x11"]);
+            }
+        }
+    });
+}

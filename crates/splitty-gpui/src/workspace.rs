@@ -4682,7 +4682,9 @@ impl Workspace {
         if self.arrange.is_some() && self.arrange_key(event, window, cx) {
             return;
         }
-        let command = self.key_command(&event.keystroke, window, cx);
+        let command = self
+            .key_command(&event.keystroke, window, cx)
+            .filter(|_| !crate::keys::types_with_alt_gr(event));
         if self.template_dialog.is_some() {
             // The Templates panel is a destination of the Drawer as well:
             // its own key closes it and the others' keys leave it, unless a

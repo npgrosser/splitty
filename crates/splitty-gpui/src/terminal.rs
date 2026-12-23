@@ -1941,6 +1941,9 @@ impl Terminal {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::keys::types_with_alt_gr(event) {
+            return;
+        }
         let key = &event.keystroke;
         let action =
             crate::keys::command(key, window.modifiers().shift, cx.keyboard_layout().id(), cx)
