@@ -2065,6 +2065,9 @@ interface RemoteReady {
  * announces that the host takes Observe. Never send it to a host that omits
  * `shown`: an unknown input ends the stream. An Index query carries the same
  * reports in `facts`, keyed by its tab routes, and older hosts ignore them.
+ * `pictures: true` on a Frame announces in the same way that the host answers
+ * Picture. Answers can come in any order. The host sends the recorded file, or
+ * a smaller JPEG where an event could not hold it.
  * `compare: true` on a Frame or row asks for the visible text. Without any
  * Observe the host takes the desktop for an older one: a likely conversation
  * is a `suggestion` and only a certain or chosen one a `target`. Current
@@ -2082,6 +2085,8 @@ interface HostAgentControl {
   input: { Open: number } | { Index: unknown } | { Choose: unknown }
        | { Details: boolean } | "Suspend" | "Resume" | "Close"
        | { Observe: HostAgentFacts }
+       /** Number, entry and key of a thumbnail in the panel's current Frame. */
+       | { Picture: [number, string, string] }
        | { SetModel: [number, unknown, { model: string; effort: string }] }
        | { Send: [number, unknown, string] };
 }
@@ -2090,7 +2095,9 @@ interface HostAgentEvent {
   /** Closed on route zero disables the adapter but leaves terminals usable. */
   route: number;
   output: { Frame: unknown } | { Index: unknown } | "Closed"
-        | { Ack: [number, { Ok: null } | { Err: string }] };
+        | { Ack: [number, { Ok: null } | { Err: string }] }
+        /** An encoded PNG, JPEG or WebP file, or null if the host has none. */
+        | { Picture: [number, { data: string } | null] };
 }
 
 /**

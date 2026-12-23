@@ -55,20 +55,25 @@ pub(super) fn title_mark(
     }
 }
 
-/// A mark's glyph in its font and color. An icon of the title keeps the
-/// color of its surroundings.
-pub(super) fn title_mark_glyph(mark: TitleMark, cx: &App) -> AnyElement {
+/// A mark's glyph in its font and color. An agent colors its sign, so that its
+/// tab is known at a glance while the sign keeps its own shape and motion.
+/// Other icons of a title have the color of their surroundings. What the user
+/// has to notice keeps the color of its state.
+pub(super) fn title_mark_glyph(mark: TitleMark, agent: Option<Hsla>, cx: &App) -> AnyElement {
     let (glyph, color) = match mark {
         TitleMark::Icon(icon) => {
             return div()
+                .when_some(agent, |icon, color| icon.text_color(color))
                 .when_some(super::drawer::title_icon_family(), |icon, family| {
                     icon.font_family(family)
                 })
                 .child(icon.to_string())
                 .into_any_element();
         }
-        TitleMark::Idle => (GLYPH_PROGRAM, cx.theme().muted_foreground),
-        TitleMark::Status(ProgramState::Working) => (GLYPH_PROGRAM, cx.theme().foreground),
+        TitleMark::Idle => (GLYPH_PROGRAM, agent.unwrap_or(cx.theme().muted_foreground)),
+        TitleMark::Status(ProgramState::Working) => {
+            (GLYPH_PROGRAM, agent.unwrap_or(cx.theme().foreground))
+        }
         TitleMark::Status(state) => (
             match state {
                 ProgramState::Done => GLYPH_DONE,
@@ -183,14 +188,20 @@ impl Workspace {
         icon: Option<char>,
         cx: &App,
     ) -> Option<AnyElement> {
-        let mark = self.pane_title_mark(pane.source_id(), pane.pane_id(), icon)?;
-        let glyph = title_mark_glyph(mark, cx);
+        let agent = self.pane_agent(pane, cx);
+        let mark = self
+            .pane_title_mark(pane.source_id(), pane.pane_id(), icon)
+            // An agent that gives no sign of its own.
+            .or(agent.map(|_| TitleMark::Idle))?;
+        let color = agent.map(|cli| super::shell_profiles::agent_color(cli, cx));
+        let glyph = title_mark_glyph(mark, color, cx);
         let (TitleMark::Status(_) | TitleMark::Idle) = mark else {
             return Some(glyph);
         };
-        let summary = self
-            .tab_program_status(pane)
-            .map_or_else(|| "Idle".into(), |status| status.summary());
+        let summary = self.tab_program_status(pane).map_or_else(
+            || agent.map_or("Idle", super::agent::backend_name).into(),
+            |status| status.summary(),
+        );
         let state = match mark {
             TitleMark::Status(state) => state.as_str(),
             _ => "rest",

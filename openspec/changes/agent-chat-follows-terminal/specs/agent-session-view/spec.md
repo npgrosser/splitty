@@ -1,5 +1,21 @@
 ## ADDED Requirements
 
+### Requirement: One history across a move
+
+The history of a conversation that its CLI continues under a new identity SHALL include the messages before the change, as long as the CLI keeps them.
+
+#### Scenario: A moved session without a new message
+- **WHEN** a session of Claude Code went to the background or was reopened, and its own transcript has no message yet
+- **THEN** the chat shows the earlier history
+
+#### Scenario: A session was compacted before the move
+- **WHEN** the new transcript starts at the compaction
+- **THEN** the chat shows the messages before it as well, each once and in their order
+
+#### Scenario: A branch goes its own way
+- **WHEN** a conversation was copied and both copies continue
+- **THEN** neither chat shows later messages of the other
+
 ### Requirement: Chat input goes to its terminal
 
 A message, command, skill, image or stop request from the chat SHALL go to the terminal of its pane as typed input and take no other route. The history on display SHALL NOT decide who receives it. A terminal of another pane, source or window SHALL NOT receive it.
@@ -219,7 +235,27 @@ The view SHALL show a sent message immediately and replace it with the CLI's rec
 
 ### Requirement: Inspect native content
 
-Chat SHALL summarize available tool activity, retain paired input and output and indicate truncation. Image previews SHALL use bounded native user attachments, embedded agent results or explicitly selected draft images associated with that conversation. Records that a CLI marks as context for its model or as its own bookkeeping SHALL NOT appear as messages.
+Chat SHALL summarize available tool activity, retain paired input and output and indicate truncation. Image previews SHALL use bounded native user attachments, embedded agent results or explicitly selected draft images associated with that conversation. Records that a CLI marks as context for its model or as its own bookkeeping SHALL NOT appear as messages. An image that a tool returned to the agent SHALL belong to the tool activity and stay folded until the user opens it. The user SHALL be able to enlarge an image to the resolution its CLI recorded, as far as the connection to the host can carry it. An unreadable record SHALL NOT hide the rest of a history.
+
+#### Scenario: The agent reads images during its work
+- **WHEN** tools return images between two messages
+- **THEN** the activity between these messages names their number and shows them on request
+
+#### Scenario: A step fails and others succeed
+- **WHEN** a group of tool activity contains both
+- **THEN** the group counts the failed steps without being marked as failed itself
+
+#### Scenario: Enlarging a recorded image
+- **WHEN** the user opens a preview
+- **THEN** the preview appears at once and the recorded image takes its place when the host delivers it
+
+#### Scenario: A host cannot deliver the image
+- **WHEN** the host does not announce this ability or no longer has the image
+- **THEN** the preview stays with a notice
+
+#### Scenario: A CLI was interrupted while writing
+- **WHEN** a transcript contains a torn or empty record between complete ones
+- **THEN** the chat shows the messages before and after it
 
 #### Scenario: Tool result arrives
 - **WHEN** a native result matches a call
@@ -269,6 +305,10 @@ Entering Chat SHALL direct typing to the active composer once ready unless focus
 
 The chat SHALL support staging, inspecting and removing supported raster images without transfer until explicit submission. Submission SHALL store the images on the host of the terminal and type their paths into the input line, as an attachment where the CLI supports one, including when there is no accompanying text. A rejected transfer or a changed destination SHALL prevent the message. An uncertain submission SHALL NOT be repeated automatically.
 
+#### Scenario: An image inside a sentence
+- **WHEN** a user inserts an image between words and sends the message
+- **THEN** the agent receives the image, or its path where the CLI takes no attachment, between the same words
+
 #### Scenario: An image is sent without a caption
 - **WHEN** a user submits a staged image and the same connection confirms storage
 - **THEN** the agent receives a single message with the stored image and the user can see its preview
@@ -283,7 +323,7 @@ The chat SHALL support staging, inspecting and removing supported raster images 
 
 ### Requirement: Inspect activity of the selected conversation
 
-The conversation view SHALL distinguish native execution evidence, observed operating system descendants, and related subagent sessions. It SHALL expose available model, effort, permission and context observations with their scope. Unsupported observations SHALL remain unavailable. A setting SHALL change only on an explicit action of the user.
+The conversation view SHALL distinguish native execution evidence, observed operating system descendants, and related subagent sessions. It SHALL expose available model, effort, permission and context observations with their scope. A recorded change of model or effort SHALL replace an older observation without waiting for the next answer. Unsupported observations SHALL remain unavailable. A setting SHALL change only on an explicit action of the user.
 
 #### Scenario: An attached worker launches a background shell
 - **WHEN** a verified worker has descendants after a successful background launch

@@ -3978,7 +3978,14 @@ impl Workspace {
                                 .as_ref()
                                 .and_then(|id| screen.sessions.get(id))
                                 .is_some_and(|session| session.busy);
-                            let mark = self.pane_title_mark(key.source_id(), pane_id, leading_icon);
+                            let agent = window_model
+                                .source(key.source_id())
+                                .and_then(|source| self.pane_agent(&source.pane_key(pane_id), cx));
+                            let mark = self
+                                .pane_title_mark(key.source_id(), pane_id, leading_icon)
+                                .or(agent.map(|_| program_status::TitleMark::Idle));
+                            let agent =
+                                agent.map(|cli| super::shell_profiles::agent_color(cli, cx));
                             let glows = busy
                                 && !is_viewer
                                 && matches!(mark, Some(program_status::TitleMark::Icon(_)));
@@ -4010,7 +4017,7 @@ impl Workspace {
                                         PANE_ICON_TEXT
                                     }))
                                     .when(busy, |icon| icon.text_color(rgb(card_text)))
-                                    .child(program_status::title_mark_glyph(mark, cx))
+                                    .child(program_status::title_mark_glyph(mark, agent, cx))
                                     .into_any_element()
                             } else {
                                 div()

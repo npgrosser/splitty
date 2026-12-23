@@ -356,6 +356,24 @@ impl Workspace {
             .find(|r| r.tab == tab)
     }
 
+    /// The agent in the foreground of a terminal, whichever surface it shows.
+    pub(in crate::workspace) fn pane_agent<'a>(
+        &'a self,
+        pane: &PaneKey,
+        cx: &'a App,
+    ) -> Option<&'a str> {
+        let view = self.panes.get(pane)?;
+        if view.show_agent {
+            if let Some(cli) = view.agent.as_ref().and_then(|p| p.read(cx).cli()) {
+                return Some(cli);
+            }
+        }
+        let source = self.agents.sources.get(&view.route.source_token())?;
+        let mut rows = source.index.rows.iter();
+        let row = rows.find(|r| r.tab.route == view.agent_route)?;
+        Some(row.backend.as_str()).filter(|cli| !cli.is_empty())
+    }
+
     pub(in crate::workspace) fn agent_strip(
         &self,
         view: &PaneView,

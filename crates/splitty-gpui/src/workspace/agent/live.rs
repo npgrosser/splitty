@@ -341,6 +341,9 @@ impl Panel {
         });
         let typing = shown && self.live.terminal.read(cx).has_focus(window);
         self.live.focused.set(typing);
+        if self.viewer.is_some() {
+            return;
+        }
         if !std::mem::take(&mut self.refocus) || !self.has_focus(window, cx) {
             return;
         }

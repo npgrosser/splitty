@@ -51,6 +51,14 @@ fn name(s: &Session) -> &str {
         .unwrap_or(&s.id)
 }
 
+fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..999_500 => format!("{}k", (n + 500) / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.),
+    }
+}
+
 fn settings(s: &Session, info: &worker::SessionContext) -> String {
     let mut fields = Vec::new();
     if let Some(model) = &info.model {
@@ -61,8 +69,8 @@ fn settings(s: &Session, info: &worker::SessionContext) -> String {
     }
     if let Some(n) = info.input_tokens {
         fields.push(match info.window {
-            Some(w) => format!("{n} input · {w} window"),
-            None => format!("{n} input"),
+            Some(w) => format!("{} of {} context", tokens(n), tokens(w)),
+            None => format!("{} context", tokens(n)),
         });
     }
     if let Some(mode) = &info.permissions {
@@ -325,12 +333,9 @@ impl Panel {
             );
         }
         if let Some(text) = info.as_ref().filter(|_| room_for_settings && !self.details) {
-            bar = bar.child(div().flex_1()).child(
-                caption(cx)
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("Last · {text}")),
-            );
+            bar = bar
+                .child(div().flex_1())
+                .child(caption(cx).min_w_0().truncate().child(text.clone()));
         }
         if !self.details {
             return bar;
@@ -396,7 +401,7 @@ impl Panel {
         }
         if let Some(text) = info {
             body = body
-                .child(section("Last observed settings and input tokens", cx))
+                .child(section("Last observed settings and context", cx))
                 .child(caption(cx).child(text));
         }
         if let Some(usage) = &self.frame.usage {
@@ -484,7 +489,11 @@ mod tests {
         };
         assert_eq!(
             settings(&root, &ctx),
-            "Demo  ·  Effort high  ·  100 input  ·  Mode plan"
+            "Demo  ·  Effort high  ·  100 context  ·  Mode plan"
+        );
+        assert_eq!(
+            [999, 203_930, 999_499, 999_500].map(super::tokens),
+            ["999", "204k", "999k", "1.0M"]
         );
         assert!(commands("unknown").is_empty());
     }

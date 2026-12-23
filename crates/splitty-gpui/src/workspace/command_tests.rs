@@ -1565,6 +1565,46 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         });
         assert!(window.debug_bounds("agent-pending").is_none());
 
+        // Pictures named in another order go out with the first click.
+        for _ in 0..2 {
+            paste(
+                window,
+                &mut receiver,
+                image::ImageFormat::Bmp,
+                ImageFormat::Bmp,
+            );
+        }
+        window.update(|_, cx| {
+            let text = "compare [Image #2] to [Image #1]";
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        });
+        press(window, &mut receiver, "secondary-a secondary-v");
+        cli.keys.clear();
+        let request_id = upload(window, &mut receiver);
+        window.update(|_, cx| {
+            let text = panel.read(cx).draft_text(cx);
+            assert_eq!(text, "compare [Image #1] to [Image #2]");
+        });
+        respond(
+            window,
+            FileUpdate::Stored {
+                source,
+                request_id,
+                paths: vec!["/tmp/b.png".into(), "/tmp/a.png".into()],
+            },
+        );
+        for _ in 0..4 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent.len(), 2, "{:?}", cli.keys);
+        let keys = String::from_utf8(cli.keys.concat()).unwrap();
+        assert!(keys.find("/tmp/b.png") < keys.find(" to "), "{keys}");
+        window.update(|window, cx| {
+            let sent = cli.sent[1].clone();
+            panel.update(cx, |p, cx| p.record_fixture(&sent, window, cx));
+            window.draw(cx).clear(cx);
+        });
+
         // The first of two pictures says nothing about the second.
         for _ in 0..2 {
             paste(
@@ -1593,6 +1633,115 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         }
         assert_eq!(cli.keys, [&path[..], &path[..]]);
         assert!(cli.dialog.is_some());
+    });
+}
+
+#[test]
+fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
+    use super::agent::TestRequest;
+    use super::chrome::view_tests::click;
+    use gpui_kit::{point, px, ScrollDelta, ScrollEvent};
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let draw = |window: &mut VisualTestContext| {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let state =
+            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).picture_state());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.steps_fixture(window, cx));
+        });
+        draw(window);
+        assert!(window.debug_bounds("agent-images-second").is_some());
+        assert!(window.debug_bounds("agent-tools-failed").is_some());
+        assert!(window.debug_bounds("agent-images-one").is_none(), "folded");
+        click(window, "agent-viewed-images");
+        draw(window);
+        assert!(window.debug_bounds("agent-images-one").is_some());
+
+        // The preview shows at once, and the file replaces it.
+        let open = |window: &mut VisualTestContext, requests: &mut mpsc::Receiver<_>| {
+            click(window, "agent-thumbnail");
+            draw(window);
+            loop {
+                match requests.try_recv() {
+                    Ok(TestRequest::Picture(_, _, answer)) => return answer,
+                    Ok(_) => {}
+                    Err(_) => panic!("no picture was asked for"),
+                }
+            }
+        };
+        let answer = open(window, &mut requests);
+        assert_eq!(state(window).unwrap().1, Some("Loading…"));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(6000, 1200, image::Rgba([9, 9, 9, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let file = splitty_client_core::agent::Picture::new(&png.into_inner());
+        assert!(answer.send(Some(file)).is_ok());
+        draw(window);
+        let (fit, note) = state(window).unwrap();
+        assert!(note.is_none() && fit < 1., "{fit}");
+        let bounds = window.debug_bounds("agent-picture").unwrap();
+        assert!((bounds.size.width / bounds.size.height - 5.).abs() < 0.01);
+
+        // The wheel, keys and a click zoom. Nothing reaches the composer.
+        window.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        let closer = state(window).unwrap().0;
+        assert!(closer > fit);
+        assert!(inputs(&press(window, &mut receiver, "+ a")).is_empty());
+        assert!(state(window).unwrap().0 > closer);
+        press(window, &mut receiver, "0");
+        assert_eq!(state(window).unwrap().0, fit);
+        draw(window);
+        click(window, "agent-picture");
+        assert_eq!(state(window).unwrap().0, 1.);
+        assert!(inputs(&press(window, &mut receiver, "escape")).is_empty());
+        draw(window);
+        assert!(state(window).is_none() && window.debug_bounds("agent-picture").is_none());
+        press(window, &mut receiver, "h i");
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
+
+        // A question that opens behind the picture does not get the draft's
+        // next key.
+        drop(open(window, &mut requests));
+        cli.dialog = Some("Do you want to proceed?".into());
+        cli.paint(window, &terminal);
+        draw(window);
+        press(window, &mut receiver, "escape");
+        draw(window);
+        assert!(inputs(&press(window, &mut receiver, "1")).is_empty());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi1"));
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        draw(window);
+
+        // The picture goes when the keyboard does.
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        drop(open(window, &mut requests));
+        window.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+        draw(window);
+        assert!(state(window).is_none());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+        });
+        draw(window);
+
+        // A host that lost the file leaves the preview.
+        drop(open(window, &mut requests));
+        draw(window);
+        assert_eq!(state(window).unwrap().1, Some("Preview only"));
+        click(window, "picture-close");
+        assert!(state(window).is_none());
     });
 }
 

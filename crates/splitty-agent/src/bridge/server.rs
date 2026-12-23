@@ -155,6 +155,23 @@ async fn serve_routes(
                 let request = match command {
                     Input::Choose(address) => Request::Choose(address),
                     Input::Details(show) => Request::Details(show),
+                    Input::Picture(seq, entry, key) => {
+                        let (answer, result) = oneshot::channel();
+                        let tx = tx.clone();
+                        tasks.spawn(async move {
+                            let picture = result.await.ok().flatten();
+                            tx.send((id, Output::Picture(seq, picture)))
+                                .await
+                                .map_err(|_| invalid())?;
+                            Ok(0)
+                        });
+                        // A busy panel answers with no picture, and keeps room
+                        // for requests that must not get lost.
+                        if requests.capacity() > ESSENTIAL {
+                            let _ = requests.try_send(Request::Picture(entry, key, answer));
+                        }
+                        continue;
+                    }
                     Input::Suspend => {
                         let (signal, paused) = oneshot::channel();
                         *resume = Some(signal);
@@ -311,6 +328,50 @@ mod tests {
             assert_eq!(text, "one\ntwo");
             answer.send(Ok(())).unwrap();
             result.await.unwrap().unwrap();
+            // Pictures answer in any order, also between other requests.
+            let wanted = |key: &str| {
+                let (answer, picture) = oneshot::channel();
+                (
+                    Request::Picture("entry".into(), key.into(), answer),
+                    picture,
+                )
+            };
+            let (first, one) = wanted("one");
+            let (second, two) = wanted("two");
+            tx.send(first).await.unwrap();
+            tx.send(second).await.unwrap();
+            let mut answers = Vec::new();
+            for expected in ["one", "two"] {
+                let Some(Request::Picture(entry, key, answer)) = client.requests.recv().await
+                else {
+                    panic!()
+                };
+                assert_eq!((&*entry, &*key), ("entry", expected));
+                answers.push(answer);
+            }
+            let answer = answers.pop().unwrap();
+            assert!(answer.send(Some(Picture::new(b"full"))).is_ok());
+            assert_eq!(two.await.unwrap().unwrap().bytes().unwrap(), b"full");
+            drop(answers);
+            assert!(one.await.unwrap().is_none(), "the host has it no longer");
+            // Impatient clicks on a busy panel end no connection.
+            let mut pictures = Vec::new();
+            for _ in 0..12 {
+                let (request, picture) = wanted("again");
+                tx.send(request).await.unwrap();
+                pictures.push(picture);
+            }
+            assert!(pictures.pop().unwrap().await.unwrap().is_none());
+            for _ in 0..ESSENTIAL {
+                tx.send(Request::Details(true)).await.unwrap();
+            }
+            let mut details = 0;
+            while details < ESSENTIAL {
+                match client.requests.recv().await.unwrap() {
+                    Request::Details(_) => details += 1,
+                    other => assert!(matches!(other, Request::Picture(..))),
+                }
+            }
             drop(frames);
             assert!(client.requests.recv().await.is_none());
             drop(client);

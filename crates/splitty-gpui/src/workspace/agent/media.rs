@@ -31,7 +31,9 @@ struct Sent {
     address: Address,
     attempt: String,
     entry: Option<String>,
+    /// Pictures without a place in the text, as the message lists them.
     suffix: String,
+    paths: Vec<String>,
     previews: Vec<Preview>,
 }
 
@@ -42,6 +44,36 @@ pub(super) struct Media {
     revision: u64,
     pub reading: bool,
     pub uploading: bool,
+}
+
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    limits
+}
+
+fn textured(mut rgba: image::RgbaImage) -> Arc<gpui_kit::RenderImage> {
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(rgba)]))
+}
+
+/// A whole picture from the draft or from the agent's host.
+pub(super) fn full(bytes: &[u8]) -> Option<Arc<gpui_kit::RenderImage>> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return None;
+    }
+    reader.limits(limits());
+    Some(textured(reader.decode().ok()?.to_rgba8()))
 }
 
 fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
@@ -77,11 +109,7 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
     if bytes.len() > if convert { 48 * 1024 * 1024 } else { available } {
         return Err(TOO_LARGE);
     }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(80 * 1024 * 1024);
-    reader.limits(limits);
+    reader.limits(limits());
     let image = reader.decode().map_err(|_| INVALID)?;
     if convert {
         bytes.clear();
@@ -93,22 +121,102 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
         }
         bytes.shrink_to_fit();
     }
-    let mut rgba = image
-        .thumbnail(image.width().min(720), image.height().min(480))
-        .to_rgba8();
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+    let small = image.thumbnail(image.width().min(720), image.height().min(480));
     Ok(Photo {
         preview: Preview {
             key: Uuid::new_v4().to_string(),
-            width: rgba.width(),
-            height: rgba.height(),
-            image: Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(rgba)])),
+            width: small.width(),
+            height: small.height(),
+            image: textured(small.to_rgba8()),
         },
         bytes,
         extension,
     })
+}
+
+/// Stands for a picture of the draft in its text. The CLIs use the same mark.
+pub(super) fn mark(number: usize) -> String {
+    format!("[Image #{number}]")
+}
+
+/// A piece of a text, or the index of the picture marked there.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Piece<'a> {
+    Text(&'a str),
+    Image(usize),
+}
+
+/// The numbers a CLI gave to `count` pictures of a message. It counts through
+/// the whole conversation. Empty if the text does not name each of them once.
+pub(super) fn numbers(text: &str, count: usize) -> Vec<u32> {
+    let mut numbers = text
+        .split("[Image #")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(']')?.0.parse().ok())
+        .collect::<Vec<u32>>();
+    numbers.sort_unstable();
+    numbers.dedup();
+    if numbers.len() != count {
+        numbers.clear();
+    }
+    numbers
+}
+
+/// Take a text apart at the marks of its `count` pictures.
+pub(super) fn pieces(text: &str, count: usize) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let (mut start, mut from) = (0, 0);
+    while let Some(at) = text[from..].find("[Image #").map(|at| from + at) {
+        from = at + 1;
+        let Some(i) = (0..count).find(|i| text[at..].starts_with(&mark(i + 1))) else {
+            continue;
+        };
+        pieces.push(Piece::Text(&text[start..at]));
+        pieces.push(Piece::Image(i));
+        from = at + mark(i + 1).len();
+        start = from;
+    }
+    pieces.push(Piece::Text(&text[start..]));
+    pieces.retain(|p| *p != Piece::Text(""));
+    pieces
+}
+
+/// Number the marks of `count` pictures anew. `None` takes a mark out.
+pub(super) fn renumber(text: &str, count: usize, new: impl Fn(usize) -> Option<usize>) -> String {
+    let mut result = String::new();
+    let mut taken = false;
+    for piece in pieces(text, count) {
+        match piece {
+            Piece::Text(text) if taken => result.push_str(text.strip_prefix(' ').unwrap_or(text)),
+            Piece::Text(text) => result.push_str(text),
+            Piece::Image(i) => {
+                let number = new(i + 1);
+                taken = number.is_none();
+                result.extend(number.map(mark));
+                continue;
+            }
+        }
+        taken = false;
+    }
+    result
+}
+
+/// The pictures in the order in which a CLI receives and numbers them: those
+/// without a mark, then the others as the text names them.
+fn order(text: &str, count: usize) -> Vec<usize> {
+    let mut placed = Vec::new();
+    for piece in pieces(text, count) {
+        if let Piece::Image(i) = piece {
+            if !placed.contains(&i) {
+                placed.push(i);
+            }
+        }
+    }
+    let mut order = (0..count)
+        .filter(|i| !placed.contains(i))
+        .collect::<Vec<_>>();
+    order.append(&mut placed);
+    order
 }
 
 pub(super) fn with_paths(text: &str, paths: &[String]) -> String {
@@ -120,6 +228,15 @@ pub(super) fn with_paths(text: &str, paths: &[String]) -> String {
         "{text}{separator}Attached images on this host\n{}",
         paths.join("\n")
     )
+}
+
+pub(super) fn unplaced(text: &str, paths: &[String]) -> Vec<String> {
+    let pieces = pieces(text, paths.len());
+    let paths = paths.iter().enumerate();
+    paths
+        .filter(|(i, _)| !pieces.contains(&Piece::Image(*i)))
+        .map(|(_, path)| path.clone())
+        .collect()
 }
 
 impl Media {
@@ -139,7 +256,17 @@ impl Media {
         }
     }
 
-    pub fn submitted(&mut self, address: &Address, id: &str, paths: &[String]) -> Vec<Photo> {
+    pub fn count(&self, address: &Address) -> usize {
+        self.drafts.get(address).map_or(0, Vec::len)
+    }
+
+    pub fn submitted(
+        &mut self,
+        address: &Address,
+        id: &str,
+        text: &str,
+        paths: &[String],
+    ) -> Vec<Photo> {
         let photos = self.drafts.remove(address).unwrap_or_default();
         if !paths.is_empty() {
             // Retain thumbnails only. A path seen in message text is never
@@ -155,7 +282,8 @@ impl Media {
                 address: address.clone(),
                 attempt: id.to_owned(),
                 entry: None,
-                suffix: with_paths("", paths),
+                suffix: with_paths("", &unplaced(text, paths)),
+                paths: paths.to_vec(),
                 previews: photos.iter().map(|p| p.preview.clone()).collect(),
             });
         }
@@ -178,19 +306,26 @@ impl Media {
         }
     }
 
-    pub fn message<'a>(&'a self, e: &'a Entry) -> (&'a str, &'a [Preview]) {
+    pub fn message<'a>(&'a self, e: &'a Entry) -> (std::borrow::Cow<'a, str>, &'a [Preview]) {
         let Some(sent) = self.sent.iter().rev().find(|sent| {
             e.is_user_input()
                 && e.session == sent.address
                 && (sent.attempt == e.id || sent.entry.as_ref() == Some(&e.id))
         }) else {
-            return (&e.text, &[]);
+            return (e.text.as_str().into(), &[]);
         };
         let text = e
             .text
             .strip_suffix(&sent.suffix)
             .unwrap_or(&e.text)
             .trim_end();
+        // Where the CLI takes no attachment, the path stands in the text.
+        let mut text = std::borrow::Cow::from(text);
+        for (i, path) in sent.paths.iter().enumerate() {
+            if text.contains(path) {
+                text = text.replace(path, &mark(i + 1)).into();
+            }
+        }
         (text, &sent.previews)
     }
 }
@@ -210,12 +345,28 @@ impl Panel {
             .unwrap_or_default()
     }
 
-    pub(super) fn remove_image(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn draft_file(&self, key: &str) -> Option<Vec<u8>> {
+        let photo = self.draft_images().iter().find(|p| p.preview.key == key)?;
+        Some(photo.bytes.clone())
+    }
+
+    pub(super) fn remove_image(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.media.busy() {
             return;
         }
         self.follow_draft_resize();
-        self.large_images.remove(key);
+        let photos = self.draft_images();
+        if let Some(gone) = photos.iter().position(|p| p.preview.key == key) {
+            let text = self.draft.read(cx).value();
+            let next = renumber(&text, photos.len(), |n| match n.cmp(&(gone + 1)) {
+                std::cmp::Ordering::Less => Some(n),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(n - 1),
+            });
+            if next != *text {
+                self.set_draft(next.into(), window, cx);
+            }
+        }
         if let Some(photos) = self
             .draft_for
             .as_ref()
@@ -228,7 +379,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn pick_images(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(addr) = self.draft_for.clone() else {
             return;
         };
@@ -238,11 +389,12 @@ impl Panel {
             multiple: true,
             prompt: Some("Attach images".into()),
         });
-        cx.spawn(async move |panel, cx| {
+        cx.spawn_in(window, async move |panel, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
-                let _ = panel.update(cx, |panel, cx| {
+                let _ = panel.update_in(cx, |panel, window, cx| {
                     if panel.draft_for.as_ref() == Some(&addr) {
-                        panel.stage_images(paths.into_iter().map(PastedFile::Path).collect(), cx);
+                        let files = paths.into_iter().map(PastedFile::Path).collect();
+                        panel.stage_images(files, window, cx);
                     }
                 });
             }
@@ -250,7 +402,12 @@ impl Panel {
         .detach();
     }
 
-    pub(super) fn stage_images(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
+    pub(super) fn stage_images(
+        &mut self,
+        files: Vec<PastedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(addr) = self.draft_for.clone() else {
             return;
         };
@@ -289,15 +446,21 @@ impl Panel {
             }
             Ok::<_, &'static str>(photos)
         });
-        cx.spawn(async move |panel, cx| {
+        cx.spawn_in(window, async move |panel, cx| {
             let result = read.await;
-            let _ = panel.update(cx, |this, cx| {
+            let _ = panel.update_in(cx, |this, window, cx| {
                 this.media.reading = false;
                 if this.draft_for.as_ref() == Some(&addr) {
                     match result {
                         Ok(photos) => {
                             this.follow_draft_resize();
+                            let first = this.media.count(&addr) + 1;
+                            let marks = (first..first + photos.len())
+                                .map(|n| mark(n) + " ")
+                                .collect::<String>();
                             this.media.drafts.entry(addr).or_default().extend(photos);
+                            this.draft
+                                .update(cx, |draft, cx| draft.insert(marks, window, cx));
                             this.media.changed();
                         }
                         Err(error) => this.problem = Some(error.into()),
@@ -307,6 +470,29 @@ impl Panel {
             });
         })
         .detach();
+    }
+
+    /// Number the pictures as the CLI will.
+    pub(super) fn arrange_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.draft_for.clone() else {
+            return;
+        };
+        let count = self.media.count(&place);
+        let text = self.draft.read(cx).value();
+        let order = order(&text, count);
+        if order.is_sorted() {
+            return;
+        }
+        let number = |n| order.iter().position(|i| i + 1 == n).map(|at| at + 1);
+        let text = renumber(&text, count, number);
+        if let Some(photos) = self.media.drafts.get_mut(&place) {
+            let mut old = std::mem::take(photos)
+                .into_iter()
+                .map(Some)
+                .collect::<Vec<_>>();
+            photos.extend(order.iter().filter_map(|i| old[*i].take()));
+        }
+        self.set_draft(text.into(), window, cx);
     }
 
     pub(super) fn store_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -324,6 +510,13 @@ impl Panel {
         let count = files.len();
         let (reply, result) = tokio::sync::oneshot::channel();
         let route = self.route.clone();
+        // Compared by content: numbering the pictures anew is no change of the
+        // user, but the field reports it later.
+        let draft = |this: &Self, cx: &App| {
+            let keys = this.draft_images().iter().map(|p| p.preview.key.clone());
+            (this.draft.read(cx).value(), keys.collect::<Vec<_>>())
+        };
+        let stored = draft(self, cx);
         let revision = self.media.revision;
         let place = self.draft_for.clone();
         self.media.uploading = true;
@@ -344,6 +537,7 @@ impl Panel {
                 cx.notify();
                 if this.draft_for != place
                     || this.media.revision != revision
+                    || draft(this, cx) != stored
                     || this.stage() != Stage::Chat
                 {
                     this.problem = Some("Message not sent. The draft or session changed.".into());
@@ -370,7 +564,49 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, with_paths, Cursor, ImageFormat, PastedFile, MAX_BYTES};
+    use super::{
+        decode, numbers, order, pieces, renumber, unplaced, with_paths, Cursor, ImageFormat,
+        PastedFile, Piece, MAX_BYTES,
+    };
+
+    #[test]
+    fn marks_give_pictures_their_place() {
+        let text = "a [Image #2] b [Image #1][Image #3] [Image #2]";
+        let (one, two) = (Piece::Image(0), Piece::Image(1));
+        assert_eq!(
+            pieces(text, 2),
+            [
+                Piece::Text("a "),
+                two,
+                Piece::Text(" b "),
+                one,
+                Piece::Text("[Image #3] "),
+                Piece::Image(1)
+            ]
+        );
+        assert_eq!(pieces("[Image #1]", 0), [Piece::Text("[Image #1]")]);
+        let less = |n| (n != 1).then(|| n - 1);
+        assert_eq!(
+            renumber("x [Image #1] y [Image #2] z", 2, less),
+            "x y [Image #1] z"
+        );
+        // Every mark of a picture goes with it.
+        assert_eq!(
+            renumber("A [Image #1] again [Image #1] B [Image #2]", 2, less),
+            "A again B [Image #1]"
+        );
+        assert_eq!(order("[Image #3] and [Image #1] [Image #3]", 3), [1, 2, 0]);
+        assert_eq!(numbers("compare [Image #2] to [Image #3]", 2), [2, 3]);
+        assert_eq!(numbers("[Image #1] to [Image #3]", 1), [0; 0]);
+        let shift = |n| Some(n + 2);
+        assert_eq!(
+            renumber("[Image #1] [Image #9]", 1, shift),
+            "[Image #3] [Image #9]"
+        );
+        let paths = ["/a".to_owned(), "/b".to_owned()];
+        assert_eq!(unplaced("see [Image #2]", &paths), ["/a"]);
+    }
+
     #[test]
     fn rejects_bad_images_and_constrains_selected_files() {
         let file = |bytes| PastedFile::Image {

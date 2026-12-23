@@ -145,6 +145,9 @@ pub struct Frame {
     /// The visible text of the terminal would settle or confirm the link.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compare: bool,
+    /// The host sends a picture of this frame in full size on request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
     /// Presence advertises support for the scoped SetModel control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelCatalog>,
@@ -218,6 +221,27 @@ impl Thumbnail {
     }
 }
 
+/// One picture in the size its CLI recorded, or as large as the way to the
+/// desktop allows. PNG, JPEG or WebP.
+#[derive(Serialize, Deserialize, PartialEq)]
+pub struct Picture {
+    data: String,
+}
+impl Picture {
+    pub fn new(bytes: &[u8]) -> Self {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        Self {
+            data: STANDARD.encode(bytes),
+        }
+    }
+
+    /// The encoded file. The desktop checks it like any other foreign image.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        STANDARD.decode(&self.data).ok()
+    }
+}
+
 impl Frame {
     pub fn address(&self) -> Option<&Address> {
         self.target
@@ -287,6 +311,9 @@ pub enum Request {
     Details(bool),
     Suspend(oneshot::Receiver<()>),
     Send(Target, String, oneshot::Sender<Result<(), &'static str>>),
+    /// Entry and key of a thumbnail in the current frame. Only for hosts that
+    /// announce `Frame::pictures`.
+    Picture(String, String, oneshot::Sender<Option<Picture>>),
 }
 
 struct Client {
@@ -303,6 +330,9 @@ enum Subscriber {
     Index(watch::Receiver<Query>, watch::Sender<Arc<Index>>),
 }
 pub struct Hub(mpsc::Sender<Subscriber>);
+
+/// Requests to a panel that always find room, whatever pictures wait.
+const ESSENTIAL: usize = 4;
 
 /// One open conversation view.
 pub struct Connection {
@@ -447,7 +477,7 @@ impl Hub {
     }
 
     pub fn connect(&self, shell: Option<u32>) -> Connection {
-        let (tx, requests) = mpsc::channel(4);
+        let (tx, requests) = mpsc::channel(2 * ESSENTIAL);
         let (frames, rx) = watch::channel(Arc::default());
         let (report, facts) = watch::channel(None);
         let _ = self.0.try_send(Subscriber::Panel(Client {

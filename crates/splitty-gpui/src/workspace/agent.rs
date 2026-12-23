@@ -4,6 +4,7 @@ mod chat;
 mod live;
 mod media;
 mod menu;
+mod picture;
 mod prompt;
 mod typing;
 use super::*;
@@ -11,6 +12,7 @@ use agentctl_protocol::{
     ActivityStatus, Address, AuthorKind, ConversationRole, Entry, Phase, Session, SessionState,
     StateSource, Status,
 };
+pub(super) use chat::backend_name;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -236,6 +238,7 @@ impl Workspace {
         }
         if let Some(panel) = &view.agent {
             panel.update(cx, |panel, cx| {
+                panel.close_picture(window, cx);
                 if view.show_agent {
                     panel.refocus = true;
                     if let Some(resume) = panel.resume.take() {
@@ -352,7 +355,7 @@ pub(super) struct Panel {
     media: media::Media,
     pending: Vec<Pending>,
     images: HashMap<String, Arc<gpui_kit::RenderImage>>,
-    large_images: HashSet<String>,
+    viewer: Option<picture::Viewer>,
     /// Records of messages from here.
     settled: HashSet<String>,
     /// Drafts with a message that may have arrived. They need a click until
@@ -420,7 +423,6 @@ impl Panel {
                     this.settings.open = false;
                     this.settings.notice = None;
                     this.completion = 0;
-                    this.media.changed();
                     if this.draft.read(cx).value().trim().is_empty()
                         && this.draft_images().is_empty()
                     {
@@ -435,6 +437,11 @@ impl Panel {
                 _ => {}
             },
         )
+        .detach();
+        let focus = cx.focus_handle();
+        cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            this.leave_picture(window, cx)
+        })
         .detach();
         let reader = cx.spawn_in(window, async move |this, cx| {
             while frames.changed().await.is_ok() {
@@ -482,7 +489,7 @@ impl Panel {
             dismissed: false,
             draft_for: None,
             drafts: HashMap::new(),
-            focus: cx.focus_handle(),
+            focus,
             search,
             reading: chat::Part::history(&cx.entity(), cx),
             turn: chat::Part::turn(&cx.entity(), cx),
@@ -491,7 +498,7 @@ impl Panel {
             media: media::Media::default(),
             pending: Vec::new(),
             images: HashMap::new(),
-            large_images: HashSet::new(),
+            viewer: None,
             settled: HashSet::new(),
             doubtful: HashSet::new(),
             compact: false,
@@ -562,7 +569,7 @@ impl Panel {
             self.prompts = false;
             self.searching = false;
             self.open_tools.clear();
-            self.large_images.clear();
+            self.close_picture(window, cx);
             self.inspected.clear();
             self.copied = None;
             self.scroll = ScrollHandle::new();
@@ -614,7 +621,13 @@ impl Panel {
             for p in self.pending.iter_mut().filter(|p| p.entry.session == new) {
                 p.entry.session = place.clone();
             }
+            let (own, before) = (self.media.count(&new), self.media.count(place));
             self.media.rename(&new, place);
+            if own > 0 && before > 0 {
+                let text = self.draft.read(cx).value();
+                let text = media::renumber(&text, own, |n| Some(n + before));
+                self.set_draft(text.into(), window, cx);
+            }
             if self.doubtful.remove(&new) {
                 self.doubtful.insert(place.clone());
             }
@@ -725,6 +738,37 @@ impl Panel {
         self.scan_soon(cx);
         cx.notify();
         rx
+    }
+
+    /// The agent read a picture between other steps and one step failed.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn steps_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use agentctl_protocol::{Activity, ActivityKind};
+        let mut next = (*self.frame).clone();
+        next.pictures = true;
+        let mut read = next.entries[1].clone();
+        (read.id, read.text) = ("read".into(), "Tool image".into());
+        read.phase = Some(Phase::Commentary);
+        next.entries.insert(1, read);
+        next.thumbnails.push(Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "key":"seen", "entry":"read", "width":2, "height":1, "pixels":"AAAA//////8="
+            }))
+            .unwrap(),
+        ));
+        for (id, status) in [
+            ("one", ActivityStatus::Failed),
+            ("two", ActivityStatus::Completed),
+        ] {
+            let address = next.entries[0].session.clone();
+            let mut step = Activity::new(id, address, ActivityKind::ToolCall, status, "Read");
+            step.turn_id = Some("turn".into());
+            next.tools.push(step);
+        }
+        for e in &mut next.entries[..3] {
+            e.turn_id = Some("turn".into());
+        }
+        self.receive(Arc::new(next), window, cx);
     }
 
     /// The host reports one more message in the history.
@@ -953,6 +997,7 @@ impl Panel {
             return cx.notify();
         }
         if images && uploaded.is_none() {
+            self.arrange_images(window, cx);
             return self.store_images(window, cx);
         }
         let place = self.draft_for.clone().filter(|_| !command);
@@ -1001,7 +1046,7 @@ impl Panel {
             if self.pending.len() >= 32 {
                 self.pending.remove(0);
             }
-            photos = self.media.submitted(place, &id, &images);
+            photos = self.media.submitted(place, &id, &text, &images);
             self.pending.push(Pending {
                 entry,
                 earlier: self.frame.entries.iter().map(|e| e.id.clone()).collect(),
@@ -1114,6 +1159,9 @@ impl Panel {
         } else {
             self.drafts.remove(&place).unwrap_or_default()
         };
+        // Its pictures come first again.
+        let back = photos.len();
+        let newer = media::renumber(&newer, self.media.count(&place), |n| Some(n + back));
         let draft = self.join(&text, &newer);
         self.media.restore(&place, photos);
         if shown {

@@ -6,6 +6,7 @@
 //! the one before, and Enter follows only while the line holds this message and
 //! nothing else. A question can open at any time, and a message must neither
 //! answer it nor be typed twice.
+use super::media;
 use super::prompt::{self, holds, Prompt, Typed};
 use crate::terminal::Terminal;
 use gpui_kit::{AsyncApp, WeakEntity};
@@ -14,6 +15,9 @@ use std::time::Duration;
 /// Claude Code treats a large single write as a paste, and marks pasted text
 /// as less trusted than typed text.
 const CHUNK: usize = 128;
+/// Codex folds a longer paste into a mark. Pictures then go in front, so that
+/// one paste holds the whole text.
+const MAX_PLACED: usize = 900;
 /// Longer texts are documents. They go in as the paste they would be.
 const MAX_TYPED: usize = 8000;
 const POLL: Duration = Duration::from_millis(10);
@@ -78,6 +82,28 @@ fn opens_menu(text: &str) -> bool {
     text.trim_start().starts_with('/') || ends_in_name(text)
 }
 
+/// Keep the first `kept` marks of each picture and turn the others into words.
+/// The CLI numbers pictures through the whole conversation, so a mark typed as
+/// text could name an earlier one.
+fn named(text: &str, count: usize, kept: usize) -> String {
+    let mut seen = vec![0; count];
+    let mut result = String::new();
+    for piece in media::pieces(text, count) {
+        match piece {
+            media::Piece::Text(text) => result.push_str(text),
+            media::Piece::Image(i) => {
+                seen[i] += 1;
+                if seen[i] <= kept {
+                    result.push_str(&media::mark(i + 1));
+                } else {
+                    result.push_str(&format!("(image {})", i + 1));
+                }
+            }
+        }
+    }
+    result
+}
+
 pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {
     let mut text = clean(text);
     // A space closes the menu for files and skills. It also keeps `\` before
@@ -92,13 +118,42 @@ pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {
         writes.push(Write::Text("!".into()));
         text = command.to_owned();
     }
-    if matches!(cli, "claude" | "codex") {
-        writes.extend(images.iter().cloned().map(Write::Image));
-        if !images.is_empty() && !text.is_empty() {
-            text.insert(0, ' ');
+    let length = text.chars().count();
+    let attach = matches!(cli, "claude" | "codex");
+    if attach && !images.is_empty() && length <= MAX_PLACED {
+        // A picture goes where its mark stands, one without a mark in front.
+        let front = media::unplaced(&text, images);
+        writes.extend(front.into_iter().map(Write::Image));
+        let text = named(&text, images.len(), 1);
+        for piece in media::pieces(&text, images.len()) {
+            match piece {
+                media::Piece::Image(i) => writes.push(Write::Image(images[i].clone())),
+                // The CLI puts a blank behind each picture by itself.
+                media::Piece::Text(text) if text.trim().is_empty() => {}
+                media::Piece::Text(text) => {
+                    let blank = !writes.is_empty() && !text.starts_with(char::is_whitespace);
+                    let text = format!("{}{text}", if blank { " " } else { "" });
+                    writes.push(if cli == "claude" {
+                        Write::Text(text.replace('\t', "    "))
+                    } else {
+                        Write::Paste(text)
+                    });
+                }
+            }
         }
+        return writes;
+    }
+    if attach && !images.is_empty() {
+        writes.extend(images.iter().cloned().map(Write::Image));
+        text = format!(" {}", named(&text, images.len(), 0));
     } else if !images.is_empty() {
-        text = super::media::with_paths(&text, images);
+        let rest = media::unplaced(&text, images);
+        let placed = media::pieces(&text, images.len());
+        let placed = placed.iter().map(|piece| match piece {
+            media::Piece::Text(text) => *text,
+            media::Piece::Image(i) => &images[*i],
+        });
+        text = media::with_paths(&placed.collect::<String>(), &rest);
     }
     if text.is_empty() {
         return writes;
@@ -264,7 +319,9 @@ impl Line<'_> {
         if ours(Some(aside)) || (stashed && !self.stashed(cx)?) {
             return Ok(());
         }
-        if opens_menu(&typed.text) && !stashed {
+        // With a picture in it, a line is no command, and a name in it is
+        // followed by something.
+        if opens_menu(&typed.text) && typed.images == 0 && !stashed {
             for _ in 1..MENU {
                 self.press("enter", false, cx)?;
                 if self.taken(typed, ACCEPT, cx).await? {
@@ -398,6 +455,37 @@ mod tests {
                 Write::Text(t) | Write::Paste(t) if t == " What is this?"));
             assert_eq!(plan(cli, "", images), [Write::Image(path.clone())]);
         }
+        // At their marks, in the order of the text.
+        let two = ["/a.png".to_owned(), "/b.png".to_owned()];
+        let (a, b) = (Write::Image(two[0].clone()), Write::Image(two[1].clone()));
+        let text = |t: &str| Write::Text(t.into());
+        let marked = "Is [Image #2] like [Image #1]?";
+        assert_eq!(
+            plan("claude", marked, &two),
+            [text("Is "), b, text(" like "), a.clone(), text(" ?")]
+        );
+        assert_eq!(plan("claude", "[Image #1] [Image #2]", &two).len(), 2);
+        assert_eq!(
+            plan("codex", "See [Image #1]", &two[..1]),
+            [Write::Paste("See ".into()), a]
+        );
+        assert_eq!(
+            plan("agy", marked, &two),
+            [Write::Paste("Is /b.png like /a.png?".into())]
+        );
+        let long = format!("[Image #1] {}", "x".repeat(MAX_PLACED));
+        assert!(matches!(
+            &plan("codex", &long, &two[..1])[..],
+            [Write::Image(_), Write::Paste(text)] if text.starts_with(" (image 1) xxx")
+        ));
+        assert_eq!(
+            plan("claude", "[Image #1] is [Image #1]", &two[..1]),
+            [Write::Image(two[0].clone()), text(" is (image 1)")]
+        );
+        assert_eq!(
+            plan("agy", "[Image #1] is [Image #1]", &two[..1]),
+            [Write::Paste("/a.png is /a.png".into())]
+        );
         let [Write::Paste(text)] = &plan("agy", "What is this?", images)[..] else {
             panic!("a path in the text")
         };

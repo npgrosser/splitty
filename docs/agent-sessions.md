@@ -41,6 +41,11 @@ message, with or without text. Splitty stores copies on the machine that runs
 the agent. Claude Code and Codex receive them as attachments, other agents as
 paths in the message.
 
+An image goes where the cursor is. `[Image #1]` marks its place in the text and
+can be moved like any word. Without a mark the image goes in front of the text.
+Claude Code and Codex receive an attachment there, Antigravity and OpenCode the
+path of the stored file.
+
 ## Questions, pickers and sessions
 
 When the agent asks for approval, has a question or shows a picker, the live
@@ -79,11 +84,19 @@ scrollable area and move away from the marker to scroll.
 
 Tool calls are grouped. Expand a group and select a call for its input, output,
 errors and exit status. The adapter marks details that it had to shorten.
-Images appear when the agent recorded them as attachments or results. Chat
-never follows a path or URL in a text.
+A failed step is counted next to the group, because agents often try something
+and go on.
+
+Images appear when the agent recorded them as attachments or results. Images
+the agent only looked at stay folded behind the image button of their group.
+Click an image to open it over the window. The wheel zooms at the pointer,
+dragging moves the image, a click switches between the whole image and its
+details, and **Esc** closes it. **+**, **-** and **0** work as well. Over SSH a
+very large image arrives smaller. Chat never follows a path or URL in a text.
 
 The chat loads the recent part of a history. Reminders and other records that
-an agent writes for its model are left out.
+an agent writes for its model are left out. Compacting a conversation or
+sending it to the background keeps its earlier messages in the chat.
 
 ## Activity and settings
 

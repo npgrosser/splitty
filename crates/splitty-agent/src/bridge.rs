@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     io,
     process::{Command, Stdio},
+    sync::Mutex,
     time::Duration,
 };
 use tokio::{
@@ -32,6 +33,8 @@ pub enum Input {
     /// Only for hosts whose frames carry `shown`. Others end the stream on
     /// an input they do not know.
     Observe(Facts),
+    /// Number, entry and key. Only for hosts whose frames carry `pictures`.
+    Picture(u64, String, String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,6 +43,7 @@ pub enum Output {
     Index(Arc<Index>),
     Ack(u64, Result<(), String>),
     Closed,
+    Picture(u64, Option<Picture>),
 }
 
 fn invalid() -> io::Error {
@@ -330,14 +334,19 @@ async fn desktop_routes(
                 message = &mut incoming => {
                     let (id, output) = message?.ok_or_else(invalid)?;
                     match (routes.get(&id), output) {
-                        (Some(Route::Panel(frames,_,takes)), Output::Frame(frame)) => {
+                        (Some(Route::Panel(frames,_,takes,_)), Output::Frame(frame)) => {
                             takes.send_if_modified(|old| {
                                 !std::mem::replace(old, frame.shown.is_some()) && *old
                             });
                             let _ = frames.send(frame);
                         }
                         (Some(Route::Index(results)), Output::Index(index)) => { let _ = results.send(index); }
-                        (Some(Route::Panel(_,ack,_)), Output::Ack(seq,result)) => {
+                        // Nobody waits for it once the viewer is closed.
+                        (Some(Route::Panel(_,_,_,wanted)), Output::Picture(seq,picture)) => {
+                            let answer = wanted.lock().unwrap().remove(&seq);
+                            if let Some(answer) = answer { let _ = answer.send(picture); }
+                        }
+                        (Some(Route::Panel(_,ack,..)), Output::Ack(seq,result)) => {
                             if let Err(mpsc::error::TrySendError::Full(_)) = ack.try_send((seq,result)) { return Err(invalid()); }
                         }
                         (Some(Route::Panel(..)), Output::Closed) => { routes.remove(&id); }
@@ -369,12 +378,15 @@ async fn desktop_routes(
 }
 
 type Ack = (u64, Result<(), String>);
+/// Pictures on their way, by their number.
+type Wanted = Arc<Mutex<HashMap<u64, oneshot::Sender<Option<Picture>>>>>;
 enum Route {
     /// The last part tells the forwarder that this host takes `Facts`.
     Panel(
         watch::Sender<Arc<Frame>>,
         mpsc::Sender<Ack>,
         watch::Sender<bool>,
+        Wanted,
     ),
     Index(watch::Sender<Arc<Index>>),
 }
@@ -389,9 +401,10 @@ fn attach(
         Subscriber::Panel(client) => {
             let (ack, replies) = mpsc::channel(1);
             let (takes_facts, takes) = watch::channel(false);
-            let route = Route::Panel(client.frames.clone(), ack, takes_facts);
+            let wanted = Wanted::default();
+            let route = Route::Panel(client.frames.clone(), ack, takes_facts, wanted.clone());
             tasks.spawn(async move {
-                forward(id, client, &tx, replies, takes).await?;
+                forward(id, client, &tx, replies, takes, &wanted).await?;
                 tx.send((id, Input::Close)).await.map_err(|_| invalid())?;
                 Ok(id)
             });
@@ -426,10 +439,12 @@ async fn forward(
     tx: &Upstream,
     mut replies: mpsc::Receiver<Ack>,
     mut takes: watch::Receiver<bool>,
+    wanted: &Wanted,
 ) -> io::Result<()> {
     let send = |input| async move { tx.send((id, input)).await.map_err(|_| invalid()) };
 
     let mut serial = 0u64;
+    let mut pictures = 0u64;
     let mut reported = None;
     loop {
         let takes_facts = *takes.borrow_and_update();
@@ -454,6 +469,15 @@ async fn forward(
             None => return Ok(()),
             Some(Request::Choose(addr)) => send(Input::Choose(addr)).await?,
             Some(Request::Details(show)) => send(Input::Details(show)).await?,
+            Some(Request::Picture(entry, key, answer)) => {
+                pictures += 1;
+                {
+                    let mut wanted = wanted.lock().unwrap();
+                    wanted.retain(|_, answer| !answer.is_closed());
+                    wanted.insert(pictures, answer);
+                }
+                send(Input::Picture(pictures, entry, key)).await?;
+            }
             Some(Request::Suspend(resume)) => {
                 send(Input::Suspend).await?;
                 tokio::select! {

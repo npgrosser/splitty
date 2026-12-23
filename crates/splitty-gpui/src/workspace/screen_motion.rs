@@ -294,7 +294,7 @@ pub(super) fn passive_tab_label(title: &str, cx: &App) -> Div {
     let (icon, text) = drawer::split_title_icon(title);
     tab_label(
         icon.map(|icon| {
-            program_status::title_mark_glyph(program_status::TitleMark::Icon(icon), cx)
+            program_status::title_mark_glyph(program_status::TitleMark::Icon(icon), None, cx)
         }),
         text,
     )

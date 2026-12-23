@@ -29,7 +29,7 @@
 - [x] 4.1 `docs/agent-sessions.md`, `docs/architecture.md`, `docs/native-ui-handoff.md`, `docs/protocol.ts`, `architecture/agent.c4` and `vendor/agentctl/README.md`.
 - [x] 4.2 `openspec/open-decisions.md` with AFT-1 to AFT-9 and the points they supersede. Backlog entry for the connections that open at startup.
 
-## 5. Completion
+## 5. Completion of the first version
 
 - [x] 5.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
 - [x] 5.2 Full check before merge as listed in AGENTS.md, including the GPUI UI tests.
@@ -55,3 +55,25 @@ Real window in a private X server, real CLIs (Claude Code 2.1.356, Codex 0.179, 
 - Constant load of the agent host with an open chat: 3.4 s of processor time in 9 s before, 0.7 to 1.0 s after the buffered read.
 
 Not run: a macOS or Windows device (type-checked for both targets), a real SSH host (covered by the bridge tests), the approval question of Antigravity, vim mode.
+
+## 6. Findings from use
+
+- [x] 6.1 Show the earlier history while a moved session has a transcript without messages, and join the part before a compaction (`host/tests.rs`, in-process).
+- [x] 6.2 Skip torn records instead of rejecting the transcript (`host/tests.rs`, in-process).
+- [x] 6.3 Take model and effort from the recorded result of their command (`host/tests.rs`, in-process).
+- [x] 6.4 Enlarge images over the window from the recorded file. `Frame::pictures` announces it, `Picture` asks for it (`host/images.rs` and `picture.rs`, unit; `bridge/server.rs` and `workspace/command_tests.rs`, in-process).
+- [x] 6.5 Fold images the agent looked at into the tool activity and count failed steps in place of an alarm (`workspace/command_tests.rs`, in-process).
+- [x] 6.8 Give a picture its place in the text of a message: a mark in the composer, an attachment there in Claude Code and Codex, the path there in the others (`media.rs` and `typing.rs`, unit; `workspace/command_tests.rs`, in-process).
+- [x] 6.9 Color the sign of an agent in its tab and drawer row, and give an agent without a sign the one of a resting program (`program_status.rs`, `drawer.rs`; checked in the real window).
+- [x] 6.6 Independent review of this part by a non-builder from a different model family, with a recheck of confirmed blockers.
+- [x] 6.7 Full check before merge as listed in AGENTS.md, including the GPUI UI tests.
+
+Verified in the real window with Claude Code: a picture between other steps, zoom and drag, `/effort`, `/compact`, then `/background`, `claude agents` and the next message. Verified with the agent host on copies of real transcripts: 80 messages in place of none for a reopened session, 80 in place of 38 after a compaction and a move, both across a record of zeros.
+
+### Review of section 6
+
+Scope: the difference to the first version, in a disposable copy. Reviewer: a model of a different family than the builder, without part in the work, with its own probes against the host, the bridge and the views.
+
+- **Review.** Probe: a session branches off, its origin goes on with a picture. Expected: the branch does not show it. Observed: the full picture could be fetched. Ten findings, nine fixed. Declined: a commentary that reads exactly "Tool image" is hidden.
+- **Rechecks.** Two further rounds found remaining sequences in the way back through earlier sessions, a second Enter after a name before a picture, and wrong picture numbers. The two ways back were replaced by one (`Origins`), which shows nothing whose time of separation is unknown. Declined: blank lines between two pictures are dropped, because a line break typed alone could answer a question.
+- **Last recheck.** Approved, all remaining findings resolved.

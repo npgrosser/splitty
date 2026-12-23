@@ -447,6 +447,20 @@ async fn history(host: &Host, frame: &mut Frame, details: bool) {
     }
 }
 
+/// Read the picture behind a thumbnail from the history again. The panel
+/// keeps only the small one.
+async fn picture(host: &Host, s: &Session, entry: String, key: String) -> Option<Picture> {
+    let mut query = ReadQuery::default();
+    query.recent = true;
+    query.last = Some(100);
+    query.include_images = true;
+    let page = host.adapter(&s.backend)?.read(s, &query).await.ok()?;
+    let (items, carrier) = (page.images.into_numbered_items(), host.carrier);
+    tokio::task::spawn_blocking(move || images::full(items, &entry, &key, carrier))
+        .await
+        .ok()?
+}
+
 // Only reuse a successful native read for the same selection and display mode.
 // Sample *before* reading so a concurrent append always invalidates this page.
 async fn refresh_history(
@@ -619,6 +633,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
         let mut frame = Frame {
             resume_sequence: Some(resume_sequence),
             manual_resume: true,
+            pictures: true,
             ..Frame::default()
         };
         let loading;
@@ -773,6 +788,16 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     events = host.subscribe().await;
                 }
                 Some(Request::Details(show))=>details=show,
+                Some(Request::Picture(entry, key, answer))=>{
+                    // Only what this panel shows, and never in the way of it.
+                    let shown = last.thumbnails.iter().any(|t| t.entry==entry && t.key==key);
+                    if let Some(session) = last.selected().filter(|_| shown).cloned() {
+                        let host = host.clone();
+                        tokio::spawn(async move {
+                            let _ = answer.send(picture(&host, &session, entry, key).await);
+                        });
+                    }
+                }
                 Some(Request::Choose(addr))=>manual=match addr {
                     Some(address)=>{
                         let mut target=Target::manual(address);

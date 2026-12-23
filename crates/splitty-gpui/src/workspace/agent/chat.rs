@@ -175,13 +175,28 @@ fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec
     slots
 }
 
+/// A picture that a tool returned to the agent. Adapters give it this text.
+/// What an agent makes for the user has another one.
+fn viewed_image(e: &Entry) -> bool {
+    e.text == "Tool image" && !e.is_user_input() && e.phase == Some(Phase::Commentary)
+}
+
+/// Without a row of its own in the history.
+fn aside(e: &Entry) -> bool {
+    viewed_image(e) || record(e) == Record::Hidden
+}
+
+fn list_row(entries: &[Entry], index: usize) -> usize {
+    entries[..index].iter().filter(|e| !aside(e)).count()
+}
+
 pub(super) const QUEUED: Duration = Duration::from_millis(1500);
 
 fn name(s: &Session) -> &'static str {
     backend_name(&s.backend)
 }
 
-pub(super) fn backend_name(backend: &str) -> &'static str {
+pub(in crate::workspace) fn backend_name(backend: &str) -> &'static str {
     match backend {
         "claude" => "Claude Code",
         "codex" => "Codex",
@@ -277,7 +292,7 @@ impl Panel {
         let source = match &record {
             Record::Prompt(line) => line.as_str(),
             Record::From(_, text) => text,
-            _ => source,
+            _ => &source,
         };
         let recorded = self
             .frame
@@ -417,79 +432,17 @@ impl Panel {
                     ),
             );
         }
-        let native = self
-            .frame
-            .thumbnails
-            .iter()
-            .filter(|t| t.entry == e.id)
-            .filter_map(|t| {
-                Some((
-                    media::Preview {
-                        key: t.key.clone(),
-                        width: t.width,
-                        height: t.height,
-                        image: self.images.get(&t.key)?.clone(),
-                    },
-                    t.paste_number,
-                ))
-            });
+        let numbers = media::numbers(source, sent.len());
         let images = sent
             .iter()
-            .cloned()
-            .map(|t| (t, None))
-            .chain(native)
+            .enumerate()
+            .map(|(i, t)| (t.clone(), numbers.get(i).copied(), picture::Source::Preview))
+            .chain(self.recorded_images(e))
             .collect::<Vec<_>>();
         let count = images.len();
-        let mut pictures = row()
-            .debug_selector(|| format!("agent-images-{}", e.id))
-            .w_full()
-            .flex_wrap()
-            .gap_2()
+        let pictures = self
+            .pictures(&e.id, images, cx)
             .when(mine, |row| row.justify_end());
-        for (index, (t, number)) in images.into_iter().enumerate() {
-            let key = format!("image-{}-{index}-{}", e.id, t.key);
-            let large = self.large_images.contains(&key);
-            let (width, height) = picture_size(t.width, t.height, count > 1, large);
-            pictures = pictures.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(|| "agent-thumbnail".into())
-                    .relative()
-                    .flex_none()
-                    .cursor_pointer()
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .max_w_full()
-                    .w(chrome_rems(width))
-                    .h(chrome_rems(height))
-                    .child(
-                        gpui_kit::img(t.image)
-                            .size_full()
-                            .object_fit(gpui_kit::ObjectFit::Contain),
-                    )
-                    .when_some(number, |image, n| {
-                        image.child(
-                            caption(cx)
-                                .debug_selector(|| format!("agent-image-{n}"))
-                                .absolute()
-                                .bottom_1()
-                                .left_1()
-                                .px_1()
-                                .rounded_md()
-                                .bg(cx.theme().background.opacity(0.94))
-                                .text_color(cx.theme().foreground)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("#{n}")),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.large_images.remove(&key) {
-                            this.large_images.insert(key.clone());
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
         let pictures = (count > 0).then_some(pictures);
         if mine {
             let bubble = column()
@@ -543,6 +496,79 @@ impl Panel {
                         }))
                     }),
             )
+    }
+
+    fn recorded_images<'a>(
+        &'a self,
+        e: &'a Entry,
+    ) -> impl Iterator<Item = (media::Preview, Option<u32>, picture::Source)> + 'a {
+        let images = self.frame.thumbnails.iter().filter(|t| t.entry == e.id);
+        images.filter_map(|t| {
+            let preview = media::Preview {
+                key: t.key.clone(),
+                width: t.width,
+                height: t.height,
+                image: self.images.get(&t.key)?.clone(),
+            };
+            let source = picture::Source::History(t.entry.clone(), t.key.clone());
+            Some((preview, t.paste_number, source))
+        })
+    }
+
+    fn pictures(
+        &self,
+        id: &str,
+        images: Vec<(media::Preview, Option<u32>, picture::Source)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let several = images.len() > 1;
+        let selector = format!("agent-images-{id}");
+        let mut pictures = row()
+            .debug_selector(move || selector)
+            .w_full()
+            .flex_wrap()
+            .gap_2();
+        for (index, (t, number, source)) in images.into_iter().enumerate() {
+            let (width, height) = picture_size(t.width, t.height, several);
+            let image = t.image.clone();
+            pictures = pictures.child(
+                div()
+                    .id(SharedString::from(format!("image-{id}-{index}-{}", t.key)))
+                    .debug_selector(|| "agent-thumbnail".into())
+                    .relative()
+                    .flex_none()
+                    .cursor_pointer()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .max_w_full()
+                    .w(chrome_rems(width))
+                    .h(chrome_rems(height))
+                    .child(
+                        gpui_kit::img(t.image)
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    )
+                    .when_some(number, |image, n| {
+                        image.child(
+                            caption(cx)
+                                .debug_selector(|| format!("agent-image-{n}"))
+                                .absolute()
+                                .bottom_1()
+                                .left_1()
+                                .px_1()
+                                .rounded_md()
+                                .bg(cx.theme().background.opacity(0.94))
+                                .text_color(cx.theme().foreground)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("#{n}")),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_picture(image.clone(), source.clone(), window, cx)
+                    })),
+            );
+        }
+        pictures
     }
 
     /// A command that ran in the CLI, or what it printed.
@@ -612,24 +638,39 @@ impl Panel {
             )
     }
 
-    fn tools(&self, tools: &[&Activity], cx: &mut Context<Self>) -> Div {
-        let id = tools[0].id.clone();
-        let open = self.open_tools.contains(&id);
-        let failed = tools.iter().any(|t| t.status == ActivityStatus::Failed);
-        let complete = tools.iter().all(|t| t.status == ActivityStatus::Completed);
-        let color = if failed {
-            cx.theme().danger
-        } else if complete {
-            cx.theme().success
-        } else {
-            cx.theme().muted_foreground
+    /// The steps between two messages, with the pictures the agent looked at.
+    fn tools(&self, tools: &[&Activity], viewed: &[&Entry], cx: &mut Context<Self>) -> Div {
+        let images = viewed
+            .iter()
+            .flat_map(|e| self.recorded_images(e))
+            .collect::<Vec<_>>();
+        let Some(first) = tools.first() else {
+            // Their steps are no longer in the page.
+            return match viewed.first() {
+                Some(e) if !images.is_empty() => column()
+                    .mb_2()
+                    .child(
+                        row()
+                            .pl_1()
+                            .child(self.images_button(&e.id, images.len(), cx)),
+                    )
+                    .children(self.viewed_images(&e.id, images, cx)),
+                _ => column(),
+            };
         };
-        let icon = if failed {
-            IconName::TriangleAlert
-        } else if complete {
-            IconName::CircleCheck
+        let id = first.id.clone();
+        let toggle = id.clone();
+        let open = self.open_tools.contains(&id);
+        let count = |status| tools.iter().filter(|t| t.status == status).count();
+        let failed = count(ActivityStatus::Failed);
+        // Agents try things and go on. A failed step is a detail of the group
+        // unless nothing in it worked.
+        let (icon, color) = if failed == tools.len() {
+            (IconName::TriangleAlert, cx.theme().warning)
+        } else if failed + count(ActivityStatus::Completed) == tools.len() {
+            (IconName::CircleCheck, cx.theme().success)
         } else {
-            IconName::Wrench
+            (IconName::Wrench, cx.theme().muted_foreground)
         };
         let names = tools
             .iter()
@@ -638,7 +679,7 @@ impl Panel {
             .map(|t| self.tool_summary(t))
             .collect::<Vec<_>>()
             .join("   ·   ");
-        let count = if tools.len() == 1 {
+        let label = if tools.len() == 1 {
             "1 tool".into()
         } else {
             format!("{} tools", tools.len())
@@ -658,17 +699,29 @@ impl Panel {
                         } else {
                             IconName::ChevronRight
                         }))
-                        .label(count)
+                        .label(label)
                         .accessibility_label("Toggle tool activity")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.open_tools.remove(&id) {
-                                this.open_tools.insert(id.clone());
+                            if !this.open_tools.remove(&toggle) {
+                                this.open_tools.insert(toggle.clone());
                             }
                             cx.notify();
                         })),
                 )
+                .when(failed > 0, |row| {
+                    row.child(
+                        caption(cx)
+                            .debug_selector(|| "agent-tools-failed".into())
+                            .flex_none()
+                            .child(format!("{failed} failed")),
+                    )
+                })
+                .when(!images.is_empty(), |row| {
+                    row.child(self.images_button(&id, images.len(), cx))
+                })
                 .child(caption(cx).flex_1().truncate().child(names)),
         );
+        section = section.children(self.viewed_images(&id, images, cx));
         if open {
             let mut steps = column()
                 .gap_1()
@@ -684,6 +737,40 @@ impl Panel {
         section
     }
 
+    fn images_button(&self, id: &str, count: usize, cx: &mut Context<Self>) -> Button {
+        let id = format!("viewed-{id}");
+        let label = if count == 1 {
+            "Image the agent looked at"
+        } else {
+            "Images the agent looked at"
+        };
+        Button::new(SharedString::from(id.clone()))
+            .debug_selector(|| "agent-viewed-images".into())
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Image))
+            .label(count.to_string())
+            .selected(self.expanded.contains(&id))
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded.remove(&id) {
+                    this.expanded.insert(id.clone());
+                }
+                cx.notify();
+            }))
+    }
+
+    fn viewed_images(
+        &self,
+        id: &str,
+        images: Vec<(media::Preview, Option<u32>, picture::Source)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let open = !images.is_empty() && self.expanded.contains(&format!("viewed-{id}"));
+        open.then(|| self.pictures(id, images, cx).pl_9())
+    }
+
     pub(super) fn reconcile_anchor(&mut self, next: &Frame) {
         let Some(id) = self.anchor.as_ref() else {
             return;
@@ -694,7 +781,8 @@ impl Panel {
                 && !self.searching
                 && self.frame.entries.get(i).is_none_or(|e| &e.id != id)
             {
-                self.scroll.scroll_to_top_of_item(i);
+                self.scroll
+                    .scroll_to_top_of_item(list_row(&next.entries, i));
             }
         } else {
             self.anchor = None;
@@ -708,7 +796,8 @@ impl Panel {
             .and_then(|i| self.frame.entries.get(i))
             .map(|e| e.id.clone());
         if let Some(i) = index {
-            self.scroll.scroll_to_top_of_item(i);
+            self.scroll
+                .scroll_to_top_of_item(list_row(&self.frame.entries, i));
             self.flash = Some(cx.spawn(async move |panel, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(1100))
@@ -771,6 +860,11 @@ impl Panel {
 
     fn prompt_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.picture_key(key, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.live.focused.get() {
             return;
         }
@@ -895,6 +989,7 @@ impl Panel {
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
         let n = self.frame.entries.len();
+        let (mut steps, mut viewed) = (Vec::new(), Vec::new());
         for row in 0..n {
             let i = if filtered { n - row - 1 } else { row };
             let e = &self.frame.entries[i];
@@ -903,8 +998,14 @@ impl Panel {
             {
                 continue;
             }
-            let hidden = record(e) == Record::Hidden;
-            if hidden && (filtered || slots[i].is_empty()) {
+            if !filtered {
+                steps.extend(slots[i].iter().copied());
+            }
+            if aside(e) {
+                // What belongs to it appears with the next message.
+                if !filtered && viewed_image(e) {
+                    viewed.push(e);
+                }
                 continue;
             }
             empty = false;
@@ -915,8 +1016,10 @@ impl Panel {
                     previous = Some(date);
                 }
             }
-            if !filtered && !slots[i].is_empty() {
-                item = item.child(self.tools(&slots[i], cx));
+            if !steps.is_empty() || !viewed.is_empty() {
+                item = item.child(self.tools(&steps, &viewed, cx));
+                steps.clear();
+                viewed.clear();
             }
             list = list.child(centered(item.child(self.message(e, s, times[i], cx))));
         }
@@ -937,9 +1040,11 @@ impl Panel {
                 list = list.child(self.candidates(s, cx));
             }
         }
-        let tail = &slots[self.frame.entries.len()];
-        if !filtered && !tail.is_empty() {
-            list = list.child(centered(self.tools(tail, cx)));
+        if !filtered {
+            steps.extend(slots[n].iter().copied());
+            if !steps.is_empty() || !viewed.is_empty() {
+                list = list.child(centered(self.tools(&steps, &viewed, cx)));
+            }
         }
         if !filtered {
             for p in pending {
@@ -1273,7 +1378,7 @@ impl Panel {
             area = area.child(
                 column()
                     .drag_over::<ExternalPaths>(|el, _, _, _| el.opacity(0.75))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         cx.stop_propagation();
                         this.stage_images(
                             paths
@@ -1282,15 +1387,16 @@ impl Panel {
                                 .cloned()
                                 .map(PastedFile::Path)
                                 .collect(),
+                            window,
                             cx,
                         );
                     }))
-                    .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                    .capture_action(cx.listener(|this, _: &Paste, window, cx| {
                         if let Some(Pasted::Files(files)) =
                             cx.read_from_clipboard().map(|item| pasted(&item))
                         {
                             cx.stop_propagation();
-                            this.stage_images(files, cx);
+                            this.stage_images(files, window, cx);
                         }
                     }))
                     // The whole box is the text field, not only its lines.
@@ -1311,18 +1417,13 @@ impl Panel {
                     .bg(cx.theme().muted.opacity(0.58))
                     .when(!photos.is_empty(), |composer| {
                         let mut strip = row().gap_2().flex_wrap();
-                        for photo in photos {
+                        for (i, photo) in photos.iter().enumerate() {
                             let key = photo.preview.key.clone();
-                            let expand = key.clone();
-                            let large = self.large_images.contains(&key);
-                            let scale = if large {
-                                (260_f32, 150_f32)
-                            } else {
-                                (64., 44.)
-                            };
+                            let image = photo.preview.image.clone();
+                            let source = picture::Source::Draft(key.clone());
                             let width = photo.preview.width as f32;
                             let height = photo.preview.height as f32;
-                            let fit = (scale.0 / width).min(scale.1 / height);
+                            let fit = (64. / width).min(44. / height);
                             strip = strip.child(
                                 row()
                                     .gap_1()
@@ -1330,6 +1431,7 @@ impl Panel {
                                         div()
                                             .id(SharedString::from(key.clone()))
                                             .debug_selector(|| "agent-draft-image".into())
+                                            .relative()
                                             .rounded_md()
                                             .overflow_hidden()
                                             .cursor_pointer()
@@ -1341,12 +1443,24 @@ impl Panel {
                                                     .size_full()
                                                     .object_fit(gpui_kit::ObjectFit::Contain),
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.follow_draft_resize();
-                                                if !this.large_images.remove(&expand) {
-                                                    this.large_images.insert(expand.clone());
-                                                }
-                                                cx.notify();
+                                            .child(
+                                                caption(cx)
+                                                    .absolute()
+                                                    .bottom_0()
+                                                    .left_0()
+                                                    .px_1()
+                                                    .rounded_md()
+                                                    .bg(cx.theme().background.opacity(0.94))
+                                                    .text_color(cx.theme().foreground)
+                                                    .child(format!("#{}", i + 1)),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_picture(
+                                                    image.clone(),
+                                                    source.clone(),
+                                                    window,
+                                                    cx,
+                                                )
                                             })),
                                     )
                                     .child(
@@ -1361,7 +1475,7 @@ impl Panel {
                                         .disabled(self.media.busy())
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
-                                                this.remove_image(&key, cx);
+                                                this.remove_image(&key, window, cx);
                                                 this.focus_draft(window, cx);
                                             }),
                                         ),
@@ -1442,7 +1556,9 @@ impl Panel {
                                     .debug_selector(|| "agent-attach".into())
                                     .label("Image")
                                     .disabled(self.media.busy() || photos.len() >= media::MAX_COUNT)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.pick_images(window, cx),
+                                    )),
                                 )
                             })
                             .child(caption(cx).min_w_0().truncate().child(label))
@@ -1596,14 +1712,8 @@ pub(super) fn status_color(s: &Session, cx: &App) -> Hsla {
     }
 }
 
-fn picture_size(width: u32, height: u32, multiple: bool, large: bool) -> (f32, f32) {
-    let (max_w, max_h) = if large {
-        (720., 480.)
-    } else if multiple {
-        (148., 92.)
-    } else {
-        (340., 145.)
-    };
+fn picture_size(width: u32, height: u32, multiple: bool) -> (f32, f32) {
+    let (max_w, max_h) = if multiple { (148., 92.) } else { (340., 145.) };
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.);
     // The image itself uses Contain. Keep a useful hit target for panoramas
@@ -1864,6 +1974,7 @@ impl Render for Panel {
             || !draft.value().is_empty()
             || !self.draft_images().is_empty();
         root.when(writing, |root| root.child(self.footer(s, cx)))
+            .children(self.picture_viewer(window, cx))
     }
 }
 
@@ -1926,12 +2037,11 @@ mod tests {
     #[test]
     fn picture_strip_fits_two_landscapes_and_keeps_extreme_aspects_clickable() {
         use super::picture_size;
-        let (w, h) = picture_size(720, 480, true, false);
+        let (w, h) = picture_size(720, 480, true);
         assert!(w * 2. + 8. <= 320. && h <= 92.);
-        assert!(h < picture_size(720, 480, false, false).1);
-        assert_eq!(picture_size(720, 480, true, true), (720., 480.));
+        assert!(h < picture_size(720, 480, false).1);
         for (w, h) in [(1, 480), (720, 1), (12, 12)] {
-            let (width, height) = picture_size(w, h, true, false);
+            let (width, height) = picture_size(w, h, true);
             assert!((44.0..=148.).contains(&width));
             assert!((40.0..=92.).contains(&height));
         }

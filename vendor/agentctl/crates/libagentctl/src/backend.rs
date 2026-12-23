@@ -213,13 +213,29 @@ impl NativeImages {
         {
             return;
         }
+        self.keep((entry.id.clone(), source.to_owned(), number));
+    }
+    fn keep(&mut self, item: (String, String, Option<u32>)) {
         while self.0.len() >= 8
-            || self.0.iter().map(|(_, s, _)| s.len()).sum::<usize>() + source.len()
+            || self.0.iter().map(|(_, s, _)| s.len()).sum::<usize>() + item.1.len()
                 > 16 * 1024 * 1024
         {
             self.0.remove(0);
         }
-        self.0.push((entry.id.clone(), source.to_owned(), number));
+        self.0.push(item);
+    }
+    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.0.retain(|(id, ..)| keep(id));
+    }
+    /// Put images of an older page in front, except those known here.
+    pub(crate) fn prepend(&mut self, mut older: Self) {
+        older
+            .0
+            .retain(|(id, ..)| !self.0.iter().any(|(own, ..)| own == id));
+        for item in std::mem::take(&mut self.0) {
+            older.keep(item);
+        }
+        *self = older;
     }
 }
 

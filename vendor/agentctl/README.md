@@ -40,7 +40,15 @@ refreshing:
   known names meanwhile. Names still appear only as the command printed them.
 - `ext.intent` carries the task of a background session without a name.
 - A session that moved to the background shows the history of its predecessor
-  (`movedFromSessionId`) until it has its own.
+  until it has messages of its own. Claude creates its transcript earlier, with
+  a title and settings only. The origin is `movedFromSessionId` of the job or,
+  once Claude drops that, a `compact` entry of `derived-from` in the transcript.
+  Without the time of the move or compaction nothing of the origin is shown.
+- A session that moved after a compaction starts its transcript there. A page
+  takes the older messages from the predecessor.
+- A torn line in a transcript is skipped. The upstream reader rejects the file.
+- The observed effort and model follow `/effort` and `/model` as soon as Claude
+  records their result.
 - The Antigravity adapter reads its metadata cache into memory before parsing.
   Parsing the file directly cost one system call per byte, about a third of a
   processor core.

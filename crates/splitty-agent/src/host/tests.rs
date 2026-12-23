@@ -531,6 +531,24 @@ async fn claude_native_transcript_without_a_live_service() {
         [Some(31), Some(32), None, None]
     );
     assert_eq!(frame.entries[3].phase, Some(Phase::Final));
+    // A setting counts from its command on.
+    let said = |text: &str| {
+        let text = format!("<local-command-stdout>{text}</local-command-stdout>");
+        json!({"type":"user","uuid":text,"sessionId":old.id,
+            "message":{"role":"user","content":text}})
+    };
+    let set = [
+        said("Set effort level to max (this session only): Deepest reasoning."),
+        said("Set model to `Demo 2 (default)` and saved as your default for new sessions"),
+        said("Set effort level to `x`"),
+    ];
+    let data = records[5..6].iter().chain(&set);
+    let data = data.map(|line| format!("{line}\n")).collect::<String>();
+    std::fs::write(dir.join(format!("{}.jsonl", old.id)), data).unwrap();
+    history(&host, &mut frame, false).await;
+    let observed = frame.context.as_ref().unwrap();
+    assert_eq!(observed.effort.as_deref(), Some("max"));
+    assert_eq!(observed.model.as_deref(), Some("Demo 2"));
     // Preserve literal examples even when the path looks identical to the
     // CLI's image bookkeeping. Context added by the CLI is no message.
     let mut literal = records[1].clone();
@@ -656,13 +674,15 @@ async fn a_moved_session_shows_its_earlier_history_until_it_has_its_own() {
     let third = "5b1f8a5e-1f0e-4c55-9f3e-0a4f2f9b7c11";
     let write = |id: &str, text: &str| {
         let line = json!({"type":"user","uuid":text,"sessionId":id,"origin":{"kind":"human"},
+            "timestamp":"2026-01-01T00:00:00.000Z",
             "message":{"role":"user","content":text}});
         std::fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
     };
     let moved = |id: &str, from: &str| {
         let job = home.path().join("jobs").join(&id[..8]);
         std::fs::create_dir_all(&job).unwrap();
-        let state = json!({"sessionId":id,"movedFromSessionId":from});
+        let state = json!({"sessionId":id,"movedFromSessionId":from,
+            "createdAt":"2026-01-01T00:00:01.000Z"});
         std::fs::write(job.join("state.json"), state.to_string()).unwrap();
     };
     let mut frame = Frame {
@@ -688,12 +708,209 @@ async fn a_moved_session_shows_its_earlier_history_until_it_has_its_own() {
     moved(second, first);
     assert_eq!(read(&mut frame).await, ["before the move"]);
     assert_eq!(frame.entries[0].session.id(), third);
+    // Claude names a moved or reopened session before it has a message.
+    for id in [second, third] {
+        let title = json!({"type":"ai-title","aiTitle":"Export","sessionId":id});
+        let mode = json!({"type":"mode","mode":"normal","sessionId":id});
+        std::fs::write(
+            project.join(format!("{id}.jsonl")),
+            format!("{title}\n{mode}\n"),
+        )
+        .unwrap();
+        assert_eq!(read(&mut frame).await, ["before the move"]);
+    }
     write(third, "after the move");
     assert_eq!(read(&mut frame).await, ["after the move"]);
+    // A compaction before the move keeps the last messages under their IDs
+    // and leaves the others in the old transcript.
+    let row = |id: &str, n: u32| {
+        let text = format!("message {n}");
+        json!({"type":"user","uuid":text,"sessionId":id,"origin":{"kind":"human"},
+            "timestamp":format!("2026-01-01T00:{n:02}:00.000Z"),
+            "message":{"role":"user","content":text}})
+    };
+    let lines = |rows: Vec<serde_json::Value>| {
+        let lines = rows.iter().map(|row| format!("{row}\n"));
+        lines.collect::<String>()
+    };
+    let first_rows = (1..=6).chain([9]).map(|n| row(first, n)).collect();
+    std::fs::write(project.join(format!("{first}.jsonl")), lines(first_rows)).unwrap();
+    let origin = json!({"type":"derived-from","sessionId":third,"sessions":[
+        {"type":"claude_code_session","id":first,"via":"compact"}]});
+    let boundary = json!({"type":"system","subtype":"compact_boundary","sessionId":third,
+        "timestamp":"2026-01-01T00:06:30.000Z"});
+    let kept = [2, 6, 7].map(|n| row(third, n));
+    let moved_rows = lines([vec![origin.clone(), boundary], kept.to_vec()].concat());
+    std::fs::write(project.join(format!("{third}.jsonl")), &moved_rows).unwrap();
+    // The job of a restarted session no longer names its origin.
+    std::fs::write(
+        home.path()
+            .join("jobs")
+            .join(&third[..8])
+            .join("state.json"),
+        json!({"sessionId":third}).to_string(),
+    )
+    .unwrap();
+    let whole = (1..=7).map(|n| format!("message {n}")).collect::<Vec<_>>();
+    assert_eq!(read(&mut frame).await, whole);
+    // The computer stopped while Claude wrote.
+    let path = project.join(format!("{first}.jsonl"));
+    let data = std::fs::read_to_string(&path).unwrap();
+    let torn = data.replacen("\n", "\n{\"type\":\"us\n\0\0\0\0\n\0\0", 1);
+    std::fs::write(&path, torn).unwrap();
+    std::fs::write(project.join(format!("{third}.jsonl")), &moved_rows).unwrap();
+    assert_eq!(read(&mut frame).await, whole);
+    // A branch has its own copy. Its origin goes on without it.
+    let rows = [vec![origin], kept.to_vec()].concat();
+    std::fs::write(project.join(format!("{third}.jsonl")), lines(rows)).unwrap();
+    assert_eq!(
+        read(&mut frame).await,
+        ["message 2", "message 6", "message 7"]
+    );
     // Only session IDs name files.
     std::fs::remove_file(project.join(format!("{third}.jsonl"))).unwrap();
     moved(third, "../../elsewhere");
     assert!(read(&mut frame).await.is_empty());
+}
+
+/// The origin of a moved or copied session can go on without it.
+#[tokio::test]
+async fn a_history_ends_where_the_session_left_its_origin() {
+    use serde_json::{json, Value};
+    const A: &str = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    const B: &str = "729ba819-79e1-4ac4-a08b-42859a11e99b";
+    const C: &str = "5b1f8a5e-1f0e-4c55-9f3e-0a4f2f9b7c11";
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/example");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    let backend = libagentctl::ClaudeBackend::new(options);
+    let at = |ms: u64| {
+        let (s, ms) = (ms / 1000, ms % 1000);
+        format!(
+            "2026-01-01T{:02}:{:02}:{:02}.{ms:03}Z",
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        )
+    };
+    let said = |id: &str, ms: u64| {
+        json!({"type":"user","uuid":format!("m{ms}"),"sessionId":id,"timestamp":at(ms),
+            "origin":{"kind":"human"},"message":{"role":"user","content":format!("m{ms}")}})
+    };
+    let image = |id: &str, ms: u64| {
+        let mut row = said(id, ms);
+        row["message"]["content"] = json!([{"type":"text","text":"look"},{"type":"image",
+            "source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]);
+        row
+    };
+    let boundary =
+        |ms: u64| json!({"type":"system","subtype":"compact_boundary","timestamp":at(ms)});
+    let from = |id: &str| json!({"type":"derived-from","sessions":[{"id":id,"via":"compact"}]});
+    let title = || json!({"type":"ai-title","aiTitle":"Export"});
+    let write = |id: &str, rows: &[Value]| {
+        let rows = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(project.join(format!("{id}.jsonl")), rows).unwrap();
+    };
+    let job = |id: &str, state: Value| {
+        let dir = home.path().join("jobs").join(&id[..8]);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    };
+    let read = async |id: &str| {
+        let mut query = ReadQuery::default();
+        query.recent = true;
+        query.last = Some(100);
+        query.include_images = true;
+        let page = backend.read(&session("claude", id), &query).await.unwrap();
+        let ids = page
+            .entries
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>();
+        (ids.join(" "), page.images.into_items().len())
+    };
+
+    // Two messages in the second of the compaction, then the origin fills
+    // more than a page, with a picture at its end.
+    let mut origin = vec![said(A, 1000), said(A, 5100), said(A, 5101)];
+    origin.extend((0..150).map(|n| said(A, 60_000 + n)));
+    origin.push(image(A, 70_000));
+    write(A, &origin);
+    write(B, &[from(A), boundary(5105), said(B, 9000)]);
+    assert_eq!(read(B).await, ("m1000 m5100 m5101 m9000".into(), 0));
+
+    // Moved, without a message of its own.
+    job(
+        C,
+        json!({"sessionId":C,"movedFromSessionId":A,"createdAt":at(6000)}),
+    );
+    write(C, &[title()]);
+    assert_eq!(read(C).await.0, "m1000 m5100 m5101");
+    // A copy alone says nothing about the time.
+    std::fs::remove_dir_all(home.path().join("jobs")).unwrap();
+    write(C, &[from(A), title()]);
+    assert_eq!(read(C).await.0, "");
+
+    // Moved twice before the next message.
+    job(
+        B,
+        json!({"sessionId":B,"movedFromSessionId":A,"createdAt":at(6000)}),
+    );
+    job(
+        C,
+        json!({"sessionId":C,"movedFromSessionId":B,"createdAt":at(7000)}),
+    );
+    write(B, &[title()]);
+    write(C, &[title()]);
+    assert_eq!(read(C).await.0, "m1000 m5100 m5101");
+    write(C, &[title(), boundary(5200), said(C, 9000)]);
+    assert_eq!(read(C).await.0, "m1000 m5100 m5101 m9000");
+
+    // The session in between went on alone. So did the first one, and the
+    // compaction came later than both moves.
+    write(B, &[title(), said(B, 8000)]);
+    write(C, &[title(), boundary(75_000), said(C, 80_000)]);
+    assert_eq!(read(C).await, ("m1000 m5100 m5101 m80000".into(), 0));
+
+    // The same before the first prompt after the compaction.
+    write(C, &[title(), boundary(75_000)]);
+    assert_eq!(read(C).await.0, "m1000 m5100 m5101");
+    // A move without its time.
+    job(C, json!({"sessionId":C,"movedFromSessionId":B}));
+    write(C, &[title(), boundary(75_000), said(C, 80_000)]);
+    assert_eq!(read(C).await, ("m80000".into(), 0));
+    // A copy that compacted itself, long after its origin went on.
+    std::fs::remove_dir_all(home.path().join("jobs")).unwrap();
+    for via in [
+        json!([{"id":A,"via":"fork"}]),
+        json!([{"id":A,"via":"compact"},{"id":A,"via":"fork"},{"id":C,"via":"compact"}]),
+    ] {
+        let mut own = boundary(75_000);
+        own["timestamp"] = json!(1_767_225_675_000_u64);
+        write(
+            C,
+            &[
+                json!({"type":"derived-from","sessions":via}),
+                own,
+                said(C, 80_000),
+            ],
+        );
+        assert_eq!(read(C).await, ("m80000".into(), 0));
+    }
+
+    // The first own message, behind zeros or sent during a turn.
+    let path = project.join(format!("{C}.jsonl"));
+    std::fs::write(&path, format!("{}\n\0\0{}\n", title(), said(C, 9000))).unwrap();
+    assert_eq!(read(C).await.0, "m9000");
+    let queued = json!({"type":"attachment","uuid":"q","sessionId":C,"timestamp":at(9000),
+        "attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"also this"}});
+    write(C, &[title(), queued]);
+    assert_eq!(read(C).await.0, "q");
 }
 
 /// Some histories have no figures about their usage, however often one asks.
