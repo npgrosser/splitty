@@ -1010,6 +1010,51 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
     .unwrap();
 }
 
+/// Claude Code shows some words between its steps as a summary and keeps them
+/// with its thinking.
+#[tokio::test]
+async fn a_summary_is_read_and_other_thinking_is_not() {
+    use serde_json::json;
+    let id = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/example");
+    std::fs::create_dir_all(&project).unwrap();
+    let thought = |uuid: &str, display: Option<&str>, text: &str| {
+        let mut row = json!({"type":"assistant","uuid":uuid,"sessionId":id,
+            "timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"assistant",
+            "stop_reason":"end_turn","content":[
+                {"type":"thinking","thinking":text,"signature":"PRIVATE"}]}});
+        if let Some(display) = display {
+            row["thinkingDisplay"] = display.into();
+        }
+        format!("{row}\n")
+    };
+    let rows = [
+        thought("shown", Some("updates"), "Both checks found it."),
+        thought("empty", Some("updates"), ""),
+        thought("omitted", Some("omitted"), "PRIVATE"),
+        thought("older", None, "PRIVATE"),
+    ];
+    std::fs::write(project.join(format!("{id}.jsonl")), rows.concat()).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    let backend = libagentctl::ClaudeBackend::new(options);
+    let mut query = ReadQuery::default();
+    query.recent = true;
+    query.last = Some(100);
+    let page = backend.read(&session("claude", id), &query).await.unwrap();
+    let [entry] = &page.entries[..] else {
+        panic!("{:?}", page.entries)
+    };
+    assert_eq!(
+        (entry.id.as_str(), entry.text.as_str()),
+        ("shown", "Both checks found it.")
+    );
+    // It ends no turn, whatever stands in its record.
+    assert_eq!(entry.phase, Some(Phase::Commentary));
+    assert!(!format!("{page:?}").contains("PRIVATE"));
+}
+
 /// Nothing says which conversation the terminal has, so the user picked one.
 #[tokio::test]
 async fn a_foreign_subagent_does_not_replace_a_picked_conversation() {

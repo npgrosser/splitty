@@ -248,6 +248,19 @@ struct Found {
     until: Option<OffsetDateTime>,
 }
 
+/// The words between two steps that Claude Code shows as "summary". It keeps
+/// them in a thinking block and says that they are for display. Thinking of
+/// any other kind stays private.
+fn summary(value: &Value) -> Option<&str> {
+    if value["thinkingDisplay"] != "updates" {
+        return None;
+    }
+    let blocks = value["message"]["content"].as_array()?;
+    let mut texts = blocks.iter().filter(|b| b["type"] == "thinking");
+    let text = texts.find_map(|b| b["thinking"].as_str().filter(|t| !t.trim().is_empty()));
+    text.filter(|_| !blocks.iter().any(|b| b["type"] == "text"))
+}
+
 fn time_of(value: &Value) -> Option<OffsetDateTime> {
     parse_time(&util::timestamp(value)?)
 }
@@ -2089,6 +2102,10 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
                 .filter_map(|b| b["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            let summary = summary(value);
+            if text.is_empty() {
+                text = summary.unwrap_or_default().to_owned();
+            }
             // Claude Code completes an interrupted turn with this on resume
             // and does not show it.
             if value["message"]["model"] == "<synthetic>" && text == "No response requested." {
@@ -2106,7 +2123,9 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
                 Some(ConversationRole::Assistant),
                 value["uuid"].as_str(),
                 Some(
-                    if is_final_stop_reason(value["message"]["stop_reason"].as_str()) {
+                    if summary.is_none()
+                        && is_final_stop_reason(value["message"]["stop_reason"].as_str())
+                    {
                         Phase::Final
                     } else {
                         Phase::Commentary

@@ -46,6 +46,8 @@ refreshing:
   Without the time of the move or compaction nothing of the origin is shown.
 - A session that moved after a compaction starts its transcript there. A page
   takes the older messages from the predecessor.
+- Thinking that Claude Code marks for display (`thinkingDisplay: "updates"`) is
+  read as commentary. All other thinking stays out.
 - A torn line in a transcript is skipped. The upstream reader rejects the file.
 - The observed effort and model follow `/effort` and `/model` as soon as Claude
   records their result.

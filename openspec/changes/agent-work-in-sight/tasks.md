@@ -10,6 +10,7 @@
 - [x] 1.10 Lay out only the messages in sight while a drag redraws the window (`workspace/command_tests.rs`, in-process).
 - [x] 1.8 Independent review by a non-builder from a different model family, with a recheck of confirmed blockers.
 - [x] 1.9 Full check before merge as listed in AGENTS.md, including the GPUI UI tests.
+- [x] 1.11 Read the summaries of Claude Code (`host/tests.rs`, in-process; checked on a copy of a real transcript).
 
 ## Review record
 

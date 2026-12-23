@@ -88,6 +88,9 @@ errors and exit status. The adapter marks details that it had to shorten.
 A failed step is counted next to the group, because agents often try something
 and go on.
 
+The short summaries that Claude Code prints between its steps are part of the
+history. Its other thinking is not recorded as text and does not appear.
+
 Images appear when the agent recorded them as attachments or results. Images
 the agent only looked at stay folded behind the image button of their group.
 Click an image to open it over the window. The wheel zooms at the pointer,
