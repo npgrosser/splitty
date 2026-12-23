@@ -2122,15 +2122,13 @@ fn parse_value(value: &Value, session: &Session, images: bool) -> Result<Option<
                 Author::new(AuthorKind::Assistant, true),
                 Some(ConversationRole::Assistant),
                 value["uuid"].as_str(),
-                Some(
-                    if summary.is_none()
-                        && is_final_stop_reason(value["message"]["stop_reason"].as_str())
-                    {
-                        Phase::Final
-                    } else {
-                        Phase::Commentary
-                    },
-                ),
+                Some(if summary.is_some() {
+                    Phase::Summary
+                } else if is_final_stop_reason(value["message"]["stop_reason"].as_str()) {
+                    Phase::Final
+                } else {
+                    Phase::Commentary
+                }),
             )
         }
         // Claude puts tool output into user-role rows. Never turn those into

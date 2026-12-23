@@ -1636,6 +1636,22 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
     });
 }
 
+#[test]
+fn a_summary_is_marked_as_one() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
+        assert!(window.debug_bounds("agent-summary-answer").is_none());
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.summary_fixture(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-summary-answer").is_some());
+        assert!(window.debug_bounds("agent-summary-peer").is_none());
+    });
+}
+
 /// Every move of a drag redraws the whole window.
 #[test]
 fn a_drag_lays_out_only_the_messages_in_sight() {

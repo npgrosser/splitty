@@ -1051,7 +1051,7 @@ async fn a_summary_is_read_and_other_thinking_is_not() {
         ("shown", "Both checks found it.")
     );
     // It ends no turn, whatever stands in its record.
-    assert_eq!(entry.phase, Some(Phase::Commentary));
+    assert_eq!(entry.phase, Some(Phase::Summary));
     assert!(!format!("{page:?}").contains("PRIVATE"));
 }
 

@@ -791,6 +791,13 @@ impl Panel {
         self.receive(Arc::new(next), window, cx);
     }
 
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn summary_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = (*self.frame).clone();
+        next.entries[1].phase = Some(Phase::Summary);
+        self.receive(Arc::new(next), window, cx);
+    }
+
     /// A subagent at work, and the history the host shows.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn subagent_fixture(

@@ -160,7 +160,10 @@ fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec
                         && !e.is_user_input()
                         && match (at, times[i]) {
                             (Some(a), Some(b)) => a <= b,
-                            _ => !matches!(e.phase, Some(Phase::Commentary | Phase::Partial)),
+                            _ => !matches!(
+                                e.phase,
+                                Some(Phase::Commentary | Phase::Partial | Phase::Summary)
+                            ),
                         }
                 })
                 .or_else(|| frame.entries.iter().rposition(same_turn).map(|i| i + 1))
@@ -276,7 +279,10 @@ impl Panel {
         let mine = prompt(e);
         let peer = e.author.kind == AuthorKind::Peer || e.envelope.is_some();
         let system = e.role == Some(ConversationRole::System);
-        let progress = matches!(e.phase, Some(Phase::Commentary | Phase::Partial));
+        let progress = matches!(
+            e.phase,
+            Some(Phase::Commentary | Phase::Partial | Phase::Summary)
+        );
         let role = if mine {
             "Prompt"
         } else if let Record::From(name, _) = record {
@@ -366,6 +372,22 @@ impl Panel {
                 )
             })
             .when_some(time, |d, t| d.child(caption(cx).child(clock(t))))
+            .when(e.phase == Some(Phase::Summary), |d| {
+                d.child(
+                    caption(cx)
+                        .id("summary")
+                        .debug_selector(|| format!("agent-summary-{}", e.id))
+                        .flex_none()
+                        .child("· summary")
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "A summary of what the agent was thinking between two steps. \
+                                 Claude Code does not record the full text.",
+                            )
+                            .build(window, cx)
+                        }),
+                )
+            })
             .when(self.prompts || self.searching, |d| {
                 let key = e.id.clone();
                 d.child(

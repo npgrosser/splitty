@@ -24,11 +24,11 @@ For a session whose CLI or service reports it, the view SHALL say whether the se
 
 ### Requirement: Summaries between steps
 
-The history SHALL contain the texts that Claude Code shows between its steps as summaries, in their place among the messages. Thinking that the CLI does not mark for display SHALL NOT appear.
+The history SHALL contain the texts that Claude Code shows between its steps as summaries, in their place among the messages and marked as summaries. Thinking that the CLI does not mark for display SHALL NOT appear.
 
 #### Scenario: A summary stands between two commands
 - **WHEN** a transcript holds a thinking record marked for display and one that is not
-- **THEN** the history shows the first as a message of the agent and nothing of the second
+- **THEN** the history shows the first as a summary of the agent and nothing of the second
 
 ### Requirement: Links in messages
 

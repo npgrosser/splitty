@@ -188,7 +188,7 @@ wire_enum!(WaitingFor, "Reason a session is blocked.", {Permission=>"permission"
 wire_enum!(ReceiveMode, "Native message delivery mechanism supported by a session.", {None=>"none", Inbox=>"inbox", Queue=>"queue"});
 wire_enum!(AuthorKind, "Origin established by the backend, independently of an envelope.", {Assistant=>"assistant", Human=>"human", Peer=>"peer"});
 wire_enum!(ConversationRole, "Conversation role independently of origin verification.", {User=>"user", Assistant=>"assistant", System=>"system"});
-wire_enum!(Phase, "Assistant text phase.", {Commentary=>"commentary", Partial=>"partial", Final=>"final"});
+wire_enum!(Phase, "Assistant text phase.", {Commentary=>"commentary", Partial=>"partial", Final=>"final", Summary=>"summary"});
 wire_enum!(Delivery, "Strongest delivery evidence observed.", {Accepted=>"accepted", Queued=>"queued", Delivered=>"delivered"});
 wire_enum!(TransportEvidence, "Strongest transport submission evidence for a send attempt.", {Uncertain=>"uncertain", Accepted=>"accepted", Queued=>"queued"});
 wire_enum!(QueueState, "Observed presence of a queued send attempt in the backend queue.", {InQueue=>"in_queue", NotInQueue=>"not_in_queue", NotObservable=>"not_observable"});

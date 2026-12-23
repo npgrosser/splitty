@@ -89,7 +89,8 @@ A failed step is counted next to the group, because agents often try something
 and go on.
 
 The short summaries that Claude Code prints between its steps are part of the
-history. Its other thinking is not recorded as text and does not appear.
+history and marked as **summary**. Claude Code does not record the full thinking
+as text, so the chat cannot show it.
 
 Images appear when the agent recorded them as attachments or results. Images
 the agent only looked at stay folded behind the image button of their group.
