@@ -1,0 +1,19 @@
+# Tasks
+
+- [x] 1.1 Host: show a chosen subagent of the terminal's conversation, without authority to send or set (`host/tests.rs`, in-process).
+- [x] 1.2 Chat: chips, activity entries, the way back and the kept draft (`workspace/command_tests.rs`, in-process).
+- [x] 1.3 Context share and bar (`chat/activity.rs`, unit).
+- [x] 1.4 Lifetime of a session in the bar of terminal and chat (`agent/chat.rs`, unit; `workspace/command_tests.rs`, in-process).
+- [x] 1.5 Links in messages (`workspace/command_tests.rs`, in-process).
+- [x] 1.6 Update `docs/agent-sessions.md`.
+- [x] 1.7 Check in the real window: Claude Code with two subagents and a background session, Codex with its context bar.
+- [x] 1.10 Lay out only the messages in sight while a drag redraws the window (`workspace/command_tests.rs`, in-process).
+- [x] 1.8 Independent review by a non-builder from a different model family, with a recheck of confirmed blockers.
+- [x] 1.9 Full check before merge as listed in AGENTS.md, including the GPUI UI tests.
+
+## Review record
+
+Scope: the difference to the commit before, in a disposable copy. Reviewer: a model of a different family than the builder, without part in the work, with its own probes against the host and the views.
+
+- **Review.** Probe: a waiting subagent is on display, the user types and presses Enter. Expected: nothing reaches a terminal. Observed: the terminal of the conversation got the text. Six findings, all fixed: subagents without a recorded parent, a subagent that replaced a picked conversation, links opened by a drag, Shift or replaced text, a repeated Back, and a badge that claimed another terminal.
+- **Rechecks.** Three rounds closed the remaining sequences and found no defect in the layout during a drag. Accepted: a link whose address is still being parsed while the button is down opens in its final form. It is the same link, and the time is that of one parse.

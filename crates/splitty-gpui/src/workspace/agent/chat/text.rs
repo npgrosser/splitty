@@ -7,19 +7,82 @@ use gpui_kit::{
         input::Copy as CopyText,
         menu::{ContextMenuExt as _, PopupMenuItem},
         scroll::{Scrollbar, ScrollbarMode},
-        text::{TextView, TextViewStyle},
+        text::{TextView, TextViewState, TextViewStyle},
     },
 };
+use splitty_client_core::external_links::WebUrl;
 
 pub(super) fn plain(text: impl Into<SharedString>) -> impl IntoElement {
     SelectableText::new("plain", text)
 }
 
-pub(super) fn markdown(text: &str) -> TextView {
+/// Where and on what the user pressed the button.
+pub(in crate::workspace::agent) struct Press {
+    at: Point<Pixels>,
+    dragged: bool,
+    offset: Point<Pixels>,
+    frame: Arc<Frame>,
+}
+
+impl Press {
+    pub(super) fn new(at: Point<Pixels>, offset: Point<Pixels>, frame: Arc<Frame>) -> Self {
+        Self {
+            at,
+            dragged: false,
+            offset,
+            frame,
+        }
+    }
+
+    pub(super) fn moved(&mut self, event: &MouseMoveEvent) {
+        let way = event.position - self.at;
+        self.dragged |= way.x.abs() > px(4.) || way.y.abs() > px(4.);
+    }
+
+    /// Whether the pointer is still on what it was pressed on. The history
+    /// changes while an agent works, and any change can move or extend a link.
+    fn holds(&self, entry: &str, now: &Frame, offset: Point<Pixels>) -> bool {
+        let before = &self.frame;
+        let at = before.entries.iter().position(|e| e.id == entry);
+        !self.dragged
+            && self.offset == offset
+            && at.is_some_and(|at| before.entries.get(..=at) == now.entries.get(..=at))
+            && before.tools == now.tools
+    }
+}
+
+impl Panel {
+    /// The height of a message that was well out of sight in the last frame.
+    pub(super) fn hidden(&self, id: &str) -> Option<Pixels> {
+        let at = self.rows.borrow().iter().position(|row| row == id)?;
+        let row = self.scroll.bounds_for_item(at)?;
+        let view = self.scroll.bounds();
+        let (margin, offset) = (view.size.height, self.scroll.offset().y);
+        let (top, bottom) = (row.top() + offset, row.bottom() + offset);
+        (bottom < view.top() - margin || top > view.bottom() + margin).then_some(row.size.height)
+    }
+
+    /// The panel keeps the parsed text, so that a message can leave the
+    /// layout for a while.
+    pub(super) fn markdown(&self, text: &str, entry: &str, cx: &mut Context<Self>) -> TextView {
+        let state = self.texts.borrow().get(entry).cloned();
+        let state = state.unwrap_or_else(|| {
+            let state = cx.new(|cx| TextViewState::markdown(text, cx));
+            let mut texts = self.texts.borrow_mut();
+            texts.insert(entry.to_owned(), state.clone());
+            state
+        });
+        state.update(cx, |state, cx| state.set_text(text, cx));
+        markdown(&state, entry, cx.weak_entity())
+    }
+}
+
+fn markdown(state: &Entity<TextViewState>, entry: &str, panel: WeakEntity<Panel>) -> TextView {
+    let entry = entry.to_owned();
     // Shrink and wrap wide columns before allowing horizontal scrolling.
     let mut table = StyleRefinement::default();
     table.overflow.x = Some(Overflow::Scroll);
-    TextView::markdown("markdown", text.to_owned())
+    TextView::new(state)
         .selectable(true)
         .style(
             TextViewStyle::default()
@@ -30,7 +93,49 @@ pub(super) fn markdown(text: &str) -> TextView {
         // Even data URLs and intrinsic-size probes go through this resolver.
         // Only the separately validated native thumbnails can show images.
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-        .on_link_click(|_, _, _, _| {})
+        .on_link_click(move |target, event, _, cx| {
+            let mouse = match event {
+                ClickEvent::Mouse(click) => {
+                    let keys = click.down.modifiers;
+                    // The second click of a double click selects a word.
+                    if click.up.button != MouseButton::Left
+                        || click.down.click_count > 1
+                        || keys.shift
+                        || keys.alt
+                    {
+                        return;
+                    }
+                    true
+                }
+                ClickEvent::Touch(click) if click.long_press => return,
+                _ => false,
+            };
+            let _ = panel.update(cx, |panel, cx| {
+                let press = panel.press.take();
+                if !mouse
+                    || press.is_some_and(|p| p.holds(&entry, &panel.frame, panel.scroll.offset()))
+                {
+                    panel.open_link(target, cx);
+                }
+            });
+        })
+}
+
+impl Panel {
+    /// Open a link as the terminal does, so that `localhost` means the
+    /// machine of the agent.
+    fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
+        if let Some(url) = WebUrl::parse(target) {
+            let terminal = &self.live.terminal;
+            return terminal.update(cx, |terminal, cx| terminal.open_link(url, cx));
+        }
+        // Agents also link files. Only web pages open, and a click should
+        // never do nothing.
+        cx.write_to_clipboard(ClipboardItem::new_string(target.to_owned()));
+        let target = excerpt(target, 120);
+        self.problem = Some(format!("Not a web page. Copied: {target}").into());
+        cx.notify();
+    }
 }
 
 pub(super) fn selectable(
@@ -129,5 +234,25 @@ impl Panel {
         frame.entries[0].text = prompt.to_owned();
         frame.entries[1].text = response.to_owned();
         cx.notify();
+    }
+
+    /// A long conversation.
+    pub(in crate::workspace) fn fixture_long(&mut self, text: &str, cx: &mut Context<Self>) {
+        let frame = Arc::make_mut(&mut self.frame);
+        let reply = frame.entries[1].clone();
+        frame.entries = (0..100)
+            .map(|n| {
+                let mut entry = reply.clone();
+                entry.id = format!("m{n}");
+                entry.text = format!("{n}: {text}");
+                entry
+            })
+            .collect();
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn fixture_scroll(&self) -> Point<Pixels> {
+        self.scroll.offset()
     }
 }

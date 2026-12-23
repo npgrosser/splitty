@@ -6,6 +6,7 @@ mod records;
 mod settings;
 pub(super) use settings::Settings;
 mod text;
+pub(super) use text::Press;
 mod tools;
 use super::*;
 use crate::terminal::{pasted, Pasted, PastedFile};
@@ -387,7 +388,7 @@ impl Panel {
             let content = if mine {
                 text::plain(text.to_owned()).into_any_element()
             } else {
-                text::markdown(text).into_any_element()
+                self.markdown(text, &e.id, cx).into_any_element()
             };
             body = body.child(text::selectable(&e.id, full, "Copy message", content));
         }
@@ -971,6 +972,7 @@ impl Panel {
         } else {
             "agent-history"
         };
+        let mut shown = Vec::new();
         let mut list = column()
             .id(mode)
             .flex_1()
@@ -986,6 +988,9 @@ impl Panel {
             .collect::<Vec<_>>();
         let slots = tool_slots(&self.frame, &times);
         let mut previous = None;
+        // A drag redraws the window with every move of the mouse and passes
+        // over all caches. What is out of sight only has to keep its place.
+        let still = !filtered && cx.has_active_drag();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
         let n = self.frame.entries.len();
@@ -1009,6 +1014,14 @@ impl Panel {
                 continue;
             }
             empty = false;
+            shown.push(e.id.clone());
+            if let Some(height) = still.then(|| self.hidden(&e.id)).flatten() {
+                previous = times[i].map(|t| t.date()).or(previous);
+                steps.clear();
+                viewed.clear();
+                list = list.child(div().flex_none().h(height));
+                continue;
+            }
             let mut item = column();
             if let Some(date) = times[i].map(|t| t.date()) {
                 if previous != Some(date) {
@@ -1063,6 +1076,9 @@ impl Panel {
                 ));
             }
         }
+        if !filtered {
+            self.rows.replace(shown);
+        }
         text::History {
             mode,
             session: s.address.clone(),
@@ -1087,7 +1103,7 @@ impl Panel {
             .frame
             .sessions
             .iter()
-            .filter(|c| c.backend == s.backend && c.parent.is_none() && c.can_read)
+            .filter(|c| c.backend == s.backend && !worker::is_subagent(c) && c.can_read)
             .collect::<Vec<_>>();
         sessions.sort_by_cached_key(|c| std::cmp::Reverse(session_time(c)));
         let mut list = column().gap_1();
@@ -1131,6 +1147,9 @@ impl Panel {
         if self.restoring.is_some() {
             return ("Checking…".into(), theme.muted_foreground);
         }
+        if let Some(s) = session.filter(|s| worker::is_subagent(s) && self.stage() == Stage::Chat) {
+            return (status(s), status_color(s, cx));
+        }
         match self.stage() {
             Stage::Looking => ("Connecting…".into(), theme.muted_foreground),
             Stage::Nothing if self.launch.is_some() && !self.seen => {
@@ -1151,10 +1170,11 @@ impl Panel {
     fn header(&self, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
         let owner = self.owner.clone();
         let route = self.route.clone();
+        let own = self.frame.target.as_ref().is_some_and(|t| t.automatic());
         let mut head = agent_header(
             self.provider(),
             Some(self.state(session, cx)),
-            session.and_then(session_name),
+            session.map(|s| (s, own)),
             self.launch,
             self.host.as_deref(),
             self.compact,
@@ -1219,7 +1239,8 @@ impl Panel {
                     )),
                 );
         }
-        let chosen = self.frame.target.as_ref().is_some_and(|t| !t.automatic());
+        let chosen =
+            self.frame.target.as_ref().is_some_and(|t| !t.automatic()) && self.subagent().is_none();
         head.when(chosen, |head| {
             head.child(
                 icon_button("change", IconName::ArrowLeftRight, "Show another history")
@@ -1622,10 +1643,69 @@ impl Panel {
 }
 
 // Shared geometry keeps the switch in place across both surfaces.
+/// Whether a session goes on without its terminal. None if nothing shows it.
+fn lifetime(s: &Session) -> Option<(&'static str, &'static str)> {
+    const TERMINAL: &str = "This terminal";
+    const BACKGROUND: &str = "Background";
+    if worker::is_subagent(s) {
+        return None;
+    }
+    let kind = s.ext.get("kind").and_then(|v| v.as_str());
+    match (s.backend.as_str(), kind) {
+        ("claude", Some("background")) => Some((
+            BACKGROUND,
+            "Runs in the background service of the agent. It goes on when you close this tab or \
+             quit Splitty, and you can open it again from its session list.",
+        )),
+        ("claude", Some("interactive")) => Some((
+            TERMINAL,
+            "Runs in this terminal and ends with it. /background lets it go on without.",
+        )),
+        // The service answers for the threads that it runs itself.
+        ("codex", _)
+            if s.state.source == Some(StateSource::Direct) && s.state.stale != Some(true) =>
+        {
+            Some((
+                BACKGROUND,
+                "Runs in the service of Codex. A reply in progress is finished when you close \
+                 this tab or quit Splitty, and you can resume the thread.",
+            ))
+        }
+        ("agy", _) => Some((TERMINAL, "Runs in this terminal and ends with it.")),
+        _ => None,
+    }
+}
+
+/// `own` is a session that was found in this terminal. A history that the user
+/// picked can belong to another one.
+fn lifetime_badge(s: &Session, own: bool, cx: &App) -> Option<impl IntoElement> {
+    let (label, tip) = lifetime(s).filter(|(label, _)| own || *label == "Background")?;
+    let color = match label {
+        "Background" => cx.theme().info,
+        _ => cx.theme().muted_foreground,
+    };
+    Some(
+        caption(cx)
+            .id("agent-lifetime")
+            .debug_selector(move || format!("agent-lifetime-{label}"))
+            .flex_none()
+            .px_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(color.opacity(0.5))
+            .text_color(color)
+            .child(label)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            }),
+    )
+}
+
+/// `session` comes with whether it was found in this terminal.
 pub(super) fn agent_header(
     backend: Option<&str>,
     state: Option<(String, Hsla)>,
-    name: Option<&str>,
+    session: Option<(&Session, bool)>,
     launch: Option<AgentLaunch>,
     host: Option<&str>,
     compact: bool,
@@ -1688,12 +1768,15 @@ pub(super) fn agent_header(
             )
             .child(caption(cx).text_color(color).child(label))
     }))
+    .children(session.and_then(|(s, own)| lifetime_badge(s, own, cx)))
     .child(
-        caption(cx)
-            .min_w_0()
-            .flex_1()
-            .truncate()
-            .child(name.filter(|_| !compact).unwrap_or_default().to_owned()),
+        caption(cx).min_w_0().flex_1().truncate().child(
+            session
+                .and_then(|(s, _)| session_name(s))
+                .filter(|_| !compact)
+                .unwrap_or_default()
+                .to_owned(),
+        ),
     )
 }
 
@@ -1881,6 +1964,18 @@ impl Render for Panel {
             .debug_selector(|| "agent-panel".into())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::prompt_key))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.press = Some(text::Press::new(
+                    event.position,
+                    this.scroll.offset(),
+                    this.frame.clone(),
+                ));
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                if let Some(press) = &mut this.press {
+                    press.moved(event);
+                }
+            }))
             .size_full()
             .min_h_0()
             .text_sm()
@@ -1965,6 +2060,11 @@ impl Render for Panel {
         if self.shows_terminal() {
             root = root.child(self.terminal(height, cx));
         }
+        if worker::is_subagent(s) {
+            return root
+                .child(self.subagent_bar(s, cx))
+                .children(self.picture_viewer(window, cx));
+        }
         // A dialog can open in the middle of a sentence. The words stay in
         // sight and keep the keyboard, so that none of them answers it. This
         // includes the first letter after the last word was deleted.
@@ -1985,6 +2085,36 @@ mod tests {
         ConversationRole, Entry, Frame, Phase,
     };
     use agentctl_protocol::{ActivityKind, Author};
+
+    #[test]
+    fn a_lifetime_needs_evidence() {
+        use super::{lifetime, Session, StateSource, Status};
+        use agentctl_protocol::SessionState;
+        let session = |cli| {
+            let address = Address::new(cli, "one").unwrap();
+            Session::new(address, SessionState::new(Status::Idle))
+        };
+        let label = |s: &Session| lifetime(s).map(|(label, _)| label);
+        let mut claude = session("claude");
+        assert_eq!(label(&claude), None);
+        for (kind, shown) in [
+            ("background", Some("Background")),
+            ("interactive", Some("This terminal")),
+            ("later", None),
+        ] {
+            claude.ext.insert("kind".into(), kind.into());
+            assert_eq!(label(&claude), shown);
+        }
+        // Only the service itself knows which threads it runs.
+        let mut codex = session("codex");
+        assert_eq!(label(&codex), None);
+        codex.state.source = Some(StateSource::Direct);
+        assert_eq!(label(&codex), Some("Background"));
+        codex.state.stale = Some(true);
+        assert_eq!(label(&codex), None);
+        assert_eq!(label(&session("opencode")), None);
+    }
+
     #[test]
     fn message_preview_leaves_typical_prompts_and_short_tails_intact() {
         use super::{disclosure_label, message_preview};

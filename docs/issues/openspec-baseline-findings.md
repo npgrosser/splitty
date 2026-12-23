@@ -399,6 +399,11 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **A start can report "transport byte budget exhausted" for the appearance and the profiles.** Seen in
+  two of about seven starts on Linux with an embedded service, one of them right after several quick
+  restarts. The first replies are decoded while other startup traffic holds the connection's or the
+  process's byte budget (`splitty-transport/src/budget.rs`), and the refusal is shown as a permanent
+  error. Open: which reservation is that large, and whether both reads should wait or try again.
 - **A review asked for before the viewer has read its file says the document changed** (found on 2026-11-20,
   read in the code, not observed in isolation). `splitty review <file>` right after `splitty open <file>`
   shows "The document changed since the review was asked for." although nothing changed:
@@ -589,6 +594,8 @@ that area touches them.
 
 ## Flaky tests
 
+- `control::tests::managed_jobs::managed_jobs_routes_enforce_transport_scope_and_payload_bounds` read
+  the logs of a finished job before its last line once under load (2026-12-23). Passed eight times alone.
 - **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
   failed in `agent_cli_is_discoverable_in_packaged_sessions_and_exec_clients`
   before the packaged daemon started. Executing the freshly copied test CLI

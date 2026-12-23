@@ -390,10 +390,35 @@ fn background(s: &Session) -> bool {
     s.backend == "claude" && s.ext.get("kind").and_then(|v| v.as_str()) == Some("background")
 }
 
+/// The session that started this subagent. Older records of Claude Code name
+/// only the conversation at the top.
+pub fn starter(s: &Session) -> Option<Address> {
+    let root = || s.ext.get("root_session")?.as_str()?.parse().ok();
+    s.parent.clone().or_else(root)
+}
+
+pub fn is_subagent(s: &Session) -> bool {
+    s.parent.is_some() || s.ext.get("kind").and_then(|v| v.as_str()) == Some("subagent")
+}
+
+/// The conversation at the top of a subagent, or the session itself.
+pub fn root_of(sessions: &[Session], address: &Address) -> Address {
+    let mut root = address.clone();
+    // Parents come from files. They must not lead in a circle.
+    for _ in 0..16 {
+        let session = sessions.iter().find(|s| s.address == root);
+        let Some(parent) = session.and_then(starter) else {
+            break;
+        };
+        root = parent;
+    }
+    root
+}
+
 /// A running conversation of its own, as far as the last listing knew. A
 /// short outage of its service does not end it.
 fn listed(s: &Session) -> bool {
-    s.parent.is_none() && s.state.status != Status::Offline
+    !is_subagent(s) && s.state.status != Status::Offline
 }
 
 fn root_session(s: &Session) -> bool {

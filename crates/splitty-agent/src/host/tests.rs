@@ -1010,6 +1010,135 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
     .unwrap();
 }
 
+/// Nothing says which conversation the terminal has, so the user picked one.
+#[tokio::test]
+async fn a_foreign_subagent_does_not_replace_a_picked_conversation() {
+    let fake = FakeBackend::new("claude");
+    let (own, other) = (session("claude", "own"), session("claude", "other"));
+    let mut foreign = session("claude", "foreign");
+    // As older versions of Claude Code record it.
+    let root = other.address.to_string();
+    foreign.ext.insert("kind".into(), "subagent".into());
+    foreign.ext.insert("root_session".into(), root.into());
+    assert!(is_subagent(&foreign) && !listed(&foreign));
+    for s in [&own, &other, &foreign] {
+        fake.upsert(s.clone());
+    }
+    let listing = fake.clone();
+    let host = Host::new(vec![Arc::new(fake)], receipts::Store(None)).unwrap();
+    let host = Arc::new(host);
+    let (catalog, events) = watch::channel(Catalog::default());
+    let observer = tokio::spawn(observe(host.ctl.clone(), catalog, "claude".into()));
+    let (tx, requests) = mpsc::channel(4);
+    let (frames, mut rx) = watch::channel(Arc::default());
+    let (_facts, facts) = watch::channel(Some(Facts::default()));
+    let client = Client {
+        shell: None,
+        facts,
+        requests,
+        frames,
+    };
+    let worker = tokio::spawn(panel(client, host, events));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let shows = |f: &Arc<Frame>, s: &Session| f.address() == Some(&s.address);
+        rx.wait_for(|f| f.ready).await.unwrap();
+        for (choice, shown) in [(&own, &own), (&foreign, &own), (&other, &other)] {
+            let choice = Request::Choose(Some(choice.address.clone()));
+            tx.send(choice).await.unwrap();
+            rx.wait_for(|f| shows(f, shown)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(shows(&rx.borrow(), shown));
+        }
+        let choice = Request::Choose(Some(foreign.address.clone()));
+        tx.send(choice).await.unwrap();
+        rx.wait_for(|f| shows(f, &foreign)).await.unwrap();
+
+        // The listing learns later whose subagent it is.
+        let choice = Request::Choose(Some(own.address.clone()));
+        tx.send(choice).await.unwrap();
+        rx.wait_for(|f| shows(f, &own)).await.unwrap();
+        let mut late = foreign.clone();
+        late.address = Address::new("claude", "late").unwrap();
+        late.id = "late".into();
+        for _ in 0..2 {
+            let choice = Request::Choose(Some(late.address.clone()));
+            tx.send(choice).await.unwrap();
+        }
+        rx.wait_for(|f| !shows(f, &own)).await.unwrap();
+        listing.upsert(late.clone());
+        let listed = |f: &Arc<Frame>| f.sessions.iter().any(|s| s.address == late.address);
+        rx.wait_for(|f| listed(f) && shows(f, &own)).await.unwrap();
+        drop(rx);
+        worker.await.unwrap();
+    })
+    .await
+    .unwrap();
+    observer.abort();
+}
+
+/// The terminal's own conversation is certain. Its subagents can be read all
+/// the same, those of another one cannot.
+#[tokio::test]
+async fn a_subagent_is_shown_only_for_the_conversation_of_its_terminal() {
+    let Some(terminal) = Foreground::start("claude", false) else {
+        return;
+    };
+    let pid = terminal.pid();
+    let fake = FakeBackend::new("claude");
+    let mut own = session("claude", "own");
+    own.pid = Some(pid);
+    let other = session("claude", "other");
+    let child = |id, parent: &Session| {
+        let mut s = session("claude", id);
+        s.parent = Some(parent.address.clone());
+        s
+    };
+    let helper = child("helper", &own);
+    let nested = child("nested", &helper);
+    let foreign = child("foreign", &other);
+    for s in [&own, &other, &helper, &nested, &foreign] {
+        fake.upsert((*s).clone());
+    }
+    let host = Host::new(vec![Arc::new(fake)], receipts::Store(None)).unwrap();
+    let host = Arc::new(host);
+    let (catalog, events) = watch::channel(Catalog::default());
+    let observer = tokio::spawn(observe(host.ctl.clone(), catalog, "claude".into()));
+    let (tx, requests) = mpsc::channel(4);
+    let (frames, mut rx) = watch::channel(Arc::default());
+    let (_facts, facts) = watch::channel(Some(Facts::default()));
+    let client = Client {
+        shell: Some(pid),
+        facts,
+        requests,
+        frames,
+    };
+    let worker = tokio::spawn(panel(client, host, events));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let shows = |f: &Arc<Frame>, s: &Session| f.address() == Some(&s.address);
+        rx.wait_for(|f| shows(f, &own)).await.unwrap();
+        for s in [&helper, &nested] {
+            let choice = Request::Choose(Some(s.address.clone()));
+            tx.send(choice).await.unwrap();
+            let frame = rx.wait_for(|f| shows(f, s)).await.unwrap().clone();
+            assert!(!frame.target.as_ref().unwrap().automatic());
+            assert!(frame.models.is_none());
+            let (answer, result) = oneshot::channel();
+            let target = frame.target.clone().unwrap();
+            let send = Request::Send(target, "Not for it".into(), answer);
+            tx.send(send).await.unwrap();
+            assert!(result.await.unwrap().is_err());
+        }
+        let choice = Request::Choose(Some(foreign.address.clone()));
+        tx.send(choice).await.unwrap();
+        rx.wait_for(|f| shows(f, &own)).await.unwrap();
+        drop(rx);
+        worker.await.unwrap();
+    })
+    .await
+    .unwrap();
+    observer.abort();
+}
+
 #[tokio::test]
 async fn another_process_match_before_submission_requires_a_new_choice() {
     let Some(terminal) = Foreground::start("claude", false) else {

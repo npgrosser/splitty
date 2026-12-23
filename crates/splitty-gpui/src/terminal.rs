@@ -2404,7 +2404,7 @@ impl Terminal {
         cx.notify();
     }
 
-    fn open_link(&mut self, url: WebUrl, cx: &mut Context<Self>) {
+    pub(crate) fn open_link(&mut self, url: WebUrl, cx: &mut Context<Self>) {
         if self.link_origin == LinkOrigin::Remote && url.is_loopback_or_unspecified() {
             cx.emit(LinkEvent::RemoteLoopback(url));
         } else if let Err(reason) = self.link_origin.activate(&url, |url| cx.open_url(url)) {

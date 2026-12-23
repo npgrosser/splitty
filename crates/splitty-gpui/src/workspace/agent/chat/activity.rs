@@ -12,7 +12,7 @@ fn current(s: &Session) -> bool {
 fn children<'a>(s: &'a Session, sessions: &'a [Session]) -> Vec<(&'a Session, &'a Session)> {
     let mut by_parent = BTreeMap::<_, Vec<_>>::new();
     for child in sessions {
-        if let Some(parent) = &child.parent {
+        if let Some(parent) = worker::starter(child) {
             if child.backend == s.backend {
                 by_parent.entry(parent).or_default().push(child);
             }
@@ -67,12 +67,6 @@ fn settings(s: &Session, info: &worker::SessionContext) -> String {
     if let Some(effort) = &info.effort {
         fields.push(format!("Effort {effort}"));
     }
-    if let Some(n) = info.input_tokens {
-        fields.push(match info.window {
-            Some(w) => format!("{} of {} context", tokens(n), tokens(w)),
-            None => format!("{} context", tokens(n)),
-        });
-    }
     if let Some(mode) = &info.permissions {
         fields.push(if s.backend == "codex" {
             format!("Approval {mode}")
@@ -84,6 +78,39 @@ fn settings(s: &Session, info: &worker::SessionContext) -> String {
         fields.push(format!("Sandbox {mode}"));
     }
     fields.join("  ·  ")
+}
+
+/// How full the context of the model was at its last call. Not every agent
+/// records the size of its window, and a guess would be a wrong share.
+fn fill(info: &worker::SessionContext) -> Option<(String, Option<f32>)> {
+    let used = info.input_tokens?;
+    let Some(window) = info.window.filter(|w| *w > 0) else {
+        return Some((format!("{} context", tokens(used)), None));
+    };
+    let share = (used as f64 / window as f64).min(1.) as f32;
+    let percent = (share * 100.).round();
+    let text = format!("{percent}% of {} context", tokens(window));
+    Some((text, Some(share)))
+}
+
+fn fill_view(info: &worker::SessionContext, cx: &App) -> Option<Div> {
+    let (text, share) = fill(info)?;
+    let view = row().flex_none().gap_1p5().children(share.map(|share| {
+        let color = match share {
+            0.9.. => cx.theme().danger,
+            0.75.. => cx.theme().warning,
+            _ => cx.theme().info,
+        };
+        div()
+            .debug_selector(|| "agent-context".into())
+            .w(chrome_rems(48.))
+            .h(chrome_rems(5.))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(cx.theme().muted_foreground.opacity(0.25))
+            .child(div().h_full().w(relative(share)).rounded_full().bg(color))
+    }));
+    Some(view.child(caption(cx).flex_none().child(text)))
 }
 
 fn commands(backend: &str) -> &'static [&'static str] {
@@ -210,8 +237,98 @@ fn turn(frame: &Frame, s: &Session, active: bool) -> Turn {
 }
 
 impl Panel {
+    fn active_in(&self, s: &Session) -> bool {
+        if worker::is_subagent(s) {
+            return current(s) && working(s);
+        }
+        self.active()
+    }
+
+    /// The history the user had picked before opening subagents.
+    pub(in crate::workspace::agent) fn picked(&self) -> Option<Address> {
+        let shown = self.frame.target.as_ref().filter(|t| !t.automatic())?;
+        let mut address = &shown.address;
+        for _ in 0..16 {
+            match self.opened_from.get(address) {
+                Some(from) => address = from.as_ref()?,
+                None => break,
+            }
+        }
+        Some(address.clone())
+    }
+
+    /// Show the history of a subagent in place of the conversation.
+    fn open_subagent(&mut self, address: Address, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let from = self.frame.target.as_ref().filter(|t| !t.automatic());
+        let from = from.map(|t| t.address.clone());
+        self.opened_from.insert(address.clone(), from);
+        self.choose(Some(address), cx);
+    }
+
+    /// Subagents at work, one click away.
+    fn subagent_chips(&self, s: &Session, cx: &mut Context<Self>) -> Vec<Button> {
+        let agents = children(s, &self.frame.sessions);
+        let busy = agents
+            .into_iter()
+            .map(|(_, a)| a)
+            .filter(|a| a.can_read && current(a) && (working(a) || waiting(a)));
+        busy.take(if self.compact { 1 } else { 3 })
+            .map(|a| {
+                let address = a.address.clone();
+                Button::new(SharedString::from(format!("subagent-chip-{address}")))
+                    .xsmall()
+                    .outline()
+                    .icon(Icon::new(IconName::GitFork))
+                    .label(excerpt(name(a), 28).to_owned())
+                    .tooltip(format!("{}: {}", status(a), excerpt(name(a), 160)))
+                    .debug_selector(|| "agent-subagent-chip".into())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_subagent(address.clone(), cx)),
+                    )
+            })
+            .collect()
+    }
+
+    /// In place of the composer: a subagent takes no messages from the user.
+    pub(super) fn subagent_bar(&self, s: &Session, cx: &mut Context<Self>) -> Div {
+        let context = self.frame.context.as_ref();
+        centered(
+            row()
+                .debug_selector(|| "agent-subagent-bar".into())
+                .gap_2()
+                .py_3()
+                .child(
+                    Button::new("subagent-back")
+                        .small()
+                        .icon(Icon::new(IconName::ArrowLeft))
+                        .label("Back")
+                        .tooltip("Back to the conversation that started this subagent")
+                        .debug_selector(|| "agent-subagent-back".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // A second click can come before the first is answered.
+                            if let Some(shown) = this.subagent() {
+                                let back = this.opened_from.get(&shown.address);
+                                this.choose(back.cloned().flatten(), cx);
+                            }
+                        })),
+                )
+                .child(
+                    caption(cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Subagent  ·  {}", excerpt(name(s), 120))),
+                )
+                .children(self.subagent_chips(s, cx))
+                .children(context.and_then(|info| fill_view(info, cx))),
+        )
+    }
+
     pub(super) fn turn_label(&self, s: &Session) -> &'static str {
-        match turn(&self.frame, s, self.active()) {
+        match turn(&self.frame, s, self.active_in(s)) {
             Turn::Background => "Replied · Background work continues",
             Turn::WaitingForWork => "Waiting for background work",
             Turn::Active => "Working",
@@ -225,13 +342,17 @@ impl Panel {
         }
         let line = row().gap_2().items_center();
         let accent = agent_color(&s.backend, cx);
-        let doing = self
+        let active = self.active_in(s);
+        // The terminal speaks for the conversation, not for its subagents.
+        let status = self
             .live
             .status
             .as_ref()
+            .filter(|_| !worker::is_subagent(s));
+        let doing = status
             .and_then(|status| status.message())
             .map(|text| excerpt(text, 160).to_owned());
-        Some(match turn(&self.frame, s, self.active()) {
+        Some(match turn(&self.frame, s, active) {
             Turn::Quiet => return None,
             Turn::Active => line
                 .debug_selector(|| "agent-working".into())
@@ -303,6 +424,9 @@ impl Panel {
             }
         }
         let info = self.frame.context.as_ref().map(|ctx| settings(s, ctx));
+        let info = info.filter(|text| !text.is_empty());
+        let context = self.frame.context.as_ref();
+        let chips = self.subagent_chips(s, cx);
         let toggle = Button::new("activity")
             .ghost()
             .xsmall()
@@ -322,7 +446,7 @@ impl Panel {
             }));
         let summary = summary.join("  ·  ");
         let room_for_settings = !self.compact || summary.is_empty();
-        let mut bar = row().gap_2().child(toggle);
+        let mut bar = row().gap_2().child(toggle).children(chips);
         if !summary.is_empty() {
             bar = bar.child(
                 caption(cx)
@@ -332,11 +456,11 @@ impl Panel {
                     .child(summary),
             );
         }
+        bar = bar.child(div().flex_1());
         if let Some(text) = info.as_ref().filter(|_| room_for_settings && !self.details) {
-            bar = bar
-                .child(div().flex_1())
-                .child(caption(cx).min_w_0().truncate().child(text.clone()));
+            bar = bar.child(caption(cx).min_w_0().truncate().child(text.clone()));
         }
+        bar = bar.children(context.and_then(|info| fill_view(info, cx)));
         if !self.details {
             return bar;
         }
@@ -369,16 +493,32 @@ impl Panel {
             } else {
                 status(child)
             };
+            let address = child.address.clone();
+            let opens = child.can_read;
             body = body.child(
                 row()
+                    .id(SharedString::from(format!("subagent-{address}")))
+                    .debug_selector(|| "agent-subagent".into())
                     .gap_2()
+                    .px_1()
+                    .rounded_md()
+                    .when(opens, |line| {
+                        line.cursor_pointer()
+                            .hover(|line| line.bg(cx.theme().muted))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_subagent(address.clone(), cx)
+                            }))
+                    })
                     .child(
                         Icon::new(IconName::GitFork)
                             .size(chrome_rems(14.))
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(div().text_sm().flex_1().min_w_0().child(label))
-                    .child(caption(cx).child(state)),
+                    .child(caption(cx).child(state))
+                    .when(opens, |line| {
+                        line.child(Icon::new(IconName::ChevronRight).size(chrome_rems(14.)))
+                    }),
             );
         }
         if agents.len() > 100 {
@@ -487,9 +627,15 @@ mod tests {
             input_tokens: Some(100),
             ..Default::default()
         };
+        assert_eq!(settings(&root, &ctx), "Demo  ·  Effort high  ·  Mode plan");
+        assert_eq!(super::fill(&ctx), Some(("100 context".into(), None)));
+        let ctx = worker::SessionContext {
+            window: Some(400),
+            ..ctx
+        };
         assert_eq!(
-            settings(&root, &ctx),
-            "Demo  ·  Effort high  ·  100 context  ·  Mode plan"
+            super::fill(&ctx),
+            Some(("25% of 400 context".into(), Some(0.25)))
         );
         assert_eq!(
             [999, 203_930, 999_499, 999_500].map(super::tokens),

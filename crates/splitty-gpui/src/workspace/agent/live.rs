@@ -159,18 +159,32 @@ impl Panel {
         }
     }
 
+    /// The conversation of the terminal, also while one of its subagents is on
+    /// display. Only it can wait for the user there.
+    fn conversation(&self) -> Option<&Session> {
+        let sessions = &self.frame.sessions;
+        if self.subagent().is_some() && self.picked().is_some() {
+            // The user picked its conversation. That says nothing about the
+            // terminal.
+            return None;
+        }
+        let root = worker::root_of(sessions, self.frame.address()?);
+        let root = sessions.iter().find(|s| s.address == root);
+        root.filter(|s| !worker::is_subagent(s))
+    }
+
     /// The terminal reports a change at once, the session list a moment later.
     pub(super) fn blocked(&self) -> bool {
         match &self.live.status {
             Some(status) => status.state() == ProgramState::Blocked,
-            None => self.frame.selected().is_some_and(waiting),
+            None => self.conversation().is_some_and(waiting),
         }
     }
 
     pub(super) fn active(&self) -> bool {
         match &self.live.status {
             Some(status) => status.state() == ProgramState::Working,
-            None => self.frame.selected().is_some_and(chat::working),
+            None => self.conversation().is_some_and(chat::working),
         }
     }
 

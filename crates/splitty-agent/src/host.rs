@@ -620,6 +620,10 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
     };
     let mut memory = identity::Memory::default();
     let mut manual: Option<Target> = None;
+    // A subagent on display in place of the conversation that started it.
+    let mut subagent: Option<Target> = None;
+    // The choice before one that no listing knew yet.
+    let mut before: Option<Target> = None;
     let mut sure = false;
     let mut next_id = libagentctl::new_message_id();
     let mut last = Arc::<Frame>::default();
@@ -659,6 +663,14 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             continue;
         }
         frame.next_message_id = Some(next_id.clone());
+        let is_child = |target: &Target| {
+            let mut sessions = frame.sessions.iter();
+            sessions.any(|s| s.address == target.address && is_subagent(s))
+        };
+        if manual.as_ref().is_some_and(is_child) {
+            subagent = manual.take();
+            manual = before.take();
+        }
         if frame.ready {
             if let Some(target) = &manual {
                 if !target.current(shell.as_ref()).await {
@@ -668,7 +680,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             let report = client.facts.borrow_and_update().clone();
             let reports = report.is_some();
             let facts = report.unwrap_or_default();
-            let look = identity::look(
+            let mut look = identity::look(
                 &host,
                 shell.as_ref(),
                 &facts,
@@ -677,6 +689,16 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                 &mut memory,
             )
             .await;
+            let root = look.target.as_ref().map(|t| t.address.clone());
+            if let (Some(root), Some(child)) = (&root, &subagent) {
+                if root_of(&frame.sessions, &child.address) == *root {
+                    // Only its history. Nothing may be sent or set there.
+                    look.target = Some(child.clone());
+                    look.sure = false;
+                } else {
+                    subagent = None;
+                }
+            }
             frame.shown = Some(look.shown);
             frame.compare = look.compare;
             sure = look.sure;
@@ -691,6 +713,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                 !background(s)
                     || look.shown == Shown::Unclear
                     || shown_address.as_ref() == Some(&s.address)
+                    || root.as_ref() == Some(&s.address)
             });
             if let Some(cli) = look.cli {
                 frame.foreground = Some(cli.to_owned());
@@ -798,14 +821,33 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         });
                     }
                 }
-                Some(Request::Choose(addr))=>manual=match addr {
-                    Some(address)=>{
-                        let mut target=Target::manual(address);
-                        target.client=index::frontend(shell.as_ref()).await.map(|(_,id)|id);
-                        Some(target)
-                    },
-                    None=>None,
-                },
+                Some(Request::Choose(addr))=>{
+                    let child = addr.as_ref().is_some_and(|address| {
+                        events.borrow().sessions.get(address).is_some_and(is_subagent)
+                    });
+                    if child {
+                        // It never decides which conversation the terminal has.
+                        subagent = addr.map(Target::manual);
+                    } else {
+                        subagent = None;
+                        let known = |address: &Address| {
+                            events.borrow().sessions.contains_key(address)
+                        };
+                        if addr.as_ref().is_none_or(&known) {
+                            before = None;
+                        } else if manual.as_ref().is_some_and(|t| known(&t.address)) {
+                            before = manual.take();
+                        }
+                        manual = match addr {
+                            Some(address)=>{
+                                let mut target=Target::manual(address);
+                                target.client=index::frontend(shell.as_ref()).await.map(|(_,id)|id);
+                                Some(target)
+                            },
+                            None=>None,
+                        };
+                    }
+                }
                 Some(Request::SetModel(target, change, answer))=>{
                     // The terminal can have moved on since the last look.
                     let facts = client.facts.borrow().clone().unwrap_or_default();

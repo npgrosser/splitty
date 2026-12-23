@@ -1636,6 +1636,137 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
     });
 }
 
+/// Every move of a drag redraws the whole window.
+#[test]
+fn a_drag_lays_out_only_the_messages_in_sight() {
+    use gpui_kit::{point, px, Modifiers, MouseButton};
+    with_view(|window, view| {
+        let mut model = attached_model();
+        let owner = model.lifecycle_token();
+        let title = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+            "id":"work","revision":3,"root":tabs(&["p0"], "p0"),"floating":no_floats(),
+            "panes":{"p0":{"id":"p0","sessionId":"s0","title":"Demo"}},
+            "sessions":{"s0":{"id":"s0","status":"running"}}
+        }});
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .apply_snapshot(owner.connection_id(), &title)
+            .unwrap();
+        let mut receiver = setup(window, &view, model);
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let text = "Some **text** with `code` and [a link](https://example.test).\n\n\
+                    - one\n- two\n\n```rust\nfn main() {}\n```\n\n"
+            .repeat(6);
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_long(&text, cx)));
+        let draw = |window: &mut VisualTestContext| {
+            window.run_until_parked();
+            let start = std::time::Instant::now();
+            window.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            start.elapsed()
+        };
+        for _ in 0..3 {
+            draw(window);
+        }
+        let place = |window: &mut VisualTestContext| {
+            let offset = window.update(|_, cx| panel.read(cx).fixture_scroll());
+            (offset, window.debug_bounds("agent-body-m99").unwrap())
+        };
+        let before = place(window);
+        assert!(window.debug_bounds("agent-body-m0").is_some());
+        let whole = draw(window);
+
+        let tab = window.debug_bounds("tab-title-p0-Demo").unwrap().center();
+        window.simulate_mouse_down(tab, MouseButton::Left, Modifiers::default());
+        for x in [10., 20., 30.] {
+            let to = tab + point(px(x), px(0.));
+            window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        }
+        window.update(|_, cx| assert!(cx.has_active_drag()));
+        draw(window);
+        let part = draw(window);
+        eprintln!("whole {whole:?}, during a drag {part:?}");
+        assert!(window.debug_bounds("agent-body-m0").is_none());
+        assert_eq!(place(window), before);
+
+        window.simulate_mouse_up(tab, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-body-m0").is_some());
+        assert_eq!(place(window), before, "nothing jumps");
+    });
+}
+
+#[test]
+fn a_subagent_opens_in_the_chat_and_takes_no_message() {
+    use super::agent::TestRequest;
+    use super::chrome::view_tests::click;
+    use agentctl_protocol::Address;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let main = Address::new("claude", "test").unwrap();
+        let child = Address::new("claude", "test/subagent/a1").unwrap();
+        let show = |window: &mut VisualTestContext, address: &Address| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.subagent_fixture(address, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let chosen = |requests: &mut mpsc::Receiver<TestRequest>| loop {
+            match requests.try_recv() {
+                Ok(TestRequest::Choose(address)) => return address,
+                Ok(_) => {}
+                Err(_) => panic!("no history was asked for"),
+            }
+        };
+        show(window, &main);
+        assert!(window.debug_bounds("agent-context").is_some());
+        assert!(window.debug_bounds("agent-lifetime-Background").is_some());
+        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
+        assert!(inputs(&press(window, &mut receiver, "d r a f t")).is_empty());
+
+        click(window, "agent-subagent-chip");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+        show(window, &child);
+        assert!(window.debug_bounds("agent-subagent-bar").is_some());
+        assert!(window.debug_bounds("agent-composer").is_none());
+        assert!(inputs(&press(window, &mut receiver, "h i enter")).is_empty());
+
+        assert!(window.debug_bounds("agent-lifetime-Background").is_none());
+
+        // Its own question is not one of the terminal.
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| p.subagent_waits_fixture(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        assert!(inputs(&press(window, &mut receiver, "h i enter")).is_empty());
+
+        // Back to where it was opened, with the words that waited there. The
+        // second click comes before the answer to the first.
+        for _ in 0..2 {
+            click(window, "agent-subagent-back");
+            assert_eq!(chosen(&mut requests).as_ref(), Some(&main));
+        }
+        show(window, &main);
+        assert!(window.debug_bounds("agent-composer").is_some());
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "draft"));
+
+        // The list below Activity opens it as well.
+        click(window, "agent-activity");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        click(window, "agent-subagent");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+    });
+}
+
 #[test]
 fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
     use super::agent::TestRequest;
@@ -2229,6 +2360,80 @@ fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb()
         assert_eq!(
             window.read_from_clipboard().unwrap().text().unwrap(),
             selected
+        );
+
+        // A plain click opens a titled web page and nothing else.
+        for (link, opened) in [
+            (
+                "[Release notes](https://example.test/notes)",
+                Some("https://example.test/notes"),
+            ),
+            ("[main.rs](src/main.rs:12)", None),
+            ("[Release notes](file:///etc/hosts)", None),
+        ] {
+            window.update(|w, cx| {
+                panel.update(cx, |panel, cx| panel.fixture_text(PROMPT, link, cx));
+                w.draw(cx).clear(cx)
+            });
+            window.run_until_parked();
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let before = window.opened_url();
+            let reply = window.debug_bounds("agent-body-answer").unwrap();
+            let at = reply.origin + point(px(12.), px(8.));
+            window.simulate_click(at, Modifiers::default());
+            window.run_until_parked();
+            match opened {
+                Some(url) => assert_eq!(window.opened_url().as_deref(), Some(url)),
+                None => {
+                    assert_eq!(window.opened_url(), before);
+                    let copied = window.read_from_clipboard().unwrap().text().unwrap();
+                    assert!(link.contains(&copied), "{copied}");
+                }
+            }
+        }
+
+        // A drag that ends where it began, a click with Shift, the second
+        // click of a double click and a link that moved below the pointer.
+        let link = "[Release notes](https://example.test/later)";
+        let set = |window: &mut VisualTestContext, text: &str| {
+            window.update(|w, cx| {
+                panel.update(cx, |panel, cx| panel.fixture_text(PROMPT, text, cx));
+                w.draw(cx).clear(cx)
+            });
+            window.run_until_parked();
+            window.update(|w, cx| w.draw(cx).clear(cx));
+        };
+        set(window, link);
+        let reply = window.debug_bounds("agent-body-answer").unwrap();
+        let at = reply.origin + point(px(12.), px(8.));
+        let none = Modifiers::default();
+        window.simulate_mouse_down(at, MouseButton::Left, none);
+        window.simulate_mouse_move(at + point(px(60.), px(0.)), MouseButton::Left, none);
+        window.simulate_mouse_move(at, MouseButton::Left, none);
+        window.simulate_mouse_up(at, MouseButton::Left, none);
+        window.simulate_click(at, Modifiers::shift());
+        let other = "[Release notes](https://example.test/other)";
+        for first in [link.to_owned(), format!("{link}\n\n{other}")] {
+            set(window, &first);
+            window.simulate_mouse_down(at, MouseButton::Left, none);
+            set(window, other);
+            window.simulate_mouse_up(at, MouseButton::Left, none);
+        }
+        // A reply that still grows can extend the address.
+        set(window, "https://example.test/path");
+        window.simulate_mouse_down(at, MouseButton::Left, none);
+        set(window, "https://example.test/pathmore");
+        window.simulate_mouse_up(at, MouseButton::Left, none);
+        window.run_until_parked();
+        assert_eq!(
+            window.opened_url().as_deref(),
+            Some("https://example.test/notes")
+        );
+        set(window, link);
+        window.simulate_click(at, none);
+        assert_eq!(
+            window.opened_url().as_deref(),
+            Some("https://example.test/later")
         );
 
         let long = "One more line of the prompt.\n".repeat(36);

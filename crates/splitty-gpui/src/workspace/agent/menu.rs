@@ -146,9 +146,7 @@ impl Workspace {
         let panel = view.agent.as_ref().map(|p| p.read(cx));
         // The host finds the session of each terminal. Only a choice of the
         // user has to be passed on.
-        let link = panel
-            .and_then(|p| p.frame.target.clone())
-            .filter(|t| !t.automatic());
+        let link = panel.and_then(|p| p.picked()).map(worker::Target::manual);
         let tab = Tab {
             route: view.agent_route.clone(),
             shell: endpoint.pid(),
@@ -390,14 +388,13 @@ impl Workspace {
             .or_else(|| launch.map(|l| l.cli.id()))?;
         let (_, status) = self.reported(&view.route);
         let state = strip_state(row, status.as_ref(), cx);
-        let name = row
-            .and_then(|r| r.session.as_ref())
-            .and_then(chat::session_name);
+        let session = row.and_then(|r| r.session.as_ref());
+        let own = row.is_some_and(|r| r.tab.link.is_none());
         Some(
             chat::agent_header(
                 Some(backend),
                 state,
-                name,
+                session.map(|s| (s, own)),
                 launch,
                 self.model_for_source(view.route.source_token().source_id())
                     .and_then(SourceWorkspace::target),

@@ -16,6 +16,7 @@ pub(super) use chat::backend_name;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::text::TextViewState;
 use live::{Live, Stage};
 pub(super) use menu::Agents;
 use splitty_client_core::agent as worker;
@@ -345,6 +346,13 @@ pub(super) struct Panel {
     completion: usize,
     dismissed: bool,
     draft_for: Option<Address>,
+    /// What was on display when each subagent was opened. None stands for the
+    /// conversation that the host found in the terminal.
+    opened_from: HashMap<Address, Option<Address>>,
+    press: Option<chat::Press>,
+    /// The messages in the order of the last frame.
+    rows: std::cell::RefCell<Vec<String>>,
+    texts: std::cell::RefCell<HashMap<String, Entity<TextViewState>>>,
     drafts: HashMap<Address, SharedString>,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -488,6 +496,10 @@ impl Panel {
             completion: 0,
             dismissed: false,
             draft_for: None,
+            opened_from: HashMap::new(),
+            press: None,
+            rows: Default::default(),
+            texts: Default::default(),
             drafts: HashMap::new(),
             focus,
             search,
@@ -579,6 +591,9 @@ impl Panel {
             self.expanded.clear();
         }
         self.sync_images(&next);
+        self.texts
+            .borrow_mut()
+            .retain(|id, _| next.entries.iter().any(|e| e.id == *id));
         self.reconcile_anchor(&next);
         if next.selected().is_some()
             && !self.searching
@@ -658,7 +673,12 @@ impl Panel {
             self.live
                 .terminal
                 .update(cx, |terminal, cx| terminal.focus(window, cx));
-        } else if chat && self.restoring.is_none() && !self.prompts && !self.searching {
+        } else if chat
+            && self.restoring.is_none()
+            && !self.prompts
+            && !self.searching
+            && self.subagent().is_none()
+        {
             self.focus_draft(window, cx);
         } else {
             self.focus.focus(window, cx);
@@ -768,6 +788,42 @@ impl Panel {
         for e in &mut next.entries[..3] {
             e.turn_id = Some("turn".into());
         }
+        self.receive(Arc::new(next), window, cx);
+    }
+
+    /// A subagent at work, and the history the host shows.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn subagent_fixture(
+        &mut self,
+        shown: &Address,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = (*self.frame).clone();
+        if next.sessions.len() == 1 {
+            let address = Address::new("claude", "test/subagent/a1").unwrap();
+            let mut child = Session::new(address, SessionState::new(Status::Busy));
+            child.parent = Some(next.sessions[0].address.clone());
+            child.name = Some("Look through the tests".into());
+            child.can_read = true;
+            next.sessions.push(child);
+        }
+        let kind = serde_json::json!("background");
+        next.sessions[0].ext.insert("kind".into(), kind);
+        next.context = Some(worker::SessionContext {
+            input_tokens: Some(80_000),
+            window: Some(100_000),
+            ..Default::default()
+        });
+        next.target = Some(worker::Target::manual(shown.clone()));
+        self.receive(Arc::new(next), window, cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn subagent_waits_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = (*self.frame).clone();
+        next.sessions[1].state = SessionState::new(Status::Waiting);
+        self.live.status = None;
         self.receive(Arc::new(next), window, cx);
     }
 
@@ -919,6 +975,11 @@ impl Panel {
         cx.notify();
     }
 
+    /// The subagent whose history is on display.
+    fn subagent(&self) -> Option<&Session> {
+        self.frame.selected().filter(|s| worker::is_subagent(s))
+    }
+
     fn requires_click(&self) -> bool {
         let doubtful = |a: &Address| self.doubtful.contains(a);
         self.draft_for.as_ref().is_some_and(doubtful)
@@ -985,7 +1046,11 @@ impl Panel {
         let text = typing::clean(&self.draft.read(cx).value());
         let command = self.native_draft(cx);
         let images = !self.draft_images().is_empty();
-        if self.busy() || (text.trim().is_empty() && !images) || (command && images) {
+        if self.busy()
+            || self.subagent().is_some()
+            || (text.trim().is_empty() && !images)
+            || (command && images)
+        {
             return;
         }
         if !self.visible_chat(cx) {

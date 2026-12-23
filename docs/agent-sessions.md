@@ -79,8 +79,9 @@ from prompt to prompt, **Latest** returns to the end.
 
 Drag across text and use **Ctrl+C** or the right mouse button to copy a
 passage. **Copy** takes a whole message, even if the chat shows a shortened
-one. Links and image references in messages stay inert. Middle-click a
-scrollable area and move away from the marker to scroll.
+one. A click on a link opens the web page in the browser, as in the terminal.
+Other links, such as files, are copied. Image references stay inert. Middle-click
+a scrollable area and move away from the marker to scroll.
 
 Tool calls are grouped. Expand a group and select a call for its input, output,
 errors and exit status. The adapter marks details that it had to shorten.
@@ -98,9 +99,29 @@ The chat loads the recent part of a history. Reminders and other records that
 an agent writes for its model are left out. Compacting a conversation or
 sending it to the background keeps its earlier messages in the chat.
 
+## What goes on without Splitty
+
+The bar of an agent says where its session runs.
+
+- **This terminal** ends with its tab: Claude Code as you start it, and
+  Antigravity.
+- **Background** goes on when the tab closes or Splitty quits. Claude Code
+  sessions run there after `/background` and open again from `claude agents`.
+  Opening one in a tab does not bind it to that tab. Codex finishes a reply in
+  its own service, and `codex resume` returns to the thread.
+
+OpenCode ends with its tab too, unless it is connected to a server of its own.
+
 ## Activity and settings
 
-**Activity** above the composer shows subagents, child processes, recent
+Next to the composer the chat shows the tokens in the context of the model.
+Codex also records the size of its window, so there a bar shows how full it is.
+
+Subagents at work stand above the composer. A click opens the history of a
+subagent, **Back** returns to the conversation. A subagent takes no messages, so
+there is no composer.
+
+**Activity** above the composer shows all subagents, child processes, recent
 commands and the last settings that the agent recorded. These are observations.
 Process details need a session that runs on this host with a verified process,
 so shared services such as Codex and OpenCode show recent commands instead.
