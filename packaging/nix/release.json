@@ -1,10 +1,10 @@
 {
-  "version": "0.7.4",
+  "version": "0.7.5",
   "sha256": {
-    "splitty-0.7.4-linux-x86_64.tar.gz": "fe497ad6cbee947526c8829d138bfcdf5b61dba7a1d8ec351728e946aedbb46a",
-    "splitty-darwin-aarch64.tar.gz": "34c76119f055e9a9c60229aae6436a959d874753476db0881e09f111ccaca27e",
-    "splitty-darwin-x86_64.tar.gz": "992f792f7e34eb3c0e0f523db721a5e77ed4945c6b33f4610e1fd72731b25de1",
-    "splitty-wsl-aarch64.tar.gz": "d8e01458c8eb7f0c41f8e4494e61cc83e0ab6bc895f8f832786ca72db6fa8516",
-    "splitty-wsl-x86_64.tar.gz": "7404b6de5396c44f9a54da89f99d824a83cef52ea4db1b0373622e9603c0cd28"
+    "splitty-0.7.5-linux-x86_64.tar.gz": "d982e494ac5579a2a4db4971d13ba3ff0948c85178c511699c5924255ad8290d",
+    "splitty-darwin-aarch64.tar.gz": "a680169ece63a5537a8e0f2e1d298078c23dc460c9fe9017357764238ba63aaf",
+    "splitty-darwin-x86_64.tar.gz": "fea8be42e5f8087abd9c2df922df8cefbfde1cf9dac90a23aef2ca2889002cb8",
+    "splitty-wsl-aarch64.tar.gz": "231ece7fbdf503065915d3b81cd861b96fa7cfbfc47b4f464e21a08fbc105b87",
+    "splitty-wsl-x86_64.tar.gz": "495f4fdd7cd006d65b166215c8b286c2083a5762b3ad241f32ab5b88a384d4f6"
   }
 }
