@@ -48,6 +48,7 @@ These numeric allowances do not bound memory a framework allocates before the ap
 #### Scenario: Frozen client
 - **WHEN** a client stops consuming output and reaches the delivery limit
 - **THEN** it is disconnected without silently dropping part of a terminal message, other clients remain usable and the session keeps capturing bounded output
+- **AND** output of terminals with terminal state does not take it to that limit (see `terminal-sessions`, A viewer that does not keep pace)
 
 #### Scenario: Request flood
 - **WHEN** a client already has 64 pending API requests
@@ -62,7 +63,7 @@ Admission SHALL precede application-owned per-client state allocation, backend d
 - 32 live streams and 4 pending opens per native window/shared trust domain;
 - 32 owned SSH/transport-helper workers per process, including setup and deliberate forwarding workers.
 
-Anonymous work SHALL consume process quotas. An open of the window's own streams that is refused only because others are pending SHALL be tried again for at most 10 seconds. In between it SHALL hold no slot and no work, the number of such opens SHALL be bounded, and it SHALL end when its caller gives up. Other excess admitted work, and an open that stays refused, SHALL receive a busy result that names the limit; excess before negotiation SHALL close before upstream work. Slots SHALL release exactly once after cleanup; worker slots only after observed exit. Cancellation and liveness of admitted clients SHALL remain usable. Handshakes SHALL time out in 5 seconds and incomplete native frames in 60 seconds.
+Anonymous work SHALL consume process quotas. An open of the window's own streams that is refused only because others are pending SHALL be tried again for at most 10 seconds. In between it SHALL hold no slot and no work, the number of such opens SHALL be bounded, and it SHALL end when its caller gives up. Other excess admitted work, and an open that stays refused, SHALL receive a busy result that names the limit; excess before negotiation SHALL close before upstream work. Slots SHALL release exactly once after cleanup; worker slots only after observed exit. Cancellation and liveness of admitted clients SHALL remain usable. Handshakes SHALL time out in 5 seconds and incomplete native frames in 60 seconds, except for frames on the link between the desktop app and its own service (see `mux-protocol`, Connection Liveness).
 
 #### Scenario: Idle stream flood
 - **WHEN** a client opens many idle streams that remain below the queued-byte budget
