@@ -37,6 +37,13 @@ impl Terminal {
         }))
     }
 
+    /// Whether `current` has everything that the program has drawn. The shown
+    /// terminal follows live output unless it had to leave some out.
+    pub(crate) fn up_to_date(&self) -> bool {
+        let lacks = self.snapshot.as_ref().is_some_and(|stage| stage.skipped);
+        self.current().is_some() && !lacks
+    }
+
     pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool, skipped: bool) {
         // One that still waits to be shown leaves its reason behind.
         let skipped = skipped || self.replacement.is_some();
@@ -70,6 +77,8 @@ impl Terminal {
         if let Some(stage) = self.snapshot.take() {
             self.replacement = Some(stage);
             self.settle_replacement(window, cx);
+            // Whoever reads `current` learns it, shown or not.
+            cx.notify();
         }
     }
 

@@ -56,7 +56,7 @@ impl Panel {
     fn holds(&self) -> bool {
         match self.stage() {
             Stage::Starting => true,
-            Stage::Chat => self.sending || self.restoring.is_some() || self.unsettled(),
+            Stage::Chat => self.sending || self.checks() || self.unsettled(),
             _ => false,
         }
     }

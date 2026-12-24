@@ -88,6 +88,8 @@ pub(super) struct Live {
     pub failing: bool,
     /// The composer has kept the keyboard in this dialog.
     kept: bool,
+    /// The chat has rested and not looked at the screen since.
+    unread: bool,
     /// Rows of the dialog, where the CLI marks its beginning.
     dialog: Option<usize>,
     /// The user wants to see more or less of this dialog.
@@ -106,6 +108,16 @@ pub(super) struct Live {
 impl Live {
     pub fn no_line(&self) -> bool {
         self.line.is_none()
+    }
+
+    /// The screen changes while nobody looks. What was on it says nothing
+    /// about a question any more.
+    pub fn forget(&mut self) {
+        (self.line, self.dialog, self.tall) = (None, None, None);
+        (self.scan, self.missing, self.unclear) = (None, None, None);
+        (self.lost, self.now, self.kept) = (false, false, false);
+        self.focused.set(false);
+        self.unread = true;
     }
 
     pub fn new(
@@ -128,6 +140,7 @@ impl Live {
             pinned: false,
             failing: false,
             kept: false,
+            unread: false,
             dialog: None,
             tall: None,
             focused,
@@ -210,7 +223,10 @@ impl Panel {
             };
         }
         let title = self.live.title.as_deref().unwrap_or_default();
-        if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
+        if self.live.unread && self.starting.is_none() {
+            // Until then the keyboard belongs to the composer.
+            Stage::Chat
+        } else if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
             Stage::List
         } else if self.starting.is_some() && !self.blocked() {
             Stage::Starting
@@ -219,6 +235,11 @@ impl Panel {
         } else {
             Stage::Chat
         }
+    }
+
+    /// The chat is back and does not know yet what its terminal shows.
+    pub(super) fn checks(&self) -> bool {
+        self.restoring.is_some() || self.live.unread
     }
 
     /// The host runs this agent and does not know its conversation. A host
@@ -299,7 +320,8 @@ impl Panel {
     pub(super) fn blocked(&self) -> bool {
         match &self.live.status {
             Some(status) => status.state() == ProgramState::Blocked,
-            None => self.conversation().is_some_and(waiting),
+            // The list from before a rest does not count.
+            None => self.restoring.is_none() && self.conversation().is_some_and(waiting),
         }
     }
 
@@ -409,7 +431,13 @@ impl Panel {
         }));
     }
 
-    fn scan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
+        // After a rest only the screen of now counts, and the CLI that is
+        // there. The host and the terminal tell when they are as far.
+        let current = self.live.terminal.read(cx).up_to_date();
+        if self.live.unread && (self.checking() || !current) {
+            return;
+        }
         let Some(cli) = self.cli().map(str::to_owned) else {
             return;
         };
@@ -452,6 +480,9 @@ impl Panel {
         }
         if found {
             self.live.missing = None;
+            if std::mem::take(&mut self.live.unread) {
+                cx.notify();
+            }
             if self.live.lost {
                 self.lose(false, cx);
             }
@@ -460,7 +491,9 @@ impl Panel {
                 cx.background_executor().timer(LOST).await;
                 let _ = panel.update(cx, |panel, cx| {
                     panel.live.missing = None;
-                    if panel.live.line.is_none() {
+                    let current = panel.live.terminal.read(cx).up_to_date();
+                    let counts = current || !panel.live.unread;
+                    if counts && panel.live.line.is_none() {
                         panel.lose(true, cx);
                     }
                 });
@@ -470,6 +503,7 @@ impl Panel {
 
     fn lose(&mut self, lost: bool, cx: &mut Context<Self>) {
         self.live.lost = lost;
+        self.live.unread = false;
         self.live.tall = None;
         cx.notify();
         // Focus needs the window. The next render has it.
@@ -525,7 +559,7 @@ impl Panel {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.active() && !self.sending && self.restoring.is_none() {
+        if self.active() && !self.sending && !self.checks() {
             self.live
                 .terminal
                 .update(cx, |terminal, _| terminal.press("escape", false));

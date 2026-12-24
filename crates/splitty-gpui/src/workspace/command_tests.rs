@@ -775,7 +775,7 @@ pub(super) struct Cli {
 }
 
 impl Cli {
-    fn paint(&self, window: &mut VisualTestContext, terminal: &Entity<super::Terminal>) {
+    fn screen(&self) -> String {
         let rule = "─".repeat(40);
         let line = self.draft.replace('\n', "\r\n  ");
         let home = if self.home { "\r\x1b[2C" } else { "" };
@@ -787,7 +787,7 @@ impl Cli {
             None | Some([]) => "",
             Some(_) => "❯ later\r\n  ⎿  Queued · ctrl+enter to send now\r\n",
         };
-        let screen = match self.dialog {
+        match self.dialog {
             None if self.codex => {
                 format!("\x1b[2J\x1b[H\r\n› {line}\x1b7\r\n\r\n  ready\x1b8")
             }
@@ -800,11 +800,14 @@ impl Cli {
                     "\x1b[2J\x1b[H{waits}{kept}{rule}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
                 )
             }
-        };
+        }
+    }
+
+    fn paint(&self, window: &mut VisualTestContext, terminal: &Entity<super::Terminal>) {
         window.update(|_, cx| {
             terminal.update(cx, |terminal, cx| {
                 terminal.feed(b"\x1b[?2004h", false, cx);
-                terminal.feed(screen.as_bytes(), false, cx);
+                terminal.feed(self.screen().as_bytes(), false, cx);
             })
         });
     }
@@ -3051,6 +3054,101 @@ fn a_new_conversation_of_an_unknown_agent_returns_without_its_composer() {
         chat.answer(window, unknown);
         assert!(window.debug_bounds("agent-send").is_some());
     });
+}
+
+/// A chat that has rested knows nothing about the screen of its terminal. What
+/// is typed on its return is for the agent, not for an old question.
+#[test]
+fn a_question_from_before_a_rest_gets_no_key() {
+    use agentctl_protocol::Status;
+    let status = |frame: &mut Frame, status| frame.sessions[0].state.status = status;
+    let cases = [
+        "on the screen",
+        "in the session list",
+        "on an old screen",
+        "behind what somebody reads",
+    ];
+    for case in cases {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            let old = matches!(case, "on an old screen" | "behind what somebody reads");
+            if case == "in the session list" {
+                chat.answer(window, |frame| status(frame, Status::Waiting));
+            } else {
+                chat.cli.dialog = Some("Do you want to proceed?");
+                chat.cli.paint(window, &chat.terminal);
+            }
+            chat.run(window);
+            assert!(window.debug_bounds("agent-terminal").is_some(), "{case}");
+            chat.leave(window, &view);
+            // Somebody has answered it, and the agent waits for a message.
+            chat.cli.dialog = None;
+            if old {
+                window.update(|window, cx| {
+                    chat.terminal.update(cx, |t, cx| {
+                        if case == "behind what somebody reads" {
+                            use crate::terminal::{LocalAction, ScrollStep};
+                            t.feed(&b"line\r\n".repeat(60), false, cx);
+                            t.local_action(LocalAction::Scroll(ScrollStep::PageUp), window, cx);
+                        }
+                        t.begin_snapshot(80, 24, false, true);
+                    })
+                });
+            } else {
+                chat.cli.paint(window, &chat.terminal);
+            }
+            pass(window, 1000);
+            chat.come_back(window, &view);
+            assert!(window.debug_bounds("agent-terminal").is_none(), "{case}");
+            window.simulate_keystrokes("n o enter");
+            chat.run(window);
+            assert_eq!(chat.text(window), "no", "{case}");
+            chat.answer(window, |frame| status(frame, Status::Idle));
+            if old {
+                chat.run(window);
+                assert!(window.debug_bounds("agent-terminal").is_none(), "{case}");
+                assert_eq!(chat.text(window), "no", "{case}");
+                window.update(|window, cx| {
+                    chat.terminal.update(cx, |t, cx| {
+                        t.snapshot_chunk(chat.cli.screen().as_bytes());
+                        t.finish_snapshot(window, cx);
+                    })
+                });
+            }
+            assert!(chat.cli.keys.is_empty(), "{case}");
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["no"], "{case}");
+        });
+    }
+}
+
+/// One that is still open gets the keyboard once the chat has looked, unless
+/// somebody writes already.
+#[test]
+fn an_open_question_has_the_keyboard_again_after_a_look() {
+    for writes in [false, true] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.cli.dialog = Some("Do you want to proceed?");
+            chat.cli.paint(window, &chat.terminal);
+            chat.run(window);
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
+            if writes {
+                window.simulate_keystrokes("n o enter");
+            }
+            chat.answer(window, |_| {});
+            pass(window, 500);
+            pass(window, 0);
+            assert!(window.debug_bounds("agent-terminal").is_some());
+            assert_eq!(chat.unsent(window), writes, "it cannot take a message");
+            window.simulate_keystrokes("1");
+            chat.run(window);
+            let typed: &[&[u8]] = if writes { &[] } else { &[b"1"] };
+            assert_eq!(chat.cli.keys, typed);
+            assert_eq!(chat.text(window), if writes { "no1" } else { "" });
+        });
+    }
 }
 
 /// Enter counts for a minute, and only while its user stays in the chat.

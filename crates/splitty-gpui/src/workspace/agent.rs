@@ -890,6 +890,7 @@ impl Panel {
         let (resume, rx) = tokio::sync::oneshot::channel();
         if self.requests.try_send(Request::Suspend(rx)).is_ok() {
             self.resume = Some(resume);
+            self.live.forget();
         }
     }
 
@@ -929,7 +930,8 @@ impl Panel {
         if let Some(resume) = self.resume.take() {
             self.reopen(row);
             let _ = resume.send(());
-            self.scan_soon(cx);
+            self.refocus = true;
+            self.scan(cx);
             cx.notify();
         }
     }
@@ -1520,7 +1522,7 @@ impl Panel {
 
     /// Nothing may be typed into the terminal.
     fn busy(&self) -> bool {
-        self.restoring.is_some() || self.locked()
+        self.checks() || self.locked()
     }
 
     /// Controls say so. The check of a chat that returns is mostly over before
@@ -1654,11 +1656,7 @@ impl Panel {
             let stored = stored.await;
             // A chat that came back into sight asks its host what is there.
             // That ends with an answer or with the panel.
-            while !photos.is_empty()
-                && matches!(
-                    this.update(cx, |this, _| this.restoring.is_some()),
-                    Ok(true)
-                )
+            while !photos.is_empty() && matches!(this.update(cx, |this, _| this.checks()), Ok(true))
             {
                 cx.background_executor().timer(RECHECK).await;
             }

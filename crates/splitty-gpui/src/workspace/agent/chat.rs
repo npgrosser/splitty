@@ -1538,7 +1538,7 @@ impl Panel {
                 }
             } else if self.held.is_some() {
                 "Goes out after a check of the terminal"
-            } else if self.restoring.is_some() {
+            } else if self.checks() {
                 "Checking the terminal…"
             } else if native && !photos.is_empty() {
                 "Remove the images to run a command"
@@ -1770,7 +1770,7 @@ impl Panel {
                             })
                             .child({
                                 let label = caption(cx).min_w_0().truncate().child(label);
-                                if self.restoring.is_some() {
+                                if self.checks() {
                                     let label = label.debug_selector(|| "agent-check".into());
                                     let what = label.into_any_element();
                                     let id = "agent-check";
