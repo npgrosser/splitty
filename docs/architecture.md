@@ -131,7 +131,8 @@ Codex thread is paged from its end. Panels refresh on status changes and at
 one-second intervals, and a stable revision allows reuse of a successful read.
 The status of a conversation does not wait for a long history: a first frame can
 come without its messages, and `history_read` says so. An older host leaves the
-field out. There an empty history counts as read after two seconds.
+field out. There an empty history counts as read two seconds after its
+conversation has shown up.
 The frame also carries bounded observations: processes of a verified worker,
 subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
@@ -164,11 +165,27 @@ the terminal and takes its place with the first complete frame (`complete` in
 `workspace/agent/live.rs`), unless the terminal was used or 15 seconds have
 passed. Terminals out of sight get their chat in advance, one at a time per
 host. `rest_agents` alone decides which chats are awake: those in sight, those
-that load, and those with something under way. All others are suspended, and the
-host reads nothing for them. The overview goes on to tell whether their agent
-runs. On return a chat may paint its last page at once and replaces it when the
-host has resolved the conversation again under the matching resume sequence.
-Until then the composer takes text, and Enter is held.
+that load, and those with something under way, which a delivered message without
+a record is for a minute. All others are suspended, and the host reads nothing
+for them. The overview goes on to tell whether their agent runs. On return a
+chat may paint its last page at once and replaces it when the host has resolved
+the conversation again under the matching resume sequence. It knows nothing
+about the screen of its terminal any more. Until it has read that again, from a
+terminal that has all its output, the composer has the keyboard.
+
+**Waiting messages.** Enter counts while an agent starts and while a chat is
+checked, and the message goes out later (`workspace/agent/held.rs`). It belongs
+to the conversation on display. A new one has no name, so frames carry the
+`process` of the CLI and the `age` of the conversation compared with it. Only a
+conversation without a record in the same process is the new one with its name.
+Everything else, a minute and the switch to the terminal give the message back
+to the composer with a notice.
+
+**Another window.** A terminal view goes to another window as it is
+(`windows.rs`). The panel of a chat is bound to its window by its input fields
+and tasks. So the old window leaves the drafts, their images and the messages
+without a record next to the terminal (`workspace/agent/moved.rs`), and the new
+one builds a panel from them. A message that waits does not go along.
 
 **Older versions.** A desktop that never reports is an older one. The host links
 it only on certain evidence or its explicit choice, suggests a likely

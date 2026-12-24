@@ -69,8 +69,11 @@ are told apart this way.
 If Splitty cannot tell, the chat says so and lists recent conversations. **Show
 history** only picks what you read. Messages go to the terminal either way.
 
-A message appears in the history when the agent records it. The same holds for
-answers: use the terminal to watch the text while it is written.
+A message appears in the history when the agent records it. If that has not
+happened after a minute, for example because Splitty cannot tell which
+conversation this is, the message says that the history has not confirmed it. The
+terminal shows whether it has arrived. Answers appear with their record too: use
+the terminal to watch the text while it is written.
 
 ## Reading
 
@@ -96,7 +99,13 @@ as text, so the chat cannot show it.
 A chat out of sight loads nothing. When you come back, it shows what it had, and
 what the agent wrote meanwhile follows a moment later. You can write at once:
 Enter sends as soon as Splitty has checked that the terminal still shows this
-conversation. If it shows another one, your text stays a draft.
+conversation. If it shows another one, if you go to the terminal first or if the
+check takes longer than a minute, the message is not sent. The chat says so, and
+your text stays in the composer.
+
+When you move a Screen to another window, its chats keep what you have written,
+with the images. A message that was still waiting does not go out there by
+itself: press Enter again.
 
 Images appear when the agent recorded them as attachments or results. Images
 the agent only looked at stay folded behind the image button of their group.
@@ -204,9 +213,9 @@ there until the next start.
 
 An agent that was running before, for example when you start Splitty, shows its
 terminal until the chat has its history, and then the chat takes its place. If
-you type, click or scroll in the terminal before that, it stays. It also stays
-when the history takes longer than 15 seconds. The strip above it then offers
-**Chat**.
+you have typed, clicked or scrolled in the terminal by then, it stays. It also
+stays when the history takes longer than 15 seconds. The strip above it then
+offers **Chat**.
 
 **Agent integration** (`agents.enabled`) turns all of this off: Splitty then
 looks for no agents and shows no chat, no **Agents** entry and no agents in the
