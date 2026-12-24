@@ -404,6 +404,8 @@ Hardening candidates, not open holes.
   restarts. The first replies are decoded while other startup traffic holds the connection's or the
   process's byte budget (`splitty-transport/src/budget.rs`), and the refusal is shown as a permanent
   error. Open: which reservation is that large, and whether both reads should wait or try again.
+  To provoke it: end the app and its service, and start the app again a second later. Without the settings,
+  `agents.openInChat` has no effect either until the next start.
 - **A review asked for before the viewer has read its file says the document changed** (found on 2026-11-20,
   read in the code, not observed in isolation). `splitty review <file>` right after `splitty open <file>`
   shows "The document changed since the review was asked for." although nothing changed:

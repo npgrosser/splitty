@@ -18,6 +18,8 @@ const COMPARE: Duration = Duration::from_millis(1500);
 pub(super) enum Stage {
     /// No answer from the agent host yet.
     Looking,
+    /// The CLI has just started and draws its screen.
+    Starting,
     /// The CLI has not started, or it has ended.
     Nothing,
     /// The CLI's own list of sessions.
@@ -26,6 +28,44 @@ pub(super) enum Stage {
     Dialog,
     /// The input line is free.
     Chat,
+}
+
+/// A start screen may ask something that no rule here knows. So the terminal
+/// shows when there is no input line this long after the first change.
+const DRAWN: Duration = Duration::from_millis(600);
+/// Then the terminal shows why nothing is drawn.
+const SLOW: Duration = Duration::from_secs(4);
+
+/// From the start of a CLI to its input line. The chat is there meanwhile and
+/// the terminal, with half a screen, is not.
+pub(super) struct Starting {
+    cli: String,
+    /// The terminal as the CLI found it.
+    before: Option<Vec<String>>,
+    drawn: Option<Task<()>>,
+    _slow: Task<()>,
+}
+
+impl Starting {
+    pub fn new(cli: &str, cx: &mut Context<Panel>) -> Self {
+        Self {
+            cli: cli.to_owned(),
+            before: None,
+            drawn: None,
+            _slow: Self::over(SLOW, cx),
+        }
+    }
+
+    fn over(after: Duration, cx: &mut Context<Panel>) -> Task<()> {
+        cx.spawn(async move |panel, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = panel.update(cx, |panel, cx| {
+                if panel.starting.take().is_some() {
+                    panel.lose(panel.live.no_line(), cx);
+                }
+            });
+        })
+    }
 }
 
 pub(super) struct Live {
@@ -57,6 +97,10 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub fn no_line(&self) -> bool {
+        self.line.is_none()
+    }
+
     pub fn new(
         terminal: Entity<Terminal>,
         facts: tokio::sync::watch::Sender<Option<Facts>>,
@@ -104,13 +148,47 @@ pub(super) fn lists_sessions(title: &str) -> bool {
 impl Panel {
     /// The CLI in this terminal, also before it has a conversation.
     pub(super) fn cli(&self) -> Option<&str> {
-        if self.frame.shown == Some(Shown::Nothing) {
-            return None;
-        }
-        self.frame
-            .foreground
-            .as_deref()
-            .or_else(|| Some(self.frame.selected()?.backend.as_str()))
+        let frame = Some(&self.frame).filter(|f| f.shown != Some(Shown::Nothing));
+        frame
+            .and_then(|f| {
+                f.foreground
+                    .as_deref()
+                    .or_else(|| Some(f.selected()?.backend.as_str()))
+            })
+            // The host's first answer is on its way.
+            .or_else(|| Some(self.starting.as_ref()?.cli.as_str()))
+    }
+
+    /// The chat of a CLI that has started this instant.
+    pub(in crate::workspace) fn starts(
+        &mut self,
+        cli: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut starting = Starting::new(cli, cx);
+        let screen = self.live.terminal.update(cx, |t, _| t.screen());
+        starting.before = screen.map(|s| s.rows);
+        self.starting = Some(starting);
+        self.eager = false;
+        self.live.lost = false;
+        self.live.missing = None;
+        // Nothing of an earlier conversation belongs to this one, and what is
+        // typed from now on does. So the composer need not wait for the host.
+        self.awaited = self.restoring.take().map(|(seq, _)| seq).or(self.awaited);
+        let frame = Frame {
+            foreground: Some(cli.to_owned()),
+            shown: Some(Shown::New),
+            resume_sequence: self.frame.resume_sequence,
+            manual_resume: self.frame.manual_resume,
+            ..Frame::default()
+        };
+        self.receive(Arc::new(frame), window, cx);
+        // It may end before the host has told anything.
+        self.seen = true;
+        self.refocus = true;
+        self.scan_soon(cx);
+        cx.notify();
     }
 
     pub(super) fn stage(&self) -> Stage {
@@ -124,6 +202,8 @@ impl Panel {
         let title = self.live.title.as_deref().unwrap_or_default();
         if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
             Stage::List
+        } else if self.starting.is_some() && !self.blocked() {
+            Stage::Starting
         } else if self.blocked() || (self.live.lost && !self.sending) {
             Stage::Dialog
         } else {
@@ -301,6 +381,22 @@ impl Panel {
         }
         let found = line.is_some();
         self.live.line = line;
+        if let Some(starting) = &mut self.starting {
+            if !found {
+                let screen = self.live.terminal.update(cx, |t, _| t.screen());
+                let screen = screen.unwrap_or_default();
+                let before = starting.before.get_or_insert_with(|| screen.rows.clone());
+                // A CLI that was fast has hidden the cursor of the shell.
+                let drawn = *before != screen.rows || !screen.cursor_visible;
+                if drawn && starting.drawn.is_none() {
+                    starting.drawn = Some(Starting::over(DRAWN, cx));
+                }
+                return;
+            }
+            self.starting = None;
+            self.refocus = true;
+            cx.notify();
+        }
         if found {
             self.live.missing = None;
             if self.live.lost {
@@ -345,6 +441,13 @@ impl Panel {
     }
 
     pub(super) fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.eager && self.stage() != Stage::Starting {
+            self.eager = false;
+            // After a question or a list of sessions it is up to the user.
+            if self.stage() == Stage::Chat {
+                cx.defer_in(window, |panel, window, cx| panel.send(window, cx));
+            }
+        }
         let shown = self.shows_terminal();
         let room = self.room.get();
         // Others park a hidden cursor anywhere on the screen.

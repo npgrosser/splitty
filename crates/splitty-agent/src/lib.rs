@@ -378,6 +378,9 @@ pub struct Row {
     pub shown: Option<Shown>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compare: bool,
+    /// Its arguments start the interface, not a command that prints and ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
     pub backend: String,
     pub session: Option<Session>,
     pub preview: Option<String>,

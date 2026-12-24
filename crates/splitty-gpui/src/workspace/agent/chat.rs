@@ -1207,6 +1207,9 @@ impl Panel {
 
     fn state(&self, session: Option<&Session>, cx: &App) -> (String, Hsla) {
         let theme = cx.theme();
+        if self.stage() == Stage::Starting {
+            return ("Starting…".into(), theme.muted_foreground);
+        }
         if self.restoring.is_some() {
             return ("Checking…".into(), theme.muted_foreground);
         }
@@ -1215,6 +1218,7 @@ impl Panel {
         }
         match self.stage() {
             Stage::Looking => ("Connecting…".into(), theme.muted_foreground),
+            Stage::Starting => ("Starting…".into(), theme.muted_foreground),
             Stage::Nothing if self.launch.is_some() && !self.seen => {
                 ("Starting…".into(), theme.muted_foreground)
             }
@@ -1421,7 +1425,8 @@ impl Panel {
             let photos = self.draft_images();
             let active = self.active();
             let stop = active && empty && photos.is_empty();
-            let ready = self.stage() == Stage::Chat;
+            let starting = self.stage() == Stage::Starting;
+            let ready = starting || self.stage() == Stage::Chat;
             let disabled = !ready || self.busy() || (!stop && photos.is_empty() && empty);
             let retry = self.requires_click();
             if retry {
@@ -1444,6 +1449,11 @@ impl Panel {
                 "Uploading…"
             } else if self.sending {
                 "Sending…"
+            } else if starting {
+                match self.eager {
+                    true => "Goes out as soon as the agent is up",
+                    false => "",
+                }
             } else if self.restoring.is_some() {
                 "Checking…"
             } else if native && !photos.is_empty() {
@@ -1724,7 +1734,7 @@ impl Panel {
                                         if stop {
                                             this.interrupt(cx);
                                         } else {
-                                            this.submit(None, window, cx);
+                                            this.send(window, cx);
                                         }
                                     })),
                             ),
@@ -2087,6 +2097,28 @@ impl Render for Panel {
             .bg(cx.theme().background)
             .child(self.header(session, cx))
             .child(div().absolute().inset_0());
+        if self.stage() == Stage::Starting {
+            let name = self.cli().map_or("the agent", backend_name);
+            let sign = crate::workspace::working::Turning {
+                size: px(16.),
+                color: cx.theme().muted_foreground,
+            };
+            let text = caption(cx).child(format!("Starting {name}…"));
+            let middle = row().gap_2().child(sign).child(text);
+            return root
+                .child(
+                    // In the middle of the pane, with or without a composer.
+                    column()
+                        .debug_selector(|| "agent-starting".into())
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .child(middle),
+                )
+                .child(div().flex_1())
+                .children(session.map(|s| self.footer(s, cx)));
+        }
         if checking {
             return root.child(centered(caption(cx).py_3().child("Checking terminal…")));
         }

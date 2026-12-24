@@ -32,11 +32,19 @@ The history SHALL contain the texts that Claude Code shows between its steps as 
 
 ### Requirement: The view follows the start and the end of an agent
 
-With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent that starts in a visible terminal and runs for a second. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
+With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent that starts in a visible terminal. An agent whose arguments, where the host can read them, start its interface SHALL open it at once, any other only after it has run for a second. Until the agent has drawn its input line, the chat SHALL say that it is starting, keep what the user types for the first message, and send nothing to the terminal. A start screen that asks something SHALL show the terminal. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
 
 #### Scenario: Leaving the agent
 - **WHEN** the user sends `/exit` in the chat and the shell is back in the foreground
 - **THEN** the pane shows the terminal and the shell has the keyboard
+
+#### Scenario: Enter before the agent is ready
+- **WHEN** the user writes a message and presses Enter while the agent starts
+- **THEN** the message goes out once when the input line is there, unless its text has changed or the agent asks something first
+
+#### Scenario: A command that prints and ends
+- **WHEN** the setting is on and the user runs `claude --version`
+- **THEN** the pane keeps showing the terminal
 
 #### Scenario: Back to the terminal
 - **WHEN** the setting is on and the user switches from the chat to the terminal while the agent runs

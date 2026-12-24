@@ -1730,8 +1730,10 @@ fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
                 pass(window, 0);
             };
             // A command that ends at once is no agent to talk to.
+            agent(window, false);
             agent(window, true);
             pass(window, 500);
+            assert!(window.debug_bounds("agent-strip").is_none());
             agent(window, false);
             pass(window, 2000);
             assert!(!shown(window));
@@ -1752,8 +1754,141 @@ fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
             agent(window, true);
             pass(window, 1100);
             assert!(shown(window));
+
+            // Started for its interface, there is nothing to wait for.
+            update(window, &view, |w, window, cx| {
+                w.toggle_focused_agent(window, cx)
+            });
+            agent(window, false);
+            assert!(!shown(window));
+            update(window, &view, |w, _, cx| {
+                w.fixture_agents_menu("p0", false, cx);
+                w.fixture_interactive_agent(cx);
+            });
+            pass(window, 0);
+            assert!(shown(window));
         });
     }
+}
+
+#[test]
+fn the_chat_is_there_while_its_agent_starts() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _) = open_chat(window, &view, &mut receiver, &mut cli);
+        let feed = |window: &mut VisualTestContext, bytes: &[u8]| {
+            window.update(|_, cx| terminal.update(cx, |t, cx| t.feed(bytes, false, cx)));
+            pass(window, 100);
+        };
+        let start = |window: &mut VisualTestContext| {
+            feed(window, b"\x1b[2J\x1b[H$ claude\r\n");
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.show_fixture(Some(Shown::New), window, cx);
+                    p.starts("claude", window, cx);
+                });
+            });
+            pass(window, 100);
+        };
+        let starting = |window: &mut VisualTestContext| {
+            pass(window, 0);
+            window.debug_bounds("agent-starting").is_some()
+        };
+        let asks = |window: &mut VisualTestContext| window.debug_bounds("agent-call").is_some();
+
+        // However long it takes, no terminal shows and words are kept.
+        start(window);
+        pass(window, 3000);
+        assert!(starting(window) && !asks(window));
+        assert!(inputs(&press(window, &mut receiver, "h i")).is_empty());
+        cli.paint(window, &terminal);
+        pass(window, 100);
+        assert!(!starting(window) && !asks(window));
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
+
+        // Enter counts as well, and once.
+        start(window);
+        assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
+        assert!(starting(window));
+        cli.paint(window, &terminal);
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, ["hi"]);
+
+        // The button is no different.
+        start(window);
+        press(window, &mut receiver, "o k");
+        super::chrome::view_tests::click(window, "agent-send");
+        cli.paint(window, &terminal);
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, ["hi", "ok"]);
+
+        // With another conversation opened first, it is up to the user.
+        start(window);
+        press(window, &mut receiver, "n o enter");
+        for shown in [Shown::List, Shown::New] {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.show_fixture(Some(shown), window, cx));
+            });
+            pass(window, 100);
+        }
+        cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi", "ok"]);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "no"));
+
+        // What is typed before the host has answered a reused chat stays.
+        feed(window, b"\x1b[2J\x1b[H$ claude\r\n");
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.fixture_restoring(cx);
+                p.starts("claude", window, cx);
+            });
+        });
+        pass(window, 100);
+        press(window, &mut receiver, "t");
+        // A slow start and a slow host change nothing about it.
+        feed(window, b"Loading\r\n");
+        pass(window, 700);
+        cli.paint(window, &terminal);
+        pass(window, 200);
+        assert!(!starting(window) && !asks(window));
+        press(window, &mut receiver, "e");
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "note"));
+        window.update(|_, cx| {
+            panel.update(cx, |p, _| {
+                assert!(!p.fixture_accepts(0), "of the CLI before");
+                assert!(p.fixture_accepts(1));
+            })
+        });
+
+        // A start screen without an input line needs the user.
+        start(window);
+        feed(window, b"Do you trust this folder?\r\n");
+        assert!(starting(window));
+        pass(window, 700);
+        assert!(!starting(window) && asks(window));
+
+        // Also one that was there before the chat was.
+        feed(window, b"\x1b[2J\x1b[HDo you trust this folder?\x1b[?25l");
+        window.update(|window, cx| panel.update(cx, |p, cx| p.starts("claude", window, cx)));
+        pass(window, 100);
+        assert!(starting(window));
+        pass(window, 700);
+        assert!(!starting(window) && asks(window));
+        feed(window, b"\x1b[?25h");
+
+        // So does a CLI that draws nothing.
+        cli.paint(window, &terminal);
+        pass(window, 500);
+        start(window);
+        pass(window, 4000);
+        assert!(!starting(window));
+    });
 }
 
 #[test]

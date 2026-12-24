@@ -365,8 +365,18 @@ impl Workspace {
     /// answer.
     pub(super) fn agent_runs(&self, view: &PaneView) -> Option<bool> {
         let source = self.agents.sources.get(&view.route.source_token())?;
-        let index = Some(&source.index).filter(|i| i.ready && !i.failed)?;
-        Some(index.rows.iter().any(|r| r.tab.route == view.agent_route))
+        let index = Some(&source.index).filter(|i| !i.failed)?;
+        // A CLI is there before its sessions are listed.
+        let runs = index.rows.iter().any(|r| r.tab.route == view.agent_route);
+        (runs || index.ready).then_some(runs)
+    }
+
+    /// The agent of this terminal, when it was started for its interface.
+    pub(super) fn interactive_agent(&self, view: &PaneView) -> Option<&str> {
+        let source = self.agents.sources.get(&view.route.source_token())?;
+        let mut rows = source.index.rows.iter();
+        let row = rows.find(|r| r.tab.route == view.agent_route && r.interactive)?;
+        Some(&row.backend)
     }
 
     /// The agent in the foreground of a terminal, whichever surface it shows.
@@ -393,7 +403,12 @@ impl Workspace {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if view.show_agent || !self.tab_prefs.agents {
+        // No bar for an instant, before the chat and beside `claude --version`.
+        let soon = matches!(
+            view.agent_start,
+            Start::Opening | Start::New { brief: true, .. }
+        );
+        if view.show_agent || soon || !self.tab_prefs.agents {
             return None;
         }
         let row = self.detected_agent(view, cx);
@@ -815,6 +830,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The agent of the fixture was started for its interface.
+    pub(in crate::workspace) fn fixture_interactive_agent(&mut self, cx: &mut Context<Self>) {
+        for source in self.agents.sources.values_mut() {
+            let rows = source.index.rows.iter().cloned();
+            let rows = rows.map(|row| Row {
+                interactive: true,
+                ..row
+            });
+            source.index = Arc::new(Index {
+                // Its sessions are not listed yet.
+                ready: false,
+                rows: rows.collect(),
+                ..Default::default()
+            });
+        }
+        cx.notify();
+    }
+
     pub(in crate::workspace) fn fixture_agents_menu(
         &mut self,
         pane: &str,
@@ -839,6 +872,7 @@ impl Workspace {
                             tab,
                             shown: None,
                             compare: false,
+                            interactive: false,
                             backend: "codex".into(),
                             session: None,
                             at: None,

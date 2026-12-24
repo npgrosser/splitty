@@ -150,8 +150,11 @@ terminal. Detached processes and terminals of older services can be missing.
 
 With **Open agents in chat** (Settings, Agents, `agents.openInChat`, off by
 default) the chat opens by itself when an agent starts in a terminal, also
-when you type `claude` there. Go back to **Terminal**, and it stays there until
-the next start.
+when you type `claude` there. It is there at once and says that the agent is
+starting. You can write your first message meanwhile: Enter sends it as soon as
+the agent is ready. Commands that only print something, such as
+`claude --version`, stay in the terminal. Go back to **Terminal**, and it stays
+there until the next start.
 
 **Agent integration** (`agents.enabled`) turns all of this off: Splitty then
 looks for no agents and shows no chat, no **Agents** entry and no agents in the

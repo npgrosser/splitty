@@ -139,9 +139,9 @@ fn mode_switch(
     .child(button(true, "Chat", IconName::MessageSquare))
 }
 
-/// How long an agent has to run before its chat opens by itself, and to be
-/// gone before the terminal comes back. `claude --version` is no start, and an
-/// update that restarts the CLI no end.
+/// How long an agent has to be gone before the terminal comes back: an update
+/// that restarts the CLI is no end. One that may only print something, like
+/// `claude --version`, has to run as long before its chat opens by itself.
 const STEADY: Duration = Duration::from_secs(1);
 
 /// The agent in a terminal, for the setting that opens its chat.
@@ -149,10 +149,18 @@ const STEADY: Duration = Duration::from_secs(1);
 pub(super) enum Start {
     #[default]
     None,
+    /// There is none, so the next one starts in sight of this window.
+    Free,
     /// It has just appeared.
-    New { _wait: gpui::Task<()> },
+    New {
+        /// It may print something and end.
+        brief: bool,
+        _wait: gpui::Task<()>,
+    },
     /// It runs, and its terminal was not in sight since.
     Steady,
+    /// Its chat is there with the next frame.
+    Opening,
     /// The user has the last word until the agent ends.
     Settled,
 }
@@ -228,20 +236,39 @@ impl Workspace {
 
     /// With the setting on, an agent that starts opens its chat once.
     pub(super) fn watch_agent_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut open = Vec::new();
+        let mut open: Vec<(TerminalToken, Option<String>)> = Vec::new();
         for key in self.panes.keys().cloned().collect::<Vec<_>>() {
             let Some(view) = self.panes.get(&key) else {
                 continue;
             };
             let running = self.agent_runs(view);
+            let interactive = self.interactive_agent(view);
             let next = match (&view.agent_start, running) {
                 (Start::Settled, _) if view.show_agent => continue,
                 _ if view.show_agent => Start::Settled,
-                (Start::None, Some(false)) | (_, None) => continue,
-                (_, Some(false)) => Start::None,
-                (Start::None, _) => {
+                (Start::Free, Some(false)) | (_, None) => continue,
+                (_, Some(false)) => Start::Free,
+                (Start::Opening, _) => Start::Settled,
+                (Start::Settled, _) => continue,
+                (start, _) if matches!(start, Start::Steady) || interactive.is_some() => {
+                    let Some(chat) = self.tab_prefs.agent_chat else {
+                        continue;
+                    };
+                    if chat {
+                        if !self.agent_current(&view.route) {
+                            continue;
+                        }
+                        let new = interactive.filter(|_| matches!(start, Start::Free));
+                        open.push((view.route.clone(), new.map(str::to_owned)));
+                        Start::Opening
+                    } else {
+                        Start::Settled
+                    }
+                }
+                (Start::None | Start::Free, _) => {
                     let key = key.clone();
                     Start::New {
+                        brief: matches!(view.agent_start, Start::Free),
                         _wait: cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(STEADY).await;
                             let _ = this.update(cx, |this, cx| {
@@ -253,18 +280,6 @@ impl Workspace {
                         }),
                     }
                 }
-                (Start::Steady, _) => {
-                    let Some(chat) = self.tab_prefs.agent_chat else {
-                        continue;
-                    };
-                    if chat {
-                        if !self.agent_current(&view.route) {
-                            continue;
-                        }
-                        open.push(view.route.clone());
-                    }
-                    Start::Settled
-                }
                 _ => continue,
             };
             if let Some(view) = self.panes.get_mut(&key) {
@@ -273,25 +288,34 @@ impl Workspace {
         }
         if !open.is_empty() {
             cx.defer_in(window, move |this, window, cx| {
-                for route in open {
-                    this.show_agent_surface(&route, true, window, cx);
+                for (route, new) in open {
+                    let typing = this.show_agent_surface(&route, true, window, cx);
+                    let view = this.panes.get(&route.pane_key());
+                    let panel = view.filter(|v| v.show_agent).and_then(|v| v.agent.clone());
+                    if let Some((panel, cli)) = panel.zip(new) {
+                        panel.update(cx, |panel, cx| panel.starts(&cli, window, cx));
+                        // Its composer is there only now.
+                        if typing {
+                            this.focus_current(window, cx);
+                        }
+                    }
                 }
             });
         }
     }
 
     /// Changes the surface without the user. The keyboard follows only where
-    /// it was in this pane already.
+    /// it was in this pane already, and the answer is whether it was.
     fn show_agent_surface(
         &mut self,
         route: &TerminalToken,
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let view = self.panes.get(&route.pane_key());
         let Some(view) = view.filter(|v| v.route == *route && v.show_agent != show) else {
-            return;
+            return false;
         };
         let typing = view.terminal.read(cx).has_focus(window)
             || (view.agent.as_ref()).is_some_and(|p| p.read(cx).has_focus(window, cx));
@@ -299,6 +323,7 @@ impl Workspace {
         if typing {
             self.focus_current(window, cx);
         }
+        typing
     }
 
     fn switch_agent(&mut self, route: &TerminalToken, window: &mut Window, cx: &mut Context<Self>) {
@@ -439,6 +464,10 @@ fn settle(
 pub(super) struct Panel {
     // A window-local display hint. It never authorizes a session link.
     launch: Option<AgentLaunch>,
+    /// The CLI has just started and has not drawn its input line yet.
+    starting: Option<live::Starting>,
+    /// The draft goes out as soon as it is up, unless it changes before.
+    eager: bool,
     owner: WeakEntity<Workspace>,
     route: TerminalToken,
     host: Option<String>,
@@ -448,6 +477,9 @@ pub(super) struct Panel {
     _reader: Task<()>,
     resume: Option<tokio::sync::oneshot::Sender<()>>,
     restoring: Option<(u64, bool)>,
+    /// A CLI has started since the chat woke up. Frames before this wake are
+    /// of an earlier one, and nothing else has to wait for it.
+    awaited: Option<u64>,
     live: Live,
     refocus: bool,
     /// Height below the header in the last frame. A terminal alone in the
@@ -549,6 +581,7 @@ impl Panel {
                 // history, which does not depend on the draft.
                 InputEvent::Change => {
                     this.dismissed = false;
+                    this.eager = false;
                     this.settings.open = false;
                     this.settings.notice = None;
                     this.completion = 0;
@@ -577,13 +610,9 @@ impl Panel {
                 let next = frames.borrow_and_update().clone();
                 if this
                     .update_in(cx, |this, window, cx| {
-                        if let Some((expected, _)) = this.restoring {
-                            if next.resume_sequence.is_some_and(|seq| seq != expected) {
-                                return;
-                            }
-                            this.restoring = None;
+                        if this.accepts(&next) {
+                            this.receive(next, window, cx);
                         }
-                        this.receive(next, window, cx);
                     })
                     .is_err()
                 {
@@ -592,6 +621,7 @@ impl Panel {
             }
             let _ = this.update(cx, |this, cx| {
                 this.restoring = None;
+                this.awaited = None;
                 this.problem = Some("Chat history is unavailable. The terminal works.".into());
                 this.frame = Arc::default();
                 cx.notify();
@@ -600,6 +630,8 @@ impl Panel {
         Self {
             owner,
             launch: None,
+            starting: None,
+            eager: false,
             route,
             host,
             pid,
@@ -608,6 +640,7 @@ impl Panel {
             _reader: reader,
             resume: None,
             restoring: None,
+            awaited: None,
             live,
             refocus: true,
             room: Rc::default(),
@@ -679,10 +712,23 @@ impl Panel {
         })
     }
 
+    /// Whether a frame is from after the last wake.
+    fn accepts(&mut self, next: &Frame) -> bool {
+        let expected = self.restoring.map(|(seq, _)| seq).or(self.awaited);
+        let seq = next.resume_sequence;
+        if expected.is_some_and(|expected| seq.is_some_and(|seq| seq != expected)) {
+            return false;
+        }
+        self.restoring = None;
+        self.awaited = None;
+        true
+    }
+
     fn reopen(&mut self, observed: Option<&Address>) {
         let next = self
             .restoring
             .map(|(seq, _)| seq)
+            .or(self.awaited.take())
             .or(self.frame.resume_sequence);
         if let Some(seq) = next {
             let paint = self.frame.target.as_ref().is_some_and(|t| {
@@ -704,6 +750,10 @@ impl Panel {
         let before = self.stage();
         let place = place(&next);
         if let Some(place) = &place {
+            let new = !self.seen && self.live.no_line();
+            if let Some(launch) = self.launch.filter(|_| new) {
+                self.starting = Some(live::Starting::new(launch.cli.id(), cx));
+            }
             self.seen = true;
             self.settle_in(place, window, cx);
         }
@@ -749,6 +799,10 @@ impl Panel {
         }
         let changed = self.frame.target != next.target || self.frame.ready != next.ready;
         self.frame = next;
+        if self.frame.ready && place.is_none() {
+            // It has ended before it was up.
+            self.starting = None;
+        }
         self.follow_shown(cx);
         self.report(cx);
         self.scan_soon(cx);
@@ -831,7 +885,8 @@ impl Panel {
 
     /// Whatever had the keyboard may be gone in this stage.
     fn place_focus(&self, window: &mut Window, cx: &mut App) {
-        let chat = self.stage() == Stage::Chat;
+        // What is typed while the CLI starts is for its first message.
+        let chat = matches!(self.stage(), Stage::Chat | Stage::Starting);
         if self.shows_terminal() && !chat {
             self.live
                 .terminal
@@ -1044,6 +1099,20 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn fixture_restoring(&mut self, cx: &mut Context<Self>) {
+        self.restoring = Some((1, false));
+        cx.notify();
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn fixture_accepts(&mut self, resume: u64) -> bool {
+        self.accepts(&Frame {
+            resume_sequence: Some(resume),
+            ..Frame::default()
+        })
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn show_fixture(
         &mut self,
         shown: Option<Shown>,
@@ -1200,6 +1269,11 @@ impl Panel {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stage() == Stage::Starting {
+            let text = !self.draft.read(cx).value().trim().is_empty();
+            self.eager = text || !self.draft_images().is_empty();
+            return cx.notify();
+        }
         self.submit(None, window, cx);
     }
 

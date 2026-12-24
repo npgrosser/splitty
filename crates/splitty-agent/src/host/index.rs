@@ -1,6 +1,10 @@
-use super::platform::{foreground_process, live_job};
+use super::platform::{arguments, foreground_process, live_job};
 use super::*;
 use std::collections::HashMap;
+
+/// How soon a CLI that starts or ends is noticed.
+const LOOK: Duration = Duration::from_millis(150);
+
 pub(super) fn cli(command: &str) -> Option<&'static str> {
     match command {
         "codex"
@@ -50,6 +54,45 @@ pub(super) async fn frontend(shell: Option<&Identity>) -> Option<(&'static str, 
     live_job(owner, Some(cli)).then(|| (cli, owner.clone()))
 }
 
+/// Whether a CLI was started for its interface. In doubt it was not.
+fn interactive(args: &[String]) -> bool {
+    let mut args = args.iter().map(String::as_str).filter(|a| !a.is_empty());
+    let program = args.next().and_then(|a| a.rsplit('/').next());
+    if matches!(program, Some("node" | "bun")) {
+        args.next();
+    }
+    let args = args.take_while(|a| *a != "--").collect::<Vec<_>>();
+    let once = |a: &&str| {
+        matches!(
+            *a,
+            "-p" | "--print" | "-v" | "-V" | "--version" | "-h" | "--help"
+        )
+    };
+    // One word is a subcommand such as `mcp`, several are a first message.
+    let word = |a: &&str| a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    !args.iter().any(once)
+        && args.first().filter(|a| word(a)).is_none_or(|a| {
+            a.starts_with('-') || matches!(*a, "agents" | "attach" | "resume" | "fork")
+        })
+}
+
+/// Returns when another program than before is in front in one of the
+/// terminals. Reads a few small files per terminal.
+async fn moved(shells: Vec<u32>, before: Vec<Option<(&'static str, u32)>>) {
+    loop {
+        tokio::time::sleep(LOOK).await;
+        if fronts(shells.clone()).await != before {
+            return;
+        }
+    }
+}
+
+async fn fronts(shells: Vec<u32>) -> Vec<Option<(&'static str, u32)>> {
+    tokio::task::spawn_blocking(move || shells.into_iter().map(foreground_process).collect())
+        .await
+        .unwrap_or_default()
+}
+
 async fn collect(
     host: &Host,
     query: &Query,
@@ -78,6 +121,8 @@ async fn collect(
         };
         let look = identity::look(host, Some(&shell), facts, sessions, manual, memory).await;
         let Some(cli) = look.cli else { continue };
+        let client = frontend(Some(&shell)).await.map(|(_, client)| client);
+        let args = client.as_ref().and_then(arguments);
         let session = look
             .target
             .as_ref()
@@ -86,6 +131,7 @@ async fn collect(
             tab: tab.clone(),
             shown: Some(look.shown),
             compare: look.compare,
+            interactive: args.is_some_and(|args| interactive(&args)),
             backend: cli.to_owned(),
             session: session.cloned(),
             at: session.and_then(|s| {
@@ -197,6 +243,9 @@ pub(super) async fn run(
                 cat.sessions.values().cloned().collect::<Vec<_>>(),
             )
         };
+        let shells = request.tabs.iter().filter_map(|t| t.shell);
+        let shells = shells.collect::<Vec<_>>();
+        let before = fronts(shells.clone()).await;
         let mut rows = collect(&host, &request, &sessions, &mut known).await;
         let ready = started && rows.iter().all(|row| !loading.contains(&row.backend));
         if request.open {
@@ -243,6 +292,7 @@ pub(super) async fn run(
             _=tx.closed()=>return,
             result=query.changed()=>if result.is_err(){return;},
             result=events.changed()=>{if result.is_err(){return;} tokio::time::sleep(Duration::from_millis(120)).await;}
+            _=moved(shells, before)=>{}
             _=tokio::time::sleep(Duration::from_secs(1))=>{}
         }
     }
@@ -250,7 +300,38 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::cli;
+    use super::{cli, interactive};
+
+    #[test]
+    fn commands_that_print_and_end_are_not_interactive() {
+        let starts = |line: &str| {
+            let args = line.split(' ').map(|a| a.replace('_', " "));
+            interactive(&args.collect::<Vec<_>>())
+        };
+        for line in [
+            "claude",
+            "claude --dangerously-skip-permissions",
+            "claude --resume 1b9ce2e0",
+            "claude agents",
+            "claude fix_the_export",
+            "claude -- -p",
+            "codex resume --last",
+            "/usr/bin/node /opt/bin/claude -c",
+            "opencode .",
+        ] {
+            assert!(starts(line), "{line}");
+        }
+        for line in [
+            "claude --version",
+            "claude -p hello",
+            "claude --model opus --print hello",
+            "claude mcp list",
+            "codex exec run_it",
+            "node /opt/bin/claude update",
+        ] {
+            assert!(!starts(line), "{line}");
+        }
+    }
 
     #[test]
     fn recognized_clients_exclude_wrappers_and_shared_servers() {

@@ -18,6 +18,8 @@
 - [x] 1.16 Take waiting messages back into the composer (`typing.rs`; `command_tests.rs`, in-process; checked against the real CLI).
 - [x] 1.17 A picture opens at the size that it keeps (`picture.rs`; `command_tests.rs`, in-process).
 - [x] 1.18 Independent review of 1.11 to 1.17.
+- [x] 1.19 Open the chat at once and say that the agent is starting (`host/index.rs`, unit; `command_tests.rs`, in-process; checked against the real CLIs).
+- [x] 1.20 Independent review of 1.19.
 
 ## Review record
 
@@ -27,3 +29,5 @@ Scope: the difference to the commit before, in a disposable copy. Reviewer: a mo
 - **Rechecks.** Three rounds closed the remaining sequences and found no defect in the layout during a drag. Accepted: a link whose address is still being parsed while the button is down opens in its final form. It is the same link, and the time is that of one parse.
 - **Review of 1.11 to 1.17.** Same rules, with probes against the matcher of the input line and the UI tests. Probe: two messages wait, the first is taken up, and the text is scrolled when they are taken back. Expected: the second message only. Observed: both. Five findings, all fixed: comparing and emptying a line that is not fully in sight, going on while somebody types there, hidden agent choices in the menu for new tabs, and a late move of the keyboard.
 - **Rechecks.** Two rounds. The first found emoji that were taken for one another, a picture added while the line was emptied, and drafts lost when the integration is turned off. All fixed, the last round passed.
+- **Review of 1.19.** Same rules, with probes against the UI tests. Probe: Enter while the CLI starts, then its session list opens and another conversation is chosen. Expected: nothing is sent. Observed: the message went into that conversation. Four findings fixed: this one, typing lost in a chat that is used again, a question drawn before the chat was there, and the send button. Accepted: a host on macOS cannot read arguments, so the chat opens after a second there, and a single word after the CLI counts as a subcommand.
+- **Rechecks.** Two rounds. The first still lost typing while the host had not confirmed the wake of the chat. A start now does not wait for that. The last round passed.
