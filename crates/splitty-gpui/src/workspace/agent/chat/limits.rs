@@ -513,34 +513,46 @@ mod view_tests {
         });
     }
 
+    /// Out of sight it rests, whatever its agent does meanwhile.
     #[test]
     fn a_chat_that_returns_waits_for_its_host() {
-        with_chat(|window, view, panel, mut requests| {
-            pass(window, 2000);
-            allow(window, &view, true);
-            host(window, &panel, |frame| {
-                frame.limits = numbers();
-                frame.resume_sequence = Some(0);
-                frame.manual_resume = true;
-            });
-            assert_eq!(asked(&mut requests), [false]);
-            let toggle = |window: &mut VisualTestContext| {
-                update(window, &view, |workspace, window, cx| {
-                    workspace.toggle_focused_agent(window, cx)
-                });
+        for terminal in [true, false] {
+            with_chat(|window, view, panel, mut requests| {
                 pass(window, 2000);
-            };
-            toggle(window);
-            toggle(window);
-            // What it still shows is from before.
-            assert!(asked(&mut requests).is_empty());
-            assert!(window.debug_bounds("agent-limits").is_none());
-            host(window, &panel, |_| {});
-            assert!(asked(&mut requests).is_empty());
-            host(window, &panel, |frame| frame.resume_sequence = Some(1));
-            assert_eq!(asked(&mut requests), [false]);
-            assert!(window.debug_bounds("agent-limits").is_some());
-        });
+                allow(window, &view, true);
+                host(window, &panel, |frame| {
+                    frame.limits = numbers();
+                    frame.resume_sequence = Some(0);
+                    frame.manual_resume = true;
+                });
+                assert_eq!(asked(&mut requests), [false]);
+                let turn = |window: &mut VisualTestContext, away: bool| {
+                    update(window, &view, |workspace, window, cx| match away {
+                        _ if terminal => workspace.toggle_focused_agent(window, cx),
+                        true => workspace.show_settings(window, cx),
+                        false => workspace.close_settings(window, cx),
+                    });
+                    pass(window, 2000);
+                };
+                turn(window, true);
+                assert!(matches!(requests.try_recv(), Ok(Request::Suspend(_))));
+                report(window, &view, "working", 1);
+                report(window, &view, "done", 2);
+                pass(window, 2000);
+                turn(window, false);
+                // What it still shows is from before.
+                assert!(asked(&mut requests).is_empty());
+                assert!(window.debug_bounds("agent-limits").is_none());
+                host(window, &panel, |_| {});
+                assert!(asked(&mut requests).is_empty());
+                host(window, &panel, |frame| frame.resume_sequence = Some(1));
+                assert_eq!(asked(&mut requests), [false]);
+                assert!(window.debug_bounds("agent-limits").is_some());
+                pass(window, 10_000);
+                host(window, &panel, |_| {});
+                assert!(asked(&mut requests).is_empty());
+            });
+        }
     }
 
     #[test]

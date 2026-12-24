@@ -3385,40 +3385,50 @@ fn a_held_message_does_not_go_out_long_after_its_enter() {
     }
 }
 
+/// The overview cannot say anything about a terminal whose process nobody
+/// knows. That does not mean that its agent has ended.
 #[test]
 fn the_terminal_is_back_when_the_agent_of_a_resting_chat_has_ended() {
-    with_view(|window, view| {
-        let mut receiver = setup(window, &view, attached_model());
-        let mut cli = Cli::default();
-        let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
-        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
-        update(window, &view, |w, window, cx| w.show_settings(window, cx));
-        pass(window, 0);
-        let _wake = rests(requests.try_recv().ok());
-        let shown = |window: &mut VisualTestContext| {
-            update(window, &view, |w, _, _| {
-                w.panes.values().any(|p| p.show_agent)
-            })
-        };
-        // A restart of the CLI is no end, but the tab says that it is gone.
-        let named = |window: &mut VisualTestContext| {
+    for known in [true, false] {
+        with_view(|window, view| {
+            let model = if known {
+                agent_model()
+            } else {
+                attached_model()
+            };
+            let mut receiver = setup(window, &view, model);
+            let mut cli = Cli::default();
+            let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window
+                .update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
+            update(window, &view, |w, window, cx| w.show_settings(window, cx));
+            pass(window, 0);
+            let _wake = rests(requests.try_recv().ok());
+            let shown = |window: &mut VisualTestContext| {
+                update(window, &view, |w, _, _| {
+                    w.panes.values().any(|p| p.show_agent)
+                })
+            };
+            // A restart of the CLI is no end, but the tab says that it is gone.
+            let named = |window: &mut VisualTestContext| {
+                update(window, &view, |w, _, cx| {
+                    w.panes.keys().any(|key| w.pane_agent(key, cx).is_some())
+                })
+            };
+            update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
+            assert!(!named(window));
+            pass(window, 500);
             update(window, &view, |w, _, cx| {
-                w.panes.keys().any(|key| w.pane_agent(key, cx).is_some())
-            })
-        };
-        update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
-        assert!(!named(window));
-        pass(window, 500);
-        update(window, &view, |w, _, cx| {
-            w.fixture_running(&["p0"], true, cx)
+                w.fixture_running(&["p0"], true, cx)
+            });
+            assert!(named(window));
+            pass(window, 1100);
+            assert!(shown(window));
+            update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
+            pass(window, 1100);
+            assert_eq!(shown(window), !known);
         });
-        assert!(named(window));
-        pass(window, 1100);
-        assert!(shown(window));
-        update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
-        pass(window, 1100);
-        assert!(!shown(window));
-    });
+    }
 }
 
 #[test]

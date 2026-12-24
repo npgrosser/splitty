@@ -372,13 +372,14 @@ impl Workspace {
     }
 
     /// Whether an agent runs in this terminal. `None` while its host has no
-    /// answer.
+    /// answer, and where nobody can ask since its process is not known.
     pub(super) fn agent_runs(&self, view: &PaneView) -> Option<bool> {
         let source = self.agents.sources.get(&view.route.source_token())?;
         let index = Some(&source.index).filter(|i| !i.failed)?;
         // A CLI is there before its sessions are listed.
         let runs = self.agent_row(view).is_some();
-        (runs || index.ready).then_some(runs)
+        let shell = || endpoint(self.model.as_ref()?, &view.route)?.pid();
+        (runs || (index.ready && shell().is_some())).then_some(runs)
     }
 
     /// What the overview says about the agent of this terminal.
