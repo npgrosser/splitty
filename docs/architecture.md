@@ -310,7 +310,7 @@ Pending key-repeat normalization survives batch boundaries; XIM handling and
 event order remain platform responsibilities. No second Splitty ingress queue,
 input replay or scheduler policy is added to the terminal/domain model. The
 published external source, license and patch provenance live under
-`vendor/gpui-pre-linux`, outside workspace membership; the application still
+`vendor/gpui_platform_linux`, outside workspace membership; the application still
 depends on GPUI Kit through its existing seam. Dependency updates must preserve
 the platform regressions and actual multi-source input/observation acceptance.
 

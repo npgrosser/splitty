@@ -561,21 +561,20 @@ impl Workspace {
         };
         let commands = self.commands.clone();
         cx.defer(move |cx| {
-            let Some((id, presence)) = crate::windows::Windows::open(cx) else {
-                return;
-            };
-            let opened = commands.try_send(WorkerCommand::new(
-                owner,
-                Command::OpenWindow {
-                    window: id,
-                    presence,
-                    start,
-                },
-            ));
-            if opened.is_err() {
-                // The worker never heard of the window: it has nothing to show.
-                crate::windows::Windows::abandon(id, cx);
-            }
+            crate::windows::Windows::open(cx, move |id, presence, cx| {
+                let opened = commands.try_send(WorkerCommand::new(
+                    owner,
+                    Command::OpenWindow {
+                        window: id,
+                        presence,
+                        start,
+                    },
+                ));
+                if opened.is_err() {
+                    // The worker never heard of the window: it has nothing to show.
+                    crate::windows::Windows::abandon(id, cx);
+                }
+            });
         });
     }
 }

@@ -3,7 +3,7 @@
 //! window closes by handing its Screens over.
 use super::{Commands, Update, WorkerLink, Workspace};
 use crate::windows::Windows;
-use gpui_kit::{App, AppContext, Entity, EntityId, TestAppContext, WindowOptions};
+use gpui_kit::{App, AppContext, Entity, EntityId, Task, TestAppContext, WindowOptions};
 use splitty_client_core::keymap::Command as KeyCommand;
 use splitty_client_core::native_workspace::{
     Command as WorkerCommand, CommandKind, WindowPresenceCell, WindowStart,
@@ -15,15 +15,15 @@ use uuid::Uuid;
 
 const SECOND: WindowId = WindowId::new(1);
 
-fn open_test_window(id: WindowId, link: WorkerLink, cx: &mut App) -> anyhow::Result<()> {
-    cx.open_window(WindowOptions::default(), |window, cx| {
+fn open_test_window(id: WindowId, link: WorkerLink, cx: &mut App) -> Task<anyhow::Result<()>> {
+    let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
         let view = cx.new(|cx| {
             Workspace::new_in_app(false, Arc::new(AtomicBool::new(false)), link, window, cx)
         });
         Windows::register(id, window.window_handle(), &view, cx);
         cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-    })?;
-    Ok(())
+    });
+    cx.spawn(async move |_| opening.await.map(drop))
 }
 
 /// An application with its first window, and what its windows send.
@@ -43,8 +43,10 @@ fn application() -> (TestAppContext, mpsc::Receiver<WorkerCommand>) {
     let first = link.for_window(WindowId::FIRST, WindowPresenceCell::default());
     app.update(|cx| {
         Windows::start(link, stream, open_test_window, cx);
-        open_test_window(WindowId::FIRST, first, cx).unwrap();
+        open_test_window(WindowId::FIRST, first, cx).detach();
     });
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
     (app, sent)
 }
 
@@ -180,6 +182,67 @@ fn a_screen_changes_windows_with_its_terminal_view() {
             && matches!(command.kind(), CommandKind::SwitchScreen(screen) if screen == &keys[1])
     }));
     assert!(!shown.iter().any(|command| command.window() == SECOND));
+}
+
+// The worker hears of a window once it is open, so nothing it sends is lost,
+// and a window the worker cannot be told of goes again.
+#[test]
+fn a_new_window_is_open_before_the_worker_hears_of_it() {
+    let (mut app, mut commands) = application();
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    sent(&mut commands);
+    let new_window = |app: &mut TestAppContext| {
+        let (handle, view) = app
+            .update(|cx| Windows::ui_test_window(WindowId::FIRST, cx))
+            .unwrap();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.run_command(KeyCommand::NewWindow, window, cx)
+                    });
+                })
+                .unwrap()
+        });
+    };
+    let announced = |commands: &mut mpsc::Receiver<WorkerCommand>| {
+        sent(commands)
+            .iter()
+            .any(|command| matches!(command.kind(), CommandKind::OpenWindow { .. }))
+    };
+
+    new_window(&mut app);
+    assert_eq!(app.update(|cx| Windows::count(cx)), 1, "still on its way");
+    assert!(!announced(&mut commands));
+    // From the step on in which it counts, the worker knows it: no window
+    // takes itself for one of two while the worker has only heard of one.
+    while app.update(|cx| Windows::count(cx)) == 1 {
+        assert!(app.executor().tick(), "the window opens");
+    }
+    assert!(announced(&mut commands));
+    app.run_until_parked();
+
+    // The worker can refuse it.
+    let refused = Update::ForWindow {
+        window: SECOND,
+        update: Box::new(Update::WindowClosed { window: SECOND }),
+    };
+    app.update(|cx| Windows::ui_test_deliver(refused, cx));
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1, "no window is left without a model");
+    new_window(&mut app);
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| Windows::count(cx)), 2);
+
+    drop(commands);
+    new_window(&mut app);
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| Windows::count(cx)), 2);
+    assert_eq!(app.windows().len(), 2, "no window is left without a worker");
 }
 
 #[test]

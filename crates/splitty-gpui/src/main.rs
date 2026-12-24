@@ -559,17 +559,17 @@ fn open_window(
     id: splitty_client_core::workspace::WindowId,
     link: workspace::WorkerLink,
     cx: &mut App,
-) -> anyhow::Result<()> {
+) -> Task<anyhow::Result<()>> {
     let look = *cx.global::<WindowLook>();
     // Where the platform lets the application place a window, each one opens
     // a step beside the last instead of exactly over it.
-    let mut bounds = WindowBounds::centered(size(px(1200.), px(760.)), cx);
+    let mut bounds = WindowBounds::centered(None, size(px(1200.), px(760.)), cx);
     if let WindowBounds::Windowed(bounds) = &mut bounds {
         let step = px(28. * f32::from(u8::try_from(id.ordinal() % 8).unwrap_or_default()));
         bounds.origin.x += step;
         bounds.origin.y += step;
     }
-    gpui_kit::open_window(
+    let opening = gpui_kit::open_window(
         WindowOptions {
             app_id: cfg!(target_os = "linux").then(|| "splitty".into()),
             window_bounds: Some(bounds),
@@ -608,8 +608,8 @@ fn open_window(
                 )
             })
         },
-    )?;
-    Ok(())
+    );
+    cx.spawn(async move |_| opening.await.map(drop))
 }
 
 enum OwnedWorker {
@@ -754,7 +754,6 @@ fn main() -> anyhow::Result<()> {
         if handoff.is_some() {
             cx.set_global(workspace::HandoffDesktop);
         }
-        cx.set_global(DesktopAppearance::detect(cx));
         cx.set_global(WindowLook {
             title_bar_style: startup_title_bar_style,
             window_decoration: startup_window_decoration,
@@ -767,98 +766,125 @@ fn main() -> anyhow::Result<()> {
             None,
             cx,
         );
-        let result = gpui_kit::open_window(
-            WindowOptions {
-                // Match the installed splitty.desktop entry on Wayland and X11.
-                app_id: cfg!(target_os = "linux").then(|| "splitty".into()),
-                window_bounds: Some(WindowBounds::centered(size(px(1200.), px(760.)), cx)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(
-                        if probe {
-                            "Splitty native UI probe"
-                        } else if cfg!(target_os = "windows") {
-                            "Splitty · Windows preview"
-                        } else {
-                            "Splitty · Local"
+        // The toolkit looks up the installed system font in a deferred step;
+        // this one follows it and takes the name over.
+        cx.defer(|cx| cx.set_global(DesktopAppearance::detect(cx)));
+        cx.spawn(async move |cx| {
+            // Deferred steps run when an update ends. This update ends before
+            // the window is built, which reads both names.
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        // Match the installed splitty.desktop entry on Wayland and X11.
+                        app_id: cfg!(target_os = "linux").then(|| "splitty".into()),
+                        window_bounds: Some(WindowBounds::centered(
+                            None,
+                            size(px(1200.), px(760.)),
+                            cx,
+                        )),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some(
+                                if probe {
+                                    "Splitty native UI probe"
+                                } else if cfg!(target_os = "windows") {
+                                    "Splitty · Windows preview"
+                                } else {
+                                    "Splitty · Local"
+                                }
+                                .into(),
+                            ),
+                            appears_transparent: custom_titlebar,
+                            traffic_light_position: custom_titlebar.then_some(MACOS_TRAFFIC_LIGHTS),
+                        }),
+                        app_owns_titlebar_drag: custom_titlebar,
+                        show: !cfg!(target_os = "windows") || probe,
+                        focus: !cfg!(target_os = "windows") || probe,
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        if let Some(gpu) = window.gpu_specs() {
+                            eprintln!(
+                                "{}",
+                                serde_json::json!({
+                                    "nativeGraphics": {
+                                        "device": gpu.device_name,
+                                        "software": gpu.is_software_emulated,
+                                        "driver": gpu.driver_name,
+                                        "driverInfo": gpu.driver_info,
+                                    }
+                                })
+                            );
                         }
-                        .into(),
-                    ),
-                    appears_transparent: custom_titlebar,
-                    traffic_light_position: custom_titlebar.then_some(MACOS_TRAFFIC_LIGHTS),
-                }),
-                app_owns_titlebar_drag: custom_titlebar,
-                show: !cfg!(target_os = "windows") || probe,
-                focus: !cfg!(target_os = "windows") || probe,
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| {
-                if let Some(gpu) = window.gpu_specs() {
-                    eprintln!(
-                        "{}",
-                        serde_json::json!({
-                            "nativeGraphics": {
-                                "device": gpu.device_name,
-                                "software": gpu.is_software_emulated,
-                                "driver": gpu.driver_name,
-                                "driverInfo": gpu.driver_info,
-                            }
+                        let (view, workspace): (AnyView, Option<Entity<workspace::Workspace>>) =
+                            if probe {
+                                let view = cx.new(|cx| {
+                                    let (probe, owned_worker) = app::Probe::new(
+                                        smoke,
+                                        web,
+                                        reported_outcome,
+                                        screenshot,
+                                        window,
+                                        cx,
+                                    );
+                                    *launched_worker.borrow_mut() =
+                                        Some(OwnedWorker::Probe(owned_worker));
+                                    probe
+                                });
+                                (view.into(), None)
+                            } else {
+                                let mut served = None;
+                                let workspace = cx.new(|cx| {
+                                    let (workspace, owned_worker, link, updates) =
+                                        workspace::Workspace::new(
+                                            workspace_smoke,
+                                            reported_outcome,
+                                            backend,
+                                            window,
+                                            cx,
+                                        );
+                                    *launched_worker.borrow_mut() =
+                                        Some(OwnedWorker::Workspace(owned_worker));
+                                    served = Some((link, updates));
+                                    workspace
+                                });
+                                // Every window of the application reads the worker's one
+                                // stream through the registry; this is its first.
+                                if let Some((link, updates)) = served {
+                                    windows::Windows::start(link, updates, open_window, cx);
+                                    windows::Windows::register(
+                                        splitty_client_core::workspace::WindowId::FIRST,
+                                        window.window_handle(),
+                                        &workspace,
+                                        cx,
+                                    );
+                                }
+                                (workspace.clone().into(), Some(workspace))
+                            };
+                        cx.new(|cx| {
+                            RootView::new(
+                                view,
+                                workspace.as_ref(),
+                                startup_title_bar_style,
+                                startup_window_decoration,
+                                window,
+                                cx,
+                            )
                         })
-                    );
+                    },
+                )
+            });
+            let opened = opening.await;
+            cx.update(|cx| match opened {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    eprintln!("Cannot open native GPUI window: {error:#}");
+                    *reported_window_error.borrow_mut() = Some(error);
+                    cx.quit();
                 }
-                let (view, workspace): (AnyView, Option<Entity<workspace::Workspace>>) = if probe {
-                    let view = cx.new(|cx| {
-                        let (probe, owned_worker) =
-                            app::Probe::new(smoke, web, reported_outcome, screenshot, window, cx);
-                        *launched_worker.borrow_mut() = Some(OwnedWorker::Probe(owned_worker));
-                        probe
-                    });
-                    (view.into(), None)
-                } else {
-                    let mut served = None;
-                    let workspace = cx.new(|cx| {
-                        let (workspace, owned_worker, link, updates) = workspace::Workspace::new(
-                            workspace_smoke,
-                            reported_outcome,
-                            backend,
-                            window,
-                            cx,
-                        );
-                        *launched_worker.borrow_mut() = Some(OwnedWorker::Workspace(owned_worker));
-                        served = Some((link, updates));
-                        workspace
-                    });
-                    // Every window of the application reads the worker's one
-                    // stream through the registry; this is its first.
-                    if let Some((link, updates)) = served {
-                        windows::Windows::start(link, updates, open_window, cx);
-                        windows::Windows::register(
-                            splitty_client_core::workspace::WindowId::FIRST,
-                            window.window_handle(),
-                            &workspace,
-                            cx,
-                        );
-                    }
-                    (workspace.clone().into(), Some(workspace))
-                };
-                cx.new(|cx| {
-                    RootView::new(
-                        view,
-                        workspace.as_ref(),
-                        startup_title_bar_style,
-                        startup_window_decoration,
-                        window,
-                        cx,
-                    )
-                })
-            },
-        );
-        if let Err(error) = result {
-            eprintln!("Cannot open native GPUI window: {error:#}");
-            *reported_window_error.borrow_mut() = Some(error);
-            cx.quit();
-        }
-        cx.activate(true);
+            });
+        })
+        .detach();
     });
     if let Some(worker) = worker.borrow_mut().take() {
         worker.shutdown()?;

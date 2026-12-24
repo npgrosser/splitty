@@ -24,8 +24,13 @@ use tokio::sync::mpsc;
 /// Screen. A view nobody took belonged to a Screen that closed.
 const PARKED_FOR: Duration = Duration::from_secs(5);
 
-/// Opens the platform window of window `id` on the worker `link` leads to.
-pub(crate) type Opener = fn(WindowId, WorkerLink, &mut App) -> anyhow::Result<()>;
+/// Opens the platform window of window `id` on the worker `link` leads to, in a
+/// later turn of the event loop, and registers it while building it. The task
+/// ends once the window is open.
+pub(crate) type Opener = fn(WindowId, WorkerLink, &mut App) -> Task<anyhow::Result<()>>;
+
+/// Tells the worker of a window.
+type Announcement = Box<dyn FnOnce(&mut App)>;
 
 struct Entry {
     id: WindowId,
@@ -50,6 +55,8 @@ pub(crate) struct Windows {
     /// The first window's link; every other window's is made from it.
     link: WorkerLink,
     open: Opener,
+    /// The windows that are on their way, each announced once it is open.
+    opening: HashMap<WindowId, Announcement>,
     parked: HashMap<PaneKey, Parked>,
     /// The latest of each update that brings state every window shows.
     state: HashMap<Discriminant<Update>, Update>,
@@ -73,6 +80,7 @@ impl Windows {
             next: 1,
             link,
             open,
+            opening: HashMap::new(),
             parked: HashMap::new(),
             state: HashMap::new(),
             _pump: pump,
@@ -105,6 +113,10 @@ impl Windows {
             });
             windows.active.retain(|active| *active != id);
             windows.active.insert(0, id);
+            if let Some(announce) = windows.opening.remove(&id) {
+                // Runs when the window is complete, before any other event.
+                cx.defer(announce);
+            }
         }
     }
 
@@ -150,22 +162,36 @@ impl Windows {
         }
     }
 
-    /// Open another window. The window that asks tells the worker what the
-    /// new one holds, under the ID this returns.
-    pub(crate) fn open(cx: &mut App) -> Option<(WindowId, WindowPresenceCell)> {
-        let windows = Self::get_mut(cx)?;
+    /// Open another window. `opened` tells the worker what it holds, under the
+    /// ID it gets, in the step in which it opens: what the worker sends a window
+    /// before that would be dropped, and a window the worker does not know yet
+    /// would already count.
+    pub(crate) fn open(
+        cx: &mut App,
+        opened: impl FnOnce(WindowId, WindowPresenceCell, &mut App) + 'static,
+    ) {
+        let Some(windows) = Self::get_mut(cx) else {
+            return;
+        };
         let id = WindowId::new(windows.next);
         windows.next += 1;
         let presence = WindowPresenceCell::default();
         let link = windows.link.for_window(id, presence.clone());
         let open = windows.open;
-        match open(id, link, cx) {
-            Ok(()) => Some((id, presence)),
-            Err(error) => {
+        let announce = Box::new(move |cx: &mut App| opened(id, presence, cx));
+        windows.opening.insert(id, announce);
+        let opening = open(id, link, cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
                 eprintln!("Cannot open another window: {error:#}");
-                None
+                cx.update(|cx| {
+                    if let Some(windows) = Self::get_mut(cx) {
+                        windows.opening.remove(&id);
+                    }
+                });
             }
-        }
+        })
+        .detach();
     }
 
     /// The worker removed window `id`: its platform window goes.

@@ -22,8 +22,8 @@ below describes the earlier Alacritty executable, not current performance.
 
 ## Build and run
 
-The app pins [GPUI Kit 0.9.0](https://docs.rs/crate/gpui-kit/0.9.0/source/Cargo.toml)
-(which pins `gpui-pre` 0.3.11) and
+The app pins [GPUI Kit 1.1.0](https://docs.rs/crate/gpui-kit/1.1.0/source/Cargo.toml)
+(which pins `gpui` 0.3.0) and
 [`libghostty-vt` 1.0.0](https://github.com/ghostty-org/ghostty/releases/tag/vt-1.0.0).
 The optional offscreen experiment pins the
 [cef 156.3.0 crate](https://docs.rs/crate/cef/156.3.0+156.0.15).
@@ -2033,7 +2033,8 @@ No slow reconciliation or poll-task termination was observed. The pinned X11
 drain-until-empty loop starved foreground runnables; this was not a remote
 collector or terminal-emulator workaround.
 
-The explicit `gpui-pre-linux` patch bounds each native pass to 32 raw events,
+The explicit Linux platform patch (then `gpui-pre-linux`, now
+`gpui_platform_linux`) bounds each native pass to 32 raw events,
 retains trailing repeat/keymap state and schedules one explicitly woken weak
 continuation for buffered XCB events. Application queue sizes, source authority,
 input ordering and replay policy are unchanged. The published archive checksum,

@@ -714,7 +714,7 @@ fn capture(window: &Window, path: &std::path::Path) -> anyhow::Result<()> {
     {
         let image = window.render_to_image().map_err(|error| {
             #[cfg(target_os = "linux")]
-            { anyhow::anyhow!("GPUI snapshot 0.3.11 does not implement native-window capture on Linux; use external compositor/window capture. Requested screenshot was not produced: {error}") }
+            { anyhow::anyhow!("GPUI does not implement native-window capture on Linux; use external compositor/window capture. Requested screenshot was not produced: {error}") }
             #[cfg(not(target_os = "linux"))]
             { anyhow::anyhow!("Native-window capture failed; requested screenshot was not produced: {error}") }
         })?;

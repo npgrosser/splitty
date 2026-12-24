@@ -1,9 +1,9 @@
 // From:
 // https://github.com/zed-industries/zed/blob/56daba28d40301ee4c05546fadb691d070b7b2b6/crates/gpui/examples/window_shadow.rs
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, Edges, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, RenderOnce, ResizeEdge, Size, Styled as _, Tiling,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, BoxShadow, Corners, CursorStyle, Decorations, Edges, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    ResizeEdge, Size, Styled as _, Tiling, Window, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTheme;
@@ -28,14 +28,43 @@ pub fn window_border_widths(window: &Window) -> Edges<Pixels> {
 }
 /// Half-width of the resize hit band on each side of the visible frame (inner border).
 const RESIZE_HIT_SIZE: Pixels = px(4.0);
-/// Client radii are opt-in; the platform renderer must clip the window contents.
-pub(crate) const BORDER_RADIUS: Pixels = px(0.0);
+
+/// The window's current corner radii: the radius set with
+/// [`set_window_corner_radius`], else the theme's `window.radius`
+/// ([`crate::Theme::window_radius`]), for every corner of a client-decorated
+/// window that isn't next to a tiled edge, zero otherwise.
+///
+/// GPUI clips overflowing children to a rectangular content mask, so a non-zero
+/// radius only rounds the frame itself. Elements with a background that touch a
+/// window corner (the root surface, [`crate::TitleBar`], an application's bottom
+/// bar) must round that corner too, for example
+/// `div().rounded_bl(radii.bottom_left)`, unless the platform's renderer clips
+/// the window's content to the frame. The default stays square.
+pub fn window_corner_radii(window: &Window, cx: &App) -> Corners<Pixels> {
+    let radius = crate::root::WindowState::try_read(window, cx)
+        .and_then(|state| state.corner_radius)
+        .unwrap_or(cx.theme().window_radius);
+    corner_radii(radius, window.window_decorations())
+}
+
+fn corner_radii(radius: Pixels, decorations: Decorations) -> Corners<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Corners::default();
+    };
+    let corner = |rounded: bool| if rounded { radius } else { px(0.0) };
+    Corners {
+        top_left: corner(!tiling.top && !tiling.left),
+        top_right: corner(!tiling.top && !tiling.right),
+        bottom_left: corner(!tiling.bottom && !tiling.left),
+        bottom_right: corner(!tiling.bottom && !tiling.right),
+    }
+}
 
 /// Set this window's client frame radius without changing the component theme.
 pub fn set_window_corner_radius(window: &mut Window, cx: &mut App, radius: Pixels) {
     crate::root::WindowState::try_update(window, cx, |state, _, cx| {
-        if state.corner_radius != radius {
-            state.corner_radius = radius;
+        if state.corner_radius != Some(radius) {
+            state.corner_radius = Some(radius);
             cx.notify();
         }
     });
@@ -61,7 +90,6 @@ pub fn window_border() -> WindowBorder {
 #[derive(IntoElement)]
 pub struct WindowBorder {
     shadow_size: Pixels,
-    corner_radius: Pixels,
     resize_hit_size: Pixels,
     children: Vec<AnyElement>,
 }
@@ -70,7 +98,6 @@ impl Default for WindowBorder {
     fn default() -> Self {
         Self {
             shadow_size: SHADOW_SIZE,
-            corner_radius: BORDER_RADIUS,
             resize_hit_size: RESIZE_HIT_SIZE,
             children: Vec::new(),
         }
@@ -80,12 +107,6 @@ impl Default for WindowBorder {
 impl WindowBorder {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Set the visible frame radius, independent of content theme radii.
-    pub fn corner_radius(mut self, radius: Pixels) -> Self {
-        self.corner_radius = radius;
-        self
     }
 
     /// Set the shadow size for typical Linux client-side decorations.
@@ -183,19 +204,24 @@ impl ParentElement for WindowBorder {
 impl RenderOnce for WindowBorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let decorations = window.window_decorations();
-        let mut children = self.children;
+        let children = self.children;
         if !uses_client_border(decorations) {
             // A live CSD -> SSD transition must also withdraw the old GTK
             // frame extents and silhouette, not just stop drawing the border.
             #[cfg(target_os = "linux")]
             {
                 window.set_client_inset(px(0.0));
-                window.set_client_corner_radii(gpui::Corners::default());
+                window.set_client_corner_radii(Corners::default());
             }
-            return match children.len() {
-                1 => children.pop().unwrap(),
-                _ => div().size_full().children(children).into_any_element(),
-            };
+            // Keep the same `window-backdrop` id as the client-decorated frame below. The
+            // decorations can change at runtime (an app switching to server-side decorations,
+            // or a compositor granting a different mode), and without the shared id every
+            // element id path in the window would change, dropping all keyed element state.
+            return div()
+                .id("window-backdrop")
+                .size_full()
+                .children(children)
+                .into_any_element();
         }
         let Decorations::Client { tiling } = decorations else {
             unreachable!("client border requires client decorations");
@@ -212,48 +238,18 @@ impl RenderOnce for WindowBorder {
             self.shadow_size
         };
         let resize_hit_size = self.resize_hit_size;
-        let radius = self.corner_radius;
-        window.set_client_corner_radii(gpui::Corners {
-            top_left: if tiling.top || tiling.left {
-                px(0.)
-            } else {
-                radius
-            },
-            top_right: if tiling.top || tiling.right {
-                px(0.)
-            } else {
-                radius
-            },
-            bottom_left: if tiling.bottom || tiling.left {
-                px(0.)
-            } else {
-                radius
-            },
-            bottom_right: if tiling.bottom || tiling.right {
-                px(0.)
-            } else {
-                radius
-            },
-        });
         window.set_client_inset(platform_inset);
+        let radii = window_corner_radii(window, cx);
+        // Lets the compositor treat the rounded corners as transparent.
+        window.set_client_corner_radii(radii);
         let window_size = window.window_bounds().get_bounds().size;
         let is_window_active = window.is_window_active();
-        let border_color = if cx.theme().window_border.a > 0. {
-            cx.theme().window_border
-        } else if cx.theme().is_dark() {
-            Hsla {
-                h: 0.,
-                s: 0.,
-                l: 0.2,
-                a: 1.0,
-            }
-        } else {
-            Hsla {
-                h: 0.,
-                s: 0.,
-                l: 0.8,
-                a: 1.0,
-            }
+        // A theme without a border color still needs the line the layout
+        // reserves, or a gap would show between the content and the shadow.
+        let border_color = match cx.theme().window_border {
+            color if color.a > 0. => color,
+            _ if cx.theme().is_dark() => gpui::hsla(0., 0., 0.2, 1.),
+            _ => gpui::hsla(0., 0., 0.8, 1.),
         };
 
         div()
@@ -262,13 +258,15 @@ impl RenderOnce for WindowBorder {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(!(tiling.top || tiling.right), |div| div.rounded_tr(radius))
-            .when(!(tiling.top || tiling.left), |div| div.rounded_tl(radius))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .when(!tiling.top, |div| div.pt(visual_shadow))
             .when(!tiling.bottom, |div| div.pb(visual_shadow))
             .when(!tiling.left, |div| div.pl(visual_shadow))
             .when(!tiling.right, |div| div.pr(visual_shadow))
-            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 let Decorations::Client { tiling } = window.window_decorations() else {
                     return;
                 };
@@ -283,11 +281,21 @@ impl RenderOnce for WindowBorder {
                 let insets = client_frame_insets(platform_inset, &tiling);
 
                 match resize_edge(pos, size, insets, &tiling, resize_hit_size) {
-                    Some(edge) => window.start_window_resize(edge),
+                    Some(edge) => {
+                        gpui_base::TextSelection::end(window, cx);
+                        cx.stop_active_drag(window);
+                        cx.stop_propagation();
+                        window.start_window_resize(edge);
+                    }
                     None => {}
                 };
             })
             .size_full()
+            .when(!tiling.is_tiled(), |parent| {
+                let opacity = if is_window_active { 1.0 } else { 0.7 };
+                let insets = client_frame_insets(visual_shadow, &tiling);
+                parent.child(frame_shadow(window_size, insets, radii, opacity))
+            })
             .child(
                 div()
                     .cursor(CursorStyle::default())
@@ -295,55 +303,15 @@ impl RenderOnce for WindowBorder {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(!(tiling.top || tiling.right), |div| div.rounded_tr(radius))
-                    .when(!(tiling.top || tiling.left), |div| div.rounded_tl(radius))
-                    .when(!(tiling.bottom || tiling.right), |div| {
-                        div.rounded_br(radius)
-                    })
-                    .when(!(tiling.bottom || tiling.left), |div| {
-                        div.rounded_bl(radius)
-                    })
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .border_color(border_color)
                     .when(!tiling.top, |div| div.border_t(BORDER_SIZE))
                     .when(!tiling.bottom, |div| div.border_b(BORDER_SIZE))
                     .when(!tiling.left, |div| div.border_l(BORDER_SIZE))
                     .when(!tiling.right, |div| div.border_r(BORDER_SIZE))
-                    .when(!tiling.is_tiled(), |div| {
-                        let opacity = if is_window_active { 1.0 } else { 0.7 };
-                        div.shadow(vec![
-                            // Keep the effective outer reach below SHADOW_SIZE. GPUI
-                            // does not grow the paint bounds for blur, so a larger blur
-                            // or offset would be visibly cut off by the window surface.
-                            gpui::BoxShadow {
-                                color: Hsla {
-                                    h: 0.,
-                                    s: 0.,
-                                    l: 0.,
-                                    a: 0.18 * opacity,
-                                },
-                                // GNOME-style ambient shadow: horizontally centered
-                                // with only a slight downward bias.
-                                blur_radius: px(10.),
-                                spread_radius: px(-1.),
-                                offset: point(px(0.0), px(2.0)),
-                                inset: false,
-                            },
-                            // The contact layer adds definition without increasing the
-                            // space between the content and the outer window bounds.
-                            gpui::BoxShadow {
-                                color: Hsla {
-                                    h: 0.,
-                                    s: 0.,
-                                    l: 0.,
-                                    a: 0.18 * opacity,
-                                },
-                                blur_radius: px(3.),
-                                spread_radius: px(0.),
-                                offset: point(px(0.0), px(1.0)),
-                                inset: false,
-                            },
-                        ])
-                    })
                     .on_mouse_move(|_e, _, cx| {
                         cx.stop_propagation();
                     })
@@ -362,6 +330,141 @@ impl RenderOnce for WindowBorder {
     }
 }
 
+/// The frame's drop shadow, cast only around the frame.
+///
+/// GPUI paints a box shadow under the whole box that casts it, so a shadow
+/// cast by the frame itself would show through a translucent window, darkening
+/// its content. A box the size of the frame casts the shadow instead, inside
+/// clips that cover only the space around the frame.
+fn frame_shadow(
+    window_size: Size<Pixels>,
+    insets: Edges<Pixels>,
+    radii: Corners<Pixels>,
+    opacity: f32,
+) -> AnyElement {
+    let frame = frame_bounds(window_size, insets);
+    // Laid out in the padded content box, like the resize hit zones.
+    let frame_origin = point(insets.left, insets.top);
+    let shadows = vec![
+        // Keep the effective outer reach below SHADOW_SIZE. GPUI
+        // does not grow the paint bounds for blur, so a larger blur
+        // or offset would be visibly cut off by the window surface.
+        BoxShadow {
+            color: Hsla {
+                h: 0.,
+                s: 0.,
+                l: 0.,
+                a: 0.18 * opacity,
+            },
+            // GNOME-style ambient shadow: horizontally centered
+            // with only a slight downward bias.
+            blur_radius: px(10.),
+            spread_radius: px(-1.),
+            offset: point(px(0.0), px(2.0)),
+            inset: false,
+        },
+        // The contact layer adds definition without increasing the
+        // space between the content and the outer window bounds.
+        BoxShadow {
+            color: Hsla {
+                h: 0.,
+                s: 0.,
+                l: 0.,
+                a: 0.18 * opacity,
+            },
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            offset: point(px(0.0), px(1.0)),
+            inset: false,
+        },
+    ];
+    div()
+        .absolute()
+        .size_full()
+        .children(
+            shadow_regions(window_size, insets, radii)
+                .into_iter()
+                .map(|region| {
+                    let origin = region.origin - frame_origin;
+                    let caster = frame.origin - region.origin;
+                    div()
+                        .absolute()
+                        .left(origin.x)
+                        .top(origin.y)
+                        .w(region.size.width)
+                        .h(region.size.height)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(caster.x)
+                                .top(caster.y)
+                                .w(frame.size.width)
+                                .h(frame.size.height)
+                                .rounded_tl(radii.top_left)
+                                .rounded_tr(radii.top_right)
+                                .rounded_bl(radii.bottom_left)
+                                .rounded_br(radii.bottom_right)
+                                .shadow(shadows.clone()),
+                        )
+                }),
+        )
+        .into_any_element()
+}
+
+fn frame_bounds(window_size: Size<Pixels>, insets: Edges<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(
+        point(insets.left, insets.top),
+        point(
+            window_size.width - insets.right,
+            window_size.height - insets.bottom,
+        ),
+    )
+}
+
+/// The parts of the window, in window coordinates, where the frame's shadow
+/// is painted: the bands around the frame, and a square at each rounded corner,
+/// which reaches outside the corner's curve. The frame's content covers the
+/// rest of each square.
+fn shadow_regions(
+    window_size: Size<Pixels>,
+    insets: Edges<Pixels>,
+    radii: Corners<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    let frame = frame_bounds(window_size, insets);
+    let (left, top, right, bottom) = (frame.left(), frame.top(), frame.right(), frame.bottom());
+    let (width, height) = (window_size.width, window_size.height);
+    let region = |x, y, w, h| Bounds::new(point(x, y), Size::new(w, h));
+    [
+        region(px(0.), px(0.), width, top),
+        region(px(0.), bottom, width, height - bottom),
+        region(px(0.), top, left, bottom - top),
+        region(right, top, width - right, bottom - top),
+        region(left, top, radii.top_left, radii.top_left),
+        region(
+            right - radii.top_right,
+            top,
+            radii.top_right,
+            radii.top_right,
+        ),
+        region(
+            left,
+            bottom - radii.bottom_left,
+            radii.bottom_left,
+            radii.bottom_left,
+        ),
+        region(
+            right - radii.bottom_right,
+            bottom - radii.bottom_right,
+            radii.bottom_right,
+            radii.bottom_right,
+        ),
+    ]
+    .into_iter()
+    .filter(|region| region.size.width > px(0.) && region.size.height > px(0.))
+    .collect()
+}
+
 fn uses_client_border(decorations: Decorations) -> bool {
     matches!(decorations, Decorations::Client { .. })
 }
@@ -377,7 +480,68 @@ fn cursor_style_for_resize_edge(edge: ResizeEdge) -> CursorStyle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn corners_round_only_next_to_untiled_edges() {
+        use super::corner_radii;
+        use gpui::{Corners, Decorations, Tiling, px};
+
+        let radius = px(10.0);
+        assert_eq!(
+            corner_radii(
+                radius,
+                Decorations::Client {
+                    tiling: Tiling::default()
+                }
+            ),
+            Corners::all(radius)
+        );
+        let top_tiled = Tiling {
+            top: true,
+            ..Tiling::default()
+        };
+        assert_eq!(
+            corner_radii(radius, Decorations::Client { tiling: top_tiled }),
+            Corners {
+                top_left: px(0.0),
+                top_right: px(0.0),
+                bottom_left: radius,
+                bottom_right: radius,
+            }
+        );
+        assert_eq!(
+            corner_radii(radius, Decorations::Server),
+            Corners::default()
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn frame_shadow_stays_out_of_the_frame() {
+        // An untiled frame: the only kind that casts the shadow.
+        let window = Size::new(px(300.), px(200.));
+        let insets = Edges::all(px(20.));
+        let frame = frame_bounds(window, insets);
+        let area = |size: Size<Pixels>| f32::from(size.width) * f32::from(size.height);
+
+        // Square corners: the regions are exactly the window around the frame.
+        let regions = shadow_regions(window, insets, Corners::default());
+        assert!(regions.iter().all(|region| !region.intersects(&frame)));
+        let covered: f32 = regions.iter().map(|region| area(region.size)).sum();
+        assert_eq!(covered, area(window) - area(frame.size));
+
+        // Rounded corners: only the corner squares reach into the frame.
+        let radius = px(8.);
+        let rounded = shadow_regions(window, insets, Corners::all(radius));
+        let inside: Vec<_> = rounded
+            .iter()
+            .filter(|region| region.intersects(&frame))
+            .collect();
+        assert_eq!(inside.len(), 4);
+        assert!(inside.iter().all(|region| {
+            region.size == Size::new(radius, radius) && frame.intersect(region) == **region
+        }));
+    }
 
     #[test]
     fn only_client_decorated_windows_use_the_client_border() {

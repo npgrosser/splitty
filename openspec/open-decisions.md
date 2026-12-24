@@ -8,6 +8,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Update GPUI Kit](changes/update-gpui-kit/proposal.md) UGK-1 to UGK-4** (2026-12-24, provisional, tbd): the desktop app takes GPUI Kit 1.1.0 on the published `gpui` 0.3.0, stays on the Kit's default engine, keeps a corner radius per window in the vendored `gpui-component`, and casts no window shadow under a translucent window on Linux. Alternatives: Kit 0.11.0, the first version with native views, on a later snapshot; the Kit's GPUI Fast engine, which would replace the patched Linux platform and renderer; the Kit's own radius in the theme, which all windows share; the shadow under the whole window, which darkens it.
 - **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-1** (2026-12-23, provisional, tbd) A link in a message that is no web page is copied with a notice. Alternative: open files in a viewer pane.
 - **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-2** (2026-12-24, provisional, tbd) Over SSH pictures travel as lossless WebP where that is smaller, JPEG only beyond the size limit. Alternative: always the original file.
 - **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-3** (2026-12-24, provisional, tbd) A pointer that rests on a thumbnail loads its picture ahead. Alternative: load on click only.
@@ -196,7 +197,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - **`native-terminal-ghostty` NG-1 execution ownership** (2026-11-07, provisional, tbd): keep parsing/render state on the UI thread with bounded delivery while improving invalidation and shaping reuse; move parsing only if measured latency warrants the extra handoff.
 - **`native-terminal-ghostty` NG-2 native dependency** (2026-11-07, provisional, tbd): statically link the verified Ghostty 1.0.0 library from an explicitly prepared prefix; use curated private C declarations without libclang or implicit Cargo downloads.
 
-- **`native-ui-gpui-spike` GSP-1 UI dependencies** (2026-11-07, provisional, tbd): pin GPUI Kit 0.9.0 / GPUI snapshot 0.3.11 for the experimental native window; the UI framework/version choice remains provisional. The separate emulator choice is settled in `native-ui-gpui`: Ghostty is selected for the regular native implementation; the current probe still uses Alacritty 0.26.0 pending replacement.
+- **`native-ui-gpui-spike` GSP-1 UI dependencies** (2026-11-07, provisional, tbd): pin GPUI Kit 0.9.0 / GPUI snapshot 0.3.11 for the experimental native window (since `update-gpui-kit` 1.1.0 / 0.3.0); the UI framework/version choice remains provisional. The separate emulator choice is settled in `native-ui-gpui`: Ghostty is selected for the regular native implementation; the current probe still uses Alacritty 0.26.0 pending replacement.
 - **`native-ui-gpui-spike` GSP-2 client boundary** (2026-11-07, provisional, tbd): start with a small platform-aware adapter retaining charged native messages; defer public protocol extraction and complete client-core migration.
 - **`native-ui-gpui-spike` GSP-3 offscreen evidence** (2026-11-07, provisional, tbd): attempt optional CEF CPU offscreen rendering of an isolated fixed fixture; record failures and unverified platforms, without inferring a scripted-viewer or release-cutover decision.
 

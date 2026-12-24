@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 publish = false
 build = "build.rs"
+# GPUI 0.3.0 states no version of its own and fails with older ones deep in its macros.
+rust-version = "1.100"
 
 [features]
 default = []
@@ -17,8 +19,8 @@ web-spike = ["dep:cef", "dep:percent-encoding", "dep:tempfile"]
 
 [dependencies]
 splitty-client-core = { path = "../splitty-client-core" }
-gpui-kit = { version = "=0.9.0", default-features = false, features = ["assets", "component", "syntect"] }
-gpui-platform-capture = { package = "gpui-pre-platform", version = "=0.3.11", features = ["test-support"], optional = true }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "assets", "component", "syntect"] }
+gpui-platform-capture = { package = "gpui_platform", version = "=0.3.0", features = ["test-support"], optional = true }
 tokio.workspace = true
 uuid.workspace = true
 serde = { workspace = true }

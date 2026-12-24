@@ -18,7 +18,7 @@ for collaboration and review, and [AGENTS.md](../AGENTS.md#checks) for pre-merge
 
 ## Prerequisites
 
-- Rust (stable)
+- Rust (stable; the native app needs 1.100 or later)
 - Node.js 24 and pnpm for the architecture check only
 - (native app) Python 3 and a C/C++ toolchain for the terminal library; on
   Linux the development packages named under [The native app](#the-native-app)
@@ -31,7 +31,7 @@ The native app (`crates/splitty-gpui`) is the desktop app;
 [native UI handoff](native-ui-handoff.md) its state and open work.
 
 The workspace applies an explicit path patch to the pinned Linux platform
-dependency in `vendor/gpui-pre-linux`. Its [patch notes](../vendor/gpui-pre-linux/SPLITTY-PATCH.md)
+dependency in `vendor/gpui_platform_linux`. Its [patch notes](../vendor/gpui_platform_linux/SPLITTY-PATCH.md)
 record the published source, Apache-2.0 license and finite event-dispatch patch. Keep that directory when
 building from a checkout; no edits to the Cargo registry cache are needed.
 The patch preserves foreground progress during sustained X11 events while the
@@ -147,7 +147,7 @@ definitions are in `packaging/nix/`:
 | Package | Definition | Content |
 |---|---|---|
 | `splitty-bin` (default) | `bin.nix` | The tar.gz of the release `release.json` names, patched to the libraries of the Nix store |
-| `splitty` | `source.nix` | The app built from the checkout with nixpkgs' Rust and installed by `make install` |
+| `splitty` | `source.nix` | The app built from the checkout with nixpkgs' Rust 1.100 (`flake.nix` picks it while nixpkgs' default is older) and installed by `make install` |
 | `libghostty-vt` | `libghostty-vt.nix` | The pinned terminal library, from the archives, the Zig release and the checksums `scripts/bootstrap-libghostty-vt.py` names |
 
 `packaging/nix/update-release.sh <version>` writes the version and the

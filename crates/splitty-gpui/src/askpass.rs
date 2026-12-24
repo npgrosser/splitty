@@ -9,7 +9,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use splitty_client_core::native_workspace::SshPrompt;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 /// Hands an answer, or `None` to cancel, for the question with this id to
 /// the local service.
@@ -98,6 +102,7 @@ fn options(confirm: bool, cx: &App) -> WindowOptions {
     WindowOptions {
         app_id: cfg!(target_os = "linux").then(|| "splitty".into()),
         window_bounds: Some(WindowBounds::centered(
+            None,
             size(px(520.), px(if confirm { 320. } else { 210. })),
             cx,
         )),
@@ -109,12 +114,22 @@ fn options(confirm: bool, cx: &App) -> WindowOptions {
     }
 }
 
+/// A question's dialog. Its window opens in a later turn of the event loop,
+/// and cannot be called back until then.
+#[derive(Default)]
+struct Dialog {
+    /// The window and what it shows, once it is open.
+    window: OnceCell<(AnyWindowHandle, WeakEntity<Askpass>)>,
+    /// The service no longer lists the question.
+    gone: Cell<bool>,
+}
+
 /// The question dialogs, one per question of the local service, kept until
 /// the service no longer lists the question. Only a dialog's window holds it
 /// strongly, so a closed window drops the dialog and so cancels its question.
 #[derive(Default)]
 pub struct Prompts {
-    dialogs: HashMap<String, (AnyWindowHandle, WeakEntity<Askpass>)>,
+    dialogs: HashMap<String, Rc<Dialog>>,
 }
 
 /// The application's dialogs, shared by its windows: a question is asked
@@ -129,17 +144,21 @@ impl Prompts {
     }
 
     /// Show `list`, the questions the service waits on now: a dialog for each
-    /// new one; a dialog whose question went closes without answering it. A
-    /// dialog the user closed stays closed while its cancel is on its way.
+    /// new one; a dialog whose question went closes without answering it, at
+    /// once or as soon as it opens. A dialog the user closed stays closed
+    /// while its cancel is on its way.
     pub fn show(&mut self, list: &[SshPrompt], sink: &AnswerSink, cx: &mut App) {
-        self.dialogs.retain(|id, (handle, dialog)| {
+        self.dialogs.retain(|id, dialog| {
             if list.iter().any(|prompt| &prompt.id == id) {
                 return true;
             }
-            if let Some(dialog) = dialog.upgrade() {
-                dialog.update(cx, |dialog, _| dialog.request = None);
+            dialog.gone.set(true);
+            if let Some((handle, view)) = dialog.window.get() {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |view, _| view.request = None);
+                }
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
             false
         });
         for prompt in list {
@@ -149,17 +168,33 @@ impl Prompts {
             let request = (prompt.id.clone(), sink.clone());
             let text = format!("{}\n\n{}", prompt.target, prompt.prompt);
             let confirm = prompt.confirm;
-            let result = gpui_kit::open_window(options(confirm, cx), cx, |window, cx| {
-                cx.new(|cx| Askpass::new(request, text, confirm, window, cx))
-            });
-            match result {
-                Ok((handle, dialog)) => {
-                    self.dialogs
-                        .insert(prompt.id.clone(), (handle, dialog.downgrade()));
-                    cx.activate(true);
+            let dialog = Rc::<Dialog>::default();
+            self.dialogs.insert(prompt.id.clone(), dialog.clone());
+            let opened = dialog.clone();
+            let opening = gpui_kit::open_window(options(confirm, cx), cx, move |window, cx| {
+                let view = cx.new(|cx| Askpass::new(request, text, confirm, window, cx));
+                if opened.gone.get() {
+                    view.update(cx, |view, _| view.request = None);
+                    window.defer(cx, |window, _| window.remove_window());
                 }
-                Err(_) => sink(prompt.id.clone(), None),
-            }
+                let _ = opened
+                    .window
+                    .set((window.window_handle(), view.downgrade()));
+                view
+            });
+            let (id, sink) = (prompt.id.clone(), sink.clone());
+            cx.spawn(async move |cx| {
+                let opened = opening.await.is_ok();
+                if dialog.gone.get() {
+                    return;
+                }
+                if opened {
+                    cx.update(|cx| cx.activate(true));
+                } else {
+                    sink(id, None);
+                }
+            })
+            .detach();
         }
     }
 }
@@ -293,7 +328,7 @@ mod tests {
     /// Type `value` (for a password) and press the dialog's primary action,
     /// or with `None` dismiss it.
     fn act(app: &mut TestAppContext, prompts: &Prompts, id: &str, value: Option<&str>) {
-        let (handle, view) = prompts.dialogs[id].clone();
+        let (handle, view) = prompts.dialogs[id].window.get().expect("its window");
         let view = view.upgrade().expect("the dialog is open");
         app.update(|cx| {
             handle
@@ -373,7 +408,7 @@ mod tests {
         app.run_until_parked();
         assert_eq!(app.windows().len(), 2);
         // The platform's close callback removes the window, nothing else.
-        let handle = prompts.dialogs[&list[1].id].0;
+        let (handle, _) = *prompts.dialogs[&list[1].id].window.get().unwrap();
         app.update(|cx| {
             handle
                 .update(cx, |_, window, _| window.remove_window())
@@ -390,6 +425,27 @@ mod tests {
         app.run_until_parked();
         assert_eq!(app.windows().len(), 2, "a new question with that id shows");
         assert_eq!(answers.borrow().len(), 1, "cancelled once");
+    }
+
+    // remote-hosts, SSH Questions Of The Local Service: a question can go
+    // while its window is still on its way. Its dialog goes as soon as it
+    // opens, and nothing answers it; listed again, it is asked.
+    #[test]
+    fn a_question_that_goes_before_its_window_is_open_leaves_no_dialog() {
+        let app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (sink, answers) = recording();
+        let mut prompts = Prompts::default();
+        let list = [prompt('a', false)];
+        app.update(|cx| prompts.show(&list, &sink, cx));
+        assert!(app.windows().is_empty(), "still on its way");
+        app.update(|cx| prompts.show(&[], &sink, cx));
+        app.run_until_parked();
+        assert!(app.windows().is_empty());
+        assert!(answers.borrow().is_empty());
+        app.update(|cx| prompts.show(&list, &sink, cx));
+        app.run_until_parked();
+        assert_eq!(app.windows().len(), 1);
     }
 
     #[test]

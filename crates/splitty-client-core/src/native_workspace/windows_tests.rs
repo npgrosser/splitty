@@ -303,6 +303,85 @@ async fn windows_share_one_connection_and_a_moved_screen_stays_attached() {
     worker.shutdown().unwrap();
 }
 
+// The application opens the window itself and then tells the worker, so the
+// window that asked for it can be closed by then.
+#[tokio::test]
+async fn a_window_opens_though_the_one_that_asked_for_it_closed_and_goes_when_refused() {
+    const THIRD: WindowId = WindowId::new(2);
+    const FOURTH: WindowId = WindowId::new(3);
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let (commands, receiver) = mpsc::channel(64);
+    let (sender, mut updates) = mpsc::channel(64);
+    let worker = Worker::start_isolated(receiver, sender);
+    let mut seen = Seen::default();
+    until(&mut updates, &mut seen, |seen| {
+        seen.ready(WindowId::FIRST, 1)
+    })
+    .await;
+    let first = seen.models[&WindowId::FIRST].clone();
+    let scope = first.lifecycle_token();
+    let work = first.shown_key().expect("first Screen");
+    let open = |window, start| CommandKind::OpenWindow {
+        window,
+        presence: WindowPresenceCell::default(),
+        start,
+    };
+    commands
+        .send(Command::new(scope, open(SECOND, WindowStart::Empty)))
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |seen| {
+        seen.models.contains_key(&SECOND)
+    })
+    .await;
+
+    // The first window, the only one that was ever active, asked to hand its
+    // Screen to a new window and closes before the worker hears of that one.
+    commands
+        .send(Command::new(scope, CommandKind::CloseWindow))
+        .await
+        .unwrap();
+    commands
+        .send(Command::new(
+            scope,
+            open(THIRD, WindowStart::Screen(work.clone())),
+        ))
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |seen| {
+        seen.listed(THIRD) == [work.screen_id()] && seen.listed(SECOND).is_empty()
+    })
+    .await;
+    assert!(!seen.models.contains_key(&WindowId::FIRST));
+    assert_eq!(seen.models[&THIRD].shown_key(), Some(work.clone()));
+    commands
+        .send(Command::new(scope, typed(&first, &work, "MOVED")).in_window(THIRD))
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |seen| {
+        seen.wrote(THIRD, "MOVED_DONE")
+    })
+    .await;
+
+    // A window the worker refuses hears so, or it would stay empty.
+    let another = WindowWorkspace::new(uuid::Uuid::new_v4()).lifecycle_token();
+    commands
+        .send(Command::new(another, open(FOURTH, WindowStart::Empty)).in_window(THIRD))
+        .await
+        .unwrap();
+    until(&mut updates, &mut seen, |seen| {
+        seen.position((FOURTH, None), 0).is_some()
+    })
+    .await;
+    assert!(seen
+        .statuses
+        .iter()
+        .any(|(window, status)| *window == THIRD && status.contains("another source")));
+    worker.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn a_screen_from_outside_goes_to_the_window_that_was_active_last() {
     if !splitty_core::pty::testing::pty_available() {

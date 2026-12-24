@@ -464,7 +464,7 @@ impl RenderOnce for WindowChrome {
                             None => bar.border_b_0(),
                         })
                         .when(custom, |bar| {
-                            bar.window_controls(
+                            bar.own_window_controls(
                                 div()
                                     .flex()
                                     .flex_shrink_0()

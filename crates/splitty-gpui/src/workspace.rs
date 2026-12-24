@@ -252,14 +252,6 @@ impl ClipLeft {
     }
 }
 
-impl IntoElement for ClipLeft {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ClipLeft {
     type RequestLayoutState = ();
     type PrepaintState = ();

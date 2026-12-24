@@ -4,21 +4,26 @@
 from shadow insets, so desktop headers can align controls to the outer frame
 at normal, tiled and maximized edges without duplicating the border thickness.
 
-Base: published `gpui-component` **0.9.0**. Original licenses are retained.
-Crate archive SHA-256: `45bbfdba0efa392190f2fd446ec311325302eb047d5ce45dc1bcf189cb18f5eb`.
+Base: published `gpui-component` **1.1.0**. Original licenses are retained.
+Crate archive SHA-256: `fc086c257e6fe82d2b71bcd895ed95fe45439878b3bc4978ed1f5498188c7920`.
 `UPSTREAM-SHA256.json` records the original published files.
 
-Local change: `window_border` accepts a per-window corner radius, stored in
-component WindowState and exposed by `set_window_corner_radius`, and draws its
-1 px outer frame border in `Theme::window_border` (preserving alpha for
-translucent themes) when non-transparent. `set_window_transparent_surface`
-suppresses `WindowState`'s default root background fill so translucent windows
-do not double-composite under their content layers. The visible
-border and shadow round all four untiled corners; tiled corners stay square.
-The wrapper publishes exactly those radii to the platform. Default radius zero
-preserves upstream callers until the application opts in with renderer support.
-Returning to server decorations clears the client inset and radii, including
-the X11 frame-extents property, so live transitions leave no shadow padding.
+Local change: `set_window_corner_radius` gives one window a corner radius of its
+own, kept in the component's WindowState, in place of the theme's
+`window_radius`, which all windows share. `window_corner_radii` returns it, so
+upstream's border, shadow and root surface follow it; tiled corners stay square.
+The 1 px frame keeps a neutral line where a theme's `window_border` is
+transparent, since the layout reserves its space. `set_window_transparent_surface`
+leaves out the root surface's background so translucent windows do not
+double-composite under their content layers. Without either call upstream's
+behavior is unchanged. Returning to server decorations clears the client inset
+and radii, including the X11 frame-extents property, so live transitions leave
+no shadow padding.
+
+`TitleBar::own_window_controls` replaces the built-in window buttons with an
+element beside the drag area. Upstream's `window_controls(false)` only hides the
+built-in ones; buttons among the bar's children lie over the drag area, which
+wins the native hit test on Windows.
 
 The renderer patch is required: rounding the border alone does not clip opaque
 children. Remove this override once upstream provides equivalent per-window

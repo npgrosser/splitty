@@ -410,14 +410,6 @@ fn beside_origin(
     shift_into(point(x, row.top()), size, area)
 }
 
-impl IntoElement for Placed {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Placed {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();

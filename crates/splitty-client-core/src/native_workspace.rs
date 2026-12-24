@@ -154,8 +154,9 @@ pub enum WindowStart {
 }
 
 pub enum CommandKind {
-    /// Add window `window` to the client. Nothing reaches a server but the
-    /// creation of its first Screen, where it starts with one.
+    /// Add window `window`, which the application opened, to the client, also
+    /// when the window that asked for it closed meanwhile. Nothing reaches a
+    /// server but the creation of its first Screen, where it starts with one.
     OpenWindow {
         window: WindowId,
         presence: WindowPresenceCell,
@@ -517,7 +518,8 @@ pub enum Update {
         update: Box<Update>,
     },
     /// The worker removed the window after [`CommandKind::CloseWindow`]; what
-    /// it held is in another window's next model.
+    /// it held is in another window's next model. Or it refused the window of a
+    /// [`CommandKind::OpenWindow`], which held nothing.
     WindowClosed {
         window: WindowId,
     },
@@ -1861,8 +1863,8 @@ async fn run_service_with_presence(
                     let sender = command.window();
                     // The answer to a question of the local service is the
                     // application's, also when the window that showed the
-                    // dialog closed meanwhile.
-                    let of_the_client = matches!(command.kind, CommandKind::AnswerSshPrompt { .. });
+                    // dialog closed meanwhile. So is a window it opened.
+                    let of_the_client = matches!(command.kind, CommandKind::AnswerSshPrompt { .. } | CommandKind::OpenWindow { .. });
                     if !window.enter(sender) && !of_the_client {
                         publish_to(&updates,sender,rejected_command(command.source,&command.kind,"Command belongs to a window that is not open".into()),&stop).await?;
                         continue;
@@ -1882,6 +1884,9 @@ async fn run_service_with_presence(
                     }
                     if let Err(error) = validate_worker_command_source(&window, &command) {
                         publish(&updates,rejected_command(command.source,&command.kind,error.to_string()),&stop).await?;
+                        if let CommandKind::OpenWindow {window:opened,..} = command.kind {
+                            publish_to(&updates,opened,Update::WindowClosed {window:opened},&stop).await?;
+                        }
                         continue;
                     }
                     if matches!(command.kind,CommandKind::RequestClose { .. })
@@ -1912,7 +1917,7 @@ async fn run_service_with_presence(
                             match window.open_window(opened) {
                                 Ok(()) => {
                                     presences.insert(opened,cell);
-                                    updates.set_windows(window.window_ids(),active_order[0]);
+                                    updates.set_windows(window.window_ids(),active_order.first().copied().unwrap_or(WindowId::FIRST));
                                     match start {
                                         WindowStart::Empty => {}
                                         WindowStart::Screen(key) => {

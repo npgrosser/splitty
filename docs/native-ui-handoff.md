@@ -173,10 +173,13 @@ sees another window's Screens. What crosses windows goes through `Windows`:
 
 - **Opening**: `Windows::open` issues the ID and opens the platform window
   (`open_window` in `main.rs`, with the decoration chosen at the application's
-  start); the window that asked then sends `OpenWindow` with what the new one
-  starts with. A window that opens later gets the state every window shows
-  (appearance, profiles, hosts, forwards) from what `Windows` kept of the
-  stream (`prime`), after its first model.
+  start), which GPUI does in a later turn of the event loop. In the step in
+  which it opens and registers, `OpenWindow` tells the worker what it starts
+  with. The window that asked can have closed by then; the worker takes the
+  new one all the same, and one it refuses goes with `WindowClosed`. A window
+  that opens later gets the state every window shows (appearance, profiles,
+  hosts, forwards) from what `Windows` kept of the stream (`prime`), after its
+  first model.
 - **Moving a Screen**: the Drawer row's menu and the commands
   `screen.move-to-new-window` and `screen.move-to-next-window` send
   `MoveScreenToWindow` or open a window with the Screen. The window that
@@ -301,7 +304,7 @@ not tried in a running window either.
   not steal editor or terminal focus.
 - Linux X11 previously drained native events indefinitely and starved foreground
   updates, filling both bounded queues and rejecting input. The explicit pinned
-  [platform patch](../vendor/gpui-pre-linux/SPLITTY-PATCH.md) bounds raw batches
+  [platform patch](../vendor/gpui_platform_linux/SPLITTY-PATCH.md) bounds raw batches
   and schedules one woken weak continuation, preserving repeat/XIM ordering.
   Keep its version/archive/file provenance and Apache license. Do not replace
   this with larger application queues, input replay or hidden registry edits.
