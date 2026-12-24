@@ -884,7 +884,7 @@ impl Panel {
             || self.search.read(cx).focus_handle(cx).is_focused(window);
         if typing
             || self.stage() != Stage::Chat
-            || self.restoring.is_some()
+            || self.checking()
             || self.prompts
             || self.searching
             || self.settings.open
@@ -1095,17 +1095,22 @@ impl Panel {
         }
         let pending = self.pending.iter().filter(|p| p.entry.session == s.address);
         if empty && (filtered || self.unclear() || pending.clone().next().is_none()) {
-            list = list.child(centered(caption(cx).child(if filtered {
-                "No matching messages"
+            let text = if filtered {
+                Some("No matching messages")
             } else if self.unclear() {
-                "Splitty cannot tell which conversation this is. Messages reach it anyway."
-            } else if self.unknown() || !self.frame.ready {
-                "Looking for this conversation…"
+                Some("Splitty cannot tell which conversation this is. Messages reach it anyway.")
+            } else if !self.loaded() || self.frame.problem.is_some() {
+                // What it waits for, or what is wrong, stands elsewhere.
+                None
             } else if self.frame.selected().is_none() {
-                "New conversation"
+                Some("New conversation")
             } else {
-                "No messages yet"
-            })));
+                Some("No messages yet")
+            };
+            list = list.children(text.map(|text| {
+                let line = caption(cx).debug_selector(move || format!("agent-says-{text}"));
+                centered(line.child(text))
+            }));
             if !filtered && self.unclear() {
                 list = list.child(self.candidates(s, cx));
             }
@@ -1255,19 +1260,40 @@ impl Panel {
         centered(list)
     }
 
-    fn state(&self, session: Option<&Session>, cx: &App) -> (String, Hsla) {
+    /// What the chat waits for before it has anything to show.
+    fn awaits(&self) -> Option<SharedString> {
+        let starts = || {
+            format!(
+                "Starting {}…",
+                self.provider().map_or("the agent", backend_name)
+            )
+        };
+        let blank = self.frame.entries.is_empty() && self.pending.is_empty();
+        Some(match self.stage() {
+            Stage::Starting => starts().into(),
+            _ if self.checking() => "Checking the terminal…".into(),
+            Stage::Looking => "Looking for the agent…".into(),
+            Stage::Nothing if self.launch.is_some() && !self.seen => starts().into(),
+            Stage::Chat if blank && !self.loaded() => "Loading the conversation…".into(),
+            _ => return None,
+        })
+    }
+
+    /// None while there is nothing to say. What it waits for stands below.
+    fn state(&self, session: Option<&Session>, cx: &App) -> Option<(String, Hsla)> {
         let theme = cx.theme();
         if self.stage() == Stage::Starting {
-            return ("Starting…".into(), theme.muted_foreground);
+            return Some(("Starting…".into(), theme.muted_foreground));
         }
-        if self.restoring.is_some() {
-            return ("Checking…".into(), theme.muted_foreground);
+        let unread = self.stage() == Stage::Chat && !self.loaded() && !self.active();
+        if self.checking() || unread {
+            return None;
         }
         if let Some(s) = session.filter(|s| worker::is_subagent(s) && self.stage() == Stage::Chat) {
-            return (status(s), status_color(s, cx));
+            return Some((status(s), status_color(s, cx)));
         }
-        match self.stage() {
-            Stage::Looking => ("Connecting…".into(), theme.muted_foreground),
+        Some(match self.stage() {
+            Stage::Looking => return None,
             Stage::Starting => ("Starting…".into(), theme.muted_foreground),
             Stage::Nothing if self.launch.is_some() && !self.seen => {
                 ("Starting…".into(), theme.muted_foreground)
@@ -1281,7 +1307,7 @@ impl Panel {
                 (label.into(), theme.info)
             }
             Stage::Chat => ("Ready".into(), theme.success),
-        }
+        })
     }
 
     fn header(&self, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
@@ -1290,7 +1316,7 @@ impl Panel {
         let own = self.frame.target.as_ref().is_some_and(|t| t.automatic());
         let mut head = agent_header(
             self.provider(),
-            Some(self.state(session, cx)),
+            self.state(session, cx),
             session.map(|s| (s, own)),
             self.launch,
             self.host.as_deref(),
@@ -1302,7 +1328,7 @@ impl Panel {
                 icon_button("sessions", IconName::List, "Show the sessions of this CLI")
                     .when(!self.compact, |b| b.label("Sessions"))
                     .debug_selector(|| "agent-sessions".into())
-                    .disabled(self.busy())
+                    .disabled(self.locked())
                     .on_click(cx.listener(|this, _, window, cx| this.open_sessions(window, cx))),
             );
         }
@@ -1478,7 +1504,8 @@ impl Panel {
             let stop = active && empty && photos.is_empty();
             let starting = self.stage() == Stage::Starting;
             let ready = starting || self.stage() == Stage::Chat;
-            let disabled = !ready || self.busy() || (!stop && photos.is_empty() && empty);
+            let locked = if stop { self.busy() } else { self.locked() };
+            let disabled = !ready || locked || (!stop && photos.is_empty() && empty);
             let retry = self.requires_click();
             if retry {
                 area = area.child(caption(cx).text_color(cx.theme().warning).child(
@@ -1507,7 +1534,10 @@ impl Panel {
                     false => "",
                 }
             } else if self.restoring.is_some() {
-                "Checking…"
+                match self.eager {
+                    true => "Goes out after a check of the terminal",
+                    false => "Checking the terminal…",
+                }
             } else if native && !photos.is_empty() {
                 "Remove the images to run a command"
             } else if !ready {
@@ -1698,7 +1728,6 @@ impl Panel {
                                             .child(mark.token().label().clone())
                                     })
                                     .on_token_click(open_marked)
-                                    .disabled(self.restoring.is_some())
                                     .appearance(false)
                                     .bordered(false)
                                     .w_full()
@@ -1737,7 +1766,17 @@ impl Panel {
                                     )),
                                 )
                             })
-                            .child(caption(cx).min_w_0().truncate().child(label))
+                            .child({
+                                let label = caption(cx).min_w_0().truncate().child(label);
+                                if self.restoring.is_some() {
+                                    let label = label.debug_selector(|| "agent-check".into());
+                                    let what = label.into_any_element();
+                                    let id = "agent-check";
+                                    crate::workspace::working::Later { id, what }.into_any_element()
+                                } else {
+                                    label.into_any_element()
+                                }
+                            })
                             .child(div().flex_1())
                             .child(
                                 icon_button(
@@ -1914,6 +1953,10 @@ pub(super) fn agent_header(
         };
         row()
             .id("agent-state")
+            .when(cfg!(all(test, feature = "ui-test-support")), |state| {
+                let label = label.clone();
+                state.debug_selector(move || format!("agent-state-{label}"))
+            })
             .when_some(ends, |state, tip| {
                 state.tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
@@ -2082,8 +2125,8 @@ impl Render for Part {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_focus(window, cx);
-        let checking = matches!(self.restoring, Some((_, false)));
-        let session = self.session().filter(|_| !checking).map(|s| s.into_owned());
+        let session = self.session().filter(|_| !self.checking());
+        let session = session.map(|s| s.into_owned());
         let session = session.as_ref();
         let owner = cx.entity().downgrade();
         let compact = self.compact;
@@ -2099,7 +2142,7 @@ impl Render for Panel {
                 };
                 let height = view.size.height - header.size.height;
                 let resized = room.replace(height) != height;
-                let narrow = header.size.width < window.rem_size() * 32.;
+                let narrow = narrow(header.size.width, window);
                 // Jumps, content changes and resizes clamp the scroll position
                 // during layout, after the Latest button has been rendered.
                 let at_end = at_chat_end(&scroll);
@@ -2149,30 +2192,23 @@ impl Render for Panel {
             .bg(cx.theme().background)
             .child(self.header(session, cx))
             .child(div().absolute().inset_0());
-        if self.stage() == Stage::Starting {
-            let name = self.cli().map_or("the agent", backend_name);
-            let sign = crate::workspace::working::Turning {
-                size: px(16.),
-                color: cx.theme().muted_foreground,
-            };
-            let text = caption(cx).child(format!("Starting {name}…"));
-            let middle = row().gap_2().child(sign).child(text);
+        let stage = self.stage();
+        let awaits = self.awaits();
+        // In the middle of the pane, with or without a composer.
+        root = root.children(awaits.clone().map(|reason| {
+            div()
+                .debug_selector(move || match stage {
+                    Stage::Starting => "agent-starting".into(),
+                    _ => "agent-waits".into(),
+                })
+                .absolute()
+                .inset_0()
+                .child(crate::workspace::working::Wait(reason))
+        }));
+        if stage == Stage::Starting {
             return root
-                .child(
-                    // In the middle of the pane, with or without a composer.
-                    column()
-                        .debug_selector(|| "agent-starting".into())
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .child(middle),
-                )
                 .child(div().flex_1())
                 .children(session.map(|s| self.footer(s, cx)));
-        }
-        if checking {
-            return root.child(centered(caption(cx).py_3().child("Checking terminal…")));
         }
         if session.is_some() && (self.searching || self.prompts) {
             let mut strip = row().gap_2().py_2();
@@ -2199,13 +2235,10 @@ impl Render for Panel {
                 ),
             ));
         }
-        let stage = self.stage();
         let Some(s) = session else {
-            let text = match stage {
-                Stage::Looking => "Looking for the agent in this terminal…",
-                _ if self.launch.is_some() && !self.seen => "The agent is starting…",
-                _ => "No agent is running in this terminal.",
-            };
+            if awaits.is_some() {
+                return root;
+            }
             let owner = self.owner.clone();
             let route = self.route.clone();
             return root.child(centered(
@@ -2213,7 +2246,7 @@ impl Render for Panel {
                     .py_4()
                     .gap_2()
                     .items_start()
-                    .child(caption(cx).child(text))
+                    .child(caption(cx).child("No agent is running in this terminal."))
                     .child(
                         Button::new("open-terminal")
                             .small()

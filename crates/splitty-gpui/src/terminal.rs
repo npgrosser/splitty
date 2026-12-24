@@ -888,6 +888,8 @@ pub struct Terminal {
     inset: Option<(Pixels, u16)>,
     /// The program leaves its cursor at the current choice, even if hidden.
     marks_choice: bool,
+    /// Somebody has typed, clicked or scrolled here.
+    used: bool,
     generation: u64,
     composition: String,
     pointer: PointerGestures,
@@ -981,6 +983,7 @@ impl Terminal {
             grid_shift: 0,
             inset: None,
             marks_choice: false,
+            used: false,
             generation: 0,
             composition: String::new(),
             pointer: PointerGestures::default(),
@@ -1815,6 +1818,7 @@ impl Terminal {
     }
 
     fn paste_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        self.used = true;
         match pasted(item) {
             Pasted::Text(text) => self.paste_text(&text),
             Pasted::Files(files) => cx.emit(FilePaste(files)),
@@ -1849,6 +1853,15 @@ impl Terminal {
 
     pub(crate) fn set_marks_choice(&mut self, marks: bool) {
         self.marks_choice = marks;
+    }
+
+    pub(crate) fn used(&self) -> bool {
+        self.used
+    }
+
+    /// What happened here so far does not count as use.
+    pub(crate) fn unused(&mut self) {
+        self.used = false;
     }
 
     pub(crate) fn row_height(&self) -> Pixels {
@@ -1907,6 +1920,7 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.used = true;
         match action {
             LocalAction::Copy => {
                 let result = self.engine.as_mut().map(Engine::selection_text);
@@ -2010,6 +2024,7 @@ impl Terminal {
         });
         match result {
             Some(Ok(Some(bytes))) => {
+                self.used = true;
                 let result = self.engine.as_mut().map(Engine::scroll_bottom);
                 self.operation(result);
                 self.links.cancel();
@@ -2475,6 +2490,7 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.used = true;
         if !self.geometry_ready {
             cx.stop_propagation();
             return;
@@ -3685,6 +3701,8 @@ impl Render for Terminal {
             }))
             .when(link_preview.is_some(), |terminal| terminal.cursor_pointer())
             .on_modifiers_changed(cx.listener(Self::on_link_modifiers_changed))
+            // Also on the scrollbar.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.used = true))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_pointer_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pointer_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_pointer_down))
@@ -3812,6 +3830,7 @@ impl EntityInputHandler for Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.used = true;
         if text.len() > MAX_INPUT {
             self.reject_command("Input exceeds the 64 KiB limit".into());
             cx.notify();
@@ -3838,6 +3857,7 @@ impl EntityInputHandler for Terminal {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.used = true;
         if text.len() <= MAX_INPUT {
             self.composition = text.to_owned();
         }

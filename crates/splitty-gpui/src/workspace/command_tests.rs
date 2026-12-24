@@ -8,7 +8,7 @@ use gpui_kit::{
     point, px, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
     VisualTestContext,
 };
-use splitty_client_core::agent::Shown;
+use splitty_client_core::agent::{Frame, Shown};
 use splitty_client_core::workspace::WindowWorkspace;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
@@ -934,6 +934,14 @@ pub(super) fn attached_model() -> WindowWorkspace {
         .source_mut(owner.source_id())
         .unwrap()
         .observe_attached(owner.connection_id(), "s0");
+    model
+}
+
+/// As in the app, where the overview can ask about the shell.
+fn agent_model() -> WindowWorkspace {
+    let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+    let source = model.lifecycle_token().source_id();
+    model.ui_test_attach(source, "s0", 40).unwrap();
     model
 }
 
@@ -1904,6 +1912,51 @@ fn a_summary_is_marked_as_one() {
     });
 }
 
+/// The chat of a pane, if it has one, and its terminal.
+fn chat_of(
+    window: &mut VisualTestContext,
+    view: &Entity<Workspace>,
+    pane: &str,
+) -> (Option<Entity<super::agent::Panel>>, Entity<super::Terminal>) {
+    update(window, view, |workspace, _, _| {
+        let mut panes = workspace.panes.values();
+        let pane = panes.find(|p| p.route.pane_id() == pane).unwrap();
+        (pane.agent.clone(), pane.terminal.clone())
+    })
+}
+
+/// A current host found the conversation in the terminal.
+fn found(frame: &mut Frame) {
+    let address = frame.sessions[0].address.clone();
+    let target = serde_json::json!({"address": address, "process": {"pid": 40, "start": 123}});
+    frame.target = Some(serde_json::from_value(target).unwrap());
+    frame.resume_sequence = Some(0);
+    frame.history_read = Some(true);
+}
+
+/// The chat behind this terminal gets its history, and the terminal shows the
+/// input line of the agent.
+fn load(
+    window: &mut VisualTestContext,
+    view: &Entity<Workspace>,
+    pane: &str,
+) -> mpsc::Receiver<super::agent::TestRequest> {
+    let (panel, terminal) = chat_of(window, view, pane);
+    let panel = panel.expect("a chat behind the terminal");
+    Cli::default().paint(window, &terminal);
+    let requests = window.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            let requests = p.fixture_chat(window, cx);
+            p.frame_fixture(found, window, cx);
+            requests
+        })
+    });
+    // The line is read a moment later.
+    pass(window, 100);
+    pass(window, 0);
+    requests
+}
+
 pub(super) fn pass(window: &mut VisualTestContext, millis: u64) {
     window
         .executor()
@@ -1917,7 +1970,7 @@ pub(super) fn pass(window: &mut VisualTestContext, millis: u64) {
 fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
     for on in [false, true] {
         with_view(|window, view| {
-            let _receiver = setup(window, &view, attached_model());
+            let _receiver = setup(window, &view, agent_model());
             let shown = |window: &mut VisualTestContext| {
                 update(window, &view, |w, _, _| {
                     w.panes.values().any(|p| p.show_agent)
@@ -1945,10 +1998,15 @@ fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
 
             agent(window, true);
             pass(window, 1100);
-            assert_eq!(shown(window), on);
+            assert!(!shown(window), "its history is not there yet");
             if !on {
+                pass(window, 100);
+                assert!(window.debug_bounds("agent-strip").is_some());
                 return;
             }
+            assert!(window.debug_bounds("agent-strip").is_none());
+            load(window, &view, "p0");
+            assert!(shown(window));
             // Back in the terminal, it stays there until the next start.
             update(window, &view, |w, window, cx| {
                 w.toggle_focused_agent(window, cx)
@@ -1958,6 +2016,7 @@ fn an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on() {
             agent(window, false);
             agent(window, true);
             pass(window, 1100);
+            load(window, &view, "p0");
             assert!(shown(window));
 
             // Started for its interface, there is nothing to wait for.
@@ -2171,6 +2230,49 @@ fn a_surface_says_what_it_waits_for_after_a_moment() {
     });
 }
 
+/// The host names a conversation before it has read its history.
+#[test]
+fn an_unread_history_is_not_empty_and_its_agent_not_ready() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
+        let empty = |window: &mut VisualTestContext, read: Option<bool>| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let change = |f: &mut Frame| {
+                        f.entries.clear();
+                        f.history_read = read;
+                    };
+                    p.frame_fixture(change, window, cx);
+                });
+            });
+        };
+        let says = |window: &mut VisualTestContext| {
+            pass(window, 0);
+            pass(window, 0);
+            (
+                window.debug_bounds("agent-says-No messages yet").is_some(),
+                window.debug_bounds("agent-state-Ready").is_some(),
+            )
+        };
+        assert_eq!(says(window), (false, true), "a history with messages");
+        empty(window, Some(false));
+        pass(window, 5000);
+        assert_eq!(says(window), (false, false), "however long it takes");
+        empty(window, Some(true));
+        assert_eq!(says(window), (true, true));
+
+        // An older host never says that there is nothing to come.
+        window.update(|window, cx| panel.update(cx, |p, cx| p.fixture_chat(window, cx)));
+        assert_eq!(says(window), (false, true));
+        empty(window, None);
+        assert_eq!(says(window), (false, false));
+        pass(window, 2100);
+        assert_eq!(says(window), (true, true));
+    });
+}
+
 #[test]
 fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
     with_view(|window, view| {
@@ -2204,6 +2306,460 @@ fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
         pass(window, 0);
         let (title, _) = window.update(|_, cx| panel.read(cx).test_facts());
         assert_eq!(title.as_deref(), Some("check the exporter"));
+    });
+}
+
+/// An agent that was there before the window shows its terminal until its chat
+/// has everything, unless somebody uses the terminal.
+#[test]
+fn a_chat_takes_the_place_of_its_terminal_when_it_is_complete() {
+    use super::chrome::view_tests::click;
+    let ways = [
+        "wait", "key", "paste", "click", "scroll", "patience", "hand",
+    ];
+    for way in ways {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, agent_model());
+            update(window, &view, |w, _, cx| {
+                w.tab_prefs.agent_chat = Some(true);
+                w.fixture_running(&["p0"], false, cx);
+            });
+            let shown =
+                |window: &mut VisualTestContext| window.debug_bounds("agent-panel").is_some();
+            pass(window, 0);
+            pass(window, 0);
+            let (panel, terminal) = chat_of(window, &view, "p0");
+            let panel = panel.expect("it is prepared at once");
+            // The host knows the conversation and reads its history.
+            Cli::default().paint(window, &terminal);
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let _ = p.fixture_chat(window, cx);
+                    let unread = |f: &mut Frame| {
+                        found(f);
+                        f.entries.clear();
+                        f.history_read = Some(false);
+                    };
+                    p.frame_fixture(unread, window, cx);
+                });
+            });
+            pass(window, 6000);
+            assert!(!shown(window), "{way}");
+            assert!(window.debug_bounds("agent-strip").is_none(), "{way}");
+            let middle = window.update(|window, _| window.viewport_size() / 2.);
+            let middle = point(middle.width, middle.height);
+            match way {
+                "key" => assert_eq!(inputs(&press(window, &mut receiver, "x")).len(), 1),
+                "paste" => {
+                    window.write_to_clipboard(ClipboardItem::new_string("text".into()));
+                    let keys = if is_mac(window) {
+                        "cmd-v"
+                    } else {
+                        "ctrl-shift-v"
+                    };
+                    assert_eq!(inputs(&press(window, &mut receiver, keys)).len(), 1);
+                }
+                "click" => window.simulate_click(middle, Modifiers::default()),
+                "scroll" => {
+                    window.simulate_event(gpui_kit::ScrollEvent {
+                        position: middle,
+                        delta: gpui_kit::ScrollDelta::Lines(point(0., 1.)),
+                        ..Default::default()
+                    });
+                }
+                "patience" => pass(window, 9100),
+                "hand" => {
+                    let toggle = modded(window, "shift-a");
+                    press(window, &mut receiver, &toggle);
+                    assert!(shown(window), "whatever is there");
+                    assert!(window.debug_bounds("agent-waits").is_some());
+                }
+                _ => {}
+            }
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let _ = p.fixture_chat(window, cx);
+                    p.frame_fixture(found, window, cx);
+                });
+            });
+            pass(window, 100);
+            pass(window, 0);
+            assert_eq!(shown(window), matches!(way, "wait" | "hand"), "{way}");
+            if shown(window) {
+                assert!(window.debug_bounds("agent-state-Ready").is_some());
+                window.update(|window, cx| {
+                    assert!(
+                        panel.read(cx).test_draft_state(window, cx).2,
+                        "the keyboard"
+                    );
+                });
+                continue_typing(window, &mut receiver, &panel);
+            } else {
+                // The bar offers it from now on.
+                pass(window, 0);
+                click(window, "agent-toggle");
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(shown(window), "{way}");
+            }
+        });
+    }
+}
+
+/// What is typed next belongs to the message.
+fn continue_typing(
+    window: &mut VisualTestContext,
+    receiver: &mut mpsc::Receiver<WorkerCommand>,
+    panel: &Entity<super::agent::Panel>,
+) {
+    assert!(inputs(&press(window, receiver, "o k")).is_empty());
+    window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ok"));
+}
+
+/// A question is there with the chat, not a moment later.
+#[test]
+fn a_chat_that_opens_by_itself_shows_an_open_question_at_once() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, agent_model());
+        update(window, &view, |w, _, cx| {
+            w.tab_prefs.agent_chat = Some(true);
+            w.fixture_running(&["p0"], false, cx);
+        });
+        pass(window, 0);
+        pass(window, 0);
+        let (panel, terminal) = chat_of(window, &view, "p0");
+        let cli = Cli {
+            dialog: Some("Which theme?"),
+            ..Cli::default()
+        };
+        cli.paint(window, &terminal);
+        window.update(|window, cx| {
+            panel.unwrap().update(cx, |p, cx| {
+                let _ = p.fixture_chat(window, cx);
+                p.frame_fixture(found, window, cx);
+            });
+        });
+        // It is not known yet whether the line is only missing for a moment.
+        pass(window, 100);
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-panel").is_none());
+        for _ in 0..40 {
+            pass(window, 10);
+            if window.debug_bounds("agent-panel").is_some() {
+                break;
+            }
+        }
+        assert!(window.debug_bounds("agent-terminal").is_some());
+    });
+}
+
+/// The tabs `z` and `y` stand behind `p-a` on the Screen in sight, `b` is on
+/// another one.
+fn hidden_tabs() -> (WindowWorkspace, Vec<ScreenKey>) {
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    let screens = model.ui_test_local_screens_fixture(&["a", "b"]).unwrap();
+    let owner = model.lifecycle_token();
+    let connection = owner.connection_id();
+    let tabs = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+        "id":"a","revision":2,
+        "root":{"type":"slot","id":"slot-a","paneIds":["p-a","z","y"],"activePaneId":"p-a"},
+        "panes":{
+            "p-a":{"id":"p-a","sessionId":"s-a"},
+            "z":{"id":"z","sessionId":"s-z"},
+            "y":{"id":"y","sessionId":"s-y"}
+        },
+        "sessions":{
+            "s-a":{"id":"s-a","status":"running"},
+            "s-z":{"id":"s-z","status":"running"},
+            "s-y":{"id":"s-y","status":"running"}
+        }
+    }});
+    let source = owner.source_id();
+    let mut local = model.source_mut(source).unwrap();
+    local.apply_snapshot(connection, &tabs).unwrap();
+    drop(local);
+    for (session, pid) in [("s-a", 40), ("s-b", 41), ("s-y", 42), ("s-z", 43)] {
+        model.ui_test_attach(source, session, pid).unwrap();
+    }
+    (model, screens)
+}
+
+fn rests(request: Option<super::agent::TestRequest>) -> tokio::sync::oneshot::Receiver<()> {
+    match request {
+        Some(super::agent::TestRequest::Suspend(wake)) => wake,
+        _ => panic!("the host has nothing to do for this chat"),
+    }
+}
+
+#[test]
+fn chats_out_of_sight_are_loaded_in_turn_and_rest() {
+    with_view(|window, view| {
+        let (model, screens) = hidden_tabs();
+        let owner = model.lifecycle_token();
+        let _receiver = setup(window, &view, model.clone());
+        update(window, &view, |w, _, cx| {
+            w.tab_prefs.agent_chat = Some(true);
+            w.fixture_running(&["p-a", "p-b", "y", "z"], false, cx);
+        });
+        let chats = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                let chats = w.panes.values().filter(|p| p.agent.is_some());
+                let mut chats = chats
+                    .map(|p| (p.route.pane_id().to_owned(), p.show_agent))
+                    .collect::<Vec<_>>();
+                chats.sort();
+                chats
+            })
+        };
+        let have = |list: &[(&str, bool)]| {
+            let list = list
+                .iter()
+                .map(|(pane, shown)| ((*pane).to_owned(), *shown));
+            list.collect::<Vec<_>>()
+        };
+        pass(window, 0);
+        pass(window, 0);
+        // The one in sight comes first, then those behind it.
+        assert_eq!(chats(window), have(&[("p-a", false)]));
+        let mut seen = load(window, &view, "p-a");
+        pass(window, 0);
+        assert_eq!(chats(window), have(&[("p-a", true), ("y", false)]));
+        assert!(seen.try_recv().is_err(), "it is in sight");
+        let mut y = load(window, &view, "y");
+        let mut y_wakes = rests(y.try_recv().ok());
+        pass(window, 0);
+        assert_eq!(
+            chats(window),
+            have(&[("p-a", true), ("y", true), ("z", false)])
+        );
+        // One that takes too long gives way to the next Screen.
+        pass(window, 4000);
+        assert_eq!(chats(window).len(), 3);
+        pass(window, 1100);
+        pass(window, 0);
+        assert_eq!(
+            chats(window),
+            have(&[("p-a", true), ("p-b", false), ("y", true), ("z", false)])
+        );
+
+        // A tab comes into sight with its last page, and the other one rests.
+        let mut model = model;
+        {
+            let mut local = model.source_mut(owner.source_id()).unwrap();
+            local.focus_pane("y");
+        }
+        update(window, &view, |w, window, cx| {
+            w.reconcile(model.clone(), window, cx)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-panel").is_some());
+        y_wakes.try_recv().unwrap();
+        let mut wakes = rests(seen.try_recv().ok());
+        assert!(wakes.try_recv().is_err());
+
+        // So does every chat of a Screen that is left.
+        model.select(owner, &screens[1]).unwrap();
+        update(window, &view, |w, window, cx| {
+            w.reconcile(model.clone(), window, cx)
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        rests(y.try_recv().ok());
+    });
+}
+
+#[test]
+fn only_so_many_chats_are_loaded_before_they_are_wanted() {
+    with_view(|window, view| {
+        let panes = (0..15).map(|n| format!("p{n:02}")).collect::<Vec<_>>();
+        let panes = panes.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut model = model(tabs(&panes, "p00"), no_floats(), &panes, "p00");
+        let source = model.lifecycle_token().source_id();
+        for n in 0..15 {
+            let session = format!("s{n}");
+            model.ui_test_attach(source, &session, 40 + n).unwrap();
+        }
+        let _receiver = setup(window, &view, model);
+        update(window, &view, |w, _, cx| {
+            w.tab_prefs.agent_chat = Some(true);
+            w.fixture_running(&panes, false, cx);
+        });
+        for pane in &panes[..12] {
+            pass(window, 0);
+            pass(window, 0);
+            drop(load(window, &view, pane));
+        }
+        pass(window, 0);
+        pass(window, 0);
+        assert!(chat_of(window, &view, "p11").0.is_some());
+        assert!(chat_of(window, &view, "p12").0.is_none());
+    });
+}
+
+/// The message goes on out of sight, and the host is needed until it has
+/// recorded it.
+#[test]
+fn a_chat_rests_when_its_message_has_arrived() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
+        press(window, &mut receiver, "h i");
+        window.simulate_keystrokes("enter");
+        update(window, &view, |w, window, cx| w.show_settings(window, cx));
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+        assert!(requests.try_recv().is_err());
+        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("hi", window, cx)));
+        pass(window, 0);
+        rests(requests.try_recv().ok());
+    });
+}
+
+#[test]
+fn a_chat_that_returns_sends_only_after_the_check() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, agent_model());
+        update(window, &view, |w, _, cx| {
+            w.tab_prefs.agent_chat = Some(true);
+            w.fixture_running(&["p0"], false, cx);
+            w.fixture_conversation("test", cx);
+        });
+        pass(window, 0);
+        pass(window, 0);
+        let mut requests = load(window, &view, "p0");
+        let (panel, terminal) = chat_of(window, &view, "p0");
+        let panel = panel.unwrap();
+        let mut cli = Cli::default();
+        // Away, and back with a few words and Enter.
+        let mut back = |window: &mut VisualTestContext, words: &str| {
+            update(window, &view, |w, window, cx| w.show_settings(window, cx));
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            let mut wake = rests(requests.try_recv().ok());
+            update(window, &view, |w, window, cx| w.close_settings(window, cx));
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            wake.try_recv().unwrap();
+            // Its last page is there, and nothing in it changes for the check.
+            for calm in ["agent-body-answer", "agent-state-Ready", "agent-send"] {
+                assert!(window.debug_bounds(calm).is_some(), "{calm}");
+            }
+            assert!(window.debug_bounds("agent-check").is_none());
+            update(window, &view, |w, window, cx| w.focus_current(window, cx));
+            window.simulate_keystrokes(words);
+        };
+        let text =
+            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).draft_text(cx));
+
+        back(window, "h i enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert!(cli.keys.is_empty(), "the host has not answered yet");
+        assert!(window.debug_bounds("agent-check").is_some());
+        assert_eq!(text(window), "hi");
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(|_| {}, window, cx)));
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-check").is_none());
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, ["hi"]);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("hi", window, cx)));
+        pass(window, 0);
+
+        // Whoever leaves at once has sent it all the same.
+        back(window, "o k enter");
+        update(window, &view, |w, window, cx| w.show_settings(window, cx));
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(|_| {}, window, cx)));
+        for _ in 0..3 {
+            pass(window, 0);
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, ["hi", "ok"]);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("ok", window, cx)));
+        pass(window, 0);
+
+        // Somebody has opened another conversation in the terminal.
+        back(window, "n o enter");
+        let other = |frame: &mut Frame| {
+            let mut other = frame.sessions[0].clone();
+            other.address = agentctl_protocol::Address::new("claude", "other").unwrap();
+            other.id = "other".into();
+            frame.sessions.insert(0, other);
+            found(frame);
+        };
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(other, window, cx)));
+        for _ in 0..3 {
+            pass(window, 0);
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent, ["hi", "ok"]);
+        assert_eq!(text(window), "");
+        // The words wait for their own.
+        let first = |frame: &mut Frame| {
+            frame.sessions.remove(0);
+            found(frame);
+        };
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(first, window, cx)));
+        pass(window, 0);
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!((cli.sent.len(), text(window).as_ref()), (2, "no"));
+    });
+}
+
+#[test]
+fn the_terminal_is_back_when_the_agent_of_a_resting_chat_has_ended() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
+        update(window, &view, |w, window, cx| w.show_settings(window, cx));
+        pass(window, 0);
+        let _wake = rests(requests.try_recv().ok());
+        let shown = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.panes.values().any(|p| p.show_agent)
+            })
+        };
+        // A restart of the CLI is no end, but the tab says that it is gone.
+        let named = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, cx| {
+                w.panes.keys().any(|key| w.pane_agent(key, cx).is_some())
+            })
+        };
+        update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
+        assert!(!named(window));
+        pass(window, 500);
+        update(window, &view, |w, _, cx| {
+            w.fixture_running(&["p0"], true, cx)
+        });
+        assert!(named(window));
+        pass(window, 1100);
+        assert!(shown(window));
+        update(window, &view, |w, _, cx| w.fixture_no_agents(cx));
+        pass(window, 1100);
+        assert!(!shown(window));
+    });
+}
+
+#[test]
+fn an_agent_that_has_run_for_long_is_not_shown_as_starting() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, agent_model());
+        // This answer was made before the host was asked about the terminal.
+        update(window, &view, |w, _, cx| {
+            w.tab_prefs.agent_chat = Some(true);
+            w.fixture_no_agents(cx);
+        });
+        pass(window, 0);
+        update(window, &view, |w, _, cx| {
+            w.fixture_running(&["p0"], false, cx)
+        });
+        // Before the host of the chat can say anything.
+        for _ in 0..3 {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(window.debug_bounds("agent-starting").is_none());
+        }
     });
 }
 
@@ -2990,7 +3546,7 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
     use super::chrome::view_tests::click;
     use agentctl_protocol::{Address, ReceiveMode, Session, SessionState, Status};
     use splitty_client_core::{
-        agent::{Frame, Hub},
+        agent::Hub,
         shell_profiles::{AgentCli, TabProgram},
     };
     use std::time::{Duration, Instant};

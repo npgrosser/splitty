@@ -359,6 +359,17 @@ impl WindowWorkspace {
         self.close_window(id, heir)
     }
 
+    /// Attaches a session whose shell has this process ID.
+    #[doc(hidden)]
+    pub fn ui_test_attach(&mut self, id: SourceId, session: &str, pid: u32) -> io::Result<()> {
+        let mut source = self
+            .source_mut(id)
+            .ok_or_else(|| invalid("fixture source missing"))?;
+        let connection = source.connection_id();
+        source.attach_with_pid(connection, session, Some(pid));
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn ui_test_local_screen_fixture(&mut self, name: &str) -> io::Result<ScreenKey> {
         let owner = self.lifecycle_token();

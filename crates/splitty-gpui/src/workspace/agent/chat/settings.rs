@@ -93,7 +93,7 @@ impl Panel {
             } else {
                 "Model and effort"
             })
-            .disabled(self.busy())
+            .disabled(self.locked())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.draft_for.as_ref() != Some(&id) || this.busy() {
                     return;

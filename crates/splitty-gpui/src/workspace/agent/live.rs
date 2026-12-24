@@ -93,7 +93,8 @@ pub(super) struct Live {
     compared: Option<Instant>,
     scan: Option<Task<()>>,
     missing: Option<Task<()>>,
-    /// The host does not know the conversation, and since when.
+    /// The host leaves something open. None in it once nobody waits for the
+    /// answer any more.
     unclear: Option<Option<Task<()>>>,
     _watch: Subscription,
 }
@@ -225,11 +226,43 @@ impl Panel {
 
     /// The conversation stays unknown. The user can pick its history.
     pub(super) fn unclear(&self) -> bool {
+        self.unknown() && self.given_up()
+    }
+
+    /// The host may never say which conversation this is, and an older one
+    /// not that a history is empty.
+    fn undecided(&self) -> bool {
+        let f = &self.frame;
+        let silent = f.history_read.is_none() && f.problem.is_none();
+        let nothing = f.entries.is_empty() && f.tools.is_empty() && f.context.is_none();
+        self.unknown() || (silent && nothing && f.selected().is_some_and(|s| s.can_read))
+    }
+
+    fn given_up(&self) -> bool {
         matches!(self.live.unclear, Some(None))
     }
 
+    /// The history is there, as far as the host can tell.
+    pub(super) fn loaded(&self) -> bool {
+        self.frame.ready
+            && self.frame.history_read != Some(false)
+            && (!self.undecided() || self.given_up())
+    }
+
+    /// Whether the chat can take the place of its terminal and stay as it is:
+    /// with its history, and knowing whether the agent asks something.
+    pub(super) fn complete(&self) -> bool {
+        self.restoring.is_none()
+            && self.loaded()
+            && match self.stage() {
+                Stage::Chat => !self.live.no_line(),
+                Stage::List | Stage::Dialog => true,
+                Stage::Looking | Stage::Starting | Stage::Nothing => false,
+            }
+    }
+
     pub(super) fn follow_shown(&mut self, cx: &mut Context<Self>) {
-        if !self.unknown() {
+        if !self.undecided() {
             self.live.unclear = None;
         } else if self.live.unclear.is_none() {
             self.live.unclear = Some(Some(cx.spawn(async move |panel, cx| {
@@ -391,6 +424,9 @@ impl Panel {
             self.report(cx);
         }
         let found = line.is_some();
+        if found && self.live.no_line() {
+            cx.notify();
+        }
         self.live.line = line;
         if let Some(starting) = &mut self.starting {
             if !found {
@@ -452,7 +488,8 @@ impl Panel {
         }
     }
 
-    pub(super) fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A message that was held goes out as soon as it can, in sight or not.
+    pub(super) fn release_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.eager && !self.holds() {
             self.eager = false;
             // After a question or a list of sessions it is up to the user.
@@ -460,6 +497,9 @@ impl Panel {
                 cx.defer_in(window, |panel, window, cx| panel.send(window, cx));
             }
         }
+    }
+
+    pub(super) fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shows_terminal();
         let room = self.room.get();
         // Others park a hidden cursor anywhere on the screen.
@@ -490,7 +530,7 @@ impl Panel {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.active() && !self.sending {
+        if self.active() && !self.sending && self.restoring.is_none() {
             self.live
                 .terminal
                 .update(cx, |terminal, _| terminal.press("escape", false));

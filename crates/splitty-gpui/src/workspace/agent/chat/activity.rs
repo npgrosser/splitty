@@ -564,9 +564,6 @@ impl Panel {
     }
 
     pub(super) fn turn_indication(&self, s: &Session, cx: &App) -> Option<Div> {
-        if self.restoring.is_some() {
-            return None;
-        }
         let line = row().gap_2().items_center();
         let accent = agent_color(&s.backend, cx);
         let active = self.active_in(s);
@@ -611,7 +608,7 @@ impl Panel {
 
     /// The agent goes on until a goal is met or cleared.
     fn has_goal(&self, s: &Session) -> bool {
-        self.restoring.is_none() && self.frame.active_goal == Some(true) && current(s)
+        self.frame.active_goal == Some(true) && current(s)
     }
 
     fn goal_toggle(&self, s: &Session, cx: &mut Context<Self>) -> Option<Button> {
@@ -849,7 +846,7 @@ impl Panel {
                         .label(cmd)
                         .debug_selector(move || format!("agent-native-{cmd}"))
                         .tooltip(format!("Run {cmd}"))
-                        .disabled(self.busy())
+                        .disabled(self.locked())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run(cmd.to_owned(), window, cx)
                         })),

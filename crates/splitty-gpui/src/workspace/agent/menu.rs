@@ -350,6 +350,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A tab that was opened with an agent opens its chat itself.
+    pub(super) fn expects_agent_tab(&self, route: &TerminalToken) -> bool {
+        let source = route.source_token();
+        let mut pending = self.agents.pending.iter();
+        pending.any(|p| p.source == source && p.pane == route.pane_id())
+    }
+
     pub(super) fn detected_agent(&self, view: &PaneView, cx: &App) -> Option<&Row> {
         if view.show_agent {
             return None;
@@ -370,16 +377,15 @@ impl Workspace {
         let source = self.agents.sources.get(&view.route.source_token())?;
         let index = Some(&source.index).filter(|i| !i.failed)?;
         // A CLI is there before its sessions are listed.
-        let runs = index.rows.iter().any(|r| r.tab.route == view.agent_route);
+        let runs = self.agent_row(view).is_some();
         (runs || index.ready).then_some(runs)
     }
 
-    /// The agent of this terminal, when it was started for its interface.
-    pub(super) fn interactive_agent(&self, view: &PaneView) -> Option<&str> {
+    /// What the overview says about the agent of this terminal.
+    pub(super) fn agent_row(&self, view: &PaneView) -> Option<&Row> {
         let source = self.agents.sources.get(&view.route.source_token())?;
         let mut rows = source.index.rows.iter();
-        let row = rows.find(|r| r.tab.route == view.agent_route && r.interactive)?;
-        Some(&row.backend)
+        rows.find(|r| r.tab.route == view.agent_route)
     }
 
     /// The agent in the foreground of a terminal, whichever surface it shows.
@@ -389,14 +395,13 @@ impl Workspace {
         cx: &'a App,
     ) -> Option<&'a str> {
         let view = self.panes.get(pane)?;
-        if view.show_agent {
-            if let Some(cli) = view.agent.as_ref().and_then(|p| p.read(cx).cli()) {
-                return Some(cli);
-            }
+        // The host says nothing to a chat that rests.
+        let panel = view.agent.as_ref().map(|panel| panel.read(cx));
+        let panel = panel.filter(|panel| view.show_agent && panel.resume.is_none());
+        if let Some(cli) = panel.and_then(|panel| panel.cli()) {
+            return Some(cli);
         }
-        let source = self.agents.sources.get(&view.route.source_token())?;
-        let mut rows = source.index.rows.iter();
-        let row = rows.find(|r| r.tab.route == view.agent_route)?;
+        let row = self.agent_row(view)?;
         Some(row.backend.as_str()).filter(|cli| !cli.is_empty())
     }
 
@@ -407,10 +412,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         // No bar for an instant, before the chat and beside `claude --version`.
-        let soon = matches!(
-            view.agent_start,
-            Start::Opening | Start::New { brief: true, .. }
-        );
+        let soon = match view.agent_start {
+            Start::Opening | Start::New { brief: true, .. } => true,
+            Start::New { .. } | Start::Steady | Start::Preparing { .. } => {
+                self.tab_prefs.agent_chat == Some(true)
+            }
+            _ => false,
+        };
         if view.show_agent || soon || !self.tab_prefs.agents {
             return None;
         }
@@ -818,16 +826,66 @@ impl Workspace {
 impl Workspace {
     /// The answer of a host that finds no agent.
     pub(in crate::workspace) fn fixture_no_agents(&mut self, cx: &mut Context<Self>) {
-        for view in self.panes.values() {
-            let index = Arc::new(Index {
+        self.fixture_running(&[], false, cx);
+    }
+
+    /// The hosts know this conversation in the terminals of their agents.
+    pub(in crate::workspace) fn fixture_conversation(&mut self, id: &str, cx: &mut Context<Self>) {
+        let address = Address::new("claude", id).unwrap();
+        let session = Session::new(address, SessionState::new(Status::Idle));
+        for source in self.agents.sources.values_mut() {
+            for row in &mut Arc::get_mut(&mut source.index).unwrap().rows {
+                row.session = Some(session.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    /// An answer of a host that nobody else gives.
+    fn fixture_answer(rows: Vec<Row>, cx: &mut Context<Self>) -> Subscription {
+        let (query, asked) = watch::channel(Query::default());
+        Subscription {
+            query: Some(query),
+            index: Arc::new(Index {
                 ready: true,
+                rows,
                 ..Default::default()
+            }),
+            _reader: Some(cx.spawn(async move |_, _| {
+                let _asked = asked;
+                std::future::pending().await
+            })),
+        }
+    }
+
+    /// The hosts name an agent in these panes, started for its interface, and
+    /// none in the others.
+    pub(in crate::workspace) fn fixture_running(
+        &mut self,
+        panes: &[&str],
+        fresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sources = HashMap::<SourceToken, Vec<Row>>::new();
+        for view in self.panes.values() {
+            let rows = sources.entry(view.route.source_token()).or_default();
+            if !panes.contains(&view.route.pane_id()) {
+                continue;
+            }
+            rows.push(Row {
+                tab: self.agent_tab(view, cx).unwrap().1,
+                shown: None,
+                compare: false,
+                interactive: true,
+                fresh: Some(fresh),
+                backend: "claude".into(),
+                session: None,
+                at: None,
+                preview: None,
             });
-            let answer = Subscription {
-                index,
-                ..Default::default()
-            };
-            let source = view.route.source_token();
+        }
+        for (source, rows) in sources {
+            let answer = Self::fixture_answer(rows, cx);
             self.agents.sources.insert(source, answer);
         }
         cx.notify();
@@ -839,6 +897,7 @@ impl Workspace {
             let rows = source.index.rows.iter().cloned();
             let rows = rows.map(|row| Row {
                 interactive: true,
+                fresh: Some(true),
                 ..row
             });
             source.index = Arc::new(Index {
@@ -864,29 +923,21 @@ impl Workspace {
             .unwrap();
         let (_, tab) = self.agent_tab(view, cx).unwrap();
         assert!(tab.link.is_none());
+        let source = view.route.source_token();
+        let rows = vec![Row {
+            tab,
+            shown: None,
+            compare: false,
+            interactive: false,
+            fresh: None,
+            backend: "codex".into(),
+            session: None,
+            at: None,
+            preview: None,
+        }];
         self.agents = Agents {
             open,
-            sources: HashMap::from([(
-                view.route.source_token(),
-                Subscription {
-                    index: Arc::new(Index {
-                        ready: true,
-                        rows: vec![Row {
-                            tab,
-                            shown: None,
-                            compare: false,
-                            interactive: false,
-                            fresh: None,
-                            backend: "codex".into(),
-                            session: None,
-                            at: None,
-                            preview: None,
-                        }],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            )]),
+            sources: HashMap::from([(source, Self::fixture_answer(rows, cx))]),
             ..Default::default()
         };
         cx.notify();

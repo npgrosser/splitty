@@ -4384,6 +4384,7 @@ impl Workspace {
         self.sync_search_owner(cx);
         self.flush_visible(cx);
         self.refresh_notification_watch(cx);
+        self.rest_agents(cx);
     }
     fn sync_search_owner(&mut self, cx: &mut Context<Self>) {
         let next = self

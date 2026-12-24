@@ -151,6 +151,13 @@ fn mode_switch(
 /// that restarts the CLI is no end. One that may only print something, like
 /// `claude --version`, has to run as long before its chat opens by itself.
 const STEADY: Duration = Duration::from_secs(1);
+/// Whoever has looked at the terminal for this long, without a complete chat,
+/// keeps it.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// After this the next chat out of sight has its turn.
+const TURN: Duration = Duration::from_secs(5);
+/// With so many chats in a window, no more are loaded before they are wanted.
+const AHEAD: usize = 12;
 
 /// The agent in a terminal, for the setting that opens its chat.
 #[derive(Default)]
@@ -165,8 +172,10 @@ pub(super) enum Start {
         brief: bool,
         _wait: gpui::Task<()>,
     },
-    /// It runs, and its terminal was not in sight since.
+    /// It runs, and its chat has not opened by itself yet.
     Steady,
+    /// Its chat loads behind the terminal.
+    Preparing { _limit: gpui::Task<()> },
     /// Its chat is there with the next frame.
     Opening,
     /// The user has the last word until the agent ends.
@@ -219,11 +228,13 @@ impl Workspace {
         cx.notify();
     }
 
+    fn agent_attached(&self, route: &TerminalToken) -> bool {
+        let model = self.model.as_ref();
+        model.and_then(|model| endpoint(model, route)).is_some()
+    }
+
     pub(super) fn agent_current(&self, route: &TerminalToken) -> bool {
-        self.model
-            .as_ref()
-            .and_then(|model| endpoint(model, route))
-            .is_some()
+        self.agent_attached(route)
             && self.tab_prefs.agents
             && self.visible.contains(&route.pane_key())
             && self.destination == Destination::Screens
@@ -242,15 +253,26 @@ impl Workspace {
         }
     }
 
-    /// With the setting on, an agent that starts opens its chat once.
+    /// With the setting on, an agent opens its chat once: at once when it has
+    /// just started, otherwise when the chat is complete.
     pub(super) fn watch_agent_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut open: Vec<(TerminalToken, Option<String>)> = Vec::new();
+        let mut prepare: Vec<(bool, PaneKey)> = Vec::new();
         for key in self.panes.keys().cloned().collect::<Vec<_>>() {
             let Some(view) = self.panes.get(&key) else {
                 continue;
             };
             let running = self.agent_runs(view);
-            let interactive = self.interactive_agent(view);
+            let row = self.agent_row(view);
+            if let Some(panel) = view.agent.as_ref().filter(|_| view.show_agent) {
+                panel.update(cx, |panel, cx| {
+                    panel.release_held(window, cx);
+                    // The host says nothing to a chat that rests.
+                    if panel.resume.is_some() {
+                        panel.leave_ended(running == Some(false), window, cx);
+                    }
+                });
+            }
             let next = match (&view.agent_start, running) {
                 (Start::Settled, _) if view.show_agent => continue,
                 _ if view.show_agent => Start::Settled,
@@ -258,19 +280,35 @@ impl Workspace {
                 (_, Some(false)) => Start::Free,
                 (Start::Opening, _) => Start::Settled,
                 (Start::Settled, _) => continue,
-                (start, _) if matches!(start, Start::Steady) || interactive.is_some() => {
+                (Start::Preparing { .. }, _) => match &view.agent {
+                    // Its host was replaced.
+                    None => Start::Steady,
+                    Some(_) if view.terminal.read(cx).used() => Start::Settled,
+                    Some(panel) if panel.read(cx).complete() => {
+                        open.push((view.route.clone(), None));
+                        Start::Opening
+                    }
+                    Some(_) => continue,
+                },
+                (start, _)
+                    if matches!(start, Start::Steady)
+                        || row.is_some_and(|r| r.interactive || r.fresh == Some(false)) =>
+                {
                     let Some(chat) = self.tab_prefs.agent_chat else {
                         continue;
                     };
-                    if chat {
-                        if !self.agent_current(&view.route) {
-                            continue;
+                    let seen = self.agent_current(&view.route);
+                    let new = row.filter(|r| seen && r.interactive && r.fresh == Some(true));
+                    match new {
+                        _ if !chat => Start::Settled,
+                        Some(row) => {
+                            open.push((view.route.clone(), Some(row.backend.clone())));
+                            Start::Opening
                         }
-                        let new = interactive.filter(|_| matches!(start, Start::Free));
-                        open.push((view.route.clone(), new.map(str::to_owned)));
-                        Start::Opening
-                    } else {
-                        Start::Settled
+                        None => {
+                            prepare.push((!seen, key.clone()));
+                            Start::Steady
+                        }
                     }
                 }
                 (Start::None | Start::Free, _) => {
@@ -291,11 +329,20 @@ impl Workspace {
                 _ => continue,
             };
             if let Some(view) = self.panes.get_mut(&key) {
+                if matches!(view.agent_start, Start::Free) {
+                    // Whoever typed there has started this agent.
+                    view.terminal.update(cx, |terminal, _| terminal.unused());
+                }
                 view.agent_start = next;
             }
         }
-        if !open.is_empty() {
+        self.take_turns(&mut prepare);
+        self.rest_agents(cx);
+        if !open.is_empty() || !prepare.is_empty() {
             cx.defer_in(window, move |this, window, cx| {
+                for (_, key) in prepare {
+                    this.prepare_agent(key, window, cx);
+                }
                 for (route, new) in open {
                     let typing = this.show_agent_surface(&route, true, window, cx);
                     let view = this.panes.get(&route.pane_key());
@@ -309,6 +356,94 @@ impl Workspace {
                     }
                 }
             });
+        }
+    }
+
+    /// Chats in sight are loaded at once. The others follow one after the
+    /// other on each host, those of this Screen first.
+    fn take_turns(&self, prepare: &mut Vec<(bool, PaneKey)>) {
+        let loading = |view: &&PaneView| matches!(view.agent_start, Start::Preparing { .. });
+        let loading = self.panes.values().filter(loading);
+        let mut busy: HashSet<_> = loading.map(|view| view.route.source_token()).collect();
+        let mut chats = self.panes.values().filter(|v| v.agent.is_some()).count();
+        let shown = self.current_screen_key();
+        prepare.sort_by_key(|(hidden, key)| {
+            let screen = self.panes.get(key).map(|view| &view.capture.screen);
+            (*hidden, screen != shown.as_ref(), key.pane_id().to_owned())
+        });
+        prepare.retain(|(hidden, key)| {
+            let Some(view) = self.panes.get(key) else {
+                return false;
+            };
+            let source = view.route.source_token();
+            let free = view.agent.is_none() && chats < AHEAD && !busy.contains(&source);
+            let turn = !hidden || (free && !self.expects_agent_tab(&view.route));
+            if turn {
+                chats += 1;
+                busy.insert(source);
+            }
+            turn
+        });
+    }
+
+    fn prepare_agent(&mut self, key: PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let steady = |view: &&PaneView| matches!(view.agent_start, Start::Steady);
+        let view = self.panes.get(&key).filter(steady);
+        let Some(route) = view.map(|view| view.route.clone()) else {
+            return;
+        };
+        if self.agent_panel(&route, window, cx).is_none() {
+            return;
+        }
+        let pane = key.clone();
+        let _limit = cx.spawn(async move |this, cx| {
+            for wait in [TURN, PATIENCE - TURN] {
+                cx.background_executor().timer(wait).await;
+                let last = wait != TURN;
+                let _ = this.update(cx, |this, cx| this.give_up_agent(&pane, last, cx));
+            }
+        });
+        if let Some(view) = self.panes.get_mut(&key) {
+            view.agent_start = Start::Preparing { _limit };
+        }
+        self.rest_agents(cx);
+    }
+
+    /// Its chat took too long. Out of sight it gets another chance when
+    /// somebody looks.
+    fn give_up_agent(&mut self, key: &PaneKey, last: bool, cx: &mut Context<Self>) {
+        let Some(view) = self.panes.get(key) else {
+            return;
+        };
+        let seen = self.agent_current(&view.route);
+        let complete = view.agent.as_ref().is_some_and(|p| p.read(cx).complete());
+        if !matches!(view.agent_start, Start::Preparing { .. }) || complete || (seen && !last) {
+            return;
+        }
+        if let Some(view) = self.panes.get_mut(key) {
+            view.agent_start = if seen { Start::Settled } else { Start::Steady };
+        }
+        cx.notify();
+    }
+
+    /// A chat keeps its host busy in sight, until it is complete, and while
+    /// something of it is under way. At any other time it rests.
+    pub(super) fn rest_agents(&self, cx: &mut Context<Self>) {
+        for view in self.panes.values() {
+            let Some(panel) = &view.agent else {
+                continue;
+            };
+            let seen = view.show_agent && self.agent_current(&view.route);
+            let soon = matches!(view.agent_start, Start::Preparing { .. } | Start::Opening);
+            let rests = panel.read(cx).resume.is_some();
+            if seen || soon {
+                if rests {
+                    let row = self.agent_row(view);
+                    panel.update(cx, |panel, cx| panel.wake(row, cx));
+                }
+            } else if !rests && !panel.read(cx).under_way() {
+                panel.update(cx, |panel, _| panel.suspend());
+            }
         }
     }
 
@@ -343,63 +478,66 @@ impl Workspace {
         self.focus_current(window, cx);
     }
 
+    /// The chat of a terminal, shown or not.
+    fn agent_panel(
+        &mut self,
+        route: &TerminalToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Panel>> {
+        let model = self.model.as_ref()?;
+        let endpoint = endpoint(model, route)?;
+        let host = self
+            .model_for_source(route.source_token().source_id())
+            .and_then(SourceWorkspace::target)
+            .map(str::to_owned);
+        // Its first frame fits when the width of the group is known.
+        let model = self.selected_model();
+        let slot = model.and_then(|model| model.slot_for(route.pane_id()));
+        let slot = slot.and_then(|slot| self.current_layout_key(slot));
+        let bounds = slot.and_then(|slot| self.slot_bounds.get(&slot));
+        let narrow = bounds.is_some_and(|b| narrow(b.size.width, window));
+        let view = self.panes.get_mut(&route.pane_key());
+        let view = view.filter(|v| v.route == *route)?;
+        if view.agent.is_none() {
+            let owner = cx.entity().downgrade();
+            let terminal = (view.terminal.clone(), view.terminal_focused.clone());
+            let panel = cx.new(|cx| {
+                let route = route.clone();
+                let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
+                panel.compact = narrow;
+                panel
+            });
+            // Out of sight nothing draws it, so nobody would see it complete
+            // or done.
+            cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+            view.agent = Some(panel);
+        }
+        view.agent.clone()
+    }
+
     fn toggle_agent_surface(
         &mut self,
         route: &TerminalToken,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(endpoint) = self.model.as_ref().and_then(|model| endpoint(model, route)) else {
+        let Some(panel) = self.agent_panel(route, window, cx) else {
             return;
         };
-        let host = self
-            .model_for_source(route.source_token().source_id())
-            .and_then(SourceWorkspace::target)
-            .map(str::to_owned);
-        // The index continues to observe the foreground while a panel sleeps.
-        // A matching row permits a cached paint, never a send or control action.
-        let observed = self
-            .panes
-            .get(&route.pane_key())
-            .and_then(|view| self.detected_agent(view, cx))
-            .and_then(|row| row.session.as_ref())
-            .filter(|s| s.state.stale != Some(true))
-            .map(|s| s.address.clone());
-        let Some(view) = self
-            .panes
-            .get_mut(&route.pane_key())
-            .filter(|v| v.route == *route)
-        else {
+        let Some(view) = self.panes.get_mut(&route.pane_key()) else {
             return;
         };
-        if !view.show_agent && view.agent.is_none() {
-            let owner = cx.entity().downgrade();
-            let terminal = (view.terminal.clone(), view.terminal_focused.clone());
-            view.agent =
-                Some(cx.new(|cx| {
-                    Panel::new(owner, route.clone(), endpoint, host, terminal, window, cx)
-                }));
-        }
         view.show_agent = !view.show_agent;
-        if !view.show_agent {
+        let shown = view.show_agent;
+        if !shown {
             release_terminal(view, cx);
         }
-        if let Some(panel) = &view.agent {
-            panel.update(cx, |panel, cx| {
-                panel.close_picture(window, cx);
-                if view.show_agent {
-                    panel.refocus = true;
-                    if let Some(resume) = panel.resume.take() {
-                        panel.reopen(observed.as_ref());
-                        let _ = resume.send(());
-                        panel.scan_soon(cx);
-                        cx.notify();
-                    }
-                } else {
-                    panel.suspend();
-                }
-            });
-        }
+        panel.update(cx, |panel, cx| {
+            panel.close_picture(window, cx);
+            panel.refocus |= shown;
+        });
+        self.rest_agents(cx);
         // A quiet terminal reports nothing new, so tell the chat what it said.
         self.follow_agent_terminals(window, cx);
         self.follow_limits(cx);
@@ -557,6 +695,11 @@ pub(super) struct Panel {
     expanded: HashSet<String>,
 }
 
+/// Whether the header of a chat has no room for words on its buttons.
+fn narrow(width: Pixels, window: &Window) -> bool {
+    width < window.rem_size() * 32.
+}
+
 // Match the tolerance used to follow new messages at fractional scales.
 fn at_chat_end(scroll: &ScrollHandle) -> bool {
     scroll.max_offset().y + scroll.offset().y <= px(3.)
@@ -710,6 +853,12 @@ impl Panel {
         }
     }
 
+    /// Something of this chat is on its way through the terminal or the host.
+    fn under_way(&self) -> bool {
+        let waits = self.eager || self.starting.is_some() || !self.pending.is_empty();
+        waits || self.sending || self.settings.applying || self.media.busy()
+    }
+
     /// The host has nothing to do for a panel out of sight.
     fn suspend(&mut self) {
         if self.resume.is_some() || !self.can_suspend() {
@@ -751,17 +900,37 @@ impl Panel {
         true
     }
 
-    fn reopen(&mut self, observed: Option<&Address>) {
+    /// The chat is wanted again. The overview goes on while it rests: the same
+    /// conversation there permits a cached paint, never a send or control
+    /// action.
+    fn wake(&mut self, row: Option<&worker::Row>, cx: &mut Context<Self>) {
+        if let Some(resume) = self.resume.take() {
+            self.reopen(row);
+            let _ = resume.send(());
+            self.scan_soon(cx);
+            cx.notify();
+        }
+    }
+
+    fn reopen(&mut self, row: Option<&worker::Row>) {
         let next = self
             .restoring
             .map(|(seq, _)| seq)
             .or(self.awaited.take())
             .or(self.frame.resume_sequence);
         if let Some(seq) = next {
-            let paint = self.frame.target.as_ref().is_some_and(|t| {
-                Some(&t.address) == observed || (!t.automatic() && self.frame.manual_resume)
-            });
-            self.restoring = Some((seq.wrapping_add(1), paint));
+            let same = match &self.frame.target {
+                Some(t) if !t.automatic() && self.frame.manual_resume => true,
+                Some(t) => row
+                    .and_then(|r| r.session.as_ref())
+                    .is_some_and(|s| s.address == t.address && s.state.stale != Some(true)),
+                // A new conversation has no address.
+                None => {
+                    self.frame.shown == Some(Shown::New)
+                        && row.is_some_and(|r| r.shown == self.frame.shown)
+                }
+            };
+            self.restoring = Some((seq.wrapping_add(1), same));
         } else {
             // A legacy adapter cannot acknowledge a specific wake.
             self.frame = Arc::default();
@@ -836,7 +1005,7 @@ impl Panel {
         self.scan_soon(cx);
         self.moved(before, window, cx);
         self.refocus |= self.focus.is_focused(window);
-        self.leave_ended(window, cx);
+        self.leave_ended(self.stage() == Stage::Nothing, window, cx);
         if changed {
             let owner = self.owner.clone();
             cx.defer(move |cx| {
@@ -852,8 +1021,8 @@ impl Panel {
 
     /// The agent that was here has ended, so the pane is a terminal again. A
     /// chat that was opened without an agent stays.
-    fn leave_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.seen || self.stage() != Stage::Nothing {
+    fn leave_ended(&mut self, ended: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.seen || !ended {
             self.ending = None;
         } else if self.ending.is_none() {
             let (owner, route) = (self.owner.clone(), self.route.clone());
@@ -920,7 +1089,7 @@ impl Panel {
                 .terminal
                 .update(cx, |terminal, cx| terminal.focus(window, cx));
         } else if chat
-            && self.restoring.is_none()
+            && !self.checking()
             && !self.prompts
             && !self.searching
             && self.subagent().is_none()
@@ -1004,6 +1173,23 @@ impl Panel {
         self.scan_soon(cx);
         cx.notify();
         rx
+    }
+
+    /// The next frame of the host differs in this.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn frame_fixture(
+        &mut self,
+        change: impl FnOnce(&mut Frame),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = (*self.frame).clone();
+        change(&mut next);
+        if let Some((awake, _)) = self.restoring {
+            next.resume_sequence = Some(awake);
+        }
+        assert!(self.accepts(&next));
+        self.receive(Arc::new(next), window, cx);
     }
 
     /// The agent read a picture between other steps and one step failed.
@@ -1304,19 +1490,35 @@ impl Panel {
         self.draft_for.as_ref().is_some_and(doubtful)
     }
 
-    fn visible_chat(&self, cx: &Context<Self>) -> bool {
+    /// Whether the pane shows this chat and not its terminal. Its tab may be
+    /// out of sight, where nobody changes the conversation.
+    fn in_pane(&self, cx: &Context<Self>) -> bool {
         self.owner.upgrade().is_some_and(|owner| {
-            let owner = owner.read(cx);
-            owner.agent_current(&self.route)
-                && owner
-                    .panes
-                    .get(&self.route.pane_key())
-                    .is_some_and(|p| p.show_agent && p.agent.as_ref() == Some(&cx.entity()))
+            let pane = owner.read(cx).panes.get(&self.route.pane_key());
+            pane.is_some_and(|p| p.show_agent && p.agent.as_ref() == Some(&cx.entity()))
         })
     }
 
+    fn visible_chat(&self, cx: &Context<Self>) -> bool {
+        let owner = self.owner.upgrade();
+        self.in_pane(cx) && owner.is_some_and(|o| o.read(cx).agent_current(&self.route))
+    }
+
+    /// The conversation in the terminal may be another one than before, so the
+    /// last page stays out of sight.
+    fn checking(&self) -> bool {
+        matches!(self.restoring, Some((_, false)))
+    }
+
+    /// Nothing may be typed into the terminal.
     fn busy(&self) -> bool {
-        self.restoring.is_some() || self.sending || self.settings.applying || self.media.busy()
+        self.restoring.is_some() || self.locked()
+    }
+
+    /// Controls say so. The check of a chat that returns is mostly over before
+    /// anybody could use them.
+    fn locked(&self) -> bool {
+        self.checking() || self.sending || self.settings.applying || self.media.busy()
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1332,7 +1534,7 @@ impl Panel {
     fn holds(&self) -> bool {
         match self.stage() {
             Stage::Starting => true,
-            Stage::Chat => self.sending,
+            Stage::Chat => self.sending || self.restoring.is_some(),
             _ => false,
         }
     }
@@ -1381,7 +1583,9 @@ impl Panel {
         {
             return;
         }
-        if !self.visible_chat(cx) {
+        let owner = self.owner.upgrade();
+        let attached = owner.is_some_and(|o| o.read(cx).agent_attached(&self.route));
+        if !attached || !self.in_pane(cx) {
             self.problem = Some("Terminal disconnected".into());
             return cx.notify();
         }
@@ -1548,17 +1752,12 @@ impl Panel {
     }
 
     /// Whether a message whose pictures are stored may still go into the
-    /// terminal. The user can have used that directly in the meantime. Its tab
-    /// may be out of sight, where nobody changes the conversation.
+    /// terminal. The user can have used that directly in the meantime.
     fn may_deliver(&self, place: Option<&Address>, cx: &Context<Self>) -> bool {
-        let key = self.route.pane_key();
         self.stage() == Stage::Chat
             && !self.strayed
             && self.draft_for.as_ref() == place
-            && self.owner.upgrade().is_some_and(|owner| {
-                let pane = owner.read(cx).panes.get(&key);
-                pane.is_some_and(|p| p.show_agent && p.agent.as_ref() == Some(&cx.entity()))
-            })
+            && self.in_pane(cx)
     }
 
     /// Bring the messages that the agent has not taken up yet back into the
