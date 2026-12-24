@@ -428,7 +428,7 @@ Native relative Screen navigation SHALL use the current authoritative catalog or
 - **THEN** the intent does not change another group's selection
 
 ### Requirement: Native Navigation Input Ownership
-Native chrome navigation SHALL leave terminal wheel input with the terminal's existing application/scrollback routing. Editing, confirmation and drag interactions SHALL retain priority over chrome wheel navigation. Ordinary vertical wheel input over the Drawer SHALL select neighboring Screens. Deliberate list-overflow scrolling and horizontal tab-strip scrolling SHALL remain available independently of relative selection.
+Native chrome navigation SHALL leave terminal wheel input with the terminal's existing application/scrollback routing. Editing, confirmation and drag interactions SHALL retain priority over chrome wheel navigation. Ordinary vertical wheel input over the Drawer SHALL select neighboring Screens. One touchpad swipe over Screens or tabs SHALL be at most one step, including its momentum. Deliberate list-overflow scrolling and horizontal tab-strip scrolling SHALL remain available independently of relative selection.
 
 #### Scenario: Terminal and active editing retain input
 - **WHEN** wheel input occurs over terminal content or while an editing, confirmation or drag interaction owns the workspace
@@ -443,6 +443,11 @@ Native chrome navigation SHALL leave terminal wheel input with the terminal's ex
 #### Scenario: Overflow browsing
 - **WHEN** a user deliberately scrolls a long Screen list through a modified wheel gesture, or scrolls horizontally through an overflowing tab strip
 - **THEN** the view reveals the overflow without changing the selected Screen or tab
+
+#### Scenario: A swipe over the tabs
+- **WHEN** a user swipes vertically over a tab strip and the momentum goes on after the fingers left
+- **THEN** the neighboring tab is selected once
+- **AND** a new swipe during that momentum selects the next one
 
 ### Requirement: Independent Connection Lifetimes
 Each application connection, direct or through an app-owned helper, SHALL retain its own service client identity, attachments, resize contributions, subscriptions and file/editor registration. Closing or stalling one client SHALL not close another or transfer its pending responses, registrations or authority. Closing or reloading a document SHALL NOT end the app-owned embedded service. Control-socket requests SHALL retain their existing actor semantics independently of the native connections' attachments.
