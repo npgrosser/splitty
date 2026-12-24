@@ -72,6 +72,9 @@ impl Starting {
     }
 }
 
+/// Title and state that a terminal has told.
+pub(super) type Reported = (Option<String>, Option<ProgramStatus>);
+
 pub(super) struct Live {
     pub terminal: Entity<Terminal>,
     pub status: Option<ProgramStatus>,
@@ -124,15 +127,17 @@ impl Live {
         terminal: Entity<Terminal>,
         facts: tokio::sync::watch::Sender<Option<Facts>>,
         focused: Rc<Cell<bool>>,
+        (title, status): Reported,
         cx: &mut Context<Panel>,
     ) -> Self {
         let watch = cx.observe(&terminal, |panel, _, cx| panel.scan_soon(cx));
-        // The host learns at once that this desktop reports.
-        facts.send_replace(Some(facts_of(None, None)));
+        // The host learns at once that this desktop reports, and what a quiet
+        // terminal does not say again.
+        facts.send_replace(Some(facts_of(title.as_deref(), status.as_ref())));
         Self {
             terminal,
-            status: None,
-            title: None,
+            status,
+            title,
             facts,
             line: None,
             lost: false,
@@ -156,7 +161,7 @@ impl Live {
 #[cfg(all(test, feature = "ui-test-support"))]
 impl Live {
     /// Title and state as its host knows them.
-    pub fn reported(&self) -> (Option<String>, Option<String>) {
+    pub fn known(&self) -> (Option<String>, Option<String>) {
         let facts = self.facts.borrow().clone().unwrap_or_default();
         (facts.title, facts.status.map(|report| report.state))
     }

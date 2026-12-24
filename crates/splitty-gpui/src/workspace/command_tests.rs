@@ -948,39 +948,50 @@ fn agent_model() -> WindowWorkspace {
     model
 }
 
-/// The agent has been quiet since before the chat was opened.
+/// The agent has been quiet since before the chat was opened, by the user or
+/// by itself.
 #[test]
 fn a_new_agent_chat_knows_what_its_terminal_reported_before() {
-    with_view(|window, view| {
-        let mut model = attached_model();
-        let owner = model.lifecycle_token();
-        let title = serde_json::json!({"type":"mux.screen_snapshot","screen":{
-            "id":"work","revision":3,"root":tabs(&["p0"], "p0"),"floating":no_floats(),
-            "panes":{"p0":{"id":"p0","sessionId":"s0","title":"check the exporter | shop"}},
-            "sessions":{"s0":{"id":"s0","status":"running"}}
-        }});
-        model
-            .source_mut(owner.source_id())
-            .unwrap()
-            .apply_snapshot(owner.connection_id(), &title)
-            .unwrap();
-        let status = serde_json::json!({"type":"program_status.changed","id":"status-1",
+    for by_itself in [false, true] {
+        with_view(|window, view| {
+            let mut model = agent_model();
+            let owner = model.lifecycle_token();
+            let title = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                "id":"work","revision":3,"root":tabs(&["p0"], "p0"),"floating":no_floats(),
+                "panes":{"p0":{"id":"p0","sessionId":"s0","title":"check the exporter | shop"}},
+                "sessions":{"s0":{"id":"s0","status":"running"}}
+            }});
+            model
+                .source_mut(owner.source_id())
+                .unwrap()
+                .apply_snapshot(owner.connection_id(), &title)
+                .unwrap();
+            let status = serde_json::json!({"type":"program_status.changed","id":"status-1",
             "timestamp":1,"sessionId":"s0","paneId":"p0","screenId":"work",
             "status":{"state":"done","updatedAt":1_700_000_000_000_u64},
             "notify":true,"notice":{"kind":"program-status","severity":"success",
                 "title":"work: status","setting":"programStatus"}});
-        assert!(model
-            .ui_test_program_status(owner.source_id(), &status)
-            .unwrap());
-        let mut receiver = setup(window, &view, model);
-        let mut cli = Cli::default();
-        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
-        window.update(|_, cx| {
-            let (title, state) = panel.read(cx).test_facts();
-            assert_eq!(title.as_deref(), Some("check the exporter | shop"));
-            assert_eq!(state.as_deref(), Some("done"));
+            assert!(model
+                .ui_test_program_status(owner.source_id(), &status)
+                .unwrap());
+            let mut receiver = setup(window, &view, model);
+            let panel = if by_itself {
+                update(window, &view, |w, _, cx| {
+                    w.tab_prefs.agent_chat = Some(true);
+                    w.fixture_running(&["p0"], false, cx);
+                });
+                pass(window, 0);
+                chat_of(window, &view, "p0").0.unwrap()
+            } else {
+                open_chat(window, &view, &mut receiver, &mut Cli::default()).0
+            };
+            window.update(|_, cx| {
+                let (title, state) = panel.read(cx).test_facts();
+                assert_eq!(title.as_deref(), Some("check the exporter | shop"));
+                assert_eq!(state.as_deref(), Some("done"));
+            });
         });
-    });
+    }
 }
 
 #[test]
@@ -2436,7 +2447,7 @@ fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
 fn a_chat_takes_the_place_of_its_terminal_when_it_is_complete() {
     use super::chrome::view_tests::click;
     let ways = [
-        "wait", "key", "paste", "click", "scroll", "patience", "hand",
+        "wait", "key", "paste", "click", "scroll", "patience", "hand", "off",
     ];
     for way in ways {
         with_view(|window, view| {
@@ -2489,6 +2500,10 @@ fn a_chat_takes_the_place_of_its_terminal_when_it_is_complete() {
                     });
                 }
                 "patience" => pass(window, 9100),
+                "off" => update(window, &view, |w, _, cx| {
+                    w.tab_prefs.agent_chat = Some(false);
+                    cx.notify();
+                }),
                 "hand" => {
                     let toggle = modded(window, "shift-a");
                     press(window, &mut receiver, &toggle);
@@ -2522,6 +2537,32 @@ fn a_chat_takes_the_place_of_its_terminal_when_it_is_complete() {
                 window.update(|window, cx| window.draw(cx).clear(cx));
                 assert!(shown(window), "{way}");
             }
+        });
+    }
+}
+
+/// The first answer of the overview can be from before anybody asked about
+/// this terminal. Only an agent that starts now is there because of what was
+/// typed.
+#[test]
+fn a_terminal_that_was_used_makes_way_only_for_an_agent_that_starts() {
+    for fresh in [false, true] {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, agent_model());
+            update(window, &view, |w, _, cx| {
+                w.tab_prefs.agent_chat = Some(true);
+                w.fixture_no_agents(cx);
+            });
+            pass(window, 0);
+            assert_eq!(inputs(&press(window, &mut receiver, "x")).len(), 1);
+            update(window, &view, |w, _, cx| {
+                w.fixture_running(&["p0"], fresh, cx)
+            });
+            pass(window, 0);
+            pass(window, 0);
+            assert_eq!(chat_of(window, &view, "p0").0.is_some(), fresh);
+            assert_eq!(window.debug_bounds("agent-panel").is_some(), fresh);
+            assert_eq!(window.debug_bounds("agent-toggle").is_some(), !fresh);
         });
     }
 }

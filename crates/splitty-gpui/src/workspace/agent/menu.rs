@@ -174,7 +174,7 @@ impl Workspace {
         }
     }
 
-    fn reported(&self, route: &TerminalToken) -> (Option<String>, Option<ProgramStatus>) {
+    pub(super) fn reported(&self, route: &TerminalToken) -> live::Reported {
         let Some(source) = self.model_for_source(route.source_token().source_id()) else {
             return (None, None);
         };

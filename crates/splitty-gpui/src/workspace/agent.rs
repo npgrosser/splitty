@@ -280,6 +280,10 @@ impl Workspace {
                     }
                 });
             }
+            // Such an agent is there because of what was typed before.
+            let starts = matches!(view.agent_start, Start::None | Start::Free)
+                && row.is_some_and(|r| r.fresh == Some(true));
+            let used = !starts && view.terminal.read(cx).used();
             let next = match (&view.agent_start, running) {
                 (Start::Settled, _) if view.show_agent => continue,
                 _ if view.show_agent => Start::Settled,
@@ -290,7 +294,7 @@ impl Workspace {
                 (Start::Preparing { .. }, _) => match &view.agent {
                     // Its host was replaced.
                     None => Start::Steady,
-                    Some(_) if view.terminal.read(cx).used() => Start::Settled,
+                    Some(_) if used || self.tab_prefs.agent_chat == Some(false) => Start::Settled,
                     Some(panel) if panel.read(cx).complete() => {
                         open.push((view.route.clone(), None));
                         Start::Opening
@@ -307,7 +311,7 @@ impl Workspace {
                     let seen = self.agent_current(&view.route);
                     let new = row.filter(|r| seen && r.interactive && r.fresh == Some(true));
                     match new {
-                        _ if !chat => Start::Settled,
+                        _ if !chat || used => Start::Settled,
                         Some(row) => {
                             open.push((view.route.clone(), Some(row.clone())));
                             Start::Opening
@@ -336,8 +340,7 @@ impl Workspace {
                 _ => continue,
             };
             if let Some(view) = self.panes.get_mut(&key) {
-                if matches!(view.agent_start, Start::Free) {
-                    // Whoever typed there has started this agent.
+                if starts {
                     view.terminal.update(cx, |terminal, _| terminal.unused());
                 }
                 view.agent_start = next;
@@ -506,11 +509,14 @@ impl Workspace {
         let slot = slot.and_then(|slot| self.current_layout_key(slot));
         let bounds = slot.and_then(|slot| self.slot_bounds.get(&slot));
         let narrow = bounds.is_some_and(|b| narrow(b.size.width, window));
+        // A quiet terminal reports nothing new.
+        let reported = self.reported(route);
         let view = self.panes.get_mut(&route.pane_key());
         let view = view.filter(|v| v.route == *route)?;
         if view.agent.is_none() {
             let owner = cx.entity().downgrade();
-            let terminal = (view.terminal.clone(), view.terminal_focused.clone());
+            let focused = view.terminal_focused.clone();
+            let terminal = (view.terminal.clone(), focused, reported);
             let panel = cx.new(|cx| {
                 let route = route.clone();
                 let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
@@ -550,8 +556,6 @@ impl Workspace {
             }
         });
         self.rest_agents(cx);
-        // A quiet terminal reports nothing new, so tell the chat what it said.
-        self.follow_agent_terminals(window, cx);
         self.follow_limits(cx);
         self.sync_agents(cx);
         cx.notify();
@@ -727,7 +731,7 @@ impl Panel {
         route: TerminalToken,
         endpoint: Endpoint,
         host: Option<String>,
-        (terminal, focused): (Entity<Terminal>, Rc<Cell<bool>>),
+        (terminal, focused, reported): (Entity<Terminal>, Rc<Cell<bool>>, live::Reported),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -737,7 +741,7 @@ impl Panel {
             facts,
             mut frames,
         } = endpoint.hub(cx).connect(pid);
-        let live = Live::new(terminal, facts, focused, cx);
+        let live = Live::new(terminal, facts, focused, reported, cx);
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Find sessions or recent messages"));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -1371,7 +1375,7 @@ impl Panel {
 
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn test_facts(&self) -> (Option<String>, Option<String>) {
-        self.live.reported()
+        self.live.known()
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
