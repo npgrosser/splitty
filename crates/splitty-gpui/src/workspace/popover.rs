@@ -518,7 +518,7 @@ impl Workspace {
         if connect {
             // A host that was closed here comes back with its Screens.
             if let Some(owner) = self.lifecycle_token() {
-                if self.begin_host_restore(owner, target.to_owned(), cx) {
+                if self.begin_host_restore(owner, target.to_owned(), window, cx) {
                     return;
                 }
             }
@@ -845,12 +845,13 @@ impl Workspace {
                     } else {
                         let known = self.known_host_screen(target, &id);
                         let (host, screen) = (target.to_owned(), id.clone());
-                        MenuEntry::new(key, label, move |this, _, cx| {
+                        MenuEntry::new(key, label, move |this, window, cx| {
                             if let Some(owner) = owner {
                                 this.begin_cached_host_open(
                                     owner,
                                     host.clone(),
                                     screen.clone(),
+                                    window,
                                     cx,
                                 );
                             }
@@ -919,8 +920,8 @@ impl Workspace {
                     } else {
                         format!("Reopen {remembered} Screens")
                     },
-                    move |this, _, cx| {
-                        this.begin_host_restore(owner, host.clone(), cx);
+                    move |this, window, cx| {
+                        this.begin_host_restore(owner, host.clone(), window, cx);
                     },
                 )
                 .icon(IconName::RotateCcw)

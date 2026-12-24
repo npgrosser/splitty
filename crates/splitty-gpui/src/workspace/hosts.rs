@@ -708,10 +708,11 @@ impl Workspace {
         owner: SourceToken,
         target: String,
         screen: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.known_host_screen(&target, &screen) {
-            self.begin_host_open(owner, target, vec![screen], false, cx);
+            self.begin_host_open(owner, target, vec![screen], false, window, cx);
         }
     }
 
@@ -721,29 +722,28 @@ impl Workspace {
         &mut self,
         owner: SourceToken,
         target: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let screens = self.remembered_host_screens(&target);
-        if screens.is_empty() {
-            return false;
-        }
-        self.begin_host_open(owner, target, screens, true, cx);
-        self.hosts.pending_open.is_some()
+        !screens.is_empty() && self.begin_host_open(owner, target, screens, true, window, cx)
     }
 
+    /// Returns whether the Screens open now or once the host is ready.
     fn begin_host_open(
         &mut self,
         owner: SourceToken,
         target: String,
         screens: Vec<String>,
         restore: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.lifecycle_token() != Some(owner)
             || !(self.destination == Destination::Hosts
                 || self.drawer_popover_host() == Some(target.as_str()))
         {
-            return;
+            return false;
         }
         let model = self.model.as_ref().expect("checked local owner");
         let source = model.source_for_target(&target);
@@ -756,7 +756,7 @@ impl Workspace {
                 self.hosts.command_error =
                     Some("This host is closing. Try again when it is ready.".into());
                 cx.notify();
-                return;
+                return false;
             }
             Some(_) => None,
             None => Some(Command::ConnectHost {
@@ -779,7 +779,11 @@ impl Workspace {
                 self.hosts.command_error = Some(format!("Open could not be sent: {error}"));
             }
         }
+        let has_begun = self.hosts.pending_open.is_some();
+        // A host that is ready already brings no update that would go on here.
+        self.reconcile_host_open(window, cx);
         cx.notify();
+        has_begun
     }
 
     pub(super) fn reconcile_host_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1856,9 +1860,9 @@ impl Workspace {
                             })
                             .tooltip("Connect and open the Screens that were open here")
                             .disabled(self.hosts.pending_open.is_some())
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.begin_host_restore(owner, host.clone(), cx);
+                                    this.begin_host_restore(owner, host.clone(), window, cx);
                                 });
                             }),
                     );
@@ -2226,13 +2230,14 @@ impl Workspace {
                         .h(chrome_rems(24.))
                         .label("Open")
                         .disabled(self.hosts.pending_open.is_some())
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 if let Some(owner) = owner {
                                     this.begin_cached_host_open(
                                         owner,
                                         target.clone(),
                                         id.clone(),
+                                        window,
                                         cx,
                                     );
                                 }
@@ -2936,6 +2941,11 @@ mod tests {
                     .unwrap()
                     .remove(0);
                 let owner = model.lifecycle_token();
+                if outcome != "open" {
+                    model.disconnect(key.source_id()).unwrap();
+                    model.finish_attempt(key.source_id()).unwrap();
+                    model.retry(key.source_id()).unwrap();
+                }
                 let (commands, mut receiver) = mpsc::channel(16);
                 window.update(|window, cx| {
                     view.update(cx, |workspace, cx| {
@@ -2946,12 +2956,11 @@ mod tests {
                             owner,
                             "build.test".into(),
                             "work".into(),
+                            window,
                             cx,
                         );
-                        assert!(
-                            receiver.try_recv().is_err(),
-                            "the ready catalog needs no new connection"
-                        );
+                        // On a host that is ready it does not wait for an update.
+                        assert_eq!(workspace.hosts.pending_open.is_none(), outcome == "open");
                         match outcome {
                             "cancel" => workspace.host_action(
                                 HostAction::Release(
@@ -2960,9 +2969,6 @@ mod tests {
                                 cx,
                             ),
                             "missing" => {
-                                model.disconnect(key.source_id()).unwrap();
-                                model.finish_attempt(key.source_id()).unwrap();
-                                model.retry(key.source_id()).unwrap();
                                 model
                                     .ui_test_screen_order_fixture(&[], Some("build.test"))
                                     .unwrap();
