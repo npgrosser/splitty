@@ -8,6 +8,12 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
+- **A start on an overloaded Windows machine can end at "native handshake timed out"** (2026-12-24, seen
+  once). The window then shows "Splitty could not start" and "Starting the backend in 'Ubuntu'". Memory and
+  swap were full and the load was 47 on 16 cores; WSL's own bridge had timed out shortly before. 50 watched
+  starts at a load of 20 to 28 had no failure. Not investigated. The handshake has five seconds
+  (`HANDSHAKE_TIMEOUT` in `crates/splitty-transport/src/wire.rs`).
+
 - **An owned service can end with status 1 on a busy machine** (2026-12-24,
   `start-opens-take-turns`). `rust_embedded_owner_shares_runtime_across_reload_and_reaps_its_jobs`
   then reports "owned helper exited unsuccessfully: exit status: 1" when the
