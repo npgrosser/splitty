@@ -2025,10 +2025,8 @@ impl SourceRuntime {
             }
             self.visible
                 .retain(|pane| model.session_for(pane).is_some());
-            let missing: Vec<_> = desired_sessions
-                .difference(&self.owned_sessions)
-                .cloned()
-                .collect();
+            let missing = desired_sessions.difference(&self.owned_sessions);
+            let missing = attach_order(model, missing.cloned().collect());
             // A welcome's greeting precedes every attach, so that a window
             // nobody uses never counts as active for the sessions it attaches.
             let client = &self.client;
@@ -2199,9 +2197,33 @@ impl SourceRuntime {
     }
 }
 
+/// Terminals in sight get their picture first. The others follow in a fixed
+/// order.
+fn attach_order(model: &SourceWorkspace, mut sessions: Vec<String>) -> Vec<String> {
+    sessions.sort_by_cached_key(|session| {
+        let pane = model.pane_for(session);
+        let shown = pane.is_some_and(|pane| model.is_displayed_pane(pane));
+        (!shown, session.clone())
+    });
+    sessions
+}
+
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminals_in_sight_are_attached_first() {
+        let mut window = WindowWorkspace::new(uuid::Uuid::new_v4());
+        let screens = ["a", "b", "c"];
+        let screens = window.ui_test_local_screens_fixture(&screens).unwrap();
+        window
+            .select(window.lifecycle_token(), &screens[1])
+            .unwrap();
+        let model = window.local_source();
+        let sessions = ["s-c", "s-b", "s-a"].map(str::to_owned).to_vec();
+        assert_eq!(attach_order(model, sessions), ["s-b", "s-a", "s-c"]);
+    }
 
     #[tokio::test]
     async fn remote_creation_real_stream_confirms_canonical_name_and_late_cancel_prevents_selection(
