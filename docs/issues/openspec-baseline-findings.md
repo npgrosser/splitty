@@ -289,6 +289,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
     its batch is lost (`native_socket.ts`, `ordered_output.ts`).
 - Not specced yet: shell-integration injection (`ZDOTDIR`, the Bash startup bootstrap and
   `SPLITTY_SHELL_INTEGRATION` in `pty/session.rs`). Belongs to a later terminal-intelligence capability.
+- **A snapshot can differ from the live screen in rare cases** (2026-12-24, found by comparing snapshots of random
+  screens with uninterrupted output in libghostty-vt). The server's `avt` and the client's engine disagree about
+  `CSI K` while a full row waits to wrap (the engine erases the last cell and drops the wrap), `CSI ? 1049 h` or `l`
+  while that screen is already shown, a scrolling region that ends below the screen, and a double-width character
+  that does not fit the end of a row. A client that attaches later then shows other text than one that followed
+  live, until the program repaints. Check: feed `12345` and `CSI K`, then `6`, at five columns to
+  `VirtualTerminal` and feed its snapshot to one `Engine` and the bytes to another.
 
 ### access-control
 
