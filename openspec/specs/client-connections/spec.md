@@ -62,7 +62,7 @@ Admission SHALL precede application-owned per-client state allocation, backend d
 - 32 live streams and 4 pending opens per native window/shared trust domain;
 - 32 owned SSH/transport-helper workers per process, including setup and deliberate forwarding workers.
 
-Anonymous work SHALL consume process quotas. Excess admitted work SHALL receive a busy result; excess before negotiation SHALL close before upstream work. Slots SHALL release exactly once after cleanup; worker slots only after observed exit. Cancellation and liveness of admitted clients SHALL remain usable. Handshakes SHALL time out in 5 seconds and incomplete native frames in 60 seconds.
+Anonymous work SHALL consume process quotas. An open of the window's own streams that is refused only because others are pending SHALL be tried again for at most 10 seconds. In between it SHALL hold no slot and no work, the number of such opens SHALL be bounded, and it SHALL end when its caller gives up. Other excess admitted work, and an open that stays refused, SHALL receive a busy result that names the limit; excess before negotiation SHALL close before upstream work. Slots SHALL release exactly once after cleanup; worker slots only after observed exit. Cancellation and liveness of admitted clients SHALL remain usable. Handshakes SHALL time out in 5 seconds and incomplete native frames in 60 seconds.
 
 #### Scenario: Idle stream flood
 - **WHEN** a client opens many idle streams that remain below the queued-byte budget
@@ -75,6 +75,14 @@ Anonymous work SHALL consume process quotas. Excess admitted work SHALL receive 
 #### Scenario: Quota recovery
 - **WHEN** an admitted open is cancelled, times out, fails, or its owned worker exits
 - **THEN** its capacity returns exactly once after cleanup and can serve another caller without leaking or prematurely reusing a worker slot
+
+#### Scenario: A window opens its streams together
+- **WHEN** a window opens more streams at once than may be pending, as at its start
+- **THEN** all of them open, and none is reported as refused
+
+#### Scenario: Pending opens do not end
+- **WHEN** the pending opens stay taken, for example by hosts that ask for a password
+- **THEN** a further open is refused after that time, and the message does not blame the byte budget
 
 ### Requirement: Ordered Stream And Cancellation
 Each connection SHALL preserve application-message order and existing spawn/replay ordering. Orderly peer closure SHALL deliver already accepted application frames before reporting end of input; explicit revocation and protocol failure SHALL still discard undelivered input immediately. Cancellation and liveness SHALL remain deliverable under saturation. A request cancellation or timeout SHALL release pending waits, but SHALL NOT claim an already admitted mutation was undone or automatically repeat it.
