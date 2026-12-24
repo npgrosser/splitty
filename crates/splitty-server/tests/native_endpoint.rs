@@ -187,8 +187,12 @@ if [ "$1" = --version ]; then
   {barrier}
   echo ok > "$HOME/{name}.seen"
   echo '{version}'
-else
+elif [ "$1" = agents ]; then
   echo '[{record}]'
+else
+  trap '' TERM; sleep 60 &
+  echo "$$ $!" > "$HOME/asked"
+  wait
 fi
 "#
         );
@@ -204,7 +208,7 @@ fi
     let hub = splitty_agent::Hub::start_wsl(command);
     let mut panel = hub.connect(Some(pid));
     let frames = &mut panel.frames;
-    tokio::time::timeout(Duration::from_secs(15),async {
+    let asked = tokio::time::timeout(Duration::from_secs(15),async {
         frames.wait_for(|f| f.ready && f.target.is_some()).await.unwrap();
         {
             let frame = frames.borrow();
@@ -226,5 +230,22 @@ fi
         fs::write(project.join(format!("{id}.jsonl")),format!("{prompt}\n")).unwrap();
         frames.wait_for(|f|!f.entries.is_empty()).await.unwrap();
         assert_eq!(frames.borrow().entries[0].text,"Hello");
+        panel.requests.send(splitty_agent::Request::Limits(true)).await.unwrap();
+        loop {
+            let asked = fs::read_to_string(home.path().join("asked")).unwrap_or_default();
+            if asked.ends_with('\n') { break asked; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }).await.expect("helper must link and discover a transcript without reopening");
+    // The desktop quits while the CLI hangs in its answer about usage limits.
+    drop((panel, hub));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for pid in asked.split_whitespace() {
+            while std::path::Path::new("/proc").join(pid).exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .expect("the asked CLI ends with the helper");
 }

@@ -110,6 +110,7 @@ async fn the_title_of_a_codex_terminal_links_and_follows_its_thread() {
     };
     let alpha = thread("one", "alpha question");
     let beta = thread("two", "beta question");
+    fake.set_limits(Some(Ok(used(6))));
     let host = Arc::new(Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap());
     let titled = |title: &str| Facts {
         title: Some(title.into()),
@@ -168,6 +169,7 @@ async fn the_title_of_a_codex_terminal_links_and_follows_its_thread() {
         rx.wait_for(linked(&beta)).await.unwrap();
         assert_eq!(rx.borrow().target.as_ref().unwrap().process, Some(owner));
         assert!(!rx.borrow().compare);
+        assert!(rx.borrow().limits.is_some(), "its name is evidence");
         // `/resume` changes the thread inside the same process.
         report.send_replace(shows("alpha question | app"));
         rx.wait_for(linked(&alpha)).await.unwrap();
@@ -224,6 +226,7 @@ async fn a_guess_authorizes_nothing_and_a_choice_outweighs_it() {
     let mut only = session("codex", "one");
     only.state.source = Some(StateSource::Direct);
     fake.upsert(only.clone());
+    fake.set_limits(Some(Ok(used(6))));
     let tmp = tempfile::tempdir().unwrap();
     let store = receipts::Store(Some(tmp.path().into()));
     let host = Arc::new(Host::new(vec![Arc::new(fake.clone())], store).unwrap());
@@ -266,12 +269,18 @@ async fn a_guess_authorizes_nothing_and_a_choice_outweighs_it() {
             result.await.unwrap(),
             Err("Session changed. Check the target.")
         );
+        // The agent can have another configuration directory and account.
+        assert_eq!(rx.borrow().limits, None);
+        ask_limits(&requests, true).await;
 
         let (requests, mut rx) = open(None);
         rx.wait_for(|f| f.suggestion.as_ref() == Some(&only.address))
             .await
             .unwrap();
         assert!(rx.borrow().target.is_none());
+        assert_eq!(rx.borrow().limits, None);
+        ask_limits(&requests, true).await;
+        assert_eq!(fake.limit_queries(), 0);
         assert!(send(requests.clone(), guess).await.is_err());
         assert_eq!(fake.sends(), 0);
         let choice = Request::Choose(Some(only.address.clone()));
@@ -279,6 +288,7 @@ async fn a_guess_authorizes_nothing_and_a_choice_outweighs_it() {
         rx.wait_for(|f| f.target.is_some()).await.unwrap();
         let chosen = rx.borrow().target.clone().unwrap();
         assert!(!chosen.automatic());
+        assert!(rx.borrow().limits.is_some());
         assert_eq!(send(requests, chosen).await, Ok(()));
         assert_eq!(fake.sends(), 1);
     })
@@ -1628,4 +1638,601 @@ async fn process_snapshots_group_task_streams_and_reject_wrong_or_stale_owners()
     let raw = serde_json::to_string(&restored).unwrap();
     assert!(!raw.contains("task1.output"));
     assert!(serde_json::from_str::<Frame>(&raw).unwrap() == restored);
+}
+
+async fn open(
+    host: &Arc<Host>,
+    shell: Option<u32>,
+) -> (mpsc::Sender<Request>, watch::Receiver<Arc<Frame>>) {
+    let (tx, requests) = mpsc::channel(8);
+    let (frames, rx) = watch::channel(Arc::default());
+    let client = Client {
+        shell,
+        facts: watch::channel(None).1,
+        requests,
+        frames,
+    };
+    tokio::spawn(panel(client, host.clone(), host.subscribe().await));
+    (tx, rx)
+}
+
+/// Ask for the limits and wait until the panel and a query have seen to it.
+async fn ask_limits(panel: &mpsc::Sender<Request>, refresh: bool) {
+    panel.send(Request::Limits(refresh)).await.unwrap();
+    while panel.capacity() < panel.max_capacity() {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn used(used: u8) -> libagentctl::NativeLimits {
+    libagentctl::NativeLimits {
+        plan: Some("pro".into()),
+        windows: vec![libagentctl::NativeWindow {
+            scope: None,
+            minutes: Some(300),
+            used,
+            resets: None,
+            at: OffsetDateTime::now_utc().unix_timestamp(),
+        }],
+    }
+}
+
+fn limits_where(test: impl Fn(&Limits) -> bool) -> impl Fn(&Arc<Frame>) -> bool {
+    move |frame| frame.limits.as_ref().is_some_and(&test)
+}
+
+#[tokio::test(start_paused = true)]
+async fn panels_share_one_query_for_usage_limits() {
+    let (_, fake, s, _) = fixture();
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let host = Arc::new(host);
+    let (one, mut first) = open(&host, None).await;
+    let (two, mut second) = open(&host, None).await;
+    for (panel, frames) in [(&one, &mut first), (&two, &mut second)] {
+        let choose = Request::Choose(Some(s.address.clone()));
+        panel.send(choose).await.unwrap();
+        frames.wait_for(|f| f.selected().is_some()).await.unwrap();
+        // Like OpenCode, whose adapter has no source for them.
+        assert_eq!(frames.borrow().limits, None);
+    }
+    ask_limits(&one, true).await;
+    fake.set_limits(Some(Ok(used(6))));
+    for frames in [&mut first, &mut second] {
+        let nothing = limits_where(|limits| *limits == Limits::default());
+        frames.wait_for(nothing).await.unwrap();
+    }
+    assert_eq!(fake.limit_queries(), 0, "nothing starts by itself");
+
+    let hold = fake.hold_limits();
+    ask_limits(&one, false).await;
+    ask_limits(&two, false).await;
+    for frames in [&mut first, &mut second] {
+        let running = limits_where(|limits| limits.asking);
+        frames.wait_for(running).await.unwrap();
+    }
+    ask_limits(&two, true).await;
+    drop(hold);
+    for frames in [&mut first, &mut second] {
+        let done = limits_where(|limits| !limits.asking && limits.windows.len() == 1);
+        let limits = frames.wait_for(done).await.unwrap().limits.clone();
+        assert_eq!(limits.unwrap().plan.as_deref(), Some("pro"));
+    }
+    ask_limits(&two, false).await;
+    assert_eq!(fake.limit_queries(), 1);
+
+    // A failure keeps the numbers.
+    let offline = libagentctl::Error::new(ErrorCode::BackendUnavailable, "offline");
+    fake.set_limits(Some(Err(offline)));
+    ask_limits(&one, true).await;
+    let failed = limits_where(|limits| limits.problem == Some(LimitsProblem::Failed));
+    let limits = second.wait_for(&failed).await.unwrap().limits.clone();
+    assert_eq!(limits.unwrap().windows[0].used, 6);
+    // A query that ends without any result does not block the next one.
+    let hold = fake.hold_limits();
+    ask_limits(&one, true).await;
+    fake.set_limits(None);
+    drop(hold);
+    second.wait_for(|f| f.limits.is_none()).await.unwrap();
+    fake.set_limits(Some(Ok(Default::default())));
+    let free = limits_where(|limits| !limits.asking);
+    first.wait_for(free).await.unwrap();
+    ask_limits(&one, true).await;
+    let none = limits_where(|limits| limits.problem == Some(LimitsProblem::NoLimits));
+    let limits = second.wait_for(none).await.unwrap().limits.clone();
+    assert!(limits.unwrap().windows.is_empty());
+    assert_eq!(fake.limit_queries(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_limits_in_a_sessions_records_need_no_query() {
+    let (_, fake, s, _) = fixture();
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let (panel, mut frames) = open(&Arc::new(host), None).await;
+    fake.set_limits(Some(Ok(Default::default())));
+    for (turn, percent) in [("one", 41), ("two", 60)] {
+        fake.set_context(libagentctl::NativeContext {
+            limits: used(percent),
+            ..Default::default()
+        });
+        let author = Author::new(AuthorKind::Assistant, true);
+        fake.push(Entry::new(turn, s.address.clone(), author, "Done"));
+        let choose = Request::Choose(Some(s.address.clone()));
+        panel.send(choose).await.unwrap();
+        let news = limits_where(|l| l.windows.first().is_some_and(|w| w.used == percent));
+        frames.wait_for(news).await.unwrap();
+        ask_limits(&panel, false).await;
+    }
+    assert_eq!(fake.limit_queries(), 0);
+    // Another plan is another account, whose other limits nobody has told yet.
+    let mut limits = used(5);
+    limits.plan = Some("plus".into());
+    fake.set_context(libagentctl::NativeContext {
+        limits,
+        ..Default::default()
+    });
+    let author = Author::new(AuthorKind::Assistant, true);
+    fake.push(Entry::new("three", s.address.clone(), author, "Done"));
+    let moved = limits_where(|limits| limits.plan.as_deref() == Some("plus"));
+    frames.wait_for(moved).await.unwrap();
+    ask_limits(&panel, false).await;
+    assert_eq!(fake.limit_queries(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cli_without_a_known_session_has_no_usage_limits() {
+    let Some(terminal) = Foreground::start("claude", false) else {
+        return;
+    };
+    let fake = FakeBackend::new("claude");
+    fake.set_limits(Some(Ok(used(6))));
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let (panel, mut frames) = open(&Arc::new(host), Some(terminal.pid())).await;
+    let named = |f: &Arc<Frame>| f.foreground.as_deref() == Some("claude");
+    assert_eq!(frames.wait_for(named).await.unwrap().limits, None);
+    ask_limits(&panel, true).await;
+    assert_eq!(fake.limit_queries(), 0);
+}
+
+/// A program that does what `run` says. It is a link to a script of the
+/// repository, because a file can still be busy when it was just written.
+fn stand_in(dir: &std::path::Path, run: &str) -> std::path::PathBuf {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/host/tests/stand-in.sh");
+    let program = dir.join("program");
+    std::fs::write(dir.join("run"), run).unwrap();
+    std::os::unix::fs::symlink(script, &program).unwrap();
+    program
+}
+
+#[tokio::test]
+async fn claude_code_answers_one_question_about_its_limits() {
+    use serde_json::{json, Value};
+    let home = tempfile::tempdir().unwrap();
+    let read = |name: &str| std::fs::read_to_string(home.path().join(name)).unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    options.executable = stand_in(
+        home.path(),
+        r#"printf '%s\n' "$@" > "$here/args"; env > "$here/env"; pwd > "$here/cwd"
+        read -r question; echo "$question" > "$here/question"
+        cat "$here/answer"; cat > "$here/rest""#,
+    );
+    let claude = libagentctl::ClaudeBackend::new(options.clone());
+    let ask = async |usage: Value| {
+        let answer = |id: &str, usage: &Value| json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":usage}});
+        let lines = [
+            json!({"type":"system","subtype":"ui_invalidate"}),
+            answer("other", &json!({"rate_limits_available":false})),
+            answer("limits", &usage),
+        ];
+        let lines = lines.map(|line| format!("{line}\n")).concat();
+        std::fs::write(home.path().join("answer"), lines).unwrap();
+        claude.limits().await
+    };
+    let row = |group: &str, kind: &str, percent: u8, scope: Value| {
+        json!({"group":group,"kind":kind,"percent":percent,"scope":scope,
+            "resets_at":"2025-11-08T11:06:40.123456+00:00"})
+    };
+    let mut usage = json!({"subscription_type":"max","rate_limits_available":true,
+        "account":{"uuid":"PRIVATE","email":"PRIVATE"},
+        "rate_limits":{"five_hour":{"utilization":99},"extra_usage":{"used":"PRIVATE"},"limits":[
+            row("session", "session", 12, Value::Null),
+            row("weekly", "weekly_all", 6, Value::Null),
+            row("weekly", "weekly_scoped", 40, json!({"model":{"id":"m","display_name":"Demo"}})),
+            row("monthly", "monthly_all", 3, Value::Null),
+            row("weekly", "weekly_all", 7, json!({"model":null,"surface":null})),
+            row("weekly", "weekly_scoped", 90, json!({"region":{"display_name":"Demo"}})),
+            {"group":"weekly","kind":"weekly_all","percent":null}]}});
+    let limits = ask(usage.clone()).await.unwrap();
+    let shown = |limits: &libagentctl::NativeLimits| {
+        let windows = limits.windows.clone().into_iter();
+        windows
+            .map(|w| (w.scope, w.minutes, w.used, w.resets))
+            .collect::<Vec<_>>()
+    };
+    let reset = Some(1_762_600_000);
+    assert_eq!(
+        shown(&limits),
+        [
+            (None, Some(300), 12, reset),
+            (None, Some(10_080), 6, reset),
+            (Some("Demo".into()), Some(10_080), 40, reset),
+            (None, None, 3, reset),
+            (None, Some(10_080), 7, reset),
+        ]
+    );
+    assert_eq!(limits.plan.as_deref(), Some("max"));
+    assert!(!format!("{limits:?}").contains("PRIVATE"));
+
+    // Nothing of the user's setup is loaded, and nothing stays.
+    let args = read("args");
+    let (before, after) = args.split_once("--session-id\n").unwrap();
+    let (id, after) = after.split_once('\n').unwrap();
+    assert_eq!(before, "--safe-mode\n--print\n--no-session-persistence\n");
+    assert_eq!(
+        after,
+        "--verbose\n--input-format\nstream-json\n--output-format\nstream-json\n\
+         --strict-mcp-config\n--tools\n\n"
+    );
+    assert!(id.starts_with("73706c69-7474-4979-8") && id.len() == 36);
+    assert_eq!(read("cwd"), "/\n");
+    let asked: Value = serde_json::from_str(&read("question")).unwrap();
+    assert_eq!(
+        asked,
+        json!({"type":"control_request","request_id":"limits",
+            "request":{"subtype":"get_usage","skip_behaviors":true}})
+    );
+    assert_eq!(read("rest"), "");
+    let env = read("env");
+    for name in [
+        "DISABLE_AUTOUPDATER=1",
+        "DISABLE_TELEMETRY=1",
+        "DISABLE_ERROR_REPORTING=1",
+        &format!("CLAUDE_CONFIG_DIR={}", home.path().display()),
+    ] {
+        assert!(env.lines().any(|line| line == name), "{name}");
+    }
+
+    // An older server names two windows only.
+    usage["rate_limits"] = json!({"five_hour":{"utilization":12.4},"seven_day":null});
+    assert_eq!(
+        shown(&ask(usage.clone()).await.unwrap()),
+        [(None, Some(300), 12, None)]
+    );
+    usage["rate_limits"] = Value::Null;
+    assert!(ask(usage.clone()).await.is_err());
+    usage["rate_limits_available"] = json!(false);
+    assert_eq!(ask(usage.clone()).await.unwrap(), Default::default());
+
+    // Naming even the default directory would select another login.
+    let default = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude");
+    options.config_dir = Some(default);
+    let own = libagentctl::ClaudeBackend::new(options).limits().await;
+    assert_eq!(own.unwrap(), Default::default());
+    let named = read("env").contains("\nCLAUDE_CONFIG_DIR=");
+    assert_eq!(named, std::env::var_os("CLAUDE_CONFIG_DIR").is_some());
+}
+
+/// Claude Code as a stand-in. Every process of it holds a pipe open, so the end
+/// of the pipe is that of the last one.
+struct Watched {
+    home: tempfile::TempDir,
+    pipe: std::os::fd::OwnedFd,
+}
+
+impl Watched {
+    fn start(run: &str) -> (Self, libagentctl::ClaudeOptions) {
+        let home = tempfile::tempdir().unwrap();
+        let alive = home.path().join("alive");
+        let made = std::process::Command::new("mkfifo").arg(&alive).status();
+        assert!(made.unwrap().success());
+        let mut options = libagentctl::ClaudeOptions::default();
+        options.config_dir = Some(home.path().to_owned());
+        options.executable = stand_in(home.path(), "");
+        let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK;
+        let pipe = rustix::fs::open(&alive, flags, rustix::fs::Mode::empty()).unwrap();
+        let this = Self { home, pipe };
+        this.runs(run);
+        (this, options)
+    }
+
+    fn runs(&self, run: &str) {
+        let held = format!("exec 3> \"$here/alive\"; echo >&3; {run}");
+        std::fs::write(self.home.path().join("run"), held).unwrap();
+    }
+
+    async fn until(&self, done: impl Fn(rustix::io::Result<usize>) -> bool) {
+        for _ in 0..250 {
+            let read = rustix::io::read(&self.pipe, &mut [0; 1]);
+            if done(read) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "{:?}",
+            std::fs::read_to_string(self.home.path().join("run"))
+        );
+    }
+
+    async fn started(&self) {
+        self.until(|read| read == Ok(1)).await;
+    }
+
+    async fn gone(&self) {
+        self.until(|read| read == Ok(0)).await;
+    }
+}
+
+const NO_LIMITS: &str = r#"echo '{"type":"control_response","response":{"request_id":"limits","response":{"rate_limits_available":false}}}'"#;
+
+#[tokio::test]
+async fn a_query_for_limits_leaves_no_process_behind() {
+    let cases = [
+        // It ends by itself, but not what it has started.
+        (format!("sleep 60 & {NO_LIMITS}"), true),
+        ("sleep 60 & wait".into(), false),
+        // Neither closed input nor the first signal ends it.
+        ("trap '' TERM; sleep 60 & wait".into(), false),
+        ("while :; do echo '{}'; done".into(), false),
+    ];
+    let checks = cases.map(|(run, answers)| async move {
+        let (cli, mut options) = Watched::start(&run);
+        options.limits_timeout = Duration::from_millis(500);
+        let claude = libagentctl::ClaudeBackend::new(options);
+        assert_eq!(claude.limits().await.is_ok(), answers, "{run}");
+        cli.started().await;
+        cli.gone().await;
+        // A failure does not keep the next query from its answer.
+        cli.runs(NO_LIMITS);
+        assert!(claude.limits().await.is_ok(), "after {run}");
+    });
+    futures::future::join_all(checks).await;
+
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.executable = "/nonexistent/claude".into();
+    let claude = libagentctl::ClaudeBackend::new(options);
+    assert!(claude.limits().await.is_err());
+}
+
+/// The host ends when nobody is connected any more, whatever still runs.
+#[tokio::test]
+async fn a_host_that_ends_takes_its_queries_along() {
+    let (cli, options) = Watched::start("trap '' TERM; sleep 60 & wait");
+    let work = Arc::new(());
+    let running = work.clone();
+    let hub = Hub::run(|mut clients| async move {
+        let claude = Arc::new(libagentctl::ClaudeBackend::new(options));
+        let host = Host::new(vec![claude], receipts::Store(None)).unwrap();
+        limits::ask(&Arc::new(host), "claude", false);
+        tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            drop(running);
+        });
+        clients.recv().await;
+    });
+    cli.started().await;
+    let gone = hub.gone();
+    drop(hub);
+    tokio::time::timeout(Duration::from_secs(5), gone)
+        .await
+        .unwrap();
+    assert_eq!(Arc::strong_count(&work), 1);
+    cli.gone().await;
+}
+
+#[tokio::test]
+async fn a_query_for_limits_is_no_session() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    options.executable = stand_in(
+        home.path(),
+        r#"if [ "$1" = agents ]; then echo run >> "$here/runs"; cat "$here/agents"; fi"#,
+    );
+    let host = Host::new(
+        vec![Arc::new(libagentctl::ClaudeBackend::new(options))],
+        receipts::Store(None),
+    )
+    .unwrap();
+    let pid = std::process::id();
+    let query = "73706c69-7474-4979-8abc-0123456789ab";
+    let record = |id: &str, start: u64| {
+        json!({"pid":pid,"procStart":start.to_string(),"sessionId":id,"cwd":"/work/app",
+            "startedAt":1,"kind":"interactive","status":"idle","name":"app-1f"})
+    };
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let start = ancestry(pid).await.remove(0).start;
+        let path = sessions.join(format!("{pid}.json"));
+        std::fs::write(path, record(query, start).to_string()).unwrap();
+        let list = host.ctl.list(SessionListInput::default()).await.unwrap();
+        assert!(list.sessions.is_empty());
+        assert!(!home.path().join("runs").exists(), "its name is not needed");
+    }
+    // The command lists it too, wherever the records cannot be read.
+    std::fs::write(sessions.join("1.json"), "another form").unwrap();
+    let own = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let rows = json!([record(query, 1), record(own, 1)]).to_string();
+    std::fs::write(home.path().join("agents"), rows).unwrap();
+    let list = host.ctl.list(SessionListInput::default()).await.unwrap();
+    let ids: Vec<_> = list.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [own]);
+}
+
+/// A broken CLI could put its account where a plan or a model has its name.
+#[tokio::test]
+async fn only_plain_names_leave_an_answer_about_limits() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let answer = home.path().join("answer");
+    let mut claude = libagentctl::ClaudeOptions::default();
+    claude.config_dir = Some(home.path().to_owned());
+    claude.executable = stand_in(home.path(), r#"cat "$here/answer""#);
+    let mut agy = libagentctl::AgyOptions::default();
+    agy.executable = Some(claude.executable.clone());
+    let (claude, agy) = (
+        libagentctl::ClaudeBackend::new(claude),
+        AgyBackend::new(agy),
+    );
+    let (longest, longer) = ("x".repeat(40), "x".repeat(41));
+    for (name, plain) in [
+        // As the CLIs name plans, models and groups of models.
+        ("max", true),
+        ("self_serve_business_usage_based", true),
+        ("enterprise_cbp_usage_based", true),
+        ("Opus 4.5", true),
+        ("GPT-5.3-Codex-Spark", true),
+        ("codex_bengalfox", true),
+        ("Claude and GPT models", true),
+        ("Gemini 3.1 Pro (high) a/b_c+d", true),
+        // Identifiers, whole or cut.
+        ("a08d586d-bfda-57f4-b650-d812b66cf95f", false),
+        ("A08D586D-BFDA-57F4-B650-D812B66CF95F", false),
+        ("bfda-57f4-b650-d812b66cf95f", false),
+        ("org 1b4e28ba", false),
+        // A run of seven, and a word that only looks like one.
+        ("1b4e28b", true),
+        ("beadedfacade", true),
+        (longest.as_str(), true),
+        (longer.as_str(), false),
+        ("person@example.test", false),
+        ("a\u{202e}b", false),
+        ("a\u{1b}b", false),
+        (" ", false),
+    ] {
+        let row = |scope| json!({"group":"weekly","kind":"weekly","percent":6,"scope":scope});
+        let usage = json!({"subscription_type":name,"rate_limits":{"limits":[
+            row(json!(null)),
+            row(json!({"model":{"display_name":name}})),
+            row(json!({"surface":{"display_name":name}}))]}});
+        let line =
+            json!({"type":"control_response","response":{"request_id":"limits","response":usage}});
+        std::fs::write(&answer, format!("{line}\n")).unwrap();
+        let limits = claude.limits().await.unwrap();
+        let named = |limits: libagentctl::NativeLimits| {
+            let windows = limits.windows.into_iter();
+            windows.map(|w| w.scope).collect::<Vec<_>>()
+        };
+        let own = plain.then(|| name.to_owned());
+        assert_eq!(limits.plan, own, "{name:?}");
+        // Without its name a window would look like one for all models.
+        let mut expected = vec![None];
+        expected.extend(
+            own.iter()
+                .flat_map(|own| [Some(own.clone()), Some(own.clone())]),
+        );
+        assert_eq!(named(limits), expected, "{name:?}");
+
+        let bucket = json!([{"id":"week","window":"weekly","remaining_fraction":0.5}]);
+        let groups = json!([{"name":"Demo","buckets":bucket},{"name":name,"buckets":bucket}]);
+        let line = json!({"command":{"data":{"groups":groups}}});
+        std::fs::write(&answer, format!("{line}\n")).unwrap();
+        let mut expected = vec![Some("Demo".to_owned())];
+        expected.extend(own.map(Some));
+        assert_eq!(named(agy.limits().await.unwrap()), expected, "{name:?}");
+    }
+}
+
+#[tokio::test]
+async fn no_output_of_a_cli_holds_up_the_host() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let mut options = libagentctl::AgyOptions::default();
+    options.executable = Some(stand_in(
+        home.path(),
+        r#". "$here/before"; cat "$here/answer""#,
+    ));
+    let agy = AgyBackend::new(options);
+    let ask = async |before: &str, name: &str, buckets: usize, bucket: serde_json::Value| {
+        let groups = json!([{"name":name,"buckets":vec![bucket; buckets]}]);
+        let line = json!({"command":{"data":{"groups":groups}}});
+        std::fs::write(home.path().join("before"), before).unwrap();
+        std::fs::write(home.path().join("answer"), format!("{line}\n")).unwrap();
+        let start = std::time::Instant::now();
+        let limits = agy.limits().await;
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{before} {buckets}"
+        );
+        limits
+    };
+    let bucket = json!({"window":"5h","remaining_fraction":0.5});
+    // More errors than any pipe holds, from a program that needs to print them.
+    let errors = "head -c 4194304 /dev/zero >&2 || exit";
+    let limits = ask(errors, "Demo", 1, bucket.clone()).await.unwrap();
+    assert_eq!(limits.windows.len(), 1);
+    // Many windows, and a name whose length would count for each of them.
+    let limits = ask("", "Demo", 3000, bucket.clone()).await.unwrap();
+    assert_eq!(limits.windows.len(), 16);
+    let name = format!("{}Demo", " ".repeat(100_000));
+    assert!(ask("", &name, 40_000, json!({})).await.is_err());
+    assert!(ask("", "Demo", 10_000, bucket).await.is_err(), "too long");
+
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    options.executable = home.path().join("program");
+    let row = json!({"group":"session","percent":1});
+    let usage = json!({"rate_limits":{"limits":vec![row; 3000]}});
+    let line =
+        json!({"type":"control_response","response":{"request_id":"limits","response":usage}});
+    std::fs::write(home.path().join("answer"), format!("{line}\n")).unwrap();
+    let limits = libagentctl::ClaudeBackend::new(options).limits().await;
+    assert_eq!(limits.unwrap().windows.len(), 16);
+}
+
+#[tokio::test]
+async fn antigravity_prints_its_limits_without_a_server() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let mut options = libagentctl::AgyOptions::default();
+    options.executable = None;
+    assert!(!AgyBackend::new(options.clone()).reports_limits());
+    let run = r#"printf '%s\n' "$@" > "$here/args"; . "$here/answer""#;
+    options.executable = Some(stand_in(home.path(), run));
+    let agy = AgyBackend::new(options);
+    assert!(agy.reports_limits());
+    let bucket = |id: &str, window: &str, rest: f64| json!({"id":id,"window":window,"remaining_fraction":rest,"reset_time":"2025-11-08T11:06:40Z"});
+    let others = json!({"name":"Others","buckets":[bucket("3p-weekly", "weekly", 0.1)]});
+    let print = |groups: serde_json::Value| {
+        let answer = json!({"status":"SUCCESS","command":{"data":{"groups":groups}}});
+        format!("echo '{answer}'")
+    };
+    let demo = json!({"name":"Demo","buckets":[bucket("d-weekly", "weekly", 0.941), bucket("d-5h", "5h", 1.)]});
+    let more = json!({"name":"More","buckets":[bucket("m-weekly", "weekly", 0.2)]});
+    let named = |name: &str| Some(name.to_owned());
+    for (answer, expected) in [
+        (
+            print(json!([demo, others])),
+            Some(vec![(None, Some(10_080), 6), (None, Some(300), 0)]),
+        ),
+        (
+            print(json!([demo, more, others])),
+            Some(vec![
+                (named("Demo"), Some(10_080), 6),
+                (named("Demo"), Some(300), 0),
+                (named("More"), Some(10_080), 80),
+            ]),
+        ),
+        (
+            "echo 'Error: no quota summary is available for this account' >&2; exit 1".into(),
+            Some(vec![]),
+        ),
+        ("echo 'Error: Please sign in' >&2; exit 1".into(), None),
+    ] {
+        std::fs::write(home.path().join("answer"), &answer).unwrap();
+        let limits = agy.limits().await.ok();
+        let windows = limits.map(|limits| {
+            let windows = limits.windows.into_iter();
+            windows.map(|w| (w.scope, w.minutes, w.used)).collect()
+        });
+        assert_eq!(windows, expected, "{answer}");
+    }
+    let args = std::fs::read_to_string(home.path().join("args")).unwrap();
+    assert_eq!(args, "--no-server\nusage\n--json\n");
 }

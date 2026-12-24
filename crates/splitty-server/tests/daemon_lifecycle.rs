@@ -2545,7 +2545,10 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
             wire::{self, Kind},
         };
         let stale = "0".repeat(32);
-        for instance in [info.instance.as_deref().unwrap(), stale.as_str()] {
+        let own = info.instance.as_deref().unwrap();
+        #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+        let mut probed = false;
+        for instance in [own, own, stale.as_str()] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_splitty"));
             command.args(["remote-bridge", "--transport", "native-v1"]);
             #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
@@ -2586,7 +2589,13 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
                 let caps = value["capabilities"].as_array().unwrap();
                 assert!(caps.iter().any(|c| c == "agent-bridge-v1"));
                 assert!(caps.iter().any(|c| c == "agent-tab-claude-v1"));
-                probe_remote_agent(&mut bridge, &session, pid.trim().parse().unwrap()).await;
+                let pid = pid.trim().parse().unwrap();
+                if std::mem::replace(&mut probed, true) {
+                    ask_remote_agent(&mut bridge, &session, pid).await;
+                    sandbox.wait_for("asked");
+                } else {
+                    probe_remote_agent(&mut bridge, &session, pid).await;
+                }
             }
 
             bridge
@@ -2617,6 +2626,13 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
             assert!(ended.status.unwrap().success(), "{}", ended.stderr);
         }
     });
+    // What the host was asking goes with it. In the process of a test this
+    // could not be seen, because it does not end.
+    #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+    {
+        let asked = sandbox.wait_for("asked");
+        wait_until("the asked CLI is gone", || !asked.split(' ').any(alive));
+    }
     for mode in [
         "eof",
         "broken-output",
@@ -2708,12 +2724,67 @@ fn prepare_remote_agent(sandbox: &Sandbox) {
     let bin = sandbox.home.path().join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     let command = bin.join("claude");
+    // Asked for its usage limits, it hangs like what it has started.
     fs::write(
         &command,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.1.353; else echo '[]'; fi\n",
+        r#"#!/bin/sh
+case "$1" in
+--version) echo 2.1.353 ;;
+agents) echo "[{\"pid\":$PPID,\"sessionId\":\"a08d586d-bfda-57f4-b650-d812b66cf95f\",\"status\":\"idle\"}]" ;;
+*) trap '' TERM; sleep 60 & echo "$$ $!" > "$HOME/asked"; wait ;;
+esac
+"#,
     )
     .unwrap();
     fs::set_permissions(command, fs::Permissions::from_mode(0o700)).unwrap();
+    // Only the command can tell the sessions.
+    let sessions = sandbox.path(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("1.json"), "another form").unwrap();
+}
+
+#[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+async fn receive_from_agent(
+    bridge: &mut splitty_remote::bridge::NativeBridge,
+    expected: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    tokio::time::timeout(READ_TIMEOUT, async {
+        loop {
+            let message = bridge.recv().await.expect("host relay remains open");
+            if message.frame.kind == splitty_transport::wire::Kind::Text {
+                let event = message.frame.decode::<serde_json::Value>().unwrap();
+                if expected(&event) {
+                    return event;
+                }
+            }
+        }
+    })
+    .await
+    .expect("timely remote agent response")
+}
+
+/// Let the host ask for the usage limits, and return in the middle of it.
+#[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+async fn ask_remote_agent(
+    bridge: &mut splitty_remote::bridge::NativeBridge,
+    session: &str,
+    pid: u32,
+) {
+    use serde_json::{json, Value};
+    let sender = bridge.sender();
+    let send = |value: Value| {
+        let kind = splitty_transport::wire::Kind::Text;
+        sender.json(kind, &value).unwrap()
+    };
+    let control = |input: Value| send(json!({"type":"agent.control","route":1,"input":input}));
+    send(json!({"type":"attach","id":session}));
+    receive_from_agent(bridge, |v| v["type"] == "attached").await;
+    control(json!({"Open":pid}));
+    control(json!({"Choose":"claude:a08d586d-bfda-57f4-b650-d812b66cf95f"}));
+    let limits = |v: &Value| v["output"]["Frame"]["limits"].clone();
+    receive_from_agent(bridge, |v| limits(v).is_object()).await;
+    control(json!({"Limits":true}));
+    receive_from_agent(bridge, |v| limits(v)["asking"] == true).await;
 }
 
 #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
@@ -2722,27 +2793,10 @@ async fn probe_remote_agent(
     session: &str,
     pid: u32,
 ) {
+    use receive_from_agent as receive;
     use serde_json::{json, Value};
     use splitty_transport::wire::Kind;
 
-    async fn receive(
-        bridge: &mut splitty_remote::bridge::NativeBridge,
-        expected: impl Fn(&Value) -> bool,
-    ) -> Value {
-        tokio::time::timeout(READ_TIMEOUT, async {
-            loop {
-                let message = bridge.recv().await.expect("host relay remains open");
-                if message.frame.kind == Kind::Text {
-                    let event = message.frame.decode::<Value>().unwrap();
-                    if expected(&event) {
-                        return event;
-                    }
-                }
-            }
-        })
-        .await
-        .expect("timely remote agent response")
-    }
     let sender = bridge.sender();
     let send = |value: Value| sender.json(Kind::Text, &value).unwrap();
     let control = |route: u64, input: Value| {
@@ -2770,6 +2824,8 @@ async fn probe_remote_agent(
         v["route"] == 3 && v["output"]["Frame"]["ready"] == true
     })
     .await;
+    // An input that is not admitted would end the stream before the next answer.
+    control(3, json!({"Limits":false}));
     for route in [4, 5] {
         control(
             route,

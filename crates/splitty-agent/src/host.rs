@@ -17,6 +17,7 @@ mod hints;
 mod identity;
 mod images;
 mod index;
+mod limits;
 #[cfg(target_os = "linux")]
 mod linux;
 mod receipts;
@@ -42,6 +43,7 @@ struct Host {
     adapters: Vec<Arc<dyn Backend>>,
     store: receipts::Store,
     status: tokio::sync::Mutex<Option<watch::Sender<Catalog>>>,
+    limits: limits::Store,
     carrier: bool,
 }
 impl Host {
@@ -56,6 +58,7 @@ impl Host {
             store,
             carrier: false,
             status: Default::default(),
+            limits: Default::default(),
         })
     }
     async fn subscribe(&self) -> watch::Receiver<Catalog> {
@@ -91,6 +94,10 @@ fn adapters() -> Vec<Arc<dyn Backend>> {
     // Its commands wait five seconds for Claude's own background service.
     claude.timeout = Duration::from_secs(12);
     let mut codex = libagentctl::CodexOptions::default();
+    let mut agy = libagentctl::AgyOptions::default();
+    if agy.executable.is_none() {
+        agy.executable = installed_agent_path(AgentCli::Agy).map(Into::into);
+    }
     for (cli, override_key, executable) in [
         (
             AgentCli::Claude,
@@ -108,7 +115,7 @@ fn adapters() -> Vec<Arc<dyn Backend>> {
     vec![
         Arc::new(ClaudeBackend::new(claude)),
         Arc::new(CodexBackend::new(codex)),
-        Arc::new(AgyBackend::new(Default::default())),
+        Arc::new(AgyBackend::new(agy)),
         Arc::new(OpenCodeBackend::new(Default::default())),
     ]
 }
@@ -395,6 +402,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
     frame.waiting_for_background = page.waiting_for_background;
     frame.foreground_finished = page.foreground_finished;
     let obs = page.context;
+    host.limits.record(&s.backend, obs.limits);
     let context = SessionContext {
         model: obs.model,
         effort: obs.effort,
@@ -733,9 +741,12 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                 force_inspect = true;
             }
             hints::Hints::project(&mut hints, &host, &mut frame);
+            limits::project(&host, &mut frame);
             if !sure {
-                // A setting must not reach another thread on a guess.
+                // A setting must not reach another thread on a guess, and the
+                // agent could belong to another account.
                 frame.models = None;
+                frame.limits = None;
             }
             if let Some(address) = frame.address().cloned() {
                 if frame.selected().is_none() {
@@ -835,6 +846,12 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     events = host.subscribe().await;
                 }
                 Some(Request::Details(show))=>details=show,
+                Some(Request::Limits(refresh))=>{
+                    let offered = last.selected().filter(|_| last.limits.is_some());
+                    if let Some(s) = offered {
+                        limits::ask(&host, &s.backend, refresh);
+                    }
+                }
                 Some(Request::Picture(entry, key, answer))=>{
                     // Only what this panel shows, and never in the way of it.
                     let shown = last.thumbnails.iter().any(|t| t.entry==entry && t.key==key);

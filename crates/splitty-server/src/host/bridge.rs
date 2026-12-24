@@ -90,7 +90,7 @@ where
         Ok(())
     }.await;
     #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
-    drop(agents);
+    agents.finish().await;
     // Invalid framing remains an error even when the receive queue ended.
     // Both writers/readers finish before their permits are released.
     let (client_result, daemon_result) = tokio::join!(client.finish(), daemon.finish());

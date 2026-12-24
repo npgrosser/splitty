@@ -69,6 +69,51 @@ pub struct SessionContext {
     pub window: Option<u64>,
 }
 
+/// Usage limits of the account that the CLI is signed in with on the host.
+/// Never its name, a token or an amount of money.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Those for all models first, short ones before long ones.
+    pub windows: Vec<LimitWindow>,
+    /// When the oldest of the numbers was stated, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    /// The host is asking for new numbers.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asking: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<LimitsProblem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct LimitWindow {
+    /// A model or a group of models. Absent if it applies to all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// The length of the window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// Whole percent.
+    pub used: u8,
+    /// Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitsProblem {
+    /// The account has none, like an API key.
+    NoLimits,
+    /// The last query brought no numbers. Earlier ones stay.
+    #[serde(other)]
+    Failed,
+}
+
 /// A live OS descendant of the verified worker. No arguments or file paths.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ChildProcess {
@@ -166,6 +211,11 @@ pub struct Frame {
     /// The host reads the output of a shell in `processes` on request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell_output: bool,
+    /// Presence says that the host takes `Request::Limits`. Absent without a
+    /// conversation it is sure of, for a CLI without such numbers and for
+    /// legacy hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
     /// Presence advertises support for the scoped SetModel control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelCatalog>,
@@ -361,6 +411,9 @@ pub enum Request {
     /// A shell of the current frame. Only for hosts that announce
     /// `Frame::shell_output`.
     Shell(String, oneshot::Sender<Option<ShellOutput>>),
+    /// The user sees the limits, or wants new ones (true). The host decides
+    /// whether it queries. Only for hosts that announce `Frame::limits`.
+    Limits(bool),
 }
 
 struct Client {
@@ -376,7 +429,7 @@ enum Subscriber {
     Panel(Client),
     Index(watch::Receiver<Query>, watch::Sender<Arc<Index>>),
 }
-pub struct Hub(mpsc::Sender<Subscriber>);
+pub struct Hub(mpsc::Sender<Subscriber>, watch::Receiver<()>);
 
 /// Requests to a panel that always find room, whatever pictures wait.
 const ESSENTIAL: usize = 4;
@@ -502,6 +555,7 @@ impl Hub {
         worker: impl FnOnce(mpsc::Receiver<Subscriber>) -> F + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel(16);
+        let (running, gone) = watch::channel(());
         let _ = std::thread::Builder::new()
             .name("agent-view".into())
             .spawn(move || {
@@ -510,9 +564,20 @@ impl Hub {
                     .build()
                 {
                     runtime.block_on(worker(rx));
+                    // Drops what still runs. Only blocking reads can go on.
+                    runtime.shutdown_background();
                 }
+                drop(running);
             });
-        Self(tx)
+        Self(tx, gone)
+    }
+
+    /// Wait until the last handle is dropped and all work of the hub has ended.
+    /// A process waits for its host before it exits. An exit drops nothing, so
+    /// a CLI that is just asked for its usage limits could stay.
+    pub fn gone(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut running = self.1.clone();
+        async move { while running.changed().await.is_ok() {} }
     }
 
     #[cfg(feature = "test-util")]

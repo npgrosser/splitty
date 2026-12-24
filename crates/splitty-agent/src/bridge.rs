@@ -37,6 +37,8 @@ pub enum Input {
     Picture(u64, String, String),
     /// Number and shell. Only for hosts whose frames carry `shell_output`.
     Shell(u64, String),
+    /// Only for hosts whose frames carry `limits`.
+    Limits(bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -503,6 +505,7 @@ async fn forward(
             None => return Ok(()),
             Some(Request::Choose(addr)) => send(Input::Choose(addr)).await?,
             Some(Request::Details(show)) => send(Input::Details(show)).await?,
+            Some(Request::Limits(refresh)) => send(Input::Limits(refresh)).await?,
             Some(Request::Picture(entry, key, answer)) => {
                 asked += 1;
                 want(wanted, asked, Answer::Picture(answer));

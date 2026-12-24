@@ -2070,7 +2070,10 @@ interface RemoteReady {
  * reports in `facts`, keyed by its tab routes, and older hosts ignore them.
  * `pictures: true` on a Frame announces in the same way that the host answers
  * Picture. Answers can come in any order. The host sends the recorded file, or
- * a smaller JPEG where an event could not hold it.
+ * a smaller JPEG where an event could not hold it. `shell_output: true` does so
+ * for Shell, the end of what a background command of the Frame has printed.
+ * `limits` (HostAgentLimits) does so for Limits. That input has no answer: the
+ * host decides whether it asks the CLI, and later frames carry the numbers.
  * `compare: true` on a Frame or row asks for the visible text. Without any
  * Observe the host takes the desktop for an older one: a likely conversation
  * is a `suggestion` and only a certain or chosen one a `target`. Current
@@ -2082,6 +2085,23 @@ interface HostAgentFacts {
   /** Visible text, only while the host asks. Dropped before a message is too large. */
   screen?: string;
 }
+/** Usage limits of the account that the CLI is signed in with on the host.
+ * Missing without a verified or chosen conversation and for a CLI without such
+ * numbers. Names have at most 40 letters, digits, spaces and `.-_+()/`, and
+ * hold no identifier such as a UUID. Times are Unix seconds. */
+interface HostAgentLimits {
+  plan?: string;
+  /** At most 16. `scope` names a model or a group of models, and is missing for
+   * a window that applies to all. `used` is a whole percentage. A window that
+   * has reset is left out. */
+  windows: { scope?: string; minutes?: number; used: number; resets?: number }[];
+  /** When the oldest of the numbers was stated. */
+  at?: number;
+  /** A query is running. */
+  asking?: boolean;
+  /** Take an unknown value for "failed". Earlier numbers stay after a failure. */
+  problem?: "no_limits" | "failed";
+}
 interface HostAgentControl {
   type: "agent.control";
   route: number;
@@ -2090,6 +2110,10 @@ interface HostAgentControl {
        | { Observe: HostAgentFacts }
        /** Number, entry and key of a thumbnail in the panel's current Frame. */
        | { Picture: [number, string, string] }
+       /** Number and ID of a background command. */
+       | { Shell: [number, string] }
+       /** The user sees the limits (false) or wants new numbers (true). */
+       | { Limits: boolean }
        | { SetModel: [number, unknown, { model: string; effort: string }] }
        | { Send: [number, unknown, string] };
 }
@@ -2100,7 +2124,9 @@ interface HostAgentEvent {
   output: { Frame: unknown } | { Index: unknown } | "Closed"
         | { Ack: [number, { Ok: null } | { Err: string }] }
         /** An encoded PNG, JPEG or WebP file, or null if the host has none. */
-        | { Picture: [number, { data: string } | null] };
+        | { Picture: [number, { data: string } | null] }
+        /** `cut`: there is more in front of the text. */
+        | { Shell: [number, { text: string; cut: boolean } | null] };
 }
 
 /**

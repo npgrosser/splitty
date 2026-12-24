@@ -206,6 +206,7 @@ impl Agents {
             | Input::Observe(_)
             | Input::Picture(..)
             | Input::Shell(..)
+            | Input::Limits(_)
             | Input::Send(..)
                 if panel && self.has_shell(self.panels[&route]) => {}
             _ => return Err(invalid()),
@@ -224,6 +225,13 @@ impl Agents {
                 output: &Output::Closed,
             },
         )
+    }
+
+    /// End the agent host, because its process ends next.
+    pub(super) async fn finish(self) {
+        if let Some(bridge) = self.bridge {
+            bridge.finish().await;
+        }
     }
 
     fn disable(&mut self, sender: &Sender) -> io::Result<()> {

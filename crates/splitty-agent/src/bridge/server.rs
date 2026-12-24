@@ -1,7 +1,14 @@
 use super::*;
 
+/// How long a host may take to end before its process does.
+const END: Duration = Duration::from_secs(2);
+
 pub async fn serve_stdio() -> io::Result<()> {
-    serve(tokio::io::stdin(), tokio::io::stdout(), Hub::start()).await
+    let hub = Hub::start();
+    let gone = hub.gone();
+    let result = serve(tokio::io::stdin(), tokio::io::stdout(), hub).await;
+    let _ = timeout(END, gone).await;
+    result
 }
 
 enum Subscription {
@@ -80,22 +87,30 @@ async fn serve(
 pub struct RemoteBridge {
     commands: mpsc::Sender<(u64, Input)>,
     events: mpsc::Receiver<(u64, Output)>,
-    _worker: JoinSet<io::Result<()>>,
+    worker: JoinSet<io::Result<()>>,
+    gone: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 }
 
 impl RemoteBridge {
     pub fn start() -> Self {
         let (commands, rx) = mpsc::channel(16);
         let (tx, events) = mpsc::channel(4);
+        let hub = Hub::start_carrier();
+        let gone = Box::pin(hub.gone());
         let mut worker = JoinSet::new();
-        worker.spawn(
-            async move { serve_routes(Hub::start_carrier(), tx, Incoming::Carrier(rx)).await },
-        );
+        worker.spawn(serve_routes(hub, tx, Incoming::Carrier(rx)));
         Self {
             commands,
             events,
-            _worker: worker,
+            worker,
+            gone,
         }
+    }
+
+    /// End the host. For the end of the process, see [`Hub::gone`].
+    pub async fn finish(self) {
+        drop(self.worker);
+        let _ = timeout(END, self.gone).await;
     }
 
     pub fn command(&self, route: u64, input: Input) -> io::Result<()> {
@@ -227,6 +242,12 @@ async fn serve_routes(
                         });
                         if requests.capacity() > ESSENTIAL {
                             let _ = requests.try_send(Request::Shell(shell, answer));
+                        }
+                        continue;
+                    }
+                    Input::Limits(refresh) => {
+                        if requests.capacity() > ESSENTIAL {
+                            let _ = requests.try_send(Request::Limits(refresh));
                         }
                         continue;
                     }
@@ -382,14 +403,28 @@ mod tests {
         let (tx, rx) = mpsc::channel(16);
         let (host, subscribers) = mpsc::channel(16);
         tokio::spawn(desktop(read_a, write_a, rx));
-        let server = tokio::spawn(serve(read_b, write_b, Hub(host)));
-        (Hub(tx), subscribers, server)
+        let gone = watch::channel(()).1;
+        let server = tokio::spawn(serve(read_b, write_b, Hub(host, gone.clone())));
+        (Hub(tx, gone), subscribers, server)
     }
 
     fn titled(title: &str) -> Facts {
         Facts {
             title: Some(title.into()),
             ..Facts::default()
+        }
+    }
+
+    fn limits(used: u8) -> Limits {
+        Limits {
+            plan: Some("pro".into()),
+            windows: vec![LimitWindow {
+                minutes: Some(300),
+                used,
+                ..Default::default()
+            }],
+            at: Some(1_766_600_000),
+            ..Default::default()
         }
     }
 
@@ -416,10 +451,17 @@ mod tests {
             };
             client.frames.send_replace(Arc::new(Frame {
                 target: Some(target()),
+                limits: Some(limits(6)),
                 ..Default::default()
             }));
             frames.changed().await.unwrap();
             assert_eq!(frames.borrow().target, Some(target()));
+            assert_eq!(frames.borrow().limits, Some(limits(6)));
+            for refresh in [false, true] {
+                tx.send(Request::Limits(refresh)).await.unwrap();
+                let request = client.requests.recv().await;
+                assert!(matches!(request, Some(Request::Limits(r)) if r == refresh));
+            }
             // Reports wait until the host announces them, then only the
             // newest one crosses.
             for title in ["one", "two", "three"] {
@@ -516,6 +558,7 @@ mod tests {
             for _ in 0..12 {
                 let (request, picture) = wanted("again");
                 tx.send(request).await.unwrap();
+                tx.send(Request::Limits(true)).await.unwrap();
                 pictures.push(picture);
             }
             assert!(pictures.pop().unwrap().await.unwrap().is_none());
@@ -526,7 +569,8 @@ mod tests {
             while details < ESSENTIAL {
                 match client.requests.recv().await.unwrap() {
                     Request::Details(_) => details += 1,
-                    other => assert!(matches!(other, Request::Picture(..))),
+                    Request::Picture(..) | Request::Limits(_) => {}
+                    _ => panic!("nothing else was asked for"),
                 }
             }
             drop(frames);
@@ -548,6 +592,27 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_limits_of_two_hosts_stay_apart() {
+        let mut chats = Vec::new();
+        for used in [6, 90] {
+            let (hub, mut host, server) = pair();
+            let chat = hub.connect(None);
+            let Some(Subscriber::Panel(client)) = host.recv().await else {
+                panic!()
+            };
+            client.frames.send_replace(Arc::new(Frame {
+                limits: Some(limits(used)),
+                ..Default::default()
+            }));
+            chats.push((used, chat, (hub, host, client, server)));
+        }
+        for (used, chat, _host) in &mut chats {
+            chat.frames.changed().await.unwrap();
+            assert_eq!(chat.frames.borrow().limits, Some(limits(*used)));
+        }
     }
 
     #[tokio::test]
