@@ -123,6 +123,25 @@ pub(crate) fn types_with_alt_gr(event: &KeyDownEvent) -> bool {
         && key.key_char.is_some()
 }
 
+/// Chords the system acts on once no view has taken them: closing the window
+/// and its menu on Windows, the character palette and the function keys' own
+/// uses with Command on macOS. The terminal leaves them alone.
+pub(crate) fn belongs_to_system(key: &Keystroke, platform: Platform) -> bool {
+    let function_key = key
+        .key
+        .strip_prefix('f')
+        .is_some_and(|number| number.parse::<u8>().is_ok());
+    match platform {
+        Platform::Windows => {
+            key.modifiers.alt
+                && !key.modifiers.control
+                && matches!(key.key.as_str(), "f4" | "space")
+        }
+        Platform::Mac => key.modifiers.platform && (function_key || key.key == "space"),
+        Platform::Linux => false,
+    }
+}
+
 // GPUI's XKB conversion clears Keystroke.modifiers.shift for punctuation.
 // Window::modifiers retains the physical Shift state. Symbol -> digit is only
 // known for these exact XKB layouts; an unknown layout passes through to PTY.
@@ -146,7 +165,7 @@ fn shifted_digit(key: &Keystroke, layout: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chord, shifted_digit};
+    use super::{belongs_to_system, chord, shifted_digit};
     use gpui_kit::{Keystroke, Modifiers};
     use splitty_client_core::keymap::{Command, Keymap, Platform};
 
@@ -168,6 +187,40 @@ mod tests {
             &Keymap::defaults(platform),
             chord(keystroke, shift, layout)?,
         )
+    }
+
+    #[test]
+    fn the_terminal_leaves_the_systems_own_chords_alone() {
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let ctrl_cmd = Modifiers {
+            platform: true,
+            ..ctrl
+        };
+        for (platform, name, modifiers, system) in [
+            (Platform::Windows, "f4", alt, true),
+            (Platform::Windows, "space", alt, true),
+            (Platform::Windows, "f4", Modifiers::default(), false),
+            (Platform::Windows, "f5", alt, false),
+            (Platform::Windows, "space", ctrl, false),
+            (Platform::Mac, "space", ctrl_cmd, true),
+            (Platform::Mac, "f5", ctrl_cmd, true),
+            (Platform::Mac, "space", ctrl, false),
+            (Platform::Mac, "f", ctrl_cmd, false),
+            (Platform::Linux, "f4", alt, false),
+        ] {
+            assert_eq!(
+                belongs_to_system(&key(name, modifiers), platform),
+                system,
+                "{platform:?} {name}"
+            );
+        }
     }
 
     #[test]

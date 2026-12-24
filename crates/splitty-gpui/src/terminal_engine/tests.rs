@@ -99,6 +99,23 @@ fn keys_follow_modes_and_leave_printable_commits_to_platform() -> Result<()> {
             "Ctrl+{key}"
         );
     }
+    for (key, control, bytes) in [
+        ("f1", false, "\x1bOP"),
+        ("f4", false, "\x1bOS"),
+        ("f5", false, "\x1b[15~"),
+        ("f12", false, "\x1b[24~"),
+        ("f5", true, "\x1b[15;5~"),
+        ("insert", false, "\x1b[2~"),
+        ("space", true, "\0"),
+    ] {
+        assert_eq!(
+            engine.key(key, control, false, false)?.as_deref(),
+            Some(bytes.as_bytes()),
+            "{key}, control {control}"
+        );
+    }
+    // The platform commits a plain space as text.
+    assert_eq!(engine.key("space", false, false, false)?, None);
     // Consecutive temporary UTF-8 storage must not be retained by native events.
     for text in [String::from("a"), String::from("z")] {
         assert!(engine.key(&text, true, false, false)?.is_some());

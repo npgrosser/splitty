@@ -1985,6 +1985,9 @@ impl Terminal {
                 return;
             }
         }
+        if crate::keys::belongs_to_system(key, crate::keys::platform(cx)) {
+            return;
+        }
         let result = self.engine.as_mut().map(|engine| {
             engine.key(
                 &key.key,
