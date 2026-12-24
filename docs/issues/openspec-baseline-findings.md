@@ -405,6 +405,18 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **Links in a rendered document open nothing** (found on 2026-12-24 in the review of
+  `viewer-sandboxed-html`). `access-control`, "Rendered Documents Are Inert", promises that a link to a
+  website opens in the system browser, a relative link the named file in a viewer pane, and an anchor its
+  place in the document. The browser client did that. The desktop app drops every click
+  (`on_link_click` in `crates/splitty-gpui/src/workspace/viewer.rs`), and `docs/files-and-editors.md` says
+  so. Build it, or take it out of the requirement. Check with a Markdown file that holds one link of each
+  kind.
+- **`Alt+R` does not reach the window where NVIDIA's overlay is on** (seen on 2026-12-24, Windows 11). The
+  overlay takes the key in the whole system and shows its statistics instead, so the default key of Arrange
+  Panes does nothing. The palette starts the mode, and the key can be changed in the settings. Choose
+  another default on Windows, or name the conflict in `docs/keyboard.md`. Check with the overlay on: the key
+  puts a frame around the focused pane.
 - **The answer to an SSH question can get lost** (found on 2026-12-24 in the review of `update-gpui-kit`,
   reproduced in a test). `show_ssh_prompts` (`crates/splitty-gpui/src/workspace.rs`) drops an answer or a
   cancel when the command queue is full. The dialog is gone then, the service still waits, and

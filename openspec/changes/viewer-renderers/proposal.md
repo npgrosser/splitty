@@ -37,4 +37,5 @@ To be decided when the change is next. Likely candidates:
 
 ## Carried-over design notes
 
+- 2026-12-24, `viewer-sandboxed-html`: HTML files run their scripts in the system's web engine on Windows and macOS, without network and without a channel to the app. A renderer that needs a web runtime can hand it a self-contained document, on those systems only.
 - 2026-11-15, `remove-browser-access`: The web client and its JavaScript rendering libraries are gone. Choose native renderers for inert documents; any format requiring a web runtime needs an explicitly isolated embedded engine. The viewer protocol and server document reads remain.

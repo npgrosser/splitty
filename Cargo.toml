@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/agentctl", "vendor/gpui_platform_linux", "vendor/gpui-component", "vendor/gpui_renderer_wgpu"]
+exclude = ["vendor/agentctl", "vendor/gpui_platform_linux", "vendor/gpui_platform_windows", "vendor/gpui-component", "vendor/gpui_renderer_d3d11", "vendor/gpui_renderer_wgpu"]
 members = [
     "crates/splitty-core",
     "crates/splitty-server",
@@ -31,6 +31,8 @@ hex = "0.4"
 
 [patch.crates-io]
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 gpui-component = { path = "vendor/gpui-component" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

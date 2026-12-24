@@ -68,7 +68,8 @@ displayed commands** only after reading the exact command list.
 
 - **Viewer panes.** `splitty open PLAN.md` shows a file next to the terminal,
   Markdown and HTML rendered, and follows its changes, so an agent can show
-  you its plan or report.
+  you its plan or report. On Windows and macOS, **Run scripts** in the pane
+  makes an HTML report interactive.
 - **Status.** A program can report whether it works, waits for you or is
   done; tabs, screens and host groups show it.
 - **Scratchpad.** Each terminal has one (Mod+J) for drafting the next prompt

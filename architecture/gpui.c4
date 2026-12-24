@@ -47,6 +47,11 @@ model {
       metadata { module 'splitty_gpui::keys' }
     }
 
+    gpui_web_view = component 'gpui_web_view' {
+      description 'An HTML document with its scripts running in the system\'s web engine, embedded beneath the window\'s own content: WebView2 on Windows, WKWebView on macOS, none on Linux. One policy says what a document may do, and each engine refuses the rest once more. The document has an address of its own that the app answers from memory; the app hands it nothing and hears nothing from it but that it shows or has ended. The app\'s command keys stay the app\'s while a document has the keyboard.'
+      metadata { module 'splitty_gpui::web_view' }
+    }
+
     gpui_workspace = component 'gpui_workspace' {
       description 'The agent chat types messages into the input line of its terminal and embeds that terminal for questions and pickers. Its composer stages image drafts and uses the source file store only on submission. The view of one window of the application: it lists the Screens its window holds, stamps its commands with the window, reads its part of the worker\'s update stream, hands a Screen to another window or a new one and closes by handing its Screens over. Single canonical Screen projection over WindowWorkspace selection, local-first source-grouped Drawer references with passive exact-host navigation, bounded port menus, captured remote Screen creation and separate popup/group intent lifetimes, one captured inline rename editor for local and live remote Screens, plus global navigation, source-qualified unread count and severity projection over a shared notification ledger, one bounded outgoing passive Screen during reversible navigation motion, captured same-source Screen drag and keyboard placement with transient measured row displacement, a dropped arrangement held until the service order arrives, and no second order owner, deliberate Hosts connection, live catalog, explicit host update confirmation and Ports controls, retained source-qualified terminal views and one identity-bound terminal context popup with separate retained presentation and live command authority, fixed-local controlled settings with separate appearance and notification observations plus local library controls, the last applied appearance remembered for the first frames of the next window, basic remote tab/split input and resize, default remote detach and assessed termination, plus local floating, transfer and template tools. Native Hosts uses a themed searchable master-detail browser with virtualized Screens and Ports, cached connect-and-open continuations fenced by view and owner, per-group creation, within-group screen clipping and whole-host drag motion. The window title carries workspace identity without an extra terminal header. Connecting, the Screens of a host and its ports open as small panels beside the Drawer that share the look of the context menus and one keyboard model; the Hosts browser is the manager behind them. Images and files pasted or dropped into a terminal or scratchpad go to the server of that pane and arrive as paths, and offered files are saved after the user chose Save, each shown as a window notice. A host group closes as a whole from its caption, its panel or the manager while its Screens keep running; the Hosts panel then shows how many Screens the host had open here and reopens them when the host is chosen.'
       metadata { module 'splitty_gpui::workspace' }
@@ -130,6 +135,9 @@ model {
     gpui_app -> splitty.client_core.client_root 'Use the public native client API'
     gpui_document -> splitty.client_core.client_root 'Form a source-scoped annotation draft'
     gpui_keys -> splitty.client_core.keymap 'Hold the effective keymap and look up key combinations'
+    gpui_workspace -> gpui_web_view 'Run an HTML document in its viewer pane when the user asks, hand it new versions, the theme and the zoom, and reserve the keys of each new keymap'
+    gpui_web_view -> gpui_keys 'Read the effective keymap'
+    gpui_web_view -> splitty.client_core.keymap 'Tell the app\'s commands from those of a terminal'
     gpui_main -> splitty.client_core.keymap 'List the default keys in the help text'
     terminal -> gpui_keys 'Look up the find, clipboard and scroll keys'
     terminal -> splitty.client_core.keymap 'Map keyboard commands to local terminal actions'

@@ -1,0 +1,445 @@
+//! A document that runs in the system's web engine, shown inside the window.
+//!
+//! The engine is WebView2 on Windows and WKWebView on macOS. It composites
+//! beneath the window's own content, so menus and dialogs stay in front of the
+//! document. The document's scripts run, and reach nothing but the document: no
+//! address exists for them but its own, the app hands them nothing, and it
+//! listens to nothing they say. The document may do what [`policy`] says, and
+//! each engine refuses the rest once more by itself.
+use gpui_kit::{prelude::*, *};
+use splitty_client_core::keymap::{Category, Chord, Command};
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::sync::mpsc;
+
+#[cfg(all(test, feature = "ui-test-support"))]
+pub(crate) mod fake;
+#[cfg(all(target_os = "macos", not(all(test, feature = "ui-test-support"))))]
+mod macos;
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(test, feature = "ui-test-support")
+)))]
+mod none;
+#[cfg_attr(
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        all(test, feature = "ui-test-support")
+    ),
+    expect(dead_code, reason = "this build has no engine to apply it")
+)]
+mod policy;
+#[cfg(all(target_os = "windows", not(all(test, feature = "ui-test-support"))))]
+mod windows;
+
+#[cfg(all(test, feature = "ui-test-support"))]
+use fake as engine;
+#[cfg(all(target_os = "macos", not(all(test, feature = "ui-test-support"))))]
+use macos as engine;
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(test, feature = "ui-test-support")
+)))]
+use none as engine;
+#[cfg(all(target_os = "windows", not(all(test, feature = "ui-test-support"))))]
+use windows as engine;
+
+/// How a document looks where it says nothing about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Look {
+    /// Whether the document is told that dark colors are preferred.
+    pub dark: bool,
+    /// Shown while the engine has not caught up with the pane's size.
+    pub background: Hsla,
+    pub zoom: f32,
+}
+
+/// What the engine reports of the document.
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(test, feature = "ui-test-support")
+    )),
+    expect(dead_code, reason = "this build has no engine to report")
+)]
+enum Report {
+    /// It can be shown.
+    Ready,
+    /// It no longer runs.
+    Stopped(&'static str),
+}
+
+type Reports = mpsc::UnboundedSender<Report>;
+
+actions!(web_view, [CommandKey]);
+
+const CONTEXT: &str = "WebView";
+/// The key context of a window with something open that Escape closes, while
+/// every other key stays with the document.
+pub(crate) const DISMISSIBLE: &str = "Dismissible";
+
+enum State {
+    Starting,
+    Running {
+        page: engine::Page,
+        view: NativeView,
+        /// Whether the document has something to show.
+        ready: bool,
+    },
+    Failed(SharedString),
+}
+
+pub(crate) struct WebView {
+    document: Arc<str>,
+    look: Look,
+    state: State,
+    /// Has the keyboard while no document is shown that could have it.
+    focus: FocusHandle,
+    /// Starts the engine and then follows its reports.
+    _work: Task<()>,
+}
+
+/// The document got the keyboard focus.
+pub(crate) struct Focused;
+impl EventEmitter<Focused> for WebView {}
+
+impl WebView {
+    /// Whether this system has an engine that shows a document in the window.
+    pub(crate) fn is_available() -> bool {
+        engine::AVAILABLE
+    }
+
+    pub(crate) fn new(
+        document: Arc<str>,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            document,
+            look,
+            state: State::Starting,
+            focus: cx.focus_handle(),
+            _work: Task::ready(()),
+        };
+        this.start(window, cx);
+        this
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(State::Starting, window, cx);
+        if !cx.has_global::<CommandKeys>() {
+            reserve_command_keys(cx);
+        }
+        let (reports, mut reported) = mpsc::unbounded_channel();
+        let page = engine::open(window, self.document.clone(), self.look, reports);
+        self._work = cx.spawn_in(window, async move |this, cx| {
+            let page = page.await;
+            let shown = this.update_in(cx, |this, window, cx| {
+                let shown = page.and_then(|page| {
+                    let view = page.attach(window, cx)?;
+                    Ok((page, view))
+                });
+                this.state = match shown {
+                    Ok((page, view)) => {
+                        this.settle(&page, &view, window, cx);
+                        State::Running {
+                            page,
+                            view,
+                            ready: false,
+                        }
+                    }
+                    Err(error) => State::Failed(error),
+                };
+                cx.notify();
+            });
+            if shown.is_err() {
+                return;
+            }
+            while let Some(report) = reported.recv().await {
+                let heard = this.update_in(cx, |this, window, cx| {
+                    match report {
+                        Report::Ready => {
+                            if let State::Running { ready, .. } = &mut this.state {
+                                *ready = true;
+                            }
+                            if this.focus.is_focused(window) {
+                                this.focus(window, cx);
+                            }
+                        }
+                        Report::Stopped(why) => this.end(State::Failed(why.into()), window, cx),
+                    }
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    return;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Leaves a document that ran, and keeps the keyboard if it had it.
+    fn end(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
+        if let State::Running { view, .. } = &self.state {
+            if view.focus_handle(cx).is_focused(window) {
+                self.focus.focus(window, cx);
+            }
+        }
+        self.state = state;
+    }
+
+    /// Catches up with what changed while the engine started, and ties the
+    /// view to the app's focus and keys.
+    fn settle(
+        &self,
+        page: &engine::Page,
+        view: &NativeView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        page.load(&self.document);
+        page.set_look(self.look);
+        view.set_background(self.look.background, cx);
+        view.reserve_action::<CommandKey>();
+        cx.on_focus(&view.focus_handle(cx), window, |_, _, cx| cx.emit(Focused))
+            .detach();
+    }
+
+    /// Shows another version of the document in place of this one.
+    pub(crate) fn load(&mut self, document: Arc<str>, cx: &mut Context<Self>) {
+        if self.document == document {
+            return;
+        }
+        self.document = document;
+        if let State::Running { page, .. } = &self.state {
+            page.load(&self.document);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        if self.look == look {
+            return;
+        }
+        self.look = look;
+        if let State::Running { page, view, .. } = &self.state {
+            page.set_look(look);
+            view.set_background(look.background, cx);
+        }
+    }
+
+    /// Runs the document from its beginning.
+    pub(crate) fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(window, cx);
+        self.focus(window, cx);
+    }
+
+    /// Why the document does not run.
+    pub(crate) fn failure(&self) -> Option<SharedString> {
+        match &self.state {
+            State::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
+    /// Gives the keyboard to the document, or as soon as it is shown.
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        match &self.state {
+            State::Running {
+                view, ready: true, ..
+            } => view.focus_handle(cx).focus(window, cx),
+            _ => self.focus.focus(window, cx),
+        }
+    }
+
+    /// What a document of `tests/web_view.rs` reports.
+    #[cfg(test)]
+    #[allow(dead_code, reason = "called only where that test includes this module")]
+    pub(crate) fn title(&self) -> String {
+        match &self.state {
+            State::Running { page, .. } => page.title(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether the document itself has the keyboard.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        match &self.state {
+            State::Running { view, .. } => view.focus_handle(cx).is_focused(window),
+            _ => false,
+        }
+    }
+}
+
+impl Render for WebView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let place = div()
+            .relative()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full();
+        let State::Running { view, ready, .. } = &self.state else {
+            return place;
+        };
+        // The document loads in its place, so that what it measures is right.
+        // Until it has loaded, the window covers it.
+        place.child(view.clone()).when(!ready, |place| {
+            place.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(self.look.background),
+            )
+        })
+    }
+}
+
+/// The keys that commands have or had since the app started.
+#[derive(Default)]
+struct CommandKeys(BTreeSet<String>);
+impl Global for CommandKeys {}
+
+/// Lets the app's commands keep their keys while a document has the keyboard.
+/// The document gets every other key, among them those of the commands that a
+/// terminal carries out. To be called for each new keymap.
+pub(crate) fn reserve_command_keys(cx: &mut App) {
+    if !WebView::is_available() {
+        return;
+    }
+    let keymap = crate::keys::keymap(cx);
+    let taken: BTreeSet<String> = Command::all()
+        .into_iter()
+        .filter(|command| command.category() != Category::Terminal)
+        .flat_map(|command| keymap.bindings(command))
+        .flat_map(keystrokes)
+        .collect();
+    let mut known = std::mem::take(&mut cx.default_global::<CommandKeys>().0);
+    known.extend(taken.iter().cloned());
+    let context = KeyBindingContextPredicate::parse(CONTEXT)
+        .ok()
+        .map(std::rc::Rc::new);
+    let mut bindings: Vec<_> = known
+        .iter()
+        .filter_map(|keys| {
+            // A later binding decides, so a key that no command has any more
+            // is the document's again.
+            let action: Box<dyn Action> = if taken.contains(keys) {
+                Box::new(CommandKey)
+            } else {
+                Box::new(NoAction)
+            };
+            KeyBinding::load(keys, action, context.clone(), false, None, cx).ok()
+        })
+        .collect();
+    let dismissing = format!("{DISMISSIBLE} > {CONTEXT}");
+    bindings.push(KeyBinding::new("escape", CommandKey, Some(&dismissing)));
+    cx.bind_keys(bindings);
+    cx.set_global(CommandKeys(known));
+}
+
+/// The keystrokes a system may report for a chord: Shift is left out where it
+/// is part of the symbol that the key types.
+fn keystrokes(chord: &Chord) -> Vec<String> {
+    let text = |shift: bool| {
+        let mut text = String::new();
+        for (held, name) in [
+            (chord.ctrl, "ctrl-"),
+            (chord.alt, "alt-"),
+            (shift, "shift-"),
+            (chord.platform, "cmd-"),
+        ] {
+            if held {
+                text.push_str(name);
+            }
+        }
+        text.push_str(&chord.key);
+        text
+    };
+    let mut keys = vec![text(chord.shift)];
+    let is_symbol = chord.key.chars().count() == 1 && !chord.key.chars().all(char::is_alphanumeric);
+    if is_symbol {
+        keys.push(text(!chord.shift));
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keystrokes;
+    use gpui_kit::{Keystroke, OperatingSystem};
+    use splitty_client_core::keymap::{Chord, Command, Keymap, Platform};
+
+    #[test]
+    fn every_default_key_can_be_reserved() {
+        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let keymap = Keymap::defaults(platform);
+            for command in Command::all() {
+                for chord in keymap.bindings(command) {
+                    for keys in keystrokes(chord) {
+                        let parsed = Keystroke::parse_with_os(&keys, OperatingSystem::Windows)
+                            .unwrap_or_else(|_| panic!("{keys}"));
+                        assert_eq!(parsed.key, chord.key);
+                        assert_eq!(parsed.modifiers.control, chord.ctrl);
+                        assert_eq!(parsed.modifiers.platform, chord.platform);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "ui-test-support")]
+    #[test]
+    fn a_document_leaves_the_app_the_keys_of_its_commands() {
+        use super::{fake, reserve_command_keys, CONTEXT};
+        use gpui_kit::{KeyContext, TestAppContext};
+        use splitty_client_core::keymap::Overrides;
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            let platform = crate::keys::platform(cx);
+            let is_reserved = |chord: &Chord, cx: &gpui_kit::App| {
+                let context = [KeyContext::parse(CONTEXT).unwrap()];
+                fake::is_reserved(&keystrokes(chord)[0], &context, cx)
+            };
+            let defaults = Keymap::defaults(platform);
+            let of = |command| defaults.bindings(command)[0].clone();
+            reserve_command_keys(cx);
+            assert!(is_reserved(&of(Command::CommandPalette), cx));
+            assert!(is_reserved(&of(Command::Settings), cx));
+            // The document's text has these commands of its own.
+            assert!(!is_reserved(&of(Command::Copy), cx));
+            assert!(!is_reserved(&of(Command::ScrollTop), cx));
+
+            // A key that no command has any more is the document's.
+            let mut changes = Overrides::default();
+            changes
+                .set(Command::CommandPalette, vec![of(Command::Copy)])
+                .unwrap();
+            crate::keys::set_keymap(Keymap::new(platform, &changes), cx);
+            reserve_command_keys(cx);
+            assert!(!is_reserved(&of(Command::CommandPalette), cx));
+            assert!(is_reserved(&of(Command::Settings), cx));
+        });
+    }
+
+    #[test]
+    fn a_symbol_is_reserved_with_and_without_shift() {
+        let plus = Chord {
+            ctrl: true,
+            shift: true,
+            key: "+".into(),
+            ..Default::default()
+        };
+        assert_eq!(keystrokes(&plus), ["ctrl-shift-+", "ctrl-+"]);
+        let letter = Chord {
+            ctrl: true,
+            shift: true,
+            key: "d".into(),
+            ..Default::default()
+        };
+        assert_eq!(keystrokes(&letter), ["ctrl-shift-d"]);
+    }
+}

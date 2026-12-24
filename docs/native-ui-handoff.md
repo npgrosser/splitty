@@ -284,6 +284,33 @@ pane, the same verification and follow to the group's shown tab (TGT-1 to
 TGT-5 in `openspec/open-decisions.md`). The menu entry and its submenu were
 not tried in a running window either.
 
+## Running HTML documents
+
+**Run scripts** in the bar of a viewer pane shows an HTML file in the system's web
+engine, on Windows (WebView2) and macOS (WKWebView). [Architecture](architecture.md#viewer-panes)
+explains the design, `access-control` and `viewer-panes` the guarantees.
+
+- `web_view.rs` owns the running document and the app's side of focus and keys.
+  `web_view/policy.rs` says what a document may do, `windows.rs` and `macos.rs`
+  hold the engine to it. `workspace/viewer/running.rs` ties it to a pane.
+- After a change to any of these, and after an update of GPUI, run
+  `cargo test -p splitty-gpui --test web_view` on Windows and macOS. It opens a window for some
+  seconds and runs `tests/web_view/hostile.html` in the real engine: listeners on
+  the host must hear nothing. When an engine gains an interface that reaches out,
+  add an attempt there first. On Windows the test prints the features that an
+  update of the engine has added and `PERMISSIONS_POLICY` does not name. The window tests (`running/tests.rs`) use an engine
+  that only notes what it is told.
+- Windows: an engine folder is shared by the app's processes and wants the same
+  arguments from each. Change `FOLDER` together with `ENGINE_ARGUMENTS`.
+- macOS: WebRTC is turned off by a switch that WebKit does not document. A
+  version without it runs no document and says so.
+- Limits: nothing on Linux. A document cannot be annotated while it runs. A
+  screen reader does not see into it on Windows, and a document always hears
+  `none` at the end of a drag there. On macOS nothing can be dragged within a
+  document, a file input opens no dialog and the context menu has no Cut.
+- Not verified on a device: macOS. It is type checked, and CI runs the engine test
+  there.
+
 ## Architecture boundaries and recent regression lessons
 
 - Server mux state, session lifecycle and host launch defaults remain canonical.
@@ -499,7 +526,8 @@ connection failed as incompatible are not shown outside the update offer.
   Inspect source and each task before accepting additional parity claims.
 - Packaging: the macOS disk image and the Windows installer are built only on
   their CI runners; watch the first CI and release runs. CI compiles the app's tests on
-  Windows and macOS but runs them on Linux only. There is no native AppImage,
+  Windows and macOS but runs them on Linux only, except for the web engine test
+  and some of the agent view on macOS. There is no native AppImage,
   no native package for aarch64 Linux, and the macOS app's
   minimum system version is whatever the build's linker targets; it is tested
   on the release runner's macOS only. The provisional packaging decisions are

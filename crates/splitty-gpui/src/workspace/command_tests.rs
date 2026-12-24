@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// A local Screen "work" with the given tiled layout and floating groups,
 /// the pane `focus` focused.
-fn model(
+pub(super) fn model(
     root: serde_json::Value,
     floating: serde_json::Value,
     panes: &[&str],
@@ -60,18 +60,18 @@ fn tabs(panes: &[&str], active: &str) -> serde_json::Value {
     serde_json::json!({"type":"slot","id":"slot","paneIds":panes,"activePaneId":active})
 }
 
-fn side_by_side() -> serde_json::Value {
+pub(super) fn side_by_side() -> serde_json::Value {
     serde_json::json!({"type":"split","id":"split","axis":"horizontal","sizes":[1,1],"children":[
         {"type":"slot","id":"left","paneIds":["p0"],"activePaneId":"p0"},
         {"type":"slot","id":"right","paneIds":["p1"],"activePaneId":"p1"}
     ]})
 }
 
-fn no_floats() -> serde_json::Value {
+pub(super) fn no_floats() -> serde_json::Value {
     serde_json::json!([])
 }
 
-fn setup(
+pub(super) fn setup(
     window: &mut VisualTestContext,
     view: &Entity<Workspace>,
     model: WindowWorkspace,
@@ -97,7 +97,7 @@ fn setup(
 }
 
 /// The commands a key press sent, after the window drew its result.
-fn press(
+pub(super) fn press(
     window: &mut VisualTestContext,
     receiver: &mut mpsc::Receiver<WorkerCommand>,
     keys: &str,
@@ -110,7 +110,7 @@ fn press(
 }
 
 /// The terminal input bytes among `commands`.
-fn inputs(commands: &[WorkerCommand]) -> Vec<Vec<u8>> {
+pub(super) fn inputs(commands: &[WorkerCommand]) -> Vec<Vec<u8>> {
     commands
         .iter()
         .filter_map(|command| match command.kind() {
@@ -121,7 +121,7 @@ fn inputs(commands: &[WorkerCommand]) -> Vec<Vec<u8>> {
 }
 
 /// `keys` with the platform's command modifier in front.
-fn modded(window: &mut VisualTestContext, keys: &str) -> String {
+pub(super) fn modded(window: &mut VisualTestContext, keys: &str) -> String {
     let mac = window.update(|_, cx| cx.platform_info().is_mac());
     format!("{}-{keys}", if mac { "cmd" } else { "alt" })
 }
@@ -130,7 +130,7 @@ fn is_mac(window: &mut VisualTestContext) -> bool {
     window.update(|_, cx| cx.platform_info().is_mac())
 }
 
-fn update<T>(
+pub(super) fn update<T>(
     window: &mut VisualTestContext,
     view: &Entity<Workspace>,
     run: impl FnOnce(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>) -> T,

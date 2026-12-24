@@ -8,6 +8,11 @@ build = "build.rs"
 # GPUI 0.3.0 states no version of its own and fails with older ones deep in its macros.
 rust-version = "1.100"
 
+# The system's web engine runs on the main thread, which the test harness keeps.
+[[test]]
+name = "web_view"
+harness = false
+
 [features]
 default = []
 # Expose the upstream capture API (native Linux capture is not implemented).
@@ -52,6 +57,18 @@ splitty-client-core = { path = "../splitty-client-core", features = ["agent-test
 [target.'cfg(target_os = "windows")'.dependencies]
 # The window's own handle, to ask the system for square corners.
 raw-window-handle = "0.6"
+# Running documents: the system's web engine, and the view it is embedded as.
+gpui_platform_windows = "=0.3.0"
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Running documents: the system's web engine.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSDragging", "NSDraggingSession", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSUserInterfaceItemIdentification", "NSView"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSSet", "NSString", "NSUndoManager", "NSURL", "NSURLRequest", "NSURLResponse", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 
 # The build host compiles the Windows icon and version resource.
 [target.'cfg(windows)'.build-dependencies]

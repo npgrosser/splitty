@@ -87,6 +87,9 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if let Some(result) = self.handle_native_view_msg(handle, msg, wparam, lparam) {
+            return LRESULT(result);
+        }
         let handled = match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
@@ -486,11 +489,21 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        let handled = self
+            .dispatch_mouse_down(handle, button, lparam)
+            .is_some_and(|result| !result.propagate);
+        if handled { Some(0) } else { Some(1) }
+    }
+
+    pub(crate) fn dispatch_mouse_down(
+        &self,
+        handle: HWND,
+        button: MouseButton,
+        lparam: LPARAM,
+    ) -> Option<DispatchEventResult> {
         unsafe { SetCapture(handle) };
 
-        let Some(mut func) = self.state.callbacks.input.take() else {
-            return Some(1);
-        };
+        let mut func = self.state.callbacks.input.take()?;
         let x = lparam.signed_loword();
         let y = lparam.signed_hiword();
         let physical_point = point(DevicePixels(x as i32), DevicePixels(y as i32));
@@ -504,10 +517,10 @@ impl WindowsWindowInner {
             click_count,
             first_mouse: false,
         });
-        let handled = !func(input).propagate;
+        let result = func(input);
         self.state.callbacks.input.set(Some(func));
 
-        if handled { Some(0) } else { Some(1) }
+        Some(result)
     }
 
     fn handle_mouse_up_msg(
@@ -1366,7 +1379,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        // A native view gets the touchpad's scrolling as wheel messages.
+        if !self.state.native_views.has_pointer() {
+            self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        }
         None
     }
 
@@ -1641,7 +1657,7 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
     )
 }
 
-fn parse_normal_key(
+pub(crate) fn parse_normal_key(
     vkey: VIRTUAL_KEY,
     lparam: LPARAM,
     mut modifiers: Modifiers,

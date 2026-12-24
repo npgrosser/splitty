@@ -13,6 +13,7 @@ mod offscreen;
 mod startup;
 mod terminal;
 mod terminal_engine;
+mod web_view;
 mod windows;
 mod workspace;
 

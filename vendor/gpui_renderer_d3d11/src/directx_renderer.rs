@@ -9,9 +9,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintNativeView, PaintSurface,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(feature = "test-support")]
@@ -121,6 +122,7 @@ struct DirectXRenderPipelines {
     shadow_pipeline: PipelineState<Shadow>,
     quad_pipeline: PipelineState<Quad>,
     opaque_quad_pipeline: OpaqueQuadPipeline,
+    native_view_pipeline: PipelineState<Quad>,
     path_tile_pipeline: PipelineState<PathTile>,
     path_curves: StructuredBuffer<PathCurve>,
     path_paints: StructuredBuffer<PathPaint>,
@@ -487,8 +489,9 @@ impl D3D11Renderer {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
-                // Native views are only composited on macOS.
-                PrimitiveBatch::NativeViews(_) => Ok(()),
+                PrimitiveBatch::NativeViews(range) => {
+                    self.draw_native_views(&scene.native_views[range])
+                }
             }
             .with_context(|| {
                 format!(
@@ -790,6 +793,41 @@ impl D3D11Renderer {
         )
     }
 
+    /// Makes the places of native views transparent, so that the views, which
+    /// the platform composites beneath the window's content, show through.
+    /// What the scene has in front of a view is drawn over it afterwards, or is
+    /// an opaque rectangle whose depth keeps it.
+    fn draw_native_views(&mut self, native_views: &[PaintNativeView]) -> Result<()> {
+        if native_views.is_empty() {
+            return Ok(());
+        }
+        let places: Vec<Quad> = native_views
+            .iter()
+            .map(|native_view| Quad {
+                order: native_view.order,
+                bounds: native_view.bounds,
+                content_mask: native_view.content_mask,
+                background: gpui::transparent_black().into(),
+                ..Default::default()
+            })
+            .collect();
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.pipelines.native_view_pipeline.update_buffer(
+            &devices.device,
+            &devices.device_context,
+            &places,
+        )?;
+        self.pipelines.native_view_pipeline.draw_range(
+            &devices.device_context,
+            self.globals
+                .batch_params_buffer
+                .as_ref()
+                .context("batch params buffer missing")?,
+            0,
+            places.len() as u32,
+        )
+    }
+
     fn draw_paths(&mut self, tile_range: Range<usize>) -> Result<()> {
         if tile_range.is_empty() {
             return Ok(());
@@ -1025,6 +1063,14 @@ impl DirectXRenderPipelines {
             64,
             create_blend_state(device)?,
         )?;
+        // Leaves its places transparent instead of blending into them.
+        let native_view_pipeline = PipelineState::new(
+            device,
+            "native_view_pipeline",
+            ShaderModule::Quad,
+            4,
+            create_opaque_blend_state(device)?,
+        )?;
         let path_tile_pipeline = PipelineState::new(
             device,
             "path_tile_pipeline",
@@ -1068,6 +1114,7 @@ impl DirectXRenderPipelines {
             shadow_pipeline,
             quad_pipeline,
             opaque_quad_pipeline,
+            native_view_pipeline,
             path_tile_pipeline,
             path_curves,
             path_paints,
@@ -1082,7 +1129,9 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        // The topmost of the window's two trees. The platform hangs native views
+        // in the other one, beneath this content.
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {

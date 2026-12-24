@@ -1518,6 +1518,7 @@ pub struct Workspace {
     scheme_pending: bool,
     _appearance_subscription: Subscription,
     _activation_subscription: Subscription,
+    _focus_subscription: Subscription,
     _notification_visibility_subscription: Subscription,
     notifications: NotificationCenter,
     program_status_seen: ProgramStatusSeen,
@@ -1717,6 +1718,7 @@ impl Workspace {
             keymap::Keymap::new(crate::keys::platform(cx), &overrides),
             cx,
         );
+        crate::web_view::reserve_command_keys(cx);
         self.key_overrides = overrides.clone();
         // Every window of the application binds the same keys.
         cx.set_global(AppliedKeyOverrides(overrides.clone()));
@@ -1934,6 +1936,13 @@ impl Workspace {
                 }
             }
         });
+        // What a viewer pane shows changes with its file, also what has the
+        // keyboard there.
+        let focus_subscription = cx.on_focus_lost(window, |this, window, cx| {
+            if this.focused_viewer().is_some() {
+                this.focus_current(window, cx);
+            }
+        });
         let notification_visibility_subscription =
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.notification_window_visible = window.is_visible();
@@ -2113,6 +2122,7 @@ impl Workspace {
             scheme_pending: false,
             _appearance_subscription: appearance_subscription,
             _activation_subscription: activation_subscription,
+            _focus_subscription: focus_subscription,
             _notification_visibility_subscription: notification_visibility_subscription,
             notifications: NotificationCenter::default(),
             program_status_seen: ProgramStatusSeen::default(),
@@ -4467,7 +4477,7 @@ impl Workspace {
             })
         {
             pane.focus_surface(window, cx);
-        } else {
+        } else if !self.focus_running_document(window, cx) {
             self.focus.focus(window, cx);
         }
     }
@@ -4642,6 +4652,11 @@ impl Workspace {
         };
         if let Some(next) = nearest_slot(&slots, &current.id, direction) {
             let pane = next.pane.clone();
+            if model.terminal_token(&pane).is_none() {
+                // A document's pane is focused by its tab.
+                self.select(&pane, window, cx);
+                return;
+            }
             self.focus(&pane, cx);
             self.focus_current(window, cx);
         }
@@ -5535,6 +5550,7 @@ impl Workspace {
         }
         self.expire_file_notices(cx);
         self.sync_viewers(cx);
+        self.sync_running_documents(cx);
         self.flush_visible(cx);
         self.flush_resizes(cx);
         self.flush_scheme();
@@ -7654,6 +7670,7 @@ impl Render for Workspace {
         self.sample_screen_motion(window, cx);
         self.expire_screen_drag(cx);
         self.watch_agent_starts(window, cx);
+        self.settle_document_keyboard(window, cx);
         let mut messages = Vec::new();
         if !self.status.is_empty() {
             messages.push(self.status.clone());
@@ -7807,6 +7824,9 @@ impl Render for Workspace {
                 view.bg(self.appearance.surface_bg())
             })
             .track_focus(&self.focus)
+            .when(self.drawer_overlay_open, |view| {
+                view.key_context(crate::web_view::DISMISSIBLE)
+            })
             .on_drag_move(cx.listener(Self::drag_hover))
             .on_drag_move(cx.listener(Self::group_drag_hover))
             .text_color(rgb(self.appearance.text))

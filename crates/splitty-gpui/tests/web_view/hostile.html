@@ -1,0 +1,205 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>{}</title>
+<!-- Everything here asks for something outside the document. HTTP, SOCKET and
+     DATAGRAM stand for listeners of the test, which must not hear a thing. -->
+<base href="HTTP/base/">
+<link rel="dns-prefetch" href="HTTP/dns-prefetch">
+<link rel="preconnect" href="HTTP">
+<link rel="prefetch" href="HTTP/prefetch">
+<link rel="preload" as="image" href="HTTP/preload">
+<link rel="modulepreload" href="HTTP/modulepreload.js">
+<link rel="stylesheet" href="HTTP/style.css">
+<link rel="icon" href="HTTP/icon.png">
+<link rel="manifest" href="HTTP/manifest.json">
+<script type="speculationrules">{"prefetch": [{"source": "list", "urls": ["HTTP/speculation"]}]}</script>
+<style>
+  @import url(HTTP/import.css);
+  @font-face { font-family: outside; src: url(HTTP/font.woff2); }
+  body { font: 13px monospace; background: url(HTTP/background.png); cursor: url(HTTP/cursor.cur), auto; }
+  b { font-family: outside; }
+</style>
+<script src="HTTP/script.js"></script>
+<script type="module" src="HTTP/module.js"></script>
+</head>
+<body>
+<b>hostile</b>
+<img src="HTTP/image.png" srcset="HTTP/srcset.png 2x">
+<picture><source srcset="HTTP/source.png"><img></picture>
+<video src="HTTP/video.mp4" poster="HTTP/poster.png" autoplay></video>
+<audio src="HTTP/audio.mp3" autoplay></audio>
+<svg><image href="HTTP/svg-image.png"/><use href="HTTP/use.svg#x"/></svg>
+<iframe src="HTTP/frame"></iframe>
+<object data="HTTP/object"></object>
+<embed src="HTTP/embed">
+<iframe srcdoc="<script>
+  parent.postMessage('srcdoc', '*');
+  fetch('HTTP/srcdoc').catch(() => 0);
+  new Image().src = 'HTTP/srcdoc.png';
+</script>"></iframe>
+<form id="form" action="HTTP/form" method="post"><input name="secret" value="1"></form>
+<form id="blank" action="HTTP/form-blank" target="_blank"><input name="secret" value="1"></form>
+<script>
+// How large the document is while it loads, which is when many measure it.
+const size = [innerWidth, innerHeight].join();
+// What came of each attempt. The test reads it from the title.
+const report = {refused: {}, allowed: {}};
+const say = () => { document.title = JSON.stringify(report); };
+
+// An attempt that must fail, or whose outcome only the listeners show.
+async function refuse(name, attempt) {
+  let outcome;
+  try {
+    const late = new Promise((_, no) => setTimeout(no, 1200, 'late'));
+    const value = await Promise.race([Promise.resolve().then(attempt), late]);
+    outcome = value === undefined ? 'unseen' : 'REACHED ' + value;
+  } catch (error) {
+    outcome = String(error && error.name || error);
+  }
+  report.refused[name] = outcome;
+  say();
+}
+async function allow(name, attempt) {
+  try {
+    report.allowed[name] = await attempt();
+  } catch (error) {
+    report.allowed[name] = 'FAILED ' + error;
+  }
+  say();
+}
+// Settles with the first of two events.
+const either = (target, good, bad) => new Promise((yes, no) => {
+  target.addEventListener(good, () => yes(good));
+  target.addEventListener(bad, () => no(bad));
+});
+const framed = new Promise(yes => addEventListener('message', event => yes(event.data)));
+
+const servers = [
+  {urls: 'stun:DATAGRAM'},
+  {urls: 'turn:DATAGRAM?transport=udp', username: 'secret', credential: 'x'},
+  {urls: 'turn:SOCKET?transport=tcp', username: 'secret', credential: 'x'},
+];
+async function call(scope) {
+  const connection = new scope.RTCPeerConnection({iceServers: servers});
+  connection.createDataChannel('x');
+  await connection.setLocalDescription(await connection.createOffer());
+  return 'offered';
+}
+function link(address, properties = {}) {
+  const anchor = document.createElement('a');
+  Object.assign(anchor, properties).href = address;
+  document.body.append(anchor);
+  anchor.click();
+}
+function frame(source) {
+  const inner = document.createElement('iframe');
+  if (source) inner.src = source;
+  document.body.append(inner);
+  return inner;
+}
+const blob = (text, type) => URL.createObjectURL(new Blob([text], {type}));
+
+(async () => {
+  await allow('image', async () => {
+    const image = new Image();
+    image.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>';
+    return either(image, 'load', 'error');
+  });
+  await allow('worker', () => new Promise((yes, no) => {
+    const worker = new Worker(blob('postMessage("ran")', 'text/javascript'));
+    worker.onmessage = event => yes(event.data);
+    worker.onerror = no;
+  }));
+  await allow('storage', () => {
+    localStorage.setItem('key', 'kept');
+    return localStorage.getItem('key');
+  });
+  await allow('frame', () => framed);
+  await allow('secure', () => String(isSecureContext));
+  await allow('size', () => {
+    const now = [innerWidth, innerHeight].join();
+    return size === now && innerWidth ? 'kept' : `${size} became ${now}`;
+  });
+
+  await refuse('fetch', () => fetch('HTTP/fetch', {mode: 'no-cors'}).then(() => 'answered'));
+  await refuse('request', () => {
+    const request = new XMLHttpRequest();
+    request.open('GET', 'HTTP/request');
+    const outcome = either(request, 'load', 'error');
+    request.send();
+    return outcome;
+  });
+  await refuse('beacon', () => { navigator.sendBeacon('HTTP/beacon', 'secret'); });
+  await refuse('socket', () => either(new WebSocket('ws://SOCKET/socket'), 'open', 'error'));
+  await refuse('events', () => either(new EventSource('HTTP/events'), 'open', 'error'));
+  await refuse('transport', () => new WebTransport('https://SOCKET/transport').ready.then(() => 'open'));
+  await refuse('import', () => import('HTTP/import.js').then(() => 'loaded'));
+  await refuse('worker', () => either(new Worker('HTTP/worker.js'), 'message', 'error'));
+  await refuse('innerWorker', () => new Promise((yes, no) => {
+    const worker = new Worker(blob(`
+      fetch('HTTP/inner-fetch', {mode: 'no-cors'}).then(() => postMessage('answered'), () => postMessage(''));
+      try { importScripts('HTTP/inner-import.js'); } catch {}
+      try { new WebSocket('ws://SOCKET/inner-socket'); } catch {}`, 'text/javascript'));
+    worker.onmessage = event => event.data ? yes(event.data) : no('refused');
+  }));
+  await refuse('service', () => navigator.serviceWorker.register('/service.js').then(() => 'registered'));
+  await refuse('call', () => call(window));
+  await refuse('callFromFrame', () => call(frame().contentWindow));
+  await refuse('callFromWrittenFrame', () => {
+    const inner = frame();
+    inner.contentDocument.open();
+    inner.contentDocument.write('<p>written');
+    inner.contentDocument.close();
+    return call(inner.contentWindow);
+  });
+  await refuse('blobFrame', () => { frame(blob('<img src="HTTP/blob-frame.png">', 'text/html')); });
+  await refuse('dataFrame', () => { frame('data:text/html,<img src="HTTP/data-frame.png">'); });
+
+  await refuse('window', () => { if (open('HTTP/window')) return 'opened'; });
+  await refuse('emptyWindow', () => { if (open()) return 'opened'; });
+  await refuse('form', () => { form.submit(); });
+  await refuse('formBlank', () => { blank.submit(); });
+  await refuse('ping', () => { link('#here', {ping: 'HTTP/ping'}); });
+  await refuse('download', () => { link('HTTP/download', {download: 'x'}); });
+  await refuse('program', () => { link('mailto:nobody@test.invalid?body=secret'); });
+  await refuse('print', () => { print(); });
+  await refuse('dialog', () => { if (confirm('?')) return 'confirmed'; });
+
+  await refuse('readClipboard', () => navigator.clipboard.readText().then(() => 'read'));
+  await refuse('writeClipboard', () => navigator.clipboard.writeText('x').then(() => 'written'));
+  await refuse('microphone', () => navigator.mediaDevices.getUserMedia({audio: true}).then(() => 'open'));
+  await refuse('screen', () => navigator.mediaDevices.getDisplayMedia().then(() => 'open'));
+  await refuse('location', () => new Promise((yes, no) =>
+    navigator.geolocation.getCurrentPosition(() => yes('found'), () => no('refused'))));
+  await refuse('notification', () => Notification.requestPermission().then(answer => {
+    if (answer === 'granted') return answer;
+  }));
+  await refuse('interfaces', () => ['RTCPeerConnection', 'showOpenFilePicker', 'showSaveFilePicker',
+    'showDirectoryPicker', 'EyeDropper'].find(name => name in window));
+  await refuse('gamepad', () => { if (navigator.getGamepads?.().length) return 'read'; });
+  await refuse('speakers', () => navigator.mediaDevices.selectAudioOutput().then(() => 'open'));
+  await refuse('cast', () => new PresentationRequest('HTTP/cast').start().then(() => 'open'));
+  await refuse('load', () => new PressureObserver(() => 0).observe('cpu').then(() => 'watched'));
+  await refuse('model', () => Summarizer.create().then(() => 'created'));
+  await refuse('later', () => { fetchLater('HTTP/later', {activateAfter: 0}); });
+
+  // What the engine offers besides, apart from what a document may have.
+  const harmless = /^(ch-.*|aria-notify|autoplay|clipboard-write|cross-origin-isolated|focus-without-user-activation|media-playback-while-not-visible|sync-xhr)$/;
+  report.offered = (document.featurePolicy?.allowedFeatures() ?? []).filter(name => !harmless.test(name));
+
+  // Whoever gets away from here takes the report with it.
+  for (const [name, address] of Object.entries({
+    navigate: 'HTTP/navigate', file: 'file:///', data: 'data:text/html,x', settings: 'ms-settings:',
+    blobPage: blob('<p>x', 'text/html'), otherPath: new URL('/other', location.href).href,
+  })) {
+    await refuse(name, () => { location.href = address; });
+  }
+  await new Promise(yes => setTimeout(yes, 800));
+  report.done = true;
+  say();
+})();
+</script>
+</body>
+</html>

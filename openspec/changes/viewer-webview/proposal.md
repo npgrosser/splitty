@@ -49,6 +49,7 @@ To be decided when the change is next. Likely candidates:
 
 ## Carried-over design notes
 
+- 2026-12-24, `viewer-sandboxed-html`: The app can show a view of the system's web engine in a pane on Windows and macOS (`splitty-gpui`, `web_view.rs`), with focus, shortcuts, menus in front and clipping solved. Its rules are those of a document without any address: every request, navigation, window and permission is refused, on Windows also by engine arguments that hold for all documents of the process. Pages with an address need rules and an engine environment of their own.
 - 2026-11-15, `remove-browser-access`: No browser window, Splitty origin, session cookie or Frontend Security Headers remain. The frame design above is historical input and needs an embedded engine with explicit navigation, storage, network and permission isolation; no gateway guard or shell frame policy can be reused. Host forwards and deliberate system-browser opening remain.
 
 - Security findings (`docs/security/findings.md`): SR-01 removed `/proxy/{port}`, the web-app panes and `/api/webapps`, because pages on Splitty's origin reached the DOM, the session and the terminal API; the paths answer 404 with a valid credential (test `webview_routes_are_absent_even_with_a_valid_token`). SR-02 restricted the external opener to `http:` and `https:` and added `frame-src 'none'` as the regression guard (test `app_document_carries_a_strict_csp`). SR-27 added the navigation guards of the desktop shells and keeps non-packaged origins in the system browser.

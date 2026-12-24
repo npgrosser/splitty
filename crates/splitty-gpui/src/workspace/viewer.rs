@@ -1,7 +1,9 @@
 //! Viewer panes: a file of the pane's host or a text the service keeps, shown
 //! in place of a terminal. The document is read while its pane is shown and
-//! read again when it changes; nothing in it is run, loaded or followed.
+//! read again when it changes. Nothing in it is run, loaded or followed, unless
+//! the user has the scripts of an HTML document run ([`running`]).
 mod notes;
+mod running;
 mod syntax;
 use super::picture::{natural, Shows, Viewer};
 use super::*;
@@ -85,6 +87,10 @@ pub(super) struct ViewerPane {
     /// The wait for a review seen first, with the document version shown then.
     wait_seen: Option<(String, Option<String>)>,
     answering: Option<notes::Answering>,
+    /// It is HTML, which may have scripts, whether or not it is rendered.
+    html: bool,
+    /// The document with its scripts running, while the user wants that.
+    running: Option<running::Running>,
 }
 impl ViewerPane {
     fn new(source: SourceToken) -> Self {
@@ -123,6 +129,8 @@ impl ViewerPane {
             sending: false,
             wait_seen: None,
             answering: None,
+            html: false,
+            running: None,
         }
     }
 }
@@ -160,14 +168,21 @@ enum Kind {
     Binary,
 }
 
-/// How a document is shown, by its name and its first bytes.
-fn classify(name: &str, file: bool, markdown_text: bool, bytes: &[u8]) -> Kind {
-    let extension = name
-        .rsplit(['/', '\\'])
+fn extension(name: &str) -> String {
+    name.rsplit(['/', '\\'])
         .next()
         .and_then(|name| name.rsplit_once('.'))
         .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn is_html(name: &str) -> bool {
+    matches!(extension(name).as_str(), "html" | "htm")
+}
+
+/// How a document is shown, by its name and its first bytes.
+fn classify(name: &str, file: bool, markdown_text: bool, bytes: &[u8]) -> Kind {
+    let extension = extension(name);
     if file {
         let image = match extension.as_str() {
             "png" => Some(ImageFormat::Png),
@@ -187,7 +202,7 @@ fn classify(name: &str, file: bool, markdown_text: bool, bytes: &[u8]) -> Kind {
     let rendered = if file {
         match extension.as_str() {
             "md" | "markdown" | "mdown" => Some(Kind::Markdown),
-            "html" | "htm" => Some(Kind::Html),
+            _ if is_html(name) => Some(Kind::Html),
             _ => None,
         }
     } else {
@@ -368,12 +383,9 @@ impl Workspace {
             let wanted = match waited {
                 None => true,
                 Some(waited) if entry.reading => waited >= ANSWER_TIMEOUT,
-                Some(waited) => {
-                    revision > entry.revision
-                        || (file && visible && entry.failure.is_none() && waited >= REREAD)
-                }
+                Some(waited) => revision > entry.revision || (file && waited >= REREAD),
             };
-            if !wanted {
+            if !visible || !wanted {
                 continue;
             }
             let command = Command::ReadViewer {
@@ -439,6 +451,7 @@ impl Workspace {
                     _ if error.is_empty() => "The document could not be read.".into(),
                     _ => super::hosts::display(&error),
                 });
+                entry.keep_running(&described.map_or(String::new(), |it| it.name), cx);
             }
             ViewerContent::Document { version, bytes } => {
                 let Some(described) = described else {
@@ -501,6 +514,8 @@ impl Workspace {
                         }
                     },
                 );
+                entry.html = described.file && is_html(&described.name);
+                entry.keep_running(&described.name, cx);
                 // Colors follow on a worker; the plain lines show meanwhile.
                 entry.syntax = None;
                 entry.syntax_task = None;
@@ -550,9 +565,11 @@ impl Workspace {
         self.sync_viewers(cx);
     }
 
-    fn viewer_toggle_source(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
+    fn viewer_toggle_source(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.viewers.get_mut(key) {
             entry.show_source = !entry.show_source;
+            // The click has taken the keyboard from whoever had it.
+            self.focus_current(window, cx);
             cx.notify();
         }
     }
@@ -708,10 +725,11 @@ impl Workspace {
             .map(|source| describe(&source).name)
             .unwrap_or_default();
         let entry = self.viewers.get(&key);
-        let rendered = matches!(
-            entry.and_then(|entry| entry.shown.as_ref()),
-            Some(Shown::Markdown { .. })
-        );
+        // Whether there is something to see besides the source.
+        let rendered = entry.is_some_and(|entry| {
+            let runs = entry.running.is_some() && entry.failure.is_none();
+            runs || matches!(entry.shown, Some(Shown::Markdown { .. }))
+        });
         let show_source = entry.is_some_and(|entry| entry.show_source);
         let mut header = div()
             .flex()
@@ -732,11 +750,13 @@ impl Workspace {
                     .text_ellipsis()
                     .child(super::hosts::display(&name)),
             );
+        header = header.children(self.render_run_toggle(&key, cx));
         if rendered {
             let toggle_key = key.clone();
             header = header.child(
                 div()
                     .id(SharedString::from(format!("viewer-mode-{key}")))
+                    .debug_selector(|| "viewer-mode".into())
                     .flex_none()
                     .px(chrome_rems(6.))
                     .py(chrome_rems(2.))
@@ -745,8 +765,8 @@ impl Workspace {
                     .text_color(rgb(colors.secondary))
                     .hover(|style| style.bg(rgba(colors.hover_overlay)))
                     .child(if show_source { "Rendered" } else { "Source" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.viewer_toggle_source(&toggle_key, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.viewer_toggle_source(&toggle_key, window, cx)
                     })),
             );
         }
@@ -791,6 +811,7 @@ impl Workspace {
         };
         let body: AnyElement = match entry {
             None => notice("Reading document…".into()).into_any_element(),
+            Some(entry) if entry.shown_running().is_some() => self.render_running(&key, cx),
             Some(entry) => match (&entry.shown, &entry.failure) {
                 (_, Some(failure)) => {
                     let again = key.clone();

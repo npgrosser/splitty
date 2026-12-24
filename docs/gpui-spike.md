@@ -2297,3 +2297,71 @@ Wayland session; a screenshot of the real window does work.
 Not checked: the pointer and the menus in a real second window (no input
 automation on the test machine), a host Screen moved between real windows,
 two windows under sustained input at once, macOS and Windows.
+
+## Running HTML documents (2026-12-24)
+
+`viewer-sandboxed-html`: the scripts of an HTML file run in its viewer pane, in
+WebView2 on Windows and WKWebView on macOS. What is expected is in
+`access-control` and `viewer-panes`; how to test again is in the
+[handoff](native-ui-handoff.md#running-html-documents).
+
+Checked on Windows 11 with a release build, a WSL backend, hardware graphics
+and real pointer and keyboard input:
+
+- **Isolation.** `cargo test --release -p splitty-gpui --test web_view` passes:
+  about 40 attempts of a hostile document to reach a listener on the host end
+  without a connection or a packet. The same document in the system's browser
+  reaches it in about 25 ways. Without the headers and the script the engine's
+  own layer let nothing through either; with the headers alone, connections made
+  ahead of time and a speculative load arrived. A second page tries 48 things at
+  real clicks: windows, links to files and programs, downloads, sharing, file
+  pickers, printing, full screen, pointer and keyboard locks, devices, screen
+  content, fonts, the clipboard. Only writing to the clipboard works.
+- **Keyboard.** Typing, shortcuts of the app while a document has the keyboard,
+  the way back after the command palette, the settings, the source view, another
+  window and a file that was deleted and built again. A page that focuses itself
+  every 20 ms gets no key that is typed into a terminal. Arrange mode, the agents
+  overview and the question before a Screen closes get their keys, and the
+  document has the keyboard again afterwards. Over the Drawer a document can be
+  typed into, and Escape closes the Drawer first.
+- **Dragging.** Cards of a board and selected text can be dragged within a
+  document, with their picture at the pointer, also out of the window and back.
+  Let go over a terminal, a drag that carries text and files of the document's
+  making leaves nothing there, and over one that floats in front of the board
+  the card stays where it was. A drag ends without a drop, and the next click
+  and the next drag work, after Escape, a click with another button, another
+  window that comes to the front, another tab, a new version of the file, and a
+  release while the document still prepares the drag. A download address, a
+  link, a picture and a file, each let go in and beside a drop zone, cause no
+  request, no file and no navigation. For a download address the engine leaves
+  an empty folder in the temporary directory.
+- **In front of a document.** Command palette, tab menu with submenu, tooltips, a
+  dialog and a floating terminal. A click beside a menu only closes it.
+- **Placement.** Dragging a divider, window sizes, zoom, minimize and restore,
+  two documents at once, another Screen and back. A hidden document pauses. Of
+  two overlapping floating documents the one that is clicked comes to the front
+  and gets the click. A chart that measures the window while it loads fits its
+  pane.
+- **Start.** The first document of a process runs after 0.4 s, each further one
+  after 0.1 s (median of five runs), also with two processes at once.
+- **Ends.** Stopping, closing the pane or the app, and moving the pane to another
+  window leave no engine process. A page that loops forever can be stopped, and
+  after the end of its process or of the whole engine the pane offers to run it
+  again.
+- **Looks.** Dark and light scheme, opaque, glass and mica themes.
+
+Three things only the window itself shows, so repeat them after a change to the
+native views in the vendored `gpui_platform_windows`:
+
+- A hidden view keeps believing that it has the keyboard. Delete the file of a
+  running document that has the keyboard, write it again, go to the terminal and
+  back with the pane keys, and type.
+- The order of views changes without any of them moving. Float two documents so
+  that they overlap, and click the lower one where nothing covers it: it has to
+  come to the front as a whole.
+- A held button belongs to the document even over something else. Float a
+  terminal over a board, let go of a card over it, and click another card: the
+  first card stays, and the click arrives.
+
+Not checked: macOS on a device (type checked only), a screen reader, touch and
+pen input, input methods in a document, several displays with different scales.

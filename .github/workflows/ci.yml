@@ -266,7 +266,8 @@ jobs:
           test -f "$package/lib/splitty/shell-integration/bash/splitty.bash"
 
   # The native app on Windows reaches its backend in WSL, which hosted
-  # runners cannot start; this compiles the app and its tests.
+  # runners cannot start; this compiles the app and its tests, and runs the
+  # one that needs only the system's web engine.
   native-windows:
     name: Native app (Windows)
     if: github.event_name != 'schedule'
@@ -299,6 +300,23 @@ jobs:
 
       - name: Compile native app tests
         run: cargo check --locked -p splitty-gpui --all-targets
+
+      # The runner's image names Edge, but not the runtime.
+      - name: Install the WebView2 Runtime where it is missing
+        shell: pwsh
+        run: |
+          $runtime = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty $runtime -ErrorAction SilentlyContinue).pv
+          "WebView2 Runtime: $version"
+          if (-not $version) {
+            $setup = Join-Path $env:RUNNER_TEMP 'webview2-setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            if ((Get-AuthenticodeSignature $setup).Status -ne 'Valid') { throw 'The installer is not signed.' }
+            Start-Process $setup -ArgumentList '/silent', '/install' -Wait
+          }
+
+      - name: Run a hostile document in WebView2
+        run: cargo test --locked -p splitty-gpui --test web_view
 
   aarch64:
     name: Static server (aarch64)
@@ -447,6 +465,11 @@ jobs:
           cargo test --locked -p splitty-server --test daemon_lifecycle owned_native_child_pipes_end_only_their_embedded_sessions -- --exact
           cargo test --locked -p splitty-server --test daemon_lifecycle remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions -- --exact
           cargo build --locked -p splitty-server
+
+      # What a document reaches from its pane is decided here: a failure is
+      # fixed, or `AVAILABLE` in web_view/macos.rs takes the offer away.
+      - name: Run a hostile document in WKWebView
+        run: cargo test --locked -p splitty-gpui --test web_view
 
       - name: Enforce macOS core test result
         if: always()

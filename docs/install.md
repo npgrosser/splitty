@@ -15,7 +15,9 @@ install the latest one. The files themselves are on the
 | [Everything else](#not-supported) | Not supported |
 
 The app draws its own interface on the GPU (Vulkan on Linux, on Wayland or
-X11) and needs no browser engine. The binaries are not code-signed.
+X11) and needs no browser engine. Only an HTML file whose scripts you run in a
+viewer pane uses one, that of the system, on Windows and macOS. The binaries are
+not code-signed.
 
 ## Windows
 

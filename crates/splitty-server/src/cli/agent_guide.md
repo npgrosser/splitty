@@ -75,7 +75,10 @@ splitty open --tab build/report.html
 ```
 
 No confirmation is asked; the command prints `Opened <path> in pane <id>` and exits 0.
-Markdown and HTML are rendered without running scripts. The pane reads the file again
+Markdown and HTML are rendered without running scripts. For an interactive HTML file,
+tell the user to choose **Run scripts** in the pane's bar (Windows and macOS). It then
+runs without network access and links, so put scripts, styles and data inline and images
+in `data:` URLs instead of loading them from a CDN. The pane reads the file again
 while it is shown, so rewrite the file to update it; running `splitty open` again for
 the same file brings its pane forward (`Showing <path> in pane <id>`) instead of adding
 one. A regular file of at most 8 MiB; a folder, `--editor` or `--with vscode|zed`
