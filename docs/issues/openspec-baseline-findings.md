@@ -17,8 +17,10 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   allows four per window. `Owner::open_context` in
   `crates/splitty-remote/src/owner.rs` refuses the fifth with the same error
   text. A trace on Linux with kept Screens showed one refusal in each of five
-  starts, usually without a visible effect. Let the desktop wait a bounded time
-  for a free slot, or retry a refused read, and give the refusal a text of its
+  starts, usually without a visible effect. In 93 starts with a fresh
+  configuration (2026-12-24, Linux, three builds, busy machine), 8 kept the
+  default theme instead of the chosen one for the 5 to 7 seconds they were
+  watched. Let the desktop wait a bounded time for a free slot, or retry a refused read, and give the refusal a text of its
   own. Check with several starts in a row that no open is refused.
 
 - **A message can go out twice in one over a slow connection** (2026-12-23,
@@ -399,6 +401,18 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **The answer to an SSH question can get lost** (found on 2026-12-24 in the review of `update-gpui-kit`,
+  reproduced in a test). `show_ssh_prompts` (`crates/splitty-gpui/src/workspace.rs`) drops an answer or a
+  cancel when the command queue is full. The dialog is gone then, the service still waits, and
+  `Prompts::show` (`askpass.rs`) does not ask again while the question is listed. Let the answer wait for a
+  place in the queue. Check with a full queue: close the dialog, free the queue, expect one
+  `AnswerSshPrompt`.
+- **X11 can drop a key release** (found on 2026-12-24 in the review of `update-gpui-kit`, reproduced on the
+  event batch alone). GPUI holds a release back to recognize key repeats, and a release of another key
+  right after it takes its place (`X11EventBatch::read`,
+  `vendor/gpui_platform_linux/src/linux/x11/client.rs`, as upstream). In the same way a keymap change can
+  come after an event that followed it. No effect today: the app handles no key releases. It matters once
+  the terminal reports them.
 - **A start can report "transport byte budget exhausted" for the appearance and the profiles.** Seen in
   two of about seven starts on Linux with an embedded service, one of them right after several quick
   restarts. The first replies are decoded while other startup traffic holds the connection's or the
@@ -596,6 +610,18 @@ that area touches them.
 
 ## Flaky tests
 
+- Two test runs of `splitty-server` at the same time on one machine, as from two checkouts, take each other's
+  ports (2026-12-24): `free_port` hands out the same ones from 20000 on in every process. Seen in
+  `stop_during_rebuild_waits_for_setup_and_port_release` (address in use) and
+  `framed_host_catalog_and_saved_forward_intents_preserve_passive_and_stop_forget_semantics` (a stopped forward's
+  port still held). Start each process at a place of its own in the range.
+- `keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_takes_it_back` in `splitty-server`
+  (`tests/screen_handoff.rs`) failed once in a full run under load (2026-12-24): `handoff attach` had shown
+  the replay and passed the input on, and ended with status 1 after `Ctrl+\`. It passed five times alone.
+- `keeper::process::tests::input_is_answered_and_an_exit_waits_for_nothing_but_its_acknowledgement` in
+  `splitty-core` failed once under load (2026-12-24) and passed 112 times after that. It collects frames up to
+  `OutputEnded` and expects the `InputResult` among them. The program exits right after it read the input, so the
+  answer can come after the end of the output; nothing promises their order. Let the test wait for both.
 - `control::tests::managed_jobs::managed_jobs_routes_enforce_transport_scope_and_payload_bounds` read
   the logs of a finished job before its last line once under load (2026-12-23). Passed eight times alone.
 - **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
