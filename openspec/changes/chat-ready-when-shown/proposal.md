@@ -2,7 +2,7 @@
 
 ## Why
 
-With `agents.openInChat` on, the first seconds after a start are restless. A terminal appears, then an empty chat takes its place, says "No messages yet" and "Ready" about a long conversation, and fills half a second later. A tab that comes into sight for the first time repeats this. Each open chat also keeps its host busy while nobody sees it: 0.7 to 1.0 s of processor time in 9 s.
+With `agents.openInChat` on, the first seconds after a start are restless. A terminal appears, then an empty chat takes its place, says "No messages yet" and "Ready" about a long conversation, and fills half a second later. A tab that comes into sight for the first time repeats this. Each open chat also keeps its host busy while nobody sees it, with 1 to 2 % of a processor core. The overview of all agents together takes 2.5 %.
 
 ## What Changes
 

@@ -33,7 +33,15 @@
 ## 5. Documentation and trial
 
 - [x] 5.1 `docs/architecture.md` (Agent session view), `docs/agent-sessions.md`, `docs/protocol.ts` (`history_read`), `openspec/open-decisions.md` (CRS-1 to CRS-5).
-- [ ] 5.2 Processor time of the host for chats out of sight, before and after, with stand-in agents in a temporary home. Recorded here.
+- [x] 5.2 Processor time of the host for chats out of sight, with stand-in agents in a temporary home. Awake is how a chat stayed before once it had been opened. Release build on Linux, four chats, 20 s each, in % of one core and with the CLIs that the host asks:
+
+  | | 1.8 MB for each history, one short record per second | 10 MB, four records per second |
+  | --- | --- | --- |
+  | Overview only, quiet / working agents | 2.5 / 2.4 | 2.5 / 2.9 |
+  | Four chats awake, quiet / working agents | 6.1 / 8.2 | 8.4 / 10.7 |
+  | Four chats at rest, quiet / working agents | 2.4 / 2.9 | 2.6 / 3.1 |
+  | Processor time to load all four once | 0.07 s | 0.14 s |
+  | All four complete after a wake | 0.01 s | 0.08 s |
 - [ ] 5.3 Trial in the real window, recorded here: a start on Windows with a kept Screen, two chats side by side and a hidden tab, and on Linux with an SSH host.
 
 ## 6. Completion
