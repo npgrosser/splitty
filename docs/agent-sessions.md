@@ -93,6 +93,11 @@ The short summaries that Claude Code prints between its steps are part of the
 history and marked as **summary**. Claude Code does not record the full thinking
 as text, so the chat cannot show it.
 
+A chat out of sight loads nothing. When you come back, it shows what it had, and
+what the agent wrote meanwhile follows a moment later. You can write at once:
+Enter sends as soon as Splitty has checked that the terminal still shows this
+conversation. If it shows another one, your text stays a draft.
+
 Images appear when the agent recorded them as attachments or results. Images
 the agent only looked at stay folded behind the image button of their group.
 Click an image to open it over the window. The wheel zooms at the pointer,
@@ -196,6 +201,12 @@ starting. You can write your first message meanwhile: Enter sends it as soon as
 the agent is ready. Commands that only print something, such as
 `claude --version`, stay in the terminal. Go back to **Terminal**, and it stays
 there until the next start.
+
+An agent that was running before, for example when you start Splitty, shows its
+terminal until the chat has its history, and then the chat takes its place. If
+you type, click or scroll in the terminal before that, it stays. It also stays
+when the history takes longer than 15 seconds. The strip above it then offers
+**Chat**.
 
 **Agent integration** (`agents.enabled`) turns all of this off: Splitty then
 looks for no agents and shows no chat, no **Agents** entry and no agents in the

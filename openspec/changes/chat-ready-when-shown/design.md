@@ -66,15 +66,17 @@ What depended on a hidden panel that was awake:
 
 ### Coming back
 
-The panel paints its last page when the overview names the same conversation, or when both know a new one, and asks the host as before. The composer takes text and the keyboard meanwhile. Enter is held like during a start: the message goes out when the host has confirmed the conversation, and stays a draft if it is another one. Nothing is typed before that. The header keeps its state, and "Checking…" appears only when the check takes longer than 150 ms.
+The panel paints its last page when the overview names the same conversation, or when both know a new one, and asks the host as before. The composer takes text and the keyboard meanwhile. Enter is held like during a start: the message goes out when the host has confirmed the conversation, and stays a draft if it is another one. Nothing is typed before that. Whoever leaves the chat right after Enter has sent the message all the same, now also during a start: it goes out from a chat out of sight. The header keeps its state, and the composer says that it checks the terminal only when that takes longer than 150 ms.
 
 ### One sign
 
-`workspace::working::Waiting` stands in the middle of its surface, with the turning mark and a few words. It appears after 150 ms and stays the same element while the reason changes, so a chat does not start over between looking for the agent and reading the history. A terminal waits until it is attached.
+`workspace::working::Wait` stands in the middle of its surface, with the turning mark and a few words. It appears after 150 ms and stays the same element while the reason changes, so a chat does not start over between looking for the agent and reading the history. A terminal waits until it is attached.
 
 ### The size of a covered terminal
 
 The chat lays its terminal out with the width of the pane and the height below the header, which is what the embedded terminal of a question uses. So a question neither resizes the program nor redraws it.
+
+The slide from one Screen to the next draws the terminals of the Screen that leaves. Behind a chat that would be the wrong picture, and with the layout there always is one. A Screen that shows a chat changes without the slide.
 
 ## Failure modes
 

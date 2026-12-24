@@ -80,7 +80,8 @@ composer in front of newer words, and nothing is typed twice. While the line is
 missing, the program status is `blocked` or the title names Claude's session
 list, the chat embeds the live terminal of the pane (`workspace/agent/live.rs`).
 The emulator and the PTY keep the size of the whole pane, so neither the chat
-nor a dialog resizes the program.
+nor a dialog resizes the program. A chat also lays out the terminal that it
+covers, so the program has the new size of a pane before somebody looks at it.
 
 **Terminal reports.** The desktop passes title and program status (OSC 7501) of
 each agent terminal to the agent host, and the visible text only while a frame
@@ -128,6 +129,9 @@ Claude's records, and names from `claude agents --json` follow when it answers,
 because that command sometimes waits for seconds. The recent part of a long
 Codex thread is paged from its end. Panels refresh on status changes and at
 one-second intervals, and a stable revision allows reuse of a successful read.
+The status of a conversation does not wait for a long history: a first frame can
+come without its messages, and `history_read` says so. An older host leaves the
+field out. There an empty history counts as read after two seconds.
 The frame also carries bounded observations: processes of a verified worker,
 subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
@@ -148,12 +152,23 @@ windows and the time of the numbers, never the answer itself, and only for a
 conversation the host is sure of. Names from a CLI pass a filter in the adapter.
 
 **Desktop.** The Agents overview subscribes when a terminal is attached, and
-open chats reuse its catalog. Suspending a chat stops history polling. On return
-it may paint the last page at once and replaces it when the host has resolved
-the conversation again under the matching resume sequence. The history is a
-cached view: typing, the caret and the sign of a working agent redraw only the
-composer. An optional model catalog permits a typed setting on a live Codex
-thread after fresh validation. All other settings are commands in the terminal.
+open chats reuse its catalog. The history is a cached view: typing, the caret
+and the sign of a working agent redraw only the composer. An optional model
+catalog permits a typed setting on a live Codex thread after fresh validation.
+All other settings are commands in the terminal.
+
+**Opening and resting.** With `agents.openInChat`, each pane follows its agent
+(`Start` in `workspace/agent.rs`). An agent whose process has just started
+(`Row::fresh`) opens its chat at once. For any other one the chat loads behind
+the terminal and takes its place with the first complete frame (`complete` in
+`workspace/agent/live.rs`), unless the terminal was used or 15 seconds have
+passed. Terminals out of sight get their chat in advance, one at a time per
+host. `rest_agents` alone decides which chats are awake: those in sight, those
+that load, and those with something under way. All others are suspended, and the
+host reads nothing for them. The overview goes on to tell whether their agent
+runs. On return a chat may paint its last page at once and replaces it when the
+host has resolved the conversation again under the matching resume sequence.
+Until then the composer takes text, and Enter is held.
 
 **Older versions.** A desktop that never reports is an older one. The host links
 it only on certain evidence or its explicit choice, suggests a likely

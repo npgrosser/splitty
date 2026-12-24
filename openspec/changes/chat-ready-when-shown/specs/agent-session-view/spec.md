@@ -66,6 +66,7 @@ The desktop MAY retain the last conversation while the chat is out of sight. It 
 #### Scenario: Enter right after the return
 - **WHEN** a chat comes back into sight and the user presses Enter before the host has answered
 - **THEN** nothing is typed into the terminal until the host has confirmed the conversation
+- **AND** the message goes out then, also if the user has left the chat again
 
 ### Requirement: The view follows the start and the end of an agent
 
