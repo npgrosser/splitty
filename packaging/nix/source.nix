@@ -16,6 +16,7 @@
   libx11,
   libxcb,
   libxkbcommon,
+  sqlite,
   wayland,
   libglvnd,
   vulkan-loader,
@@ -80,6 +81,8 @@ rustPlatform.buildRustPackage {
     libx11
     libxcb
     libxkbcommon
+    # nixpkgs' cargo hook links it in place of the copy the crate bundles.
+    sqlite
     wayland
   ];
 
