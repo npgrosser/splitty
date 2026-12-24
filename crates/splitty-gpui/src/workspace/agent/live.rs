@@ -65,6 +65,7 @@ impl Starting {
             cx.background_executor().timer(after).await;
             let _ = panel.update(cx, |panel, cx| {
                 if panel.starting.take().is_some() {
+                    panel.follow_shown(cx);
                     panel.lose(panel.live.no_line(), cx);
                 }
             });
@@ -102,9 +103,9 @@ pub(super) struct Live {
     compared: Option<Instant>,
     scan: Option<Task<()>>,
     missing: Option<Task<()>>,
-    /// The host leaves something open. None in it once nobody waits for the
-    /// answer any more.
-    unclear: Option<Option<Task<()>>>,
+    /// The host leaves something open about its target. None in it once nobody
+    /// waits for the answer any more.
+    pub unclear: Option<Option<Task<()>>>,
     _watch: Subscription,
 }
 
@@ -294,7 +295,7 @@ impl Panel {
     }
 
     pub(super) fn follow_shown(&mut self, cx: &mut Context<Self>) {
-        if !self.undecided() {
+        if !self.undecided() || self.starting.is_some() {
             self.live.unclear = None;
         } else if self.live.unclear.is_none() {
             self.live.unclear = Some(Some(cx.spawn(async move |panel, cx| {
@@ -480,6 +481,7 @@ impl Panel {
                 return;
             }
             self.starting = None;
+            self.follow_shown(cx);
             self.refocus = true;
             cx.notify();
         }

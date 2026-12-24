@@ -989,6 +989,7 @@ impl Panel {
             self.media.recorded(&id, &entry);
         }
         if self.frame.target != next.target {
+            self.live.unclear = None;
             self.settings = Default::default();
             self.command_only = false;
             self.completion = 0;

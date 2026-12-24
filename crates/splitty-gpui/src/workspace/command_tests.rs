@@ -2402,6 +2402,33 @@ fn an_unread_history_is_not_empty_and_its_agent_not_ready() {
         assert_eq!(says(window), (false, false));
         pass(window, 2100);
         assert_eq!(says(window), (true, true));
+
+        // Every conversation has its own time, however long nobody knew which
+        // one it is.
+        let next = |window: &mut VisualTestContext, change: Answer| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.frame_fixture(change, window, cx));
+            });
+        };
+        next(window, |frame| {
+            nameless(frame);
+            (frame.shown, frame.history_read) = (Some(Shown::Unclear), None);
+        });
+        pass(window, 2100);
+        next(window, |frame| {
+            named(frame);
+            frame.history_read = None;
+        });
+        assert_eq!(says(window), (false, false));
+        pass(window, 2100);
+        assert_eq!(says(window), (true, true));
+
+        // One that could not be read is not empty either.
+        next(window, |frame| {
+            named(frame);
+            (frame.age, frame.problem) = (None, Some("History unavailable".into()));
+        });
+        assert_eq!(says(window), (false, true));
     });
 }
 
@@ -3027,6 +3054,41 @@ fn a_held_message_goes_to_the_new_conversation_it_was_written_for() {
                 assert_eq!(chat.cli.sent, ["no"], "{case}");
             });
         }
+    }
+}
+
+/// The terminal of some agents names its conversation only by its title. That
+/// can take longer than the start.
+#[test]
+fn a_held_message_waits_a_moment_for_the_title_of_its_terminal() {
+    for comes in [true, false] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            window.update(|window, cx| {
+                let screen = b"\x1b[2J\x1b[H$ claude\r\n";
+                chat.terminal.update(cx, |t, cx| t.feed(screen, false, cx));
+                let process = Some(super::agent::fixture_process(123));
+                chat.panel
+                    .update(cx, |p, cx| p.starts("claude", process, window, cx));
+            });
+            pass(window, 0);
+            window.simulate_keystrokes("h i enter");
+            let unclear = |frame: &mut Frame| {
+                nameless(frame);
+                frame.shown = Some(Shown::Unclear);
+            };
+            chat.answer(window, unclear);
+            pass(window, 3000);
+            chat.cli.paint(window, &chat.terminal);
+            pass(window, 1000);
+            assert!(!chat.unsent(window));
+            if comes {
+                chat.answer(window, nameless);
+            }
+            chat.run(window);
+            assert_eq!(chat.cli.sent.len(), usize::from(comes));
+            assert_eq!(chat.unsent(window), !comes);
+        });
     }
 }
 
