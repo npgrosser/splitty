@@ -453,7 +453,9 @@ impl Workspace {
             .displayed_panes()
             .into_iter()
             .map(|pane| {
-                let view = self.panes.get(&source.pane_key(&pane))?;
+                let view = self.panes.get(&source.pane_key(&pane));
+                // The terminal behind a chat is not what was in sight.
+                let view = view.filter(|view| !view.show_agent)?;
                 let presentation = view
                     .terminal
                     .update(cx, |terminal, cx| terminal.presentation(cx))?;
@@ -1110,6 +1112,21 @@ mod view_tests {
                     Command::Visible { .. } | Command::ResizePane { .. }
                 ));
             }
+        });
+    }
+
+    #[test]
+    fn a_screen_with_a_chat_leaves_without_a_drawing_of_its_terminal() {
+        with_view(|window, view, keys, _| {
+            window.update(|_, cx| {
+                view.update(cx, |view, _| {
+                    for pane in view.panes.values_mut() {
+                        pane.show_agent = true;
+                    }
+                })
+            });
+            select(window, &view, &keys[1]);
+            window.update(|_, cx| assert!(view.read(cx).screen_motion.outgoing.is_none()));
         });
     }
 

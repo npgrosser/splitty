@@ -1455,6 +1455,59 @@ fn agent_chat_shows_the_terminal_while_the_agent_asks() {
     });
 }
 
+/// The program behind a chat has the size of its pane before anybody sees it,
+/// and a question changes nothing about it.
+#[test]
+fn a_terminal_behind_its_chat_has_the_size_of_its_pane() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let whole = window.update(|window, _| window.viewport_size());
+        let resize = |window: &mut VisualTestContext, part: f32| {
+            window.simulate_resize(gpui_kit::size(whole.width * part, whole.height * part));
+        };
+        let sizes = |window: &mut VisualTestContext,
+                     receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            for _ in 0..3 {
+                pass(window, 1000);
+            }
+            let sent = std::iter::from_fn(|| receiver.try_recv().ok());
+            let size = sent.filter_map(|c| match c.kind() {
+                Command::ResizePane { cols, rows, .. } => Some((*cols, *rows)),
+                _ => None,
+            });
+            size.collect::<Vec<_>>()
+        };
+        resize(window, 0.9);
+        let large = *sizes(window, &mut receiver).last().unwrap();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            // With the bar above the terminal alone.
+            panel.update(cx, |p, cx| p.show_fixture(Some(Shown::Session), window, cx));
+        });
+        sizes(window, &mut receiver);
+
+        resize(window, 0.7);
+        let behind = sizes(window, &mut receiver);
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        let small = *behind.last().expect("the pane reports its size");
+        assert!(
+            small.0 < large.0 && small.1 < large.1,
+            "{small:?} {large:?}"
+        );
+
+        cli.dialog = Some("Do you want to proceed?");
+        cli.paint(window, &terminal);
+        assert_eq!(sizes(window, &mut receiver), []);
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx)
+        });
+        let alone = sizes(window, &mut receiver);
+        assert!(alone.iter().all(|size| *size == small), "{alone:?}");
+    });
+}
+
 /// An older host does not say that it cannot tell.
 #[test]
 fn an_unknown_conversation_takes_messages_and_offers_histories() {

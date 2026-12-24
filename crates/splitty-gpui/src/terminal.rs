@@ -1851,6 +1851,16 @@ impl Terminal {
         }
     }
 
+    /// Another view covers the pane. The program has its size all the same.
+    pub(crate) fn cover(
+        &mut self,
+        pane: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout(pane, window, cx);
+    }
+
     pub(crate) fn set_marks_choice(&mut self, marks: bool) {
         self.marks_choice = marks;
     }

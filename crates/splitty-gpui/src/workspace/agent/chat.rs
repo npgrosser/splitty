@@ -2135,6 +2135,7 @@ impl Render for Panel {
         let room = self.room.clone();
         let viewport = scroll.bounds().size;
         let following = was_at_end && session.is_some() && !self.prompts && !self.searching;
+        let covered = (!self.shows_terminal()).then(|| self.live.terminal.clone());
         let mut root = column()
             .on_children_prepainted(move |children, window, cx| {
                 let (Some(header), Some(view)) = (children.first(), children.get(1)) else {
@@ -2142,6 +2143,13 @@ impl Render for Panel {
                 };
                 let height = view.size.height - header.size.height;
                 let resized = room.replace(height) != height;
+                // It learns a new height with the next frame.
+                if let Some(terminal) = covered.as_ref().filter(|_| !resized) {
+                    let mut pane = *view;
+                    pane.origin.y += header.size.height;
+                    pane.size.height = height;
+                    terminal.update(cx, |terminal, cx| terminal.cover(pane, window, cx));
+                }
                 let narrow = narrow(header.size.width, window);
                 // Jumps, content changes and resizes clamp the scroll position
                 // during layout, after the Latest button has been rendered.
