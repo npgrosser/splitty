@@ -20,7 +20,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **AL-5:** the quotas of Antigravity for models of other providers are left out. Alternative: show them in the details.
   - **AL-6:** the setting is called `agents.showLimits`. Alternative: another name, settled before a release because it is stored in the user's configuration.
 - **[Chat ready when shown](changes/chat-ready-when-shown/design.md) CRS-1 to CRS-5** (2026-12-24, provisional, tbd):
-  - **CRS-1:** a chat that opens by itself takes the place of its terminal when it is complete. A key typed into the terminal, or five seconds, leaves the terminal in place until the agent ends. Alternative: the chat takes its place whenever it is complete.
+  - **CRS-1:** a chat that opens by itself takes the place of its terminal when it is complete. Whoever types, clicks or scrolls in the terminal before that keeps it until the agent ends, and so does a wait of 15 s. Alternative: the chat takes its place whenever it is complete.
   - **CRS-2:** Enter in a chat that returns into sight counts at once and sends after the host has confirmed the conversation. Alternative: the composer is locked until then.
   - **CRS-3:** up to twelve chats in a window are prepared out of sight, one at a time per host. Alternatives: only on display, or all of them.
   - **CRS-4:** a chat out of sight rests, so what the agent wrote meanwhile appears a moment after the return. Alternative: keep it awake at the cost of processor time.

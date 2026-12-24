@@ -7,15 +7,15 @@
 ## 2. Chat (`crates/splitty-gpui/src/workspace/agent`)
 
 - [ ] 2.1 What the chat waits for, in one place: no "No messages yet" and no "Ready" before the history was read, with the time limit for older hosts.
-- [ ] 2.2 Preparation behind the terminal, its end by a key or after 5 s, and the bar that is left out meanwhile. "Starting…" follows `Row::fresh`.
-- [ ] 2.3 One function that lets chats rest and wakes them, preparation out of sight with its bounds, the end of an agent while its chat rests.
+- [ ] 2.2 Preparation behind the terminal, its end by any use of the terminal or after 15 s, and the bar that is left out meanwhile. "Starting…" follows `Row::fresh`.
+- [ ] 2.3 One function that lets chats rest and wakes them, preparation out of sight with its bounds (5 s for each chat before the next one has its turn), the end of an agent while its chat rests.
 - [ ] 2.4 The return: the last page also for a new conversation, the composer open, a held Enter, the header unchanged.
 - [ ] 2.5 The title from the Screen of the pane.
 - [ ] 2.6 In-process (`workspace/command_tests.rs`, view tests). First the ones that fail today:
   - A frame of a readable conversation that was not read says neither "No messages yet" nor "Ready". The same frame from an older host says so only after 2 s.
   - The chat of a pane on a Screen that is not shown gets the title of its terminal.
   - An agent that has run for long is never shown as starting, also after an answer of the overview without it.
-- [ ] 2.7 In-process (the same file, extend `an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on`): the terminal stays until the first complete frame. A typed key, a paste and 5 s keep it. A chat opened by hand is there at once. A question is there with the switch.
+- [ ] 2.7 In-process (the same file, extend `an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on`): the terminal stays until the first complete frame. A key, a paste, a click, scrolling and 15 s keep it. A chat opened by hand is there at once. A question is there with the switch.
 - [ ] 2.8 In-process (the same file): two tabs out of sight are loaded one after the other and then rest, no more than twelve, those of the shown Screen first. A chat with a message under way rests only after its record. The agent ends while its chat rests.
 - [ ] 2.9 In-process (the same file, extend `remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires`): Enter right after the return types nothing before the matching frame, then once. With another conversation it stays a draft.
 

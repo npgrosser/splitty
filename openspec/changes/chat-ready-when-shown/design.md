@@ -39,7 +39,7 @@ A panel in sight or not reads its history again whenever the transcript grows, a
 
 The panel is created without being shown (`Start::Preparing`). It takes the place of the terminal when it is complete: `history_read`, the conversation identified or given up after 2 s, and the input line found or known to be missing. The last condition keeps a question from opening inside the chat just after the switch. A new conversation is complete without a history.
 
-A key, a paste or composed text in the terminal since the agent was noticed leaves the terminal in place, and so do 5 s without a complete chat. Then the user has the last word until the agent ends, as after going back by hand. While a chat is on its way the bar above the terminal is left out, so that the pane changes once.
+Whoever uses the terminal meanwhile keeps it: a key, a paste, a mouse press, a selection or scrolling since the agent was noticed. So do 15 s without a complete chat, which leaves time for a slow or remote host. Then the user has the last word until the agent ends, as after going back by hand. While a chat is on its way the bar above the terminal is left out, so that the pane changes once.
 
 An agent whose process is younger than 5 s and that was started for its interface opens at once with "Starting…", as before. The host knows the age (`Row::fresh`), so neither an early answer of the overview nor a tab that was hidden for hours can be taken for a start. An agent known to be older needs no second of proof that it stays.
 
@@ -80,8 +80,8 @@ The chat lays its terminal out with the width of the pane and the height below t
 
 | Case | Result |
 | --- | --- |
-| The host never answers | The terminal stays. After 5 s the bar offers the chat |
-| The history takes longer than 5 s | The same. Opened by hand, the chat says that it loads |
+| The host never answers | The terminal stays. After 15 s the bar offers the chat |
+| The history takes longer than 15 s | The same. Opened by hand, the chat says that it loads |
 | The conversation cannot be identified | The chat opens after 2 s with recent conversations to choose from |
 | The agent ends during the preparation | The terminal stays |
 | The agent ends while the chat rests | The pane shows its terminal again |
@@ -113,7 +113,7 @@ None in `architecture/*.c4`: no new module or relationship. `docs/architecture.m
 
 All 2026-12-24, provisional, tbd.
 
-- **CRS-1** A key typed into the terminal, or five seconds, leaves the terminal in place until the agent ends. Alternative: the chat takes its place whenever it is complete.
+- **CRS-1** Whoever types, clicks or scrolls in the terminal before its chat is complete keeps the terminal until the agent ends, and so does a wait of 15 s. Alternative: the chat takes its place whenever it is complete.
 - **CRS-2** Enter in a returning chat counts at once and sends after the check. Alternative: the composer is locked until the host has answered.
 - **CRS-3** Up to twelve chats in a window are prepared out of sight, one at a time per host. Alternatives: only on display, or all of them.
 - **CRS-4** A chat out of sight rests, so what the agent wrote meanwhile appears a moment after the return. Alternative: keep it awake at the cost of processor time.

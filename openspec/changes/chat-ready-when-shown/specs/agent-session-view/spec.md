@@ -69,7 +69,7 @@ The desktop MAY retain the last conversation while the chat is out of sight. It 
 
 ### Requirement: The view follows the start and the end of an agent
 
-With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent in a terminal. An agent that has just started in a visible terminal, and whose arguments, where the host can read them, start its interface, SHALL open it at once. Until the agent has drawn its input line, the chat SHALL say that it is starting, keep what the user types for the first message, and send nothing to the terminal. An agent that has run for longer SHALL NOT be shown as starting. Its chat SHALL take the place of the terminal only when it is complete: the conversation is identified or cannot be, its history was read, and it is known whether the agent waits for a message or asks something. An agent whose age and arguments the host cannot tell SHALL have run for a second before. Text typed into the terminal meanwhile, or five seconds without a complete chat, SHALL leave the terminal in place. A chat that the user opens SHALL appear at once. A start screen that asks something SHALL show the terminal. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
+With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent in a terminal. An agent that has just started in a visible terminal, and whose arguments, where the host can read them, start its interface, SHALL open it at once. Until the agent has drawn its input line, the chat SHALL say that it is starting, keep what the user types for the first message, and send nothing to the terminal. An agent that has run for longer SHALL NOT be shown as starting. Its chat SHALL take the place of the terminal only when it is complete: the conversation is identified or cannot be, its history was read, and it is known whether the agent waits for a message or asks something. An agent whose age and arguments the host cannot tell SHALL have run for a second before. A user who types, clicks or scrolls in the terminal meanwhile SHALL keep it, and so SHALL a wait of 15 seconds. A chat that the user opens SHALL appear at once. A start screen that asks something SHALL show the terminal. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
 
 #### Scenario: Leaving the agent
 - **WHEN** the user sends `/exit` in the chat and the shell is back in the foreground
@@ -91,6 +91,6 @@ With the setting `agents.openInChat`, which SHALL be off by default, the app SHA
 - **WHEN** the setting is on and the app attaches to a terminal in which an agent has run for hours
 - **THEN** the pane changes once, from the terminal to the chat with its history
 
-#### Scenario: The user types before the chat is there
-- **WHEN** the user types into the terminal while its chat is being prepared
+#### Scenario: The terminal is in use before the chat is there
+- **WHEN** the user types, clicks or scrolls in the terminal while its chat is being prepared
 - **THEN** the terminal stays until the user opens the chat or another agent starts there

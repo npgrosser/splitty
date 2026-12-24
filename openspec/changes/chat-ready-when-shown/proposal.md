@@ -6,7 +6,7 @@ With `agents.openInChat` on, the first seconds after a start are restless. A ter
 
 ## What Changes
 
-- A chat that opens by itself is prepared behind its terminal and takes its place when it is complete: the conversation is identified, its history read, and it is known whether the agent's input line is free. A key typed into the terminal, or five seconds, leaves the terminal in place. A chat that the user opens appears at once.
+- A chat that opens by itself is prepared behind its terminal and takes its place when it is complete: the conversation is identified, its history read, and it is known whether the agent's input line is free. Whoever types, clicks or scrolls in the terminal meanwhile keeps it, and so does a wait of 15 s. A chat that the user opens appears at once.
 - The host says whether it has read the history. Until then the chat neither calls the conversation empty nor the agent ready.
 - Chats of terminals out of sight are prepared in advance and then rest. A chat that goes out of sight rests as well. A resting chat costs its host nothing, keeps its drafts and shows its last page at once when it returns.
 - Every surface that waits for its content says so in the same way, and only when the wait takes longer than 150 ms: a chat, a terminal, a Screen and a document.
