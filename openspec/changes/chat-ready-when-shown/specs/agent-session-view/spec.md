@@ -2,7 +2,7 @@
 
 ### Requirement: Tell an unread history from an empty one
 
-A frame of the host SHALL tell in `history_read` whether the history of its conversation was read, or that there is none to read. Before that the chat SHALL neither call the conversation empty nor the agent ready. For a host that leaves the field out, a readable conversation without content SHALL count as read after two seconds.
+A frame of the host SHALL tell in `history_read` whether the history of its conversation was read, or that there is none to read. Before that the chat SHALL neither call the conversation empty nor the agent ready. For a host that leaves the field out, a readable conversation without content SHALL count as read two seconds after it has shown up. A history that could not be read SHALL NOT look empty: every frame that counts it as read SHALL carry its `problem`.
 
 #### Scenario: A long history
 - **WHEN** the host knows the conversation of the terminal and still reads its history
@@ -12,9 +12,13 @@ A frame of the host SHALL tell in `history_read` whether the history of its conv
 - **WHEN** the history was read and holds no message
 - **THEN** the chat says that there are none yet
 
+#### Scenario: A history that cannot be read
+- **WHEN** reading the history has failed, and the chat goes out of sight and returns
+- **THEN** the chat says what is wrong, also before the next attempt has ended, and not that there are no messages
+
 ### Requirement: A chat out of sight rests
 
-The host SHALL observe the history of a chat only while the chat is in sight, is being prepared or has something under way, such as a message that is typed or that the history has not recorded yet. With `agents.openInChat` on, the app SHALL prepare the chats of terminals out of sight in advance, those of the shown Screen first, one at a time per host and no more than twelve in a window. A resting chat SHALL keep its drafts. The state of its agent in tabs, drawer and notifications SHALL stay current.
+The host SHALL observe the history of a chat only while the chat is in sight, is being prepared or has something under way, such as a message that is typed or that the history has not recorded yet. A message that the terminal has received SHALL keep its chat awake for no more than a minute. From then on the chat SHALL say that the history has not confirmed the message, until the history does. With `agents.openInChat` on, the app SHALL prepare the chats of terminals out of sight in advance, those of the shown Screen first, one at a time per host and no more than twelve in a window. A resting chat SHALL keep its drafts. The state of its agent in tabs, drawer and notifications SHALL stay current. A resting chat SHALL give way to its terminal only when its host knows that the agent has ended.
 
 #### Scenario: A tab comes into sight
 - **WHEN** a tab whose chat was prepared out of sight comes into sight
@@ -24,9 +28,37 @@ The host SHALL observe the history of a chat only while the chat is in sight, is
 - **WHEN** the user leaves a chat while its message is being typed into the terminal
 - **THEN** the message goes out, and the chat rests after the history has recorded it
 
+#### Scenario: A message that nothing can confirm
+- **WHEN** the terminal has received a message in a conversation that the host cannot identify, and the user leaves the chat
+- **THEN** the chat rests after a minute at the latest, and shows on its return that the message was sent but not confirmed
+
 #### Scenario: The agent ended meanwhile
 - **WHEN** the agent of a resting chat ends
 - **THEN** the pane shows its terminal when it comes into sight
+
+### Requirement: Send a waiting message only to what its user saw
+
+A message waits while its agent starts, while a returning chat is checked, while the host reads the history of a conversation that has just shown up, and while its images are being stored. It SHALL go out only to the conversation that was on display when the user sent it, or to the new conversation of the same process. A frame SHALL tell that process in `process`, and in `age` how old the conversation is: `blank` when its history holds no record, `own` when it holds records and none is older than the process. A new conversation that gets a name SHALL be the same one only when the process is the same and its history is `blank`.
+
+Any other change, a fact that the host leaves out, a question of the agent, a switch to the terminal and a minute of waiting, not counting the storage of images, SHALL end the wait. Nothing SHALL be sent then, and the text SHALL stay in the composer with a notice that it was not sent. A switch to another tab or Screen SHALL NOT end the wait.
+
+Text that nobody has sent SHALL go along with a new conversation that gets its name in the same process and has no record older than that process. When an earlier conversation shows up instead, the text SHALL stay in the composer with a notice that this is another conversation.
+
+#### Scenario: A new conversation gets its name
+- **WHEN** the user sends the first message while the agent starts, and the agent names its conversation before the message is out
+- **THEN** the message goes out to this conversation
+
+#### Scenario: An existing conversation is identified late
+- **WHEN** the user sends a message in a chat that shows a new conversation, and the host then finds an earlier one in the terminal
+- **THEN** nothing is typed into the terminal, and the text stays in the composer with a notice
+
+#### Scenario: The host leaves a fact out
+- **WHEN** a host without `process` or `age` names a new conversation while a message waits
+- **THEN** the message is not sent, and its text stays in the composer with a notice
+
+#### Scenario: Nobody answers for a minute
+- **WHEN** a message has waited for a minute, or the machine has slept meanwhile
+- **THEN** it does not go out any more, and its text stays in the composer with a notice
 
 ## MODIFIED Requirements
 
@@ -48,7 +80,7 @@ Switching views SHALL retain the existing terminal, its live output, its input r
 
 ### Requirement: Revalidate a retained conversation on return
 
-The desktop MAY retain the last conversation while the chat is out of sight. It SHALL require a fresh resolution before enabling delivery from a retained page. A message that the user sends before that SHALL go out after the resolution, and only if the terminal still shows the same conversation. Otherwise it SHALL stay a draft of the conversation it was written in.
+The desktop MAY retain the last conversation while the chat is out of sight. It SHALL require a fresh resolution before enabling delivery from a retained page. A message that the user sends before that SHALL wait for it. What the desktop knew about the screen of the terminal SHALL NOT count after the return either: until it has read the screen again, from a terminal that has received all its output, the keyboard SHALL belong to the composer and never to the terminal.
 
 #### Scenario: An earlier wake arrives late
 - **WHEN** a terminal is reopened repeatedly while the selected thread changes
@@ -68,9 +100,13 @@ The desktop MAY retain the last conversation while the chat is out of sight. It 
 - **THEN** nothing is typed into the terminal until the host has confirmed the conversation
 - **AND** the message goes out then, also if the user has left the chat again
 
+#### Scenario: A question that is gone on the return
+- **WHEN** the agent asked something when the chat went out of sight, the question is answered when the chat returns, and the user types at once
+- **THEN** the words stand in the composer, and the terminal receives no key
+
 ### Requirement: The view follows the start and the end of an agent
 
-With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent in a terminal. An agent that has just started in a visible terminal, and whose arguments, where the host can read them, start its interface, SHALL open it at once. Until the agent has drawn its input line, the chat SHALL say that it is starting, keep what the user types for the first message, and send nothing to the terminal. An agent that has run for longer SHALL NOT be shown as starting. Its chat SHALL take the place of the terminal only when it is complete: the conversation is identified or cannot be, its history was read, and it is known whether the agent waits for a message or asks something. An agent whose age and arguments the host cannot tell SHALL have run for a second before. A user who types, clicks or scrolls in the terminal meanwhile SHALL keep it, and so SHALL a wait of 15 seconds. A chat that the user opens SHALL appear at once. A start screen that asks something SHALL show the terminal. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
+With the setting `agents.openInChat`, which SHALL be off by default, the app SHALL open the chat once for each agent in a terminal. An agent that has just started in a visible terminal, and whose arguments, where the host can read them, start its interface, SHALL open it at once. Until the agent has drawn its input line, the chat SHALL say that it is starting, keep what the user types for the first message, and send nothing to the terminal. An agent that has run for longer SHALL NOT be shown as starting. Its chat SHALL take the place of the terminal only when it is complete: the conversation is identified or cannot be, its history was read, and it is known whether the agent waits for a message or asks something. An agent whose age and arguments the host cannot tell SHALL have run for a second before. A user who has typed, clicked or scrolled in the terminal since it was attached SHALL keep it, and so SHALL a wait of 15 seconds. What was typed before an agent has just started SHALL NOT count, because it started the agent. Turning the setting off SHALL end every preparation. A chat that the user opens SHALL appear at once. A start screen that asks something SHALL show the terminal. A user who goes back to the terminal SHALL stay there until the agent ends. When the agent of an open chat has ended, the pane SHALL show its terminal again, with or without the setting. The keyboard SHALL move only where it was in that pane already.
 
 #### Scenario: Leaving the agent
 - **WHEN** the user sends `/exit` in the chat and the shell is back in the foreground
@@ -93,5 +129,5 @@ With the setting `agents.openInChat`, which SHALL be off by default, the app SHA
 - **THEN** the pane changes once, from the terminal to the chat with its history
 
 #### Scenario: The terminal is in use before the chat is there
-- **WHEN** the user types, clicks or scrolls in the terminal while its chat is being prepared
+- **WHEN** the user types, clicks or scrolls in the terminal before its host has found the agent, or while the chat is being prepared
 - **THEN** the terminal stays until the user opens the chat or another agent starts there
