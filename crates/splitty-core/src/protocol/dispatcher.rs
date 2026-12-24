@@ -21,7 +21,9 @@ use super::paste::{self, PasteError};
 use super::sizing::{self, ClientKey, PtySize, SizeArbiter, SizeConfig, SizeState};
 use super::upload::{self, Upload, UploadError};
 use super::{Sender, ServerEvent};
-use crate::pty::session::{TerminalInitial, TerminalRecord, TerminalRequests, TerminalSnapshot};
+use crate::pty::session::{
+    CatchUp, TerminalInitial, TerminalRecord, TerminalRequests, TerminalSnapshot,
+};
 use crate::pty::{Backend, SessionHandle};
 use splitty_transport::{budget::Charged, queue};
 
@@ -33,6 +35,11 @@ const REPLAY_CHUNK: usize = 32 * 1024;
 /// arrives before the exit status is known, and a process that has exited can
 /// leave output still on its way.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a viewer that missed output waits for the end of a synchronized
+/// update, whose picture is incomplete. An update takes milliseconds, and a
+/// program that ended within one never completes it.
+const UPDATE_GRACE: Duration = Duration::from_millis(200);
 
 /// Dispatcher routes protocol requests to the PTY backend.
 pub struct Dispatcher {
@@ -131,10 +138,10 @@ struct StreamEntry {
 impl StreamEntry {
     /// Stop the stream and wait until its task has ended. A cancelled task
     /// may still be forwarding a chunk; awaiting it guarantees that nothing
-    /// from it reaches the client after whatever the caller sends next.
+    /// from it reaches the client after whatever the caller sends next. It is
+    /// not aborted, since it ends a snapshot that it has begun.
     async fn stop(self) {
         self.cancel.cancel();
-        self.handle.abort();
         let _ = self.handle.await;
     }
 }
@@ -276,32 +283,6 @@ impl Connection {
         } else {
             None
         };
-        let (stream, requests) = if let Some(sub) = ordered {
-            // The subscription took the size and checkpoint together. A
-            // concurrent resize is either in both or queued after them.
-            let (cols, rows) = sub.size;
-            let _ = self
-                .sender
-                .send(&ServerEvent::size(&sid, cols, rows, policy.as_str()));
-            match sub.initial {
-                TerminalInitial::Snapshot(snapshot) => {
-                    if !send_checkpoint(self.sender.as_ref(), &sid, &snapshot) {
-                        self.sender.close();
-                        return;
-                    }
-                }
-                TerminalInitial::Replay(bytes) => self.send_snapshot(&sid, bytes),
-            }
-            (OutputStream::Ordered(sub.receiver), Some(sub.requests))
-        } else {
-            let sub = session.subscribe_with(context);
-            if let Some(size) = current {
-                let _ = self.sender.send(&size_event(&sid, size));
-            }
-            self.send_snapshot(&sid, sub.snapshot);
-            (OutputStream::Bytes(sub.receiver), None)
-        };
-
         // Track in notification engine
         if let Some(ref notify) = self.dispatcher.notify {
             let engine = notify.lock().unwrap();
@@ -309,17 +290,44 @@ impl Connection {
         }
 
         // Include semantic state snapshot for reconnection
-        let sem = session.semantic_state();
-        let _ = self.sender.send(&ServerEvent::session_attached(
-            sid.clone(),
-            Some(sem.phase.as_str().to_string()),
-            sem.last_exit_code,
-            Some(sem.command_count),
-            session.shell_pid(),
-        ));
+        let attached = || {
+            let sem = session.semantic_state();
+            ServerEvent::session_attached(
+                sid.clone(),
+                Some(sem.phase.as_str().to_string()),
+                sem.last_exit_code,
+                Some(sem.command_count),
+                session.shell_pid(),
+            )
+        };
+        let (beginning, stream, requests) = if let Some(sub) = ordered {
+            // The subscription took the size and checkpoint together. A
+            // concurrent resize is either in both or queued after them.
+            let (cols, rows) = sub.size;
+            let beginning = Beginning {
+                size: ServerEvent::size(&sid, cols, rows, policy.as_str()),
+                state: sub.initial,
+                attached: attached(),
+            };
+            let records = Records::new(sub.receiver, sub.requests.clone());
+            (
+                Some(beginning),
+                OutputStream::Ordered(records),
+                Some(sub.requests),
+            )
+        } else {
+            let sub = session.subscribe_with(context);
+            if let Some(size) = current {
+                let _ = self.sender.send(&size_event(&sid, size));
+            }
+            self.send_replay(&sid, sub.snapshot);
+            let _ = self.sender.send(&attached());
+            (None, OutputStream::Bytes(sub.receiver), None)
+        };
 
         self.start_stream(
             &session,
+            beginning,
             stream,
             requests.clone(),
             sizes.clone(),
@@ -649,12 +657,8 @@ impl Connection {
     }
 
     /// Replay buffered output in binary frames of at most [`REPLAY_CHUNK`].
-    fn send_snapshot(&self, sid: &str, snapshot: splitty_transport::budget::Charged<Vec<u8>>) {
-        let snapshot = snapshot.map(|mut data| {
-            crate::pty::replay::filter_in_place(&mut data);
-            data
-        });
-        for chunk in snapshot.chunks(REPLAY_CHUNK) {
+    fn send_replay(&self, sid: &str, output: Charged<Vec<u8>>) {
+        for chunk in replayable(output).chunks(REPLAY_CHUNK) {
             if self.sender.send_binary(sid, chunk).is_err() {
                 self.sender.close();
                 break;
@@ -667,7 +671,8 @@ impl Connection {
     fn start_stream(
         &self,
         session: &Arc<dyn SessionHandle>,
-        stream: OutputStream,
+        beginning: Option<Beginning>,
+        mut stream: OutputStream,
         requests: Option<TerminalRequests>,
         sizes: tokio::sync::watch::Receiver<Option<SizeState>>,
         cancel: CancellationToken,
@@ -679,6 +684,14 @@ impl Connection {
         let session = Arc::clone(session);
         let task_cancel = cancel.clone();
         let handle = tokio::spawn(async move {
+            if let Some(beginning) = beginning {
+                let sid = session.session_id();
+                let sent = beginning.send(sender.as_ref(), sid, &mut stream, &sizes, &task_cancel);
+                if !sent.await {
+                    sender.close();
+                    return;
+                }
+            }
             stream_output(session, stream, sizes, sender, task_cancel, notify).await;
         });
 
@@ -747,44 +760,234 @@ fn size_event(session_id: &str, state: SizeState) -> ServerEvent {
     )
 }
 
-fn send_checkpoint(sender: &dyn Sender, sid: &str, snapshot: &TerminalSnapshot) -> bool {
-    sender
-        .send(&ServerEvent::terminal_snapshot(
-            sid,
-            snapshot.revision,
-            snapshot.cols,
-            snapshot.rows,
-        ))
-        .is_ok()
-        && snapshot
-            .bytes
-            .chunks(REPLAY_CHUNK)
-            .all(|chunk| sender.send_binary(sid, chunk).is_ok())
+fn replayable(output: Charged<Vec<u8>>) -> Charged<Vec<u8>> {
+    output.map(|mut data| {
+        crate::pty::replay::filter_in_place(&mut data);
+        data
+    })
+}
+
+/// Send the state of a terminal piece by piece as the connection has room,
+/// since many terminals may need theirs at the same time. A stream that is
+/// stopped leaves out the rest. `false` where the connection has ended.
+async fn send_pieces(
+    sender: &dyn Sender,
+    sid: &str,
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> bool {
+    let context = sender.delivery_context();
+    for chunk in bytes.chunks(REPLAY_CHUNK) {
+        tokio::select! { biased;
+            _ = cancel.cancelled() => break,
+            _ = context.room() => {}
+        }
+        if sender.send_binary(sid, chunk).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The end marker follows in any case. Without it the client would refuse the
+/// snapshot of the stream that replaces this one.
+async fn send_checkpoint(
+    sender: &dyn Sender,
+    sid: &str,
+    snapshot: &TerminalSnapshot,
+    skipped: bool,
+    cancel: &CancellationToken,
+) -> bool {
+    let size = (snapshot.cols, snapshot.rows);
+    let begin = ServerEvent::terminal_snapshot(sid, snapshot.revision, size, skipped);
+    sender.send(&begin).is_ok()
+        && send_pieces(sender, sid, &snapshot.bytes, cancel).await
         && sender
             .send(&ServerEvent::terminal_ready(sid, snapshot.revision))
             .is_ok()
 }
 
+/// What precedes the records of a session. Its stream sends it and not the
+/// attach request, since it may have to wait for room, and the client's other
+/// requests must not.
+struct Beginning {
+    size: ServerEvent,
+    state: Option<TerminalInitial>,
+    attached: ServerEvent,
+}
+
+impl Beginning {
+    /// `false` where the connection has ended.
+    async fn send(
+        self,
+        sender: &dyn Sender,
+        sid: &str,
+        stream: &mut OutputStream,
+        sizes: &tokio::sync::watch::Receiver<Option<SizeState>>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        if sender.send(&self.size).is_err() {
+            return false;
+        }
+        let sent = match self.state {
+            Some(TerminalInitial::Snapshot(state)) => {
+                send_checkpoint(sender, sid, &state, false, cancel).await
+            }
+            Some(TerminalInitial::Replay(output)) => {
+                send_pieces(sender, sid, &replayable(output), cancel).await
+            }
+            None => {
+                let state = tokio::select! { biased;
+                    _ = cancel.cancelled() => return true,
+                    state = stream.next() => state,
+                };
+                match state {
+                    Some(state) => forward(sender, sid, &state, sizes, cancel).await,
+                    None => !stream.context().is_closed(),
+                }
+            }
+        };
+        sent && (cancel.is_cancelled() || sender.send(&self.attached).is_ok())
+    }
+}
+
 enum OutputStream {
+    /// Raw output. A reader that does not keep pace loses its connection.
     Bytes(queue::Receiver<Arc<[u8]>>),
-    Ordered(queue::Receiver<TerminalRecord>),
+    Ordered(Records),
+}
+
+/// The records of a session for one client. Where it does not keep pace, some
+/// are left out, and it gets the state after them instead.
+struct Records {
+    /// Taken from the queue, but the connection has no room for it yet.
+    next: Option<Charged<TerminalRecord>>,
+    rx: queue::Receiver<TerminalRecord>,
+    requests: TerminalRequests,
+}
+
+enum Next {
+    Record(TerminalRecord),
+    /// In place of the records that were left out.
+    Current(TerminalSnapshot),
 }
 
 impl OutputStream {
-    async fn recv(&mut self) -> Option<Charged<TerminalRecord>> {
+    /// What the client gets next, once the connection has room for it. The
+    /// future can be dropped at any time without losing anything.
+    async fn next(&mut self) -> Option<Charged<Next>> {
         match self {
             Self::Bytes(rx) => rx
                 .recv()
                 .await
-                .map(|chunk| chunk.map(TerminalRecord::Output)),
-            Self::Ordered(rx) => rx.recv().await,
+                .map(|chunk| chunk.map(|bytes| Next::Record(TerminalRecord::Output(bytes)))),
+            Self::Ordered(records) => records.next().await,
+        }
+    }
+
+    /// What is left once the stream ends early: its reader still had no room
+    /// for all of it.
+    async fn rest(&mut self) -> Option<Charged<Next>> {
+        match self {
+            Self::Bytes(_) => None,
+            Self::Ordered(records) => records.rest().await,
         }
     }
 
     fn context(&self) -> &queue::Context {
         match self {
             Self::Bytes(rx) => rx.context(),
-            Self::Ordered(rx) => rx.context(),
+            Self::Ordered(records) => records.rx.context(),
+        }
+    }
+}
+
+impl Records {
+    fn new(rx: queue::Receiver<TerminalRecord>, requests: TerminalRequests) -> Self {
+        Self {
+            next: None,
+            rx,
+            requests,
+        }
+    }
+
+    async fn next(&mut self) -> Option<Charged<Next>> {
+        loop {
+            if self.requests.is_behind() {
+                // Of no more use, and others may need the memory.
+                self.discard();
+                self.rx.context().room().await;
+                return self.current().await;
+            }
+            if self.next.is_none() {
+                tokio::select! { biased;
+                    record = self.rx.recv() => self.next = Some(record?),
+                    _ = self.requests.fell_behind() => continue,
+                }
+            }
+            tokio::select! { biased;
+                _ = self.rx.context().room() => {}
+                _ = self.requests.fell_behind() => continue,
+            }
+            return self.next.take().map(|record| record.map(Next::Record));
+        }
+    }
+
+    async fn rest(&mut self) -> Option<Charged<Next>> {
+        if self.next.is_none() && self.rx.is_empty() && !self.requests.is_behind() {
+            return None;
+        }
+        self.discard();
+        self.rx.context().room().await;
+        self.current().await
+    }
+
+    fn discard(&mut self) {
+        self.next = None;
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    /// The state after everything the queue still holds, which it replaces.
+    async fn current(&mut self) -> Option<Charged<Next>> {
+        let since = tokio::time::Instant::now();
+        loop {
+            self.discard();
+            match self.requests.catch_up(since.elapsed() >= UPDATE_GRACE) {
+                CatchUp::Now(snapshot) => return Some(snapshot.map(Next::Current)),
+                CatchUp::Later if !self.rx.context().is_closed() => {
+                    tokio::time::sleep(UPDATE_GRACE / 20).await;
+                }
+                CatchUp::Later | CatchUp::Gone => return None,
+            }
+        }
+    }
+}
+
+/// Send one of a session's records. `false` where the connection has ended.
+async fn forward(
+    sender: &dyn Sender,
+    sid: &str,
+    next: &Next,
+    sizes: &tokio::sync::watch::Receiver<Option<SizeState>>,
+    cancel: &CancellationToken,
+) -> bool {
+    let size = |cols, rows| {
+        let policy = sizes
+            .borrow()
+            .map_or(sizing::SizePolicy::Active, |size| size.policy);
+        sender
+            .send(&ServerEvent::size(sid, cols, rows, policy.as_str()))
+            .is_ok()
+    };
+    match next {
+        Next::Record(TerminalRecord::Output(bytes)) => sender.send_binary(sid, bytes).is_ok(),
+        Next::Record(TerminalRecord::Size(cols, rows)) => size(*cols, *rows),
+        Next::Record(TerminalRecord::Snapshot(snapshot)) => {
+            send_checkpoint(sender, sid, snapshot, false, cancel).await
+        }
+        Next::Current(snapshot) => {
+            size(snapshot.cols, snapshot.rows)
+                && send_checkpoint(sender, sid, snapshot, true, cancel).await
         }
     }
 }
@@ -809,19 +1012,17 @@ async fn stream_output(
     let mut deadline = None;
 
     while !(output_ended && exited) {
+        if cancel.is_cancelled() {
+            return;
+        }
         tokio::select! {
             _ = cancel.cancelled() => return,
-            chunk = receiver.recv(), if !output_ended => match chunk {
-                Some(chunk) => {
-                    let sent = match &chunk.value {
-                        TerminalRecord::Output(bytes) => sender.send_binary(sid, bytes).is_ok(),
-                        TerminalRecord::Size(cols, rows) => {
-                            let policy = sizes.borrow().map_or(sizing::SizePolicy::Active, |s| s.policy);
-                            sender.send(&ServerEvent::size(sid, *cols, *rows, policy.as_str())).is_ok()
-                        }
-                        TerminalRecord::Snapshot(snapshot) => send_checkpoint(sender.as_ref(), sid, snapshot),
-                    };
-                    if !sent { sender.close(); return; }
+            next = receiver.next(), if !output_ended => match next {
+                Some(next) => {
+                    if !forward(sender.as_ref(), sid, &next, &sizes, &cancel).await {
+                        sender.close();
+                        return;
+                    }
                 }
                 None => {
                     if receiver.context().is_closed() { sender.close(); return; }
@@ -831,13 +1032,24 @@ async fn stream_output(
             },
             // An error means the exit watcher is gone, which it only is once
             // the process has exited.
-            _ = done_rx.wait_for(|done| *done), if !exited => {
+            _ = async { let _ = done_rx.wait_for(|done| *done).await; }, if !exited => {
                 exited = true;
                 deadline.get_or_insert_with(|| tokio::time::Instant::now() + EXIT_GRACE);
             }
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if deadline.is_some() => break,
         }
+    }
+
+    let rest = tokio::select! { biased;
+        _ = cancel.cancelled() => return,
+        rest = receiver.rest() => rest,
+    };
+    if let Some(next) = rest {
+        forward(sender.as_ref(), sid, &next, &sizes, &cancel).await;
+    }
+    if cancel.is_cancelled() {
+        return;
     }
 
     let exit_code = session.exit_code();
@@ -951,6 +1163,7 @@ mod tests {
         BellEvent, CreateSessionOpts, PtyError, SemanticEvent, SemanticState, SessionStats,
         TitleInfo,
     };
+    use splitty_transport::budget::ROOM_ITEMS;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use tokio::sync::watch;
 
@@ -2656,6 +2869,8 @@ mod tests {
             ..attach(sid)
         })
         .await;
+        let attached = || sender.order().last().is_some_and(|e| e == "attached");
+        assert!(wait_until(Duration::from_secs(3), attached).await);
         assert_eq!(
             sender.order(),
             [
@@ -2921,6 +3136,163 @@ mod tests {
             assert!(matches!(closed_events(&sender).as_slice(),
                 [ServerEvent::SessionClosed {exit_code: Some(actual), signal: None, ..}] if *actual == code));
         }
+    }
+
+    /// terminal-sessions, A Viewer That Does Not Keep Pace. The client takes
+    /// nothing while the program prints and ends, for longer than a stream
+    /// waits for the rest of the output.
+    #[tokio::test]
+    async fn output_waits_for_room_and_the_last_state_precedes_the_end() {
+        if !pty_available() {
+            return;
+        }
+        let mut opts = sh_opts("no-room", "");
+        opts.dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let script = "i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i+1)); done";
+        let session = crate::pty::session::Session::new_program(
+            opts,
+            vec!["/bin/sh".into(), "-c".into(), script.into()],
+        )
+        .expect("direct process");
+        let sender = Arc::new(MockSender::new());
+        let (busy, mut taken) = sender.context.outbound(queue::QUEUE_ITEMS);
+        for _ in 0..ROOM_ITEMS {
+            busy.send(1, false, || ()).unwrap();
+        }
+        let sub = session.subscribe_terminal(sender.context.clone()).unwrap();
+        let streaming = tokio::spawn(stream_output(
+            session.clone(),
+            OutputStream::Ordered(Records::new(sub.receiver, sub.requests)),
+            watch::channel(None).1,
+            sender.clone(),
+            CancellationToken::new(),
+            None,
+        ));
+        let _ = session.done().wait_for(|done| *done).await;
+        assert!(
+            wait_until(Duration::from_secs(5), || text(&session.scrollback())
+                .contains("line-2999"))
+            .await
+        );
+        tokio::time::sleep(EXIT_GRACE + Duration::from_millis(200)).await;
+        assert!(sender.order().is_empty(), "{:?}", sender.order());
+        assert!(!sender.context.is_closed());
+
+        drop(taken.recv().await);
+        streaming.await.unwrap();
+        assert!(text(&sender.output("no-room")).contains("line-2999"));
+        let order = sender.order();
+        let order: Vec<_> = order.iter().map(String::as_str).collect();
+        assert!(
+            matches!(
+                order[..],
+                ["size", "terminal.snapshot", .., "terminal.ready", "closed"]
+            ),
+            "{order:?}"
+        );
+        assert!(sender
+            .events()
+            .iter()
+            .any(|event| matches!(event, ServerEvent::TerminalSnapshot { skipped: true, .. })));
+    }
+
+    /// client-connections, Bounded Delivery. The client takes nothing for a
+    /// while, first at an attach and then while its terminal is idle.
+    #[tokio::test]
+    async fn a_connection_without_room_holds_up_output_but_no_request() {
+        if !pty_available() {
+            return;
+        }
+        let backend = Arc::new(PtyBackend {
+            settle_on: Some("ready"),
+            ..PtyBackend::new()
+        });
+        let script = "stty -echo; echo ready; while read line; do echo got-$line; done";
+        let session = backend.create(sh_opts("full", script)).await.unwrap();
+        let has_printed = async |line: &str| {
+            wait_until(Duration::from_secs(5), || {
+                text(&session.scrollback()).contains(line)
+            })
+            .await
+        };
+        let sender = Arc::new(MockSender::new());
+        let conn = Arc::new(Dispatcher::new(backend.clone())).new_connection(sender.clone());
+        let (busy, mut taken) = sender.context.outbound(queue::QUEUE_ITEMS);
+        let fill = || (0..ROOM_ITEMS).for_each(|_| busy.send(1, false, || ()).unwrap());
+        let attach = Request {
+            terminal_state: true,
+            ..attach("full")
+        };
+
+        fill();
+        let requests = async {
+            conn.handle(&attach).await;
+            conn.handle(&input("full", b"one\n")).await;
+            assert!(has_printed("got-one").await);
+            // Replaces a stream whose snapshot is still incomplete.
+            conn.handle(&attach).await;
+        };
+        tokio::time::timeout(Duration::from_secs(8), requests)
+            .await
+            .expect("no request waits for room");
+        let snapshots = || {
+            let order = sender.order();
+            order.iter().filter(|e| *e == "terminal.snapshot").count()
+        };
+        assert!(wait_until(Duration::from_secs(5), || snapshots() == 2).await);
+        assert_eq!(
+            sender.order(),
+            [
+                "size",
+                "terminal.snapshot",
+                "terminal.ready",
+                "size",
+                "terminal.snapshot"
+            ]
+        );
+        for _ in 0..ROOM_ITEMS {
+            drop(taken.recv().await);
+        }
+        let attached = || sender.order().last().is_some_and(|e| e == "attached");
+        assert!(wait_until(Duration::from_secs(5), attached).await);
+        assert_eq!(
+            sender.order()[5..],
+            ["binary", "terminal.ready", "attached"]
+        );
+
+        fill();
+        conn.handle(&input("full", b"two\n")).await;
+        assert!(has_printed("got-two").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let shown = || text(&sender.output("full")).contains("got-two");
+        assert!(!shown());
+        drop(taken.recv().await);
+        assert!(wait_until(Duration::from_secs(5), shown).await);
+
+        // While much else is on its way, no state is taken, so that replies
+        // keep their allowance.
+        while taken.try_recv().is_ok() {}
+        let budget = &sender.context.budget;
+        let much = budget.reserve(13 << 20, false).unwrap();
+        let (before, used) = (sender.order().len(), budget.used());
+        conn.handle(&attach).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(sender.order()[before..], ["size"]);
+        assert_eq!(budget.used(), used);
+        drop(much);
+        assert!(wait_until(Duration::from_secs(5), attached).await);
+        assert_eq!(
+            sender.order()[before + 1..],
+            [
+                "size",
+                "terminal.snapshot",
+                "binary",
+                "terminal.ready",
+                "attached"
+            ]
+        );
+        conn.close();
+        backend.close_all();
     }
 
     /// One exit, one `session.exited` notification: however many streams see

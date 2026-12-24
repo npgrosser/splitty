@@ -19,7 +19,9 @@
 //!   input modes does not matter, since only their state after the replay
 //!   counts. A kitty keyboard stack counts as one mode: when it changed within
 //!   the retained output, the replay's pushes and pops start from an empty
-//!   stack.
+//!   stack;
+//! - whether text is concealed (SGR 8) as it was at that offset, so that the
+//!   replay shows nothing that was hidden.
 //!
 //! Synchronized output (`?2026`) delays a checkpoint until the frame
 //! completes. It is never restored as a persistent terminal mode.
@@ -46,10 +48,11 @@ const CSI_MAX: usize = 64;
 /// that implement the protocol bound it; a push beyond evicts the oldest.
 const KEYBOARD_LEVELS: usize = 8;
 
-/// The screen switches within the retained output the tracker keeps. Beyond,
-/// the oldest pair is forgotten: a program that switches screens that often
-/// gets the screen of the oldest byte wrong only between those two switches.
-const SCREEN_SWITCHES: usize = 1024;
+/// The switches within the retained output the tracker keeps. Beyond, the
+/// oldest time something was off is forgotten: a program that switches that
+/// often gets the state of the oldest byte wrong only within that time, and
+/// concealed text stays concealed.
+const SWITCHES: usize = 1024;
 
 /// The DEC private modes kept as on/off flags, in the order they are restored:
 /// their number and their state in a fresh terminal, `None` where terminals
@@ -82,6 +85,7 @@ enum State {
     },
     /// In a CSI sequence too long to change a mode, up to its final byte.
     CsiIgnore {
+        start: u64,
         possible_conceal: bool,
     },
     /// DCS parameters and intermediates, before the final byte.
@@ -206,56 +210,57 @@ impl KeyboardStack {
     }
 }
 
-/// The normal and the alternate screen, with the switches within the retained
-/// output.
+/// Something that is on (`Some`, with the mode that switched it on) or off,
+/// with the switches within the retained output: the alternate screen, and
+/// concealment.
 #[derive(Debug, Default)]
-struct Screens {
-    /// The screen before the first of `switches`: `Some(mode)` for the
-    /// alternate screen, entered with that mode.
+struct Switched {
+    /// The state before the first of `switches`.
     before: Option<u32>,
     /// The switches at or after the oldest retained byte, oldest first: where
-    /// each happened and the screen it switched to. They alternate between the
-    /// two screens.
+    /// each happened and what it switched to. They alternate between on and
+    /// off.
     switches: VecDeque<(u64, Option<u32>)>,
 }
 
-impl Screens {
+impl Switched {
     fn current(&self) -> Option<u32> {
         self.switches
             .back()
-            .map_or(self.before, |&(_, screen)| screen)
+            .map_or(self.before, |&(_, state)| state)
     }
 
-    /// Switch to the alternate screen (`Some`) or back; a switch to the screen
-    /// in use changes nothing, as in xterm.
+    /// Switch on (`Some`) or off. A switch to the present state changes
+    /// nothing, as in xterm for the screens.
     fn switch(&mut self, to: Option<u32>, at: u64) {
         if to.is_some() == self.current().is_some() {
             return;
         }
         self.switches.push_back((at, to));
-        if self.switches.len() > SCREEN_SWITCHES {
-            self.switches.drain(..2);
+        if self.switches.len() > SWITCHES {
+            let off = usize::from(self.before.is_none());
+            self.switches.drain(off..off + 2);
         }
     }
 
-    /// Forget the switches before `oldest`: their result is the screen there.
+    /// Forget the switches before `oldest`: their result is the state there.
     fn prune(&mut self, oldest: u64) {
-        while let Some(&(at, screen)) = self.switches.front() {
+        while let Some(&(at, state)) = self.switches.front() {
             if at >= oldest {
                 break;
             }
-            self.before = screen;
+            self.before = state;
             self.switches.pop_front();
         }
     }
 
-    /// The screen in use at `oldest`.
+    /// The state at `oldest`.
     fn at(&self, oldest: u64) -> Option<u32> {
         self.switches
             .iter()
             .take_while(|(at, _)| *at < oldest)
             .last()
-            .map_or(self.before, |&(_, screen)| screen)
+            .map_or(self.before, |&(_, state)| state)
     }
 }
 
@@ -266,7 +271,7 @@ pub struct ModeTracker {
     csi: Vec<u8>,
     /// The offset of the next byte.
     position: u64,
-    screens: Screens,
+    screens: Switched,
     /// The kitty keyboard stacks of the normal and the alternate screen.
     keyboard: [KeyboardStack; 2],
     flags: [Tracked<Option<bool>>; FLAGS.len()],
@@ -283,6 +288,10 @@ pub struct ModeTracker {
     /// SGR 28 ends concealment for new text only. Existing cells may
     /// remain hidden on either screen or in scrollback until a reset.
     concealed: bool,
+    /// Whether new text is concealed, and what each screen saved of it with
+    /// its cursor.
+    hides: Switched,
+    saved_hides: [Switched; 2],
     pub(super) synchronized: bool,
 }
 
@@ -298,7 +307,7 @@ impl ModeTracker {
             state: State::Ground,
             csi: Vec::new(),
             position: 0,
-            screens: Screens::default(),
+            screens: Switched::default(),
             keyboard: Default::default(),
             flags: Default::default(),
             mouse: Tracked::default(),
@@ -307,6 +316,8 @@ impl ModeTracker {
             modify_other_keys: Tracked::default(),
             graphics: false,
             concealed: false,
+            hides: Switched::default(),
+            saved_hides: Default::default(),
             synchronized: false,
         }
     }
@@ -336,6 +347,10 @@ impl ModeTracker {
         self.position = start + u64::try_from(data.len()).expect("a chunk fits a 64-bit offset");
         debug_assert!(oldest <= self.position, "the scrollback holds no future");
         self.screens.prune(oldest);
+        self.hides.prune(oldest);
+        for saved in &mut self.saved_hides {
+            saved.prune(oldest);
+        }
     }
 
     /// The sequences that put a fresh terminal into the modes the output from
@@ -344,12 +359,30 @@ impl ModeTracker {
     pub fn restore(&self, oldest: u64) -> Vec<u8> {
         let mut out = Vec::new();
         self.keyboard[0].restore(oldest, &mut out);
+        // `ESC 8` brings back what was saved before the oldest byte.
+        let mut hides = self.restore_saved(0, oldest, &mut out);
         if let Some(mode) = self.screens.at(oldest) {
             csi(&mut out, &format!("?{mode}h"));
             self.keyboard[1].restore(oldest, &mut out);
+            hides |= self.restore_saved(1, oldest, &mut out);
         }
         self.restore_modes(oldest, &mut out);
+        match self.hides.at(oldest) {
+            Some(_) if !hides => csi(&mut out, "8m"),
+            None if hides => csi(&mut out, "28m"),
+            _ => {}
+        }
         out
+    }
+
+    /// Save the cursor of `screen` with concealment, if it was at `oldest`.
+    /// New text then is concealed as well.
+    fn restore_saved(&self, screen: usize, oldest: u64, out: &mut Vec<u8>) -> bool {
+        let hides = self.saved_hides[screen].at(oldest).is_some();
+        if hides {
+            out.extend_from_slice(b"\x1b[8m\x1b7");
+        }
+        hides
     }
 
     /// A snapshot paints both screens itself. The primary keyboard stack
@@ -459,6 +492,7 @@ impl ModeTracker {
                 0x20..=0x3f if self.csi.len() < CSI_MAX => self.csi.push(byte),
                 0x20..=0x3f => {
                     self.state = State::CsiIgnore {
+                        start,
                         possible_conceal: self.csi.contains(&b'8') || byte == b'8',
                     }
                 }
@@ -471,13 +505,19 @@ impl ModeTracker {
                 0x80..=0xff => self.state = State::Ground,
                 _ => {}
             },
-            State::CsiIgnore { possible_conceal } => {
+            State::CsiIgnore {
+                start,
+                possible_conceal,
+            } => {
                 if matches!(byte, 0x40..=0x7e | 0x80..=0xff) {
                     // Fail closed on an overlong SGR that may contain 8.
-                    self.concealed |= byte == b'm' && possible_conceal;
+                    if byte == b'm' && possible_conceal {
+                        self.conceal(start);
+                    }
                     self.state = State::Ground;
                 } else if byte == b'8' {
                     self.state = State::CsiIgnore {
+                        start,
                         possible_conceal: true,
                     };
                 }
@@ -521,9 +561,17 @@ impl ModeTracker {
         self.graphics |= !self.csi.split(|&byte| byte == b',').any(|p| p == b"a=q");
     }
 
+    /// SGR 8.
+    fn conceal(&mut self, at: u64) {
+        self.concealed = true;
+        self.hides.switch(Some(8), at);
+    }
+
     /// `ESC` followed by the final byte `last`.
     fn escape(&mut self, last: u8, at: u64) {
         match last {
+            b'7' => self.save_cursor(at),
+            b'8' => self.restore_cursor(at),
             b'=' => self.set_flag(66, true, at),
             b'>' => self.set_flag(66, false, at),
             b'c' => self.full_reset(at),
@@ -554,15 +602,13 @@ impl ModeTracker {
         }
         let mut values = params.split(|&byte| byte == b';').map(parameter);
         match (marker, intermediates, last) {
-            (None, b"", b'm') if !self.concealed => {
+            (None, b"", b'm') => {
                 // avt drops SGR 8. Never synthesize visible cells from
                 // hidden ones. Color components with value 8 are common.
                 while let Some(value) = values.next() {
                     match value {
-                        Some(8) => {
-                            self.concealed = true;
-                            break;
-                        }
+                        Some(8) => self.conceal(at),
+                        None | Some(0 | 28) => self.hides.switch(None, at),
                         Some(38 | 48 | 58) => {
                             if matches!(values.clone().next(), Some(Some(2 | 5))) {
                                 let components = if values.next() == Some(Some(2)) { 3 } else { 1 };
@@ -578,6 +624,8 @@ impl ModeTracker {
                     self.dec_mode(mode, last == b'h', at);
                 }
             }
+            (None, b"", b's') if params.is_empty() => self.save_cursor(at),
+            (None, b"", b'u') if params.is_empty() => self.restore_cursor(at),
             (None, b"!", b'p') if params.is_empty() => self.soft_reset(at),
             (None, b" ", b'q') => {
                 let style = values.next().flatten().unwrap_or(0);
@@ -613,6 +661,9 @@ impl ModeTracker {
 
     /// `CSI ? mode h` (`on`) or `CSI ? mode l`.
     fn dec_mode(&mut self, mode: u32, on: bool, at: u64) {
+        if on && matches!(mode, 1048 | 1049) {
+            self.save_cursor(at);
+        }
         match mode {
             2026 => self.synchronized = on,
             47 | 1047 | 1049 => self.screens.switch(on.then_some(mode), at),
@@ -628,6 +679,9 @@ impl ModeTracker {
             }
             _ => self.set_flag(mode, on, at),
         }
+        if !on && matches!(mode, 1048 | 1049) {
+            self.restore_cursor(at);
+        }
     }
 
     fn set_flag(&mut self, mode: u32, on: bool, at: u64) {
@@ -638,13 +692,33 @@ impl ModeTracker {
 
     /// The kitty keyboard stack of the screen in use.
     fn keyboard_mut(&mut self) -> &mut KeyboardStack {
-        &mut self.keyboard[usize::from(self.screens.current().is_some())]
+        &mut self.keyboard[self.screen()]
+    }
+
+    /// 0 for the normal and 1 for the alternate screen.
+    fn screen(&self) -> usize {
+        usize::from(self.screens.current().is_some())
+    }
+
+    /// A cursor is saved with the look of new text.
+    fn save_cursor(&mut self, at: u64) {
+        let screen = self.screen();
+        self.saved_hides[screen].switch(self.hides.current(), at);
+    }
+
+    fn restore_cursor(&mut self, at: u64) {
+        let saved = self.saved_hides[self.screen()].current();
+        self.hides.switch(saved, at);
     }
 
     /// `ESC c`: every mode as in a fresh terminal, on the normal screen.
     fn full_reset(&mut self, at: u64) {
         self.graphics = false;
         self.concealed = false;
+        self.hides.switch(None, at);
+        for saved in &mut self.saved_hides {
+            saved.switch(None, at);
+        }
         self.synchronized = false;
         self.screens.switch(None, at);
         for stack in &mut self.keyboard {
@@ -667,6 +741,7 @@ impl ModeTracker {
         self.set_flag(7, true, at);
         self.set_flag(1, false, at);
         self.set_flag(66, false, at);
+        self.hides.switch(None, at);
         self.cursor_style.change(0, at);
         self.modify_other_keys.change(0, at);
     }
@@ -835,8 +910,42 @@ mod tests {
         assert_eq!(text(&restore_after(b"\x1b[?1049h\x1b[?47l", b"")), "");
     }
 
+    /// terminal-sessions, Authoritative terminal state (Concealed text).
+    #[test]
+    fn text_stays_concealed_where_the_output_starts_within_it() {
+        for (before, within, restored) in [
+            (&b"\x1b[1;8;31m"[..], &b"\x1b[28mshown"[..], "\x1b[8m"),
+            (b"\x1b[8m\x1b[38;5;28;48;2;0;0;0m", b"", "\x1b[8m"),
+            (b"\x1b[8m\x1b[;1m", b"\x1b[8m", ""),
+            (b"\x1b[8m\x1b[!p", b"", ""),
+            (b"\x1b[8m\x1b7\x1bc\x1b8", b"", ""),
+            (b"\x1b[8m\x1b7\x1b[0m\x1b8", b"", "\x1b[8m\x1b7"),
+            (b"\x1b[8m\x1b[s\x1b[m", b"\x1b[u", "\x1b[8m\x1b7\x1b[28m"),
+            (
+                b"\x1b[8m\x1b[?1049h\x1b[m\x1b7\x1b[?1049l",
+                b"",
+                "\x1b[8m\x1b7",
+            ),
+            (
+                b"\x1b[?1049h\x1b[8m\x1b7\x1b[m",
+                b"",
+                "\x1b[?1049h\x1b[8m\x1b7\x1b[28m",
+            ),
+        ] {
+            assert_eq!(text(&restore_after(before, within)), restored);
+        }
+        // More often than the tracker keeps.
+        let mut tracker = ModeTracker::new();
+        for _ in 0..SWITCHES {
+            tracker.feed(b"\x1b[8mhidden\x1b[mshown", 0);
+        }
+        for hidden in (4..18 * SWITCHES as u64).step_by(18) {
+            assert_eq!(text(&tracker.restore(hidden)), "\x1b[8m");
+        }
+    }
+
     /// The switches the tracker keeps are those within the retained output,
-    /// and at most [`SCREEN_SWITCHES`] of them.
+    /// and at most [`SWITCHES`] of them.
     #[test]
     fn the_screen_switches_are_pruned_and_bounded() {
         let mut tracker = ModeTracker::new();
@@ -847,7 +956,7 @@ mod tests {
                 tracker.feed(switch, total.saturating_sub(1 << 20));
             }
         }
-        assert!(tracker.screens.switches.len() <= SCREEN_SWITCHES);
+        assert!(tracker.screens.switches.len() <= SWITCHES);
         assert!(!tracker.screens.switches.is_empty());
         tracker.feed(&[b'x'; 64], total + 64 - 16);
         assert_eq!(

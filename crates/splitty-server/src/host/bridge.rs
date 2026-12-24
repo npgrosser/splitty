@@ -55,6 +55,7 @@ where
     #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
     let mut agents = agents::Agents::default();
     let sender = client.sender.clone();
+    let context = sender.context();
     let result = async {
         loop {
             tokio::select! {
@@ -69,7 +70,7 @@ where
                     validate_input(&message.frame, &sender.context().budget, false)?;
                     forward(&daemon.sender(), &message.frame)?;
                 }
-                outgoing = daemon.recv() => {
+                outgoing = async { context.room().await; daemon.recv().await } => {
                     let Some(message) = outgoing else { break; };
                     if !matches!(message.frame.kind, Kind::Text | Kind::Binary | Kind::Reply) {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected daemon reply"));

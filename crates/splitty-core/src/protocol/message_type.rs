@@ -152,7 +152,7 @@ mod tests {
         match kind {
             SettingsChanged => event(ServerEvent::settings_changed(json!({}))),
             Attached => event(ServerEvent::session_attached("s1", None, None, None, None)),
-            TerminalSnapshot => event(ServerEvent::terminal_snapshot("s1", 1, 80, 24)),
+            TerminalSnapshot => event(ServerEvent::terminal_snapshot("s1", 1, (80, 24), true)),
             TerminalReady => event(ServerEvent::terminal_ready("s1", 1)),
             Closed => event(ServerEvent::session_closed("s1", Some(0))),
             Error => event(ServerEvent::error(Some("s1".into()), "gone")),

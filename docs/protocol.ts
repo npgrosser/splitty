@@ -762,6 +762,9 @@ interface TerminalSnapshot extends SessionEvent {
   revision: number;
   cols: number;
   rows: number;
+  /** Output before it was left out, because this client did not take it in
+   * time. The terminal it shows is wrong without this replacement. */
+  skipped?: boolean;
 }
 
 /** Commit only the matching snapshot. Subsequent payloads are live once

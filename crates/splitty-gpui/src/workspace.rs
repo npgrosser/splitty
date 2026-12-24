@@ -5515,7 +5515,8 @@ impl Workspace {
                                             cols,
                                             rows,
                                             initial,
-                                        }) => terminal.begin_snapshot(cols, rows, initial),
+                                            skipped,
+                                        }) => terminal.begin_snapshot(cols, rows, initial, skipped),
                                         Some(SnapshotPart::Chunk) => {
                                             terminal.snapshot_chunk(output.bytes)
                                         }

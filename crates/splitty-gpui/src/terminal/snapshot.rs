@@ -7,10 +7,12 @@ pub(super) struct Staged {
     size: Size,
     pixel_cell: (u32, u32),
     initial: bool,
+    /// The shown terminal lacks output that this one has.
+    skipped: bool,
 }
 
 impl Terminal {
-    fn stage(&mut self, size: Size, initial: bool) -> Result<Box<Staged>> {
+    fn stage(&mut self, size: Size, initial: bool, skipped: bool) -> Result<Box<Staged>> {
         let pixel_cell = self.metrics.pixel_cell(self.display_scale);
         let engine = match Engine::new(size.cols, size.rows).and_then(|mut engine| {
             engine.apply_colors(self.colors)?;
@@ -31,11 +33,14 @@ impl Terminal {
             size,
             pixel_cell,
             initial,
+            skipped,
         }))
     }
 
-    pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool) {
-        self.snapshot = match self.stage(Size { cols, rows }, initial) {
+    pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool, skipped: bool) {
+        // One that still waits to be shown leaves its reason behind.
+        let skipped = skipped || self.replacement.is_some();
+        self.snapshot = match self.stage(Size { cols, rows }, initial, skipped) {
             Ok(stage) => Some(stage),
             Err(error) => {
                 self.status = format!("Terminal snapshot: {error:#}");
@@ -62,12 +67,60 @@ impl Terminal {
     }
 
     pub(crate) fn finish_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut stage) = self.snapshot.take() else {
+        if let Some(stage) = self.snapshot.take() {
+            self.replacement = Some(stage);
+            self.settle_replacement(window, cx);
+        }
+    }
+
+    /// The terminal as its program knows it. A replacement that waits is ahead
+    /// of the shown one, which lacks output.
+    pub(super) fn current(&self) -> Option<&Engine> {
+        let waiting = self.replacement.as_ref().map(|stage| &stage.engine);
+        waiting.or(self.engine.as_ref())
+    }
+
+    pub(super) fn current_mut(&mut self) -> Option<&mut Engine> {
+        let waiting = self.replacement.as_mut().map(|stage| &mut stage.engine);
+        waiting.or(self.engine.as_mut())
+    }
+
+    /// A replacement that waits follows the live output, and answers it in
+    /// place of the shown terminal. `false` without one.
+    pub(super) fn feed_replacement(
+        &mut self,
+        bytes: &[u8],
+        replay: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(stage) = self.replacement.as_mut() else {
+            return false;
+        };
+        stage.engine.set_clipboard_writes(self.clipboard_writes);
+        let result = stage.engine.feed(bytes, replay);
+        let copied = stage.engine.take_clipboard_write();
+        self.apply_effects(result, copied, cx);
+        true
+    }
+
+    pub(super) fn resize_replacement(&mut self, size: Size, pixel_cell: (u32, u32)) {
+        if let Some(stage) = self.replacement.as_mut() {
+            let (width, height) = pixel_cell;
+            match stage.engine.resize(size.cols, size.rows, width, height) {
+                Ok(_) => (stage.size, stage.pixel_cell) = (size, pixel_cell),
+                Err(error) => self.status = format!("Terminal snapshot: {error:#}"),
+            }
+        }
+    }
+
+    /// Show a complete replacement, unless the user is doing something with
+    /// what is shown. Then it is dropped, since the shown terminal has all
+    /// live output through the exact same stream boundary. Where that is not
+    /// so, it waits until the user is done.
+    pub(super) fn settle_replacement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut stage) = self.replacement.take() else {
             return;
         };
-        // Recheck at commit: the user may have started interacting
-        // while the snapshot was in flight. The old emulator has all
-        // live output through the exact same stream boundary.
         if !stage.initial
             && (self.pointer.any_application_pressed()
                 || self.pointer.any_local_pressed()
@@ -76,6 +129,9 @@ impl Terminal {
                 || self.scrollback().is_some_and(|scroll| scroll.behind() > 0)
                 || self.has_selection())
         {
+            if stage.skipped {
+                self.replacement = Some(stage);
+            }
             return;
         }
         if let Err(error) = stage.engine.apply_colors(self.colors) {

@@ -214,7 +214,7 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (outgoing, out_rx) = context.channel(queue::QUEUE_ITEMS);
+        let (outgoing, out_rx) = context.outbound(queue::QUEUE_ITEMS);
         let (control, ctl_rx) = context.channel(CONTROLS);
         let (receipts, receipt_rx) = context.channel(queue::QUEUE_ITEMS);
         let (incoming, in_rx) = context.channel(queue::QUEUE_ITEMS);
@@ -572,7 +572,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::budget::{ConnectionBudget, ProcessBudget};
+    use crate::budget::{ConnectionBudget, ProcessBudget, ROOM_ITEMS};
     #[tokio::test]
     async fn owner_close_during_final_payload_read_is_clean_cancellation() {
         use std::{
@@ -1011,6 +1011,34 @@ mod tests {
         a.shutdown().await;
         b.shutdown().await;
         assert_eq!(process.used(), 0);
+    }
+    #[tokio::test]
+    async fn a_frame_takes_room_until_the_other_end_has_consumed_it() {
+        let (a, b) = tokio::io::duplex(1024);
+        let start = |io| {
+            let (read, write) = tokio::io::split(io);
+            Peer::start(read, write, &ready(), queue::Context::default())
+        };
+        let (a, mut b) = (start(a), start(b));
+        let context = a.sender.context();
+        let mut held = Vec::new();
+        for _ in 0..ROOM_ITEMS {
+            context.room().await;
+            a.sender.data(Kind::Binary, b"x").unwrap();
+            held.push(b.recv().await.unwrap());
+        }
+        assert!(
+            time::timeout(Duration::from_millis(20), context.room())
+                .await
+                .is_err(),
+            "received is not consumed"
+        );
+        held.pop();
+        time::timeout(wire::HANDSHAKE_TIMEOUT, context.room())
+            .await
+            .unwrap();
+        a.shutdown().await;
+        b.shutdown().await;
     }
     #[tokio::test]
     async fn application_order_binary_bytes_and_consumption_credit_survive_fragmentation() {

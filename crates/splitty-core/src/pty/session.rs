@@ -23,7 +23,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use portable_pty::CommandBuilder;
-use splitty_transport::queue;
+use splitty_transport::queue::{self, Offer};
 use tokio::sync::watch;
 
 use super::osc::{OscFinding, OscScanner, SemanticAction};
@@ -151,6 +151,9 @@ pub enum TerminalRecord {
     Snapshot(TerminalSnapshot),
 }
 
+/// What a client accepts as one snapshot.
+const MAX_SNAPSHOT: usize = 4 * 1024 * 1024;
+
 pub struct TerminalSnapshot {
     pub revision: u64,
     pub cols: u16,
@@ -160,7 +163,9 @@ pub struct TerminalSnapshot {
 
 pub struct TerminalSubscription {
     pub size: (u16, u16),
-    pub initial: TerminalInitial,
+    /// `None` while the connection holds much already. The viewer then starts
+    /// as one that has fallen behind, so that replies keep their allowance.
+    pub initial: Option<TerminalInitial>,
     pub receiver: queue::Receiver<TerminalRecord>,
     pub requests: TerminalRequests,
 }
@@ -170,22 +175,63 @@ pub enum TerminalInitial {
     Replay(Charged<Vec<u8>>),
 }
 
+/// One reader of terminal records. It never slows the session down: where
+/// it does not take its output in time, records are left out, and the state
+/// after them replaces them (see [`TerminalRequests::catch_up`]).
+struct Viewer {
+    tx: queue::Sender<TerminalRecord>,
+    lag: Arc<Lag>,
+}
+
+#[derive(Default)]
+struct Lag {
+    /// Set and cleared under the output lock.
+    behind: AtomicBool,
+    noticed: tokio::sync::Notify,
+}
+
+impl Viewer {
+    /// `false` once nobody reads it any more.
+    fn record(&self, bytes: usize, make: impl FnOnce() -> TerminalRecord) -> bool {
+        self.lag.behind.load(Ordering::Acquire) && !self.tx.is_closed()
+            || self.took(self.tx.offer(bytes, make))
+    }
+
+    fn restore(&self, snapshot: Charged<TerminalSnapshot>) {
+        if !self.lag.behind.load(Ordering::Acquire) {
+            self.took(
+                self.tx
+                    .offer_charged(snapshot.map(TerminalRecord::Snapshot)),
+            );
+        }
+    }
+
+    fn took(&self, offer: Offer) -> bool {
+        if offer == Offer::Full {
+            self.lag.behind.store(true, Ordering::Release);
+            self.lag.noticed.notify_one();
+        }
+        offer != Offer::Gone
+    }
+}
+
 /// Weak links allow EOF to close the queue even while the connection
 /// still accepts requests. Only this stream receives the response.
 #[derive(Clone)]
 pub struct TerminalRequests {
     output: Weak<Output>,
-    sender: Weak<queue::Sender<TerminalRecord>>,
+    viewer: Weak<Viewer>,
+    lag: Arc<Lag>,
     context: queue::Context,
 }
 
 impl TerminalRequests {
     pub fn resync(&self) {
-        let (Some(output), Some(tx)) = (self.output.upgrade(), self.sender.upgrade()) else {
+        let (Some(output), Some(viewer)) = (self.output.upgrade(), self.viewer.upgrade()) else {
             return;
         };
         let mut state = output.subscribers.lock().expect("output lock");
-        if state.ended || tx.is_closed() {
+        if state.ended || viewer.tx.is_closed() {
             return;
         }
         if state.terminal.synchronized() {
@@ -194,29 +240,71 @@ impl TerminalRequests {
             if let Some(stream) = state
                 .streams
                 .iter_mut()
-                .find(|stream| Arc::ptr_eq(&stream.tx, &tx))
+                .find(|stream| Arc::ptr_eq(&stream.viewer, &viewer))
             {
                 stream.deferred = Some(self.context.clone());
             }
         } else if let Some(snapshot) = state.snapshot(&self.context) {
-            let _ = tx.forward(snapshot.map(TerminalRecord::Snapshot));
+            viewer.restore(snapshot);
         }
     }
 
     /// An unchanged report still needs an answer, ordered after any
     /// preceding resizes that are waiting in this subscriber's queue.
     pub fn report_size(&self) {
-        let (Some(output), Some(tx)) = (self.output.upgrade(), self.sender.upgrade()) else {
+        let (Some(output), Some(viewer)) = (self.output.upgrade(), self.viewer.upgrade()) else {
             return;
         };
         let state = output.subscribers.lock().expect("output lock");
         let (cols, rows) = state.terminal.size();
-        let _ = tx.send(4, false, || TerminalRecord::Size(cols, rows));
+        viewer.record(4, || TerminalRecord::Size(cols, rows));
+    }
+
+    /// Whether records were left out that nothing has replaced yet.
+    pub fn is_behind(&self) -> bool {
+        self.lag.behind.load(Ordering::Acquire)
+    }
+
+    /// Resolves when records are left out, also while the queue is empty.
+    pub async fn fell_behind(&self) {
+        self.lag.noticed.notified().await;
+    }
+
+    /// The state after everything this reader missed. It replaces what its
+    /// queue still holds as well, and the next record follows it. Within a
+    /// synchronized update the picture is incomplete, so there is none unless
+    /// the reader has waited long enough (`overdue`).
+    pub fn catch_up(&self, overdue: bool) -> CatchUp {
+        let Some(output) = self.output.upgrade() else {
+            return CatchUp::Gone;
+        };
+        let state = output.subscribers.lock().expect("output lock");
+        let incomplete = state.terminal.synchronized() && !state.ended && !overdue;
+        if incomplete || self.context.budget.is_strained(MAX_SNAPSHOT) {
+            return CatchUp::Later;
+        }
+        let snapshot = state
+            .snapshot(&self.context)
+            .or_else(|| output.recent(&self.context, &state));
+        match snapshot {
+            Some(snapshot) => {
+                self.lag.behind.store(false, Ordering::Release);
+                CatchUp::Now(snapshot)
+            }
+            None => CatchUp::Later,
+        }
     }
 }
 
+pub enum CatchUp {
+    Now(Charged<TerminalSnapshot>),
+    Later,
+    /// The session is gone, and with it its state.
+    Gone,
+}
+
 struct TerminalStream {
-    tx: Arc<queue::Sender<TerminalRecord>>,
+    viewer: Arc<Viewer>,
     deferred: Option<queue::Context>,
 }
 
@@ -239,21 +327,16 @@ impl Subscribers {
         }
         self.terminal.resize(cols, rows);
         self.revision += 1;
-        self.streams.retain(|stream| {
-            stream
-                .tx
-                .send(4, false, || TerminalRecord::Size(cols, rows))
-                .is_ok()
-        });
+        self.streams
+            .retain(|stream| stream.viewer.record(4, || TerminalRecord::Size(cols, rows)));
     }
 
     fn snapshot(&self, context: &queue::Context) -> Option<Charged<TerminalSnapshot>> {
         // Reserve before serializing. An unavailable checkpoint leaves the
         // live stream intact and a new attachment can still use byte replay.
-        const LIMIT: usize = 4 * 1024 * 1024;
-        let lease = context.budget.reserve(LIMIT, false).ok()?;
+        let lease = context.budget.reserve(MAX_SNAPSHOT, false).ok()?;
         let bytes = self.terminal.snapshot()?;
-        if bytes.capacity() > LIMIT {
+        if bytes.capacity() > MAX_SNAPSHOT {
             return None;
         }
         let (cols, rows) = self.terminal.size();
@@ -311,7 +394,8 @@ impl Output {
         self.scan(data, read_again);
         let mut chunk = None;
         // Acquire the first recipient's allowance before allocating. A stalled
-        // recipient closes independently while capture and other readers run.
+        // recipient closes, or for terminal records misses some, while capture
+        // and the other readers run.
         subscribers.senders.retain(|tx| {
             tx.send(data.len(), false, || {
                 Arc::clone(chunk.get_or_insert_with(|| Arc::from(data)))
@@ -319,12 +403,9 @@ impl Output {
             .is_ok()
         });
         subscribers.streams.retain(|stream| {
-            stream
-                .tx
-                .send(data.len(), false, || {
-                    TerminalRecord::Output(Arc::clone(chunk.get_or_insert_with(|| Arc::from(data))))
-                })
-                .is_ok()
+            stream.viewer.record(data.len(), || {
+                TerminalRecord::Output(Arc::clone(chunk.get_or_insert_with(|| Arc::from(data))))
+            })
         });
         if held && !subscribers.terminal.synchronized() {
             // The live engine sees the complete frame first, even if it
@@ -332,9 +413,7 @@ impl Output {
             for index in 0..subscribers.streams.len() {
                 if let Some(context) = subscribers.streams[index].deferred.take() {
                     if let Some(snapshot) = subscribers.snapshot(&context) {
-                        let _ = subscribers.streams[index]
-                            .tx
-                            .forward(snapshot.map(TerminalRecord::Snapshot));
+                        subscribers.streams[index].viewer.restore(snapshot);
                     }
                 }
             }
@@ -431,7 +510,40 @@ impl Output {
         OutputPage::from_slice(job, &self.generation, query.format, slice, output.ended)
     }
 
-    fn replay(&self, context: &queue::Context, subscribers: &Subscribers) -> Charged<Vec<u8>> {
+    /// The recent output itself, for a terminal whose state cannot be written
+    /// down, such as one that shows images.
+    fn recent(
+        &self,
+        context: &queue::Context,
+        subscribers: &Subscribers,
+    ) -> Option<Charged<TerminalSnapshot>> {
+        let all = self.scrollback.len();
+        // The modes ahead of it take a few hundred bytes at most.
+        let length = all.min(MAX_SNAPSHOT - 64 * 1024);
+        let oldest = self.scrollback.oldest() + (all - length) as u64;
+        let mut bytes = subscribers.terminal.legacy_modes(oldest);
+        let (cols, rows) = subscribers.terminal.size();
+        context
+            .budget
+            .charge(bytes.len() + length, false, || {
+                self.scrollback.read_last_into(length, &mut bytes);
+                super::replay::filter_in_place(&mut bytes);
+                TerminalSnapshot {
+                    revision: subscribers.revision,
+                    cols,
+                    rows,
+                    bytes,
+                }
+            })
+            .ok()
+    }
+
+    /// `None` without an allowance for it.
+    fn replay(
+        &self,
+        context: &queue::Context,
+        subscribers: &Subscribers,
+    ) -> Option<Charged<Vec<u8>>> {
         // The modes the buffered output starts in go ahead of it, so a fresh
         // terminal reads that output as the session's terminal did. A few
         // hundred bytes at most, charged with the snapshot.
@@ -445,15 +557,15 @@ impl Output {
                 self.scrollback.read_all_into(&mut snapshot);
                 snapshot
             })
-            .unwrap_or_else(|_| {
-                context.close();
-                Default::default()
-            })
+            .ok()
     }
 
     fn subscribe(&self, context: queue::Context) -> Subscription {
         let mut subscribers = self.subscribers.lock().expect("output lock");
-        let snapshot = self.replay(&context, &subscribers);
+        let snapshot = self.replay(&context, &subscribers).unwrap_or_else(|| {
+            context.close();
+            Default::default()
+        });
         let (tx, receiver) = context.channel(queue::QUEUE_ITEMS);
         if !subscribers.ended && !context.is_closed() {
             subscribers.senders.push(tx);
@@ -906,21 +1018,31 @@ impl SessionHandle for Session {
 
     fn subscribe_terminal(&self, context: queue::Context) -> Option<TerminalSubscription> {
         let mut state = self.output.subscribers.lock().expect("output lock");
-        let initial = match state.snapshot(&context) {
-            Some(snapshot) => TerminalInitial::Snapshot(snapshot),
-            None => TerminalInitial::Replay(self.output.replay(&context, &state)),
+        let initial = if context.budget.is_strained(MAX_SNAPSHOT) {
+            None
+        } else if let Some(snapshot) = state.snapshot(&context) {
+            Some(TerminalInitial::Snapshot(snapshot))
+        } else {
+            let replay = self.output.replay(&context, &state);
+            replay.map(TerminalInitial::Replay)
         };
-        let (sender, receiver) = context.channel(queue::QUEUE_ITEMS);
-        let sender = Arc::new(sender);
+        let (tx, receiver) = context.channel(queue::QUEUE_ITEMS);
+        let lag = Arc::<Lag>::default();
+        lag.behind.store(initial.is_none(), Ordering::Release);
+        let viewer = Arc::new(Viewer {
+            tx,
+            lag: lag.clone(),
+        });
         let requests = TerminalRequests {
             output: Arc::downgrade(&self.output),
-            sender: Arc::downgrade(&sender),
+            viewer: Arc::downgrade(&viewer),
+            lag,
             context,
         };
         if !state.ended {
-            state.streams.retain(|stream| !stream.tx.is_closed());
+            state.streams.retain(|stream| !stream.viewer.tx.is_closed());
             state.streams.push(TerminalStream {
-                tx: sender,
+                viewer,
                 deferred: None,
             });
         }
@@ -3145,14 +3267,19 @@ mod spec_tests {
     }
 
     fn recording(id: &str) -> (Arc<Session>, Writes) {
+        recording_up_to(id, 1 << 16)
+    }
+
+    fn recording_up_to(id: &str, scrollback: usize) -> (Arc<Session>, Writes) {
         let writes = Arc::new(Mutex::new(Vec::new()));
         let terminal = Recording {
             writes: Arc::clone(&writes),
             done: tokio::sync::watch::channel(false).1,
         };
-        let session =
-            Session::with_terminal(id.into(), None, false, 1 << 16, |_| Ok(Box::new(terminal)))
-                .expect("session");
+        let session = Session::with_terminal(id.into(), None, false, scrollback, |_| {
+            Ok(Box::new(terminal))
+        })
+        .expect("session");
         (session, writes)
     }
 
@@ -3169,7 +3296,7 @@ mod spec_tests {
         };
         let mut first = subscribe();
         let mut other = subscribe();
-        let TerminalInitial::Snapshot(start) = &first.initial else {
+        let Some(TerminalInitial::Snapshot(start)) = &first.initial else {
             panic!("missing initial state")
         };
         assert!(String::from_utf8_lossy(&start.bytes).contains("unattended"));
@@ -3239,6 +3366,108 @@ mod spec_tests {
         assert!(sub.receiver.recv().await.is_none());
     }
 
+    /// terminal-sessions, A Viewer That Does Not Keep Pace. One viewer takes
+    /// nothing while the program goes on, another takes everything.
+    #[tokio::test]
+    async fn a_viewer_that_falls_behind_continues_with_the_current_state() {
+        let (session, _) = recording("behind");
+        let subscribe = || {
+            session
+                .subscribe_terminal(queue::Context::default())
+                .unwrap()
+        };
+        let (mut slow, mut fast) = (subscribe(), subscribe());
+        for line in 0..2000 {
+            session.output.record(format!("line {line}\r\n").as_bytes());
+            let record = fast.receiver.recv().await.unwrap().value;
+            assert!(matches!(record, TerminalRecord::Output(_)));
+        }
+        slow.requests.fell_behind().await;
+        assert!(slow.requests.is_behind() && !fast.requests.is_behind());
+        assert!(!slow.receiver.context().is_closed());
+
+        session.resize(100, 30).unwrap();
+        session.output.record(b"\x1b[?2026hhalf");
+        assert!(matches!(slow.requests.catch_up(false), CatchUp::Later));
+        session.output.record(b" whole\x1b[?2026l");
+        while slow.receiver.try_recv().is_ok() {}
+        let CatchUp::Now(state) = slow.requests.catch_up(false) else {
+            panic!("the update has ended")
+        };
+        let Some(TerminalInitial::Snapshot(new)) = subscribe().initial else {
+            panic!("missing initial state")
+        };
+        assert_eq!(state.bytes, new.bytes, "what a new viewer gets");
+        assert_eq!((state.cols, state.rows), (100, 30));
+        let text = String::from_utf8_lossy(&state.bytes);
+        assert!(text.contains("line 1999") && text.contains("half whole"));
+
+        session.output.record(b"next");
+        assert!(!slow.requests.is_behind());
+        assert!(
+            matches!(slow.receiver.recv().await.unwrap().value, TerminalRecord::Output(data) if &*data == b"next")
+        );
+    }
+
+    /// The program shows an image, which no snapshot can hold, stops within a
+    /// synchronized update and ends while the viewer takes nothing.
+    #[tokio::test]
+    async fn a_viewer_that_falls_behind_gets_recent_output_where_no_state_can_be_written() {
+        let (session, _) = recording("image");
+        let subscribe = || {
+            session
+                .subscribe_terminal(queue::Context::default())
+                .unwrap()
+        };
+        let mut sub = subscribe();
+        session.output.record(b"\x1bPq~\x1b\\");
+        for _ in 0..=queue::QUEUE_ITEMS {
+            session.output.record(b"line\r\n");
+        }
+        session.output.record(b"\x1b[?2026h\x1b[6nlast");
+        assert!(matches!(sub.requests.catch_up(false), CatchUp::Later));
+        session.output.end();
+        assert!(matches!(
+            subscribe().initial,
+            Some(TerminalInitial::Replay(_))
+        ));
+        let CatchUp::Now(recent) = sub.requests.catch_up(false) else {
+            panic!("an update that ended with its program is not waited for")
+        };
+        assert!(recent.bytes.starts_with(b"\x1bPq~"));
+        assert!(
+            recent.bytes.ends_with(b"\x1b[?2026hlast"),
+            "a query in it is not answered again"
+        );
+        while sub.receiver.try_recv().is_ok() {}
+        assert!(sub.receiver.recv().await.is_none());
+    }
+
+    /// The scrollback holds more than the connection may take, and its end is
+    /// concealed text whose beginning is long gone.
+    #[tokio::test]
+    async fn a_viewer_that_falls_behind_a_large_scrollback_gets_its_end() {
+        use splitty_transport::budget::{ConnectionBudget, ProcessBudget};
+        let (session, _) = recording_up_to("large", 3 * MAX_SNAPSHOT);
+        let allowance = 2 * MAX_SNAPSHOT;
+        let process = ProcessBudget::new(allowance, 0);
+        let budget = ConnectionBudget::new(process, allowance, 0);
+        let sub = session
+            .subscribe_terminal(queue::Context::new(budget))
+            .unwrap();
+        drop((sub.initial, sub.receiver));
+        session.output.record(b"\x1bPq~\x1b\\\x1b[8m");
+        for _ in 0..allowance / (1 << 16) + 1 {
+            session.output.record(&[0; 1 << 16]);
+        }
+        session.output.record(b"secret");
+        let CatchUp::Now(recent) = sub.requests.catch_up(false) else {
+            panic!("the end fits")
+        };
+        assert!(recent.bytes.len() <= MAX_SNAPSHOT);
+        assert!(recent.bytes.starts_with(b"\x1b[8m\0") && recent.bytes.ends_with(b"\0secret"));
+    }
+
     #[tokio::test]
     async fn truncated_keeper_replay_keeps_the_ordered_live_stream() {
         let (session, _) = recording("truncated");
@@ -3247,7 +3476,7 @@ mod spec_tests {
         let mut sub = session
             .subscribe_terminal(queue::Context::default())
             .unwrap();
-        let TerminalInitial::Replay(bytes) = sub.initial else {
+        let Some(TerminalInitial::Replay(bytes)) = sub.initial else {
             panic!("a partial history cannot establish the initial grid")
         };
         assert_eq!(bytes.value, b"suffix");

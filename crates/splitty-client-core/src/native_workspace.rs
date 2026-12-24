@@ -1742,7 +1742,7 @@ async fn run_service_with_presence(
             Shares(Arc<crate::hub::SharesSnapshot>),
             SshPrompts(Arc<Vec<SshPrompt>>),
             Ports(PortsEvent),
-            Event(std::io::Result<Option<Event>>),
+            Event(std::io::Result<Option<Box<Event>>>),
             Remote(remote::Step),
             Command(Option<Command>),
             Tick,
@@ -1756,7 +1756,7 @@ async fn run_service_with_presence(
                 list = async { match &mut shares { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::Shares(list),
                 list = async { match &mut prompts { Some(reader)=>reader.next_update().await, None=>std::future::pending().await } } => Next::SshPrompts(list),
                 event = async { match &mut ports { Some(ports)=>ports.next_event().await,None=>std::future::pending().await } } => Next::Ports(event),
-                event = local.client.next_event() => Next::Event(event),
+                event = local.client.next_event() => Next::Event(event.map(|event| event.map(Box::new))),
                 remote = remotes.next() => Next::Remote(remote),
                 command = commands.recv() => Next::Command(command),
                 _ = tick.tick() => Next::Tick,
@@ -2148,7 +2148,7 @@ async fn run_service_with_presence(
                     }
                 }
                 Next::Event(event) => {
-                    let event=Box::new(event?.ok_or_else(||anyhow::anyhow!("Local connection closed"))?);
+                    let event=event?.ok_or_else(||anyhow::anyhow!("Local connection closed"))?;
                     if event.json().is_none() {
                         // Binary delivery remains charged and never clones navigation state.
                         publish_routed(&updates,&window,local.binary_event(&window,event),&stop).await?;

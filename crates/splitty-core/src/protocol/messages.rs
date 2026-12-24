@@ -184,6 +184,9 @@ pub enum ServerEvent {
         revision: u64,
         cols: u16,
         rows: u16,
+        /// Output before it was left out.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        skipped: bool,
     },
     #[serde(rename = "terminal.ready", rename_all = "camelCase")]
     TerminalReady {
@@ -454,7 +457,12 @@ pub enum ServerEvent {
 
 /// Convenience constructors. Each generates a fresh `id` and `timestamp`.
 impl ServerEvent {
-    pub fn terminal_snapshot(session: &str, revision: u64, cols: u16, rows: u16) -> Self {
+    pub fn terminal_snapshot(
+        session: &str,
+        revision: u64,
+        (cols, rows): (u16, u16),
+        skipped: bool,
+    ) -> Self {
         Self::TerminalSnapshot {
             id: generate_event_id(),
             timestamp: now_millis(),
@@ -462,6 +470,7 @@ impl ServerEvent {
             revision,
             cols,
             rows,
+            skipped,
         }
     }
 

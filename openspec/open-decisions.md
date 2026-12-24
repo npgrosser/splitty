@@ -642,3 +642,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-24, one-tab-per-swipe OT1 (provisional, tbd). A swipe over tabs counts from 24 pixels on. The alternative is to react at once as over Screens.
 
 - 2026-12-24, local-link-patience LLP-1 (provisional, tbd). The link between the desktop app and its own service waits without a limit when the other end stands still. The alternative is a longer limit, after which the Screens that are not kept would still be closed.
+
+- 2026-12-24, slow-viewer-catches-up SVC-1 (provisional, tbd). A viewer that does not keep pace with a terminal misses output and gets the current state, and the program does not wait. The alternative is a program that waits for a limited time, so that more of its output reaches the scrollback.
+
+- 2026-12-24, slow-viewer-catches-up SVC-2 (provisional, tbd). A terminal in which the user reads back takes the current state only when they are done. The alternative is to show it at once, which loses the position.

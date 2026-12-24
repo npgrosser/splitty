@@ -14,6 +14,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   starts at a load of 20 to 28 had no failure. Not investigated. The handshake has five seconds
   (`HANDSHAKE_TIMEOUT` in `crates/splitty-transport/src/wire.rs`).
 
+- **Ctrl+C during a flood of output shows late on a slow link** (2026-12-24,
+  `slow-viewer-catches-up`). At 1 MB/s the prompt appears after about 5 s: up to 2 MiB are on their way
+  (`ROOM_BYTES` in `crates/splitty-transport/src/queue.rs`), and up to 4 MB wait in the queue of the
+  viewer. Everything else on the connection waits for the first part as well. Two remedies: let less be on
+  its way where receipts come late, and give a viewer that interrupts a program the current state at once
+  instead of its queue. The second leaves out scrollback.
+
 - **An owned service can end with status 1 on a busy machine** (2026-12-24,
   `start-opens-take-turns`). `rust_embedded_owner_shares_runtime_across_reload_and_reaps_its_jobs`
   then reports "owned helper exited unsuccessfully: exit status: 1" when the

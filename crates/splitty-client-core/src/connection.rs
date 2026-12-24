@@ -54,26 +54,34 @@ struct SnapshotProgress {
 /// as its live bytes. A resync never suspends input to the live session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotPart {
-    Begin { cols: u16, rows: u16, initial: bool },
+    Begin {
+        cols: u16,
+        rows: u16,
+        initial: bool,
+        /// Output before it was left out, so the shown terminal is not up to
+        /// date without it.
+        skipped: bool,
+    },
     Chunk,
     Ready,
 }
 
 impl Attachment {
-    fn marker(&mut self, kind: MessageType, json: &Value) -> io::Result<SnapshotPart> {
+    /// `None` for the end of a snapshot that an earlier stream of the session
+    /// had begun. It can still arrive until the service answers this attach.
+    fn marker(&mut self, kind: MessageType, json: &Value) -> io::Result<Option<SnapshotPart>> {
         let revision = json["revision"]
             .as_u64()
             .ok_or_else(|| invalid("invalid snapshot revision"))?;
         if kind == MessageType::TerminalReady {
-            if self
-                .snapshot
-                .take()
-                .is_none_or(|snapshot| snapshot.revision != revision)
-            {
-                return Err(invalid("mismatched terminal snapshot"));
-            }
-            self.restored = Some(revision);
-            return Ok(SnapshotPart::Ready);
+            return match self.snapshot.take() {
+                Some(snapshot) if snapshot.revision == revision => {
+                    self.restored = Some(revision);
+                    Ok(Some(SnapshotPart::Ready))
+                }
+                None if self.replay => Ok(None),
+                _ => Err(invalid("mismatched terminal snapshot")),
+            };
         }
         if self.snapshot.is_some() || self.restored.is_some_and(|last| revision < last) {
             return Err(invalid("overlapping or stale terminal snapshot"));
@@ -81,11 +89,12 @@ impl Attachment {
         let (cols, rows) =
             terminal_dimensions(json).ok_or_else(|| invalid("invalid snapshot size"))?;
         self.snapshot = Some(SnapshotProgress { revision, bytes: 0 });
-        Ok(SnapshotPart::Begin {
+        Ok(Some(SnapshotPart::Begin {
             cols,
             rows,
             initial: self.replay,
-        })
+            skipped: json["skipped"] == true,
+        }))
     }
 
     fn chunk(&mut self, length: usize) -> io::Result<Option<SnapshotPart>> {
@@ -343,7 +352,10 @@ impl Client {
                         else {
                             continue;
                         };
-                        snapshot = Some(attachment.marker(kind, &value)?);
+                        snapshot = attachment.marker(kind, &value)?;
+                        if snapshot.is_none() {
+                            continue;
+                        }
                     } else if let Some(session) = value["sessionId"].as_str() {
                         observe_attachment(&mut self.attachments, session, kind);
                     }
@@ -1106,31 +1118,41 @@ mod tests {
         assert!(attachment.marker(begin, &marker(1, 0)).is_err());
         assert!(attachment.marker(begin, &marker(1, 1001)).is_err());
         assert_eq!(
+            attachment.marker(ready, &marker(5, 80)).unwrap(),
+            None,
+            "the end of a snapshot that a stream before this one had begun"
+        );
+        assert_eq!(
             attachment.marker(begin, &marker(7, 80)).unwrap(),
-            SnapshotPart::Begin {
+            Some(SnapshotPart::Begin {
                 cols: 80,
                 rows: 20,
-                initial: true
-            },
+                initial: true,
+                skipped: false,
+            }),
         );
         assert!(attachment.marker(begin, &marker(8, 80)).is_err());
         assert_eq!(attachment.chunk(32).unwrap(), Some(SnapshotPart::Chunk));
         assert_eq!(
             attachment.marker(ready, &marker(7, 80)).unwrap(),
-            SnapshotPart::Ready
+            Some(SnapshotPart::Ready)
         );
         attachment.replay = false;
         assert_eq!(attachment.chunk(32).unwrap(), None);
         assert!(attachment.marker(begin, &marker(6, 80)).is_err());
+        let mut after_a_gap = marker(8, 80);
+        after_a_gap["skipped"] = true.into();
         assert_eq!(
-            attachment.marker(begin, &marker(8, 80)).unwrap(),
-            SnapshotPart::Begin {
+            attachment.marker(begin, &after_a_gap).unwrap(),
+            Some(SnapshotPart::Begin {
                 cols: 80,
                 rows: 20,
-                initial: false
-            },
+                initial: false,
+                skipped: true,
+            }),
         );
         assert!(attachment.marker(ready, &marker(9, 80)).is_err());
+        assert!(attachment.marker(ready, &marker(8, 80)).is_err());
         assert_eq!(attachment.restored, Some(7));
         attachment.marker(begin, &marker(10, 80)).unwrap();
         for _ in 0..MAX_SNAPSHOT_BYTES / MAX_SNAPSHOT_CHUNK {

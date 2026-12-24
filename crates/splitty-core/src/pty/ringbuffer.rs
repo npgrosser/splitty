@@ -100,16 +100,18 @@ impl RingBuffer {
 
     /// Appends all buffered data, from oldest to newest, to `out`.
     pub fn read_all_into(&self, out: &mut Vec<u8>) {
+        self.read_last_into(usize::MAX, out);
+    }
+
+    /// Appends the newest `length` bytes, or all there are, to `out`.
+    pub fn read_last_into(&self, length: usize, out: &mut Vec<u8>) {
         let inner = self.inner.lock().expect("output ring lock");
-        out.reserve_exact(inner.len);
-        if inner.len < inner.buf.len() {
-            // Buffer not full -- data starts at 0.
-            out.extend_from_slice(&inner.buf[..inner.len]);
-        } else {
-            // Buffer full -- oldest data starts at w.
-            out.extend_from_slice(&inner.buf[inner.w..]);
-            out.extend_from_slice(&inner.buf[..inner.w]);
-        }
+        let length = length.min(inner.len);
+        out.reserve_exact(length);
+        // The newest byte precedes `w`, across the end of the buffer.
+        let wrapped = length.saturating_sub(inner.w);
+        out.extend_from_slice(&inner.buf[inner.buf.len() - wrapped..]);
+        out.extend_from_slice(&inner.buf[inner.w - (length - wrapped)..inner.w]);
     }
 
     /// The output offset of the oldest buffered byte: every byte written
@@ -285,6 +287,12 @@ mod tests {
         let mut out = Vec::new();
         ring.read_all_into(&mut out);
         assert_eq!((out.as_slice(), ring.oldest()), (&b"789x"[..], 13));
+        ring.write(b"yz");
+        for (length, newest) in [(0, &b""[..]), (2, b"yz"), (4, b"9xyz"), (9, b"9xyz")] {
+            let mut out = Vec::new();
+            ring.read_last_into(length, &mut out);
+            assert_eq!(out, newest);
+        }
     }
 
     #[test]

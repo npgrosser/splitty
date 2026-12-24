@@ -215,6 +215,7 @@ impl Hub {
         self.forwards.restore(target.as_str());
         self.reverses.restore(target.as_str());
         let mut ports = self.auto_forwards.watch(target.as_str());
+        let window = client.sender.context();
         loop {
             tokio::select! { biased;
                 _ = &mut shutdown => break Ok(()),
@@ -223,7 +224,9 @@ impl Hub {
                     if let Err(error) = crate::native::relay::validate_input(&message.frame, &client.sender.context().budget, agents.agent_bridge.is_some())
                         .and_then(|_| crate::native::relay::forward(&bridge.sender(), &message.frame)) { break Err(error); }
                 }
-                outgoing = bridge.recv() => {
+                // A window that is busy leaves the rest with the host, which then
+                // leaves out output instead of losing the connection.
+                outgoing = async { window.room().await; bridge.recv().await } => {
                     let Some(message) = outgoing else { break Err(io::Error::new(io::ErrorKind::ConnectionAborted, "host stream ended")); };
                     if !matches!(message.frame.kind, Kind::Text | Kind::Binary | Kind::Reply) {
                         break Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected host event"));
@@ -982,6 +985,32 @@ mod tests {
             2,
             "denied input must never prepare another host"
         );
+    }
+
+    /// client-connections, Bounded Delivery. A window is busy while its host
+    /// goes on. The relay leaves what has no room with the host.
+    #[tokio::test]
+    async fn a_busy_window_keeps_its_host_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path());
+        let hub = Arc::new(Hub::new(Box::new(host), dir.path().join("config"), None));
+        let (mut window, phases, task) = open(hub, "vm").await;
+        prelude(&mut window, &phases, "vm").await;
+        // The scripted host sends each of them back.
+        let resync = json!({"type":"mux.resync"});
+        let context = window.sender.context();
+        let count = queue::QUEUE_ITEMS + 200;
+        for _ in 0..count {
+            context.room().await;
+            window.sender.json(Kind::Text, &resync).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!context.is_closed());
+        for _ in 0..count {
+            assert_eq!(json_message(&mut window).await, resync);
+        }
+        window.shutdown().await;
+        task.await.unwrap().unwrap();
     }
 
     /// What a host's daemon sends, through the scripted bridge.

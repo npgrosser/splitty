@@ -1,11 +1,15 @@
 //! Ordered nonblocking queues, bounded both by item count and shared byte
 //! leases. Saturation closes only this connection; producers never wait for a
-//! slow consumer or spawn a task to hide its backlog.
-use crate::budget::{Charged, ConnectionBudget};
-use std::{io, time::Duration};
+//! slow consumer or spawn a task to hide its backlog. Output that comes faster
+//! than a consumer takes it avoids that: its producer waits for `room` or
+//! leaves out what an `offer` refuses.
+use crate::budget::{Charged, ConnectionBudget, Underway, ROOM_ITEMS};
+use std::{io, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 
 pub const QUEUE_ITEMS: usize = 1024;
+/// The rest of every queue stays free for what cannot wait for room.
+const _: () = assert!(ROOM_ITEMS == QUEUE_ITEMS / 2);
 /// Longer than any process runs, and short enough to add to the time of day.
 const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
@@ -13,8 +17,9 @@ const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 pub struct Context {
     pub budget: ConnectionBudget,
     closed: watch::Sender<bool>,
-    parent: Option<std::sync::Arc<Context>>,
+    parent: Option<Arc<Context>>,
     is_local: bool,
+    underway: Arc<Underway>,
 }
 impl Default for Context {
     fn default() -> Self {
@@ -28,6 +33,7 @@ impl Context {
             closed: watch::channel(false).0,
             parent: None,
             is_local: false,
+            underway: Arc::default(),
         }
     }
     /// For a link between two processes of one machine. It cannot die
@@ -58,8 +64,9 @@ impl Context {
         Self {
             budget: self.budget.clone(),
             closed: watch::channel(false).0,
-            parent: Some(std::sync::Arc::new(self.clone())),
+            parent: Some(Arc::new(self.clone())),
             is_local: false,
+            underway: Arc::default(),
         }
     }
     pub fn close(&self) {
@@ -81,6 +88,7 @@ impl Context {
             Sender {
                 tx,
                 context: self.clone(),
+                outbound: false,
             },
             Receiver {
                 rx,
@@ -88,17 +96,55 @@ impl Context {
             },
         )
     }
+    /// A queue on the way to the other end. What it takes fills the `room` of
+    /// this connection until its lease is released, usually by the receipt.
+    pub fn outbound<T>(&self, capacity: usize) -> (Sender<T>, Receiver<T>) {
+        let (mut sender, receiver) = self.channel(capacity);
+        sender.outbound = true;
+        (sender, receiver)
+    }
+    /// Resolves once output has room on the way to the other end, or the
+    /// connection has closed. It reserves nothing: several producers may each
+    /// send one more frame.
+    pub async fn room(&self) {
+        let mut closing = self.closing();
+        loop {
+            let arrived = self.underway.arrived.notified();
+            tokio::pin!(arrived);
+            // Registered before the check, so that no receipt is missed.
+            arrived.as_mut().enable();
+            if self.is_closed() || self.underway.has_room() {
+                return;
+            }
+            tokio::select! { biased;
+                _ = closing.wait_for(|closed| *closed) => return,
+                _ = arrived => {}
+            }
+        }
+    }
+}
+
+/// What became of something that may be left out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Offer {
+    Taken,
+    /// Left out. The queue stays open.
+    Full,
+    /// Nobody takes from this queue any more.
+    Gone,
 }
 
 pub struct Sender<T> {
     tx: mpsc::Sender<Charged<T>>,
     context: Context,
+    outbound: bool,
 }
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
         Self {
             tx: self.tx.clone(),
             context: self.context.clone(),
+            outbound: self.outbound,
         }
     }
 }
@@ -128,7 +174,7 @@ impl<T> Sender<T> {
                 io::Error::new(io::ErrorKind::BrokenPipe, "receiver detached")
             }
         })?;
-        let lease = self
+        let mut lease = self
             .context
             .budget
             .reserve(bytes.max(1), control)
@@ -136,15 +182,52 @@ impl<T> Sender<T> {
                 self.context.close();
                 io::Error::new(io::ErrorKind::OutOfMemory, error)
             })?;
+        if self.outbound {
+            lease.depart(&self.context.underway);
+        }
         slot.send(lease.charge(make()?));
         Ok(())
+    }
+    /// For what can be left out. A full queue refuses it, and so does a
+    /// connection that holds too much, since a part of its allowance belongs
+    /// to what cannot be left out. Unlike `send`, a refusal closes nothing.
+    pub fn offer(&self, bytes: usize, make: impl FnOnce() -> T) -> Offer {
+        let bytes = bytes.max(1);
+        if self.context.budget.is_strained(bytes) && !self.is_closed() {
+            return Offer::Full;
+        }
+        match self.context.budget.reserve(bytes, false) {
+            Ok(lease) => self.offer_with(|| lease.charge(make())),
+            Err(_) => Offer::Full,
+        }
+    }
+    /// [`Self::offer`] for something that is already counted.
+    pub fn offer_charged(&self, value: Charged<T>) -> Offer {
+        self.offer_with(|| value)
+    }
+    fn offer_with(&self, value: impl FnOnce() -> Charged<T>) -> Offer {
+        if self.context.is_closed() {
+            return Offer::Gone;
+        }
+        match self.tx.try_reserve() {
+            Ok(slot) => {
+                let mut value = value();
+                if self.outbound {
+                    value.depart(&self.context.underway);
+                }
+                slot.send(value);
+                Offer::Taken
+            }
+            Err(mpsc::error::TrySendError::Full(())) => Offer::Full,
+            Err(mpsc::error::TrySendError::Closed(())) => Offer::Gone,
+        }
     }
     pub fn is_closed(&self) -> bool {
         self.context.is_closed() || self.tx.is_closed()
     }
     /// Transfer an already counted reassembly buffer without releasing its
     /// lease or charging it twice. Cross-connection charges are never accepted.
-    pub fn forward(&self, value: Charged<T>) -> io::Result<()> {
+    pub fn forward(&self, mut value: Charged<T>) -> io::Result<()> {
         if !value.belongs_to(&self.context.budget) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -156,6 +239,9 @@ impl<T> Sender<T> {
                 io::ErrorKind::BrokenPipe,
                 "connection closed",
             ));
+        }
+        if self.outbound {
+            value.depart(&self.context.underway);
         }
         self.tx.try_send(value).map_err(|error| {
             if matches!(error, mpsc::error::TrySendError::Full(_)) {
@@ -203,6 +289,9 @@ impl<T> Receiver<T> {
         }
         self.rx.try_recv()
     }
+    pub fn is_empty(&self) -> bool {
+        self.rx.is_empty()
+    }
     pub fn context(&self) -> &Context {
         &self.context
     }
@@ -211,6 +300,7 @@ impl<T> Receiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::{FAIR_BYTES, ROOM_BYTES};
     #[test]
     fn foreign_queue_lease_is_invalid_with_open_or_closed_target() {
         for closed in [false, true] {
@@ -299,6 +389,83 @@ mod tests {
         drop(delivered);
         drop(rx);
         assert_eq!(process.used(), 0);
+    }
+    #[tokio::test]
+    async fn output_has_room_again_once_what_is_underway_has_arrived() {
+        async fn waits(room: &mut (impl std::future::Future<Output = ()> + Unpin)) -> bool {
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::pin::Pin::new(&mut *room).poll(cx).is_pending())
+            })
+            .await
+        }
+        let context = Context::default();
+        let (tx, mut rx) = context.outbound(QUEUE_ITEMS);
+        let (inward, _inner) = context.channel(QUEUE_ITEMS);
+        for _ in 0..ROOM_ITEMS {
+            context.room().await;
+            tx.send(1, false, || ()).unwrap();
+            inward.send(1, false, || ()).unwrap();
+        }
+        let mut room = Box::pin(context.room());
+        let taken = rx.recv().await.unwrap();
+        assert!(waits(&mut room).await, "taken is not consumed");
+        drop(taken);
+        room.await;
+        drop((tx, rx));
+
+        let (tx, mut rx) = context.outbound(QUEUE_ITEMS);
+        for part in [ROOM_BYTES / 2, 1] {
+            context.room().await;
+            let part = context.budget.charge(part, false, || ()).unwrap();
+            tx.forward(part).unwrap();
+        }
+        tx.send(ROOM_BYTES / 2, false, || ()).unwrap();
+        let mut room = Box::pin(context.room());
+        assert!(waits(&mut room).await, "few frames, but many bytes");
+        drop(rx.recv().await.unwrap());
+        room.await;
+
+        tx.send(ROOM_BYTES, false, || ()).unwrap();
+        let mut room = Box::pin(context.room());
+        assert!(waits(&mut room).await);
+        context.close();
+        room.await;
+    }
+    #[test]
+    fn a_refused_offer_closes_nothing() {
+        let process = ProcessBudget::new(100, 10);
+        let context = Context::new(ConnectionBudget::new(process, 60, 10));
+        let (tx, rx) = context.channel(2);
+        assert_eq!(tx.offer(20, || 1), Offer::Taken);
+        assert_eq!(
+            tx.offer(6, || panic!("no allocation")),
+            Offer::Full,
+            "half of the allowance is for what cannot be left out"
+        );
+        assert_eq!(tx.offer(5, || 2), Offer::Taken);
+        let charged = context.budget.charge(1, false, || 3).unwrap();
+        assert_eq!(tx.offer_charged(charged), Offer::Full, "two of two items");
+        assert!(!context.is_closed());
+        assert_eq!(context.budget.used(), 25);
+        drop(rx);
+        assert_eq!(tx.offer(1, || 4), Offer::Gone);
+        assert_eq!(context.budget.used(), 0);
+    }
+    #[test]
+    fn connections_that_stand_still_take_nothing_from_one_that_keeps_pace() {
+        let process = ProcessBudget::new(4 * FAIR_BYTES, 0);
+        let connection = || {
+            let budget = ConnectionBudget::new(process.clone(), 4 * FAIR_BYTES, 0);
+            Context::new(budget).channel::<()>(8)
+        };
+        let still = [connection(), connection()];
+        for (tx, _rx) in &still {
+            assert_eq!(tx.offer(FAIR_BYTES + 1, || ()), Offer::Taken);
+        }
+        assert_eq!(still[0].0.offer(1, || ()), Offer::Full);
+        let (fast, _rx) = connection();
+        assert_eq!(fast.offer(FAIR_BYTES, || ()), Offer::Taken);
+        assert_eq!(fast.offer(1, || ()), Offer::Full, "more than its part");
     }
     #[tokio::test]
     async fn empty_message_flood_is_also_bounded_without_waiters() {

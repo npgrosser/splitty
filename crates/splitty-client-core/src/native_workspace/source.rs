@@ -3940,6 +3940,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    /// A program prints faster than the window takes it, and the window is
+    /// busy for a moment. The connection carries every other terminal too, so
+    /// it has to outlast that.
+    #[tokio::test]
+    async fn a_flood_of_output_does_not_cost_the_connection() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let initial = client.create_screen("Screen 1").unwrap();
+        let mut shown = ShownWindow::open(client, &initial.screen_id, in_use(), (50, 15)).await;
+        assert_eq!(shown.stty_settled("FIRST", (50, 15)).await, (50, 15));
+        let session = shown.session.clone();
+        let count = shown.snapshots.len();
+        shown
+            .source
+            .client
+            .input(&session, "while :; do echo splitty; done\n")
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        shown.source.client.input(&session, "\x03").unwrap();
+        assert_eq!(shown.stty("AFTER").await, (50, 15));
+        assert!(shown.snapshots.len() > count, "no state after the gap");
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     #[tokio::test]
     async fn a_hidden_window_is_idle_and_the_other_clients_size_applies() {
         if !splitty_core::pty::testing::pty_available() {

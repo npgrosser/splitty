@@ -6,6 +6,13 @@ use std::sync::{
     Arc, OnceLock,
 };
 
+/// How much may be on its way to the other end before output waits.
+pub const ROOM_ITEMS: usize = 512;
+pub const ROOM_BYTES: usize = 2 * 1024 * 1024;
+/// What a connection that keeps pace holds at most: a full room, the state of
+/// a terminal that is on its way, and some output in front of both.
+pub(crate) const FAIR_BYTES: usize = 4 * ROOM_BYTES;
+
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
 #[error("transport byte budget exhausted")]
 pub struct Exhausted;
@@ -103,6 +110,39 @@ pub struct ConnectionBudget {
 pub struct Lease {
     _local: Permit,
     _process: Permit,
+    passage: Option<Passage>,
+}
+
+/// What travels to the other end of a connection, from its admission until
+/// the receipt. A producer that can wait looks here first, so that it fills no
+/// queue on the way.
+#[derive(Debug, Default)]
+pub(crate) struct Underway {
+    frames: AtomicUsize,
+    bytes: AtomicUsize,
+    pub(crate) arrived: tokio::sync::Notify,
+}
+impl Underway {
+    pub(crate) fn has_room(&self) -> bool {
+        self.frames.load(Ordering::Acquire) < ROOM_ITEMS
+            && self.bytes.load(Ordering::Acquire) < ROOM_BYTES
+    }
+}
+
+#[derive(Debug)]
+struct Passage {
+    underway: Arc<Underway>,
+    bytes: usize,
+}
+impl Drop for Passage {
+    fn drop(&mut self) {
+        let frames = self.underway.frames.fetch_sub(1, Ordering::AcqRel);
+        let bytes = self.underway.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+        // One of any number of concurrent receipts crosses each limit.
+        if frames == ROOM_ITEMS || (bytes >= ROOM_BYTES && bytes - self.bytes < ROOM_BYTES) {
+            self.underway.arrived.notify_waiters();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -119,6 +159,9 @@ impl<T> Charged<T> {
     }
     pub fn into_parts(self) -> (T, Lease) {
         (self.value, self.lease)
+    }
+    pub(crate) fn depart(&mut self, underway: &Arc<Underway>) {
+        self.lease.depart(underway);
     }
     pub(crate) fn belongs_to(&self, budget: &ConnectionBudget) -> bool {
         Arc::ptr_eq(&self.lease._local.budget, &budget.data)
@@ -187,7 +230,17 @@ impl ConnectionBudget {
         Ok(Lease {
             _local: local.acquire(bytes)?,
             _process: process.acquire(bytes)?,
+            passage: None,
         })
+    }
+    /// Whether `bytes` more would be too much for this connection: beyond half
+    /// of what it may hold, or beyond its fair part while half of what the
+    /// process may hold is used. So connections that stand still take nothing
+    /// from one that keeps pace.
+    pub fn is_strained(&self, bytes: usize) -> bool {
+        let own = self.data.used().saturating_add(bytes);
+        own > self.data.limit / 2
+            || (own > FAIR_BYTES && self.process.data.used() > self.process.data.limit / 2)
     }
     /// Admission precedes allocation in `make`. The permit follows the buffer
     /// through queueing and framing until delivery/acknowledgement or teardown.
@@ -206,6 +259,18 @@ impl ConnectionBudget {
 }
 
 impl Lease {
+    /// From now until its release, this is on its way to the other end.
+    pub(crate) fn depart(&mut self, underway: &Arc<Underway>) {
+        if self.passage.is_none() {
+            let bytes = self._local.bytes;
+            underway.frames.fetch_add(1, Ordering::AcqRel);
+            underway.bytes.fetch_add(bytes, Ordering::AcqRel);
+            self.passage = Some(Passage {
+                underway: underway.clone(),
+                bytes,
+            });
+        }
+    }
     /// Release parser scratch after conversion while retaining the allocation
     /// that leaves the decoder. No new admission or allocation is involved.
     pub fn shrink(mut self, bytes: usize) -> Self {

@@ -14,7 +14,7 @@ impl ClientSender {
         Self::with_context(queue::Context::default())
     }
     pub fn with_context(context: queue::Context) -> (Self, queue::Receiver<Message>) {
-        let (tx, rx) = context.channel(queue::QUEUE_ITEMS);
+        let (tx, rx) = context.outbound(queue::QUEUE_ITEMS);
         (Self { tx, context }, rx)
     }
     pub fn context(&self) -> queue::Context {

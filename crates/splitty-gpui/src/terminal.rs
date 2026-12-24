@@ -842,7 +842,10 @@ struct PendingAscii {
 
 pub struct Terminal {
     engine: Option<Engine>,
+    /// On its way.
     snapshot: Option<Box<snapshot::Staged>>,
+    /// Complete, but the user is still busy with what is shown.
+    replacement: Option<Box<snapshot::Staged>>,
     commands: Box<dyn Fn(Command) -> std::result::Result<(), String>>,
     command_error: Option<String>,
     focus: FocusHandle,
@@ -952,6 +955,7 @@ impl Terminal {
         Self {
             engine,
             snapshot: None,
+            replacement: None,
             commands: Box::new(commands),
             command_error: None,
             focus: cx.focus_handle(),
@@ -1232,29 +1236,19 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8], replay: bool, cx: &mut Context<Self>) {
+        let answered = self.feed_replacement(bytes, replay, cx);
         self.bytes += bytes.len();
         let started = Instant::now();
         let result = self
             .engine
             .as_mut()
             .ok_or_else(|| anyhow!("Terminal engine is unavailable"))
-            .and_then(|engine| engine.feed(bytes, replay));
+            .and_then(|engine| engine.feed(bytes, replay || answered));
         self.parse_micros = self
             .parse_micros
             .saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
-        if let Some(reply) = self.output(result) {
-            self.send_bytes(reply);
-        }
-        // The engine yields a write only for live output and only while
-        // writes are allowed; nothing is ever read back to the program.
-        let copied = self
-            .engine
-            .as_mut()
-            .and_then(Engine::take_clipboard_write)
-            .filter(|_| self.clipboard_writes);
-        if let Some(text) = copied {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+        let copied = self.engine.as_mut().and_then(Engine::take_clipboard_write);
+        self.apply_effects(result, copied, cx);
         if self.engine.is_none() {
             return;
         }
@@ -1272,6 +1266,23 @@ impl Terminal {
         self.search_wake(cx);
         self.watch_held_frame(cx);
         cx.notify();
+    }
+
+    /// What live output asks for: an answer to the program, or a text on the
+    /// clipboard. An engine yields that text only for live output and only
+    /// while writes are allowed; nothing is ever read back to the program.
+    fn apply_effects(
+        &mut self,
+        result: Result<Vec<u8>>,
+        copied: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reply) = self.output(result) {
+            self.send_bytes(reply);
+        }
+        if let Some(text) = copied.filter(|_| self.clipboard_writes) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     /// Keep one timer per synchronized update. A program that never ends its
@@ -1303,6 +1314,7 @@ impl Terminal {
 
     pub fn reset(&mut self, generation: u64, cx: &mut Context<Self>) {
         self.snapshot = None;
+        self.replacement = None;
         self.cancel_pointer();
         self.geometry_ready = false;
         self.invalidate_presentation();
@@ -1402,6 +1414,7 @@ impl Terminal {
     /// emulator with the real cell size and reports the pane's size.
     fn resize_before_layout(&mut self, size: Size) {
         let pixel_cell = self.metrics.pixel_cell(self.display_scale);
+        self.resize_replacement(size, pixel_cell);
         let resized = self
             .engine
             .as_mut()
@@ -1469,6 +1482,7 @@ impl Terminal {
 
     /// Resize the emulator's grid; on success it is the current geometry.
     fn resize_engine(&mut self, size: Size, pixel_cell: (u32, u32), cx: &mut Context<Self>) {
+        self.resize_replacement(size, pixel_cell);
         self.row_cache.clear();
         let result = self
             .engine
@@ -1810,13 +1824,12 @@ impl Terminal {
 
     /// Whether the program enabled bracketed paste; without an engine, no.
     pub(crate) fn bracketed_paste(&self) -> bool {
-        self.engine
-            .as_ref()
+        self.current()
             .is_some_and(|engine| engine.bracketed_paste().unwrap_or(false))
     }
 
     pub(crate) fn paste_text(&mut self, text: &str) {
-        let result = self.engine.as_mut().map(|engine| engine.paste(text));
+        let result = self.current_mut().map(|engine| engine.paste(text));
         if let Some(reply) = result.and_then(|result| self.output(result)) {
             // One bounded message keeps bracketed-paste framing intact.
             self.send_bytes(reply);
@@ -1848,14 +1861,13 @@ impl Terminal {
 
     /// The active screen as text, wherever the view is scrolled to.
     pub(crate) fn screen(&mut self) -> Option<crate::terminal_engine::Screen> {
-        self.engine.as_mut()?.screen().ok()
+        self.current_mut()?.screen().ok()
     }
 
     /// Type a key as the program in the terminal expects it.
     pub(crate) fn press(&mut self, key: &str, control: bool) -> bool {
         let bytes = self
-            .engine
-            .as_mut()
+            .current_mut()
             .map(|engine| engine.key(key, control, false, false))
             .and_then(|result| result.ok().flatten());
         bytes.is_some_and(|bytes| self.send_bytes(bytes))
@@ -1988,7 +2000,7 @@ impl Terminal {
         if crate::keys::belongs_to_system(key, crate::keys::platform(cx)) {
             return;
         }
-        let result = self.engine.as_mut().map(|engine| {
+        let result = self.current_mut().map(|engine| {
             engine.key(
                 &key.key,
                 key.modifiers.control,
@@ -3587,6 +3599,8 @@ fn paint_cursor(
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whatever kept a replacement waiting ends with a new frame.
+        self.settle_replacement(window, cx);
         if self.focus_out_subscription.is_none() {
             self.focus_out_subscription =
                 Some(cx.on_focus_out(&self.focus, window, |this, _, _, _| this.cancel_pointer()));
@@ -4031,7 +4045,7 @@ mod presentation_tests {
                         (cursor.col, cursor.row)
                     };
                     let before = cursor(terminal);
-                    terminal.begin_snapshot(80, 24, false);
+                    terminal.begin_snapshot(80, 24, false, false);
                     terminal.snapshot_chunk(b"new\x1b[6n\x1b]52;c;b25l\x07");
                     terminal.snapshot_chunk(b"\x1b[3;");
                     assert_eq!(cursor(terminal), before);
@@ -4058,7 +4072,7 @@ mod presentation_tests {
                 let terminal = view.read(cx).terminal.clone();
                 terminal.update(cx, |terminal, cx| {
                     terminal.feed(&b"history\r\n".repeat(200), false, cx);
-                    terminal.begin_snapshot(80, 24, false);
+                    terminal.begin_snapshot(80, 24, false, false);
                     terminal.snapshot_chunk(b"new");
                     terminal.engine.as_mut().unwrap().scroll(5).unwrap();
                     assert_eq!(terminal.scrollback().unwrap().behind(), 5);
@@ -4067,6 +4081,50 @@ mod presentation_tests {
                     assert!(terminal.snapshot.is_none());
                 });
             });
+        });
+    }
+
+    /// The shown terminal lacks output, but the user reads what it shows.
+    #[test]
+    fn a_replacement_after_left_out_output_waits_until_the_view_is_back_at_the_end() {
+        with_view(|window, view, commands| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            let sent = commands.borrow().len();
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.feed(&b"history\r\n".repeat(200), false, cx);
+                    terminal.engine.as_mut().unwrap().scroll(5).unwrap();
+                    terminal.set_clipboard_writes(true);
+                    terminal.begin_snapshot(80, 24, false, true);
+                    terminal.snapshot_chunk(b"\x1b[?2004hreplaced");
+                    terminal.finish_snapshot(window, cx);
+                    // Live output reaches both. Only the replacement knows
+                    // what the program refers to, so it alone answers.
+                    terminal.feed(b" and live\x1b[6n\x1b]52;c;b25l\x07", false, cx);
+                    assert!(terminal.bracketed_paste());
+                    // Another state is on its way when the user goes on.
+                    terminal.begin_snapshot(80, 24, false, false);
+                    assert!(terminal.bracketed_paste());
+                });
+                window.draw(cx).clear(cx);
+                terminal.update(cx, |terminal, cx| {
+                    assert_eq!(terminal.scrollback().unwrap().behind(), 5);
+                    terminal.engine.as_mut().unwrap().scroll(-5).unwrap();
+                    terminal.redraw(cx);
+                });
+                window.draw(cx).clear(cx);
+                terminal.update(cx, |terminal, _| {
+                    assert!(terminal.replacement.is_none());
+                    let cursor = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                    assert_eq!((cursor.col, cursor.row), (17, 0));
+                });
+            });
+            let copied = window.update(|_, cx| cx.read_from_clipboard()?.text());
+            assert_eq!(copied.as_deref(), Some("one"));
+            assert!(matches!(
+                &commands.borrow()[sent..],
+                [Command::Input { bytes, .. }] if bytes == b"\x1b[1;18R"
+            ));
         });
     }
 
