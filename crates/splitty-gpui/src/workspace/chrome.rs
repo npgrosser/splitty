@@ -83,6 +83,494 @@ impl GroupTarget {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum GroupCommand {
+    NewTab,
+    Scratchpad,
+    Split(Axis),
+    Float,
+    Maximize,
+}
+
+impl Workspace {
+    pub(super) fn group_command(
+        &mut self,
+        target: &GroupTarget,
+        action: GroupCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = self.selected_model() else {
+            return;
+        };
+        if !target.valid_for(model) {
+            self.status = "Group changed; action was not sent".into();
+            cx.notify();
+            return;
+        }
+        match action {
+            GroupCommand::NewTab => {
+                self.send_captured(
+                    target.pane.source_token(),
+                    Command::Tab {
+                        screen: model.screen_key(&target.pane.screen_id),
+                        pane: target.pane.pane_id.clone(),
+                    },
+                    cx,
+                );
+            }
+            GroupCommand::Scratchpad => {
+                self.toggle_scratchpad(&target.pane.pane_id, window, cx);
+                return;
+            }
+            GroupCommand::Split(axis) => {
+                if !model.is_root_pane(&target.pane.pane_id) {
+                    return;
+                }
+                self.send_captured(
+                    target.pane.source_token(),
+                    Command::Split {
+                        screen: model.screen_key(&target.pane.screen_id),
+                        pane: target.pane.pane_id.clone(),
+                        axis,
+                    },
+                    cx,
+                );
+            }
+            GroupCommand::Float => {
+                if !model.can_float_pane(&target.pane) {
+                    return;
+                }
+                let request_id = Uuid::new_v4();
+                self.submit_float_action(
+                    target.pane.source_token(),
+                    request_id,
+                    Command::FloatPane {
+                        request_id,
+                        source: target.pane.clone(),
+                    },
+                    true,
+                    cx,
+                );
+            }
+            GroupCommand::Maximize => {
+                let restoring = model.maximized_slot_id() == Some(target.slot.as_str());
+                let (slot, pane) = if restoring {
+                    (None, None)
+                } else {
+                    (Some(target.slot.clone()), Some(target.pane.pane_id.clone()))
+                };
+                match self.commands.try_send(WorkerCommand::new(
+                    target.pane.source_token(),
+                    Command::SetMaximized {
+                        screen: target.pane.screen_id.clone(),
+                        connection: target.pane.connection_id,
+                        slot,
+                        pane,
+                    },
+                )) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        self.status = format!("Action not sent: {error}");
+                        cx.notify();
+                    }
+                }
+            }
+        }
+        self.focus_current(window, cx);
+    }
+
+    fn group_button(
+        weak: WeakEntity<Self>,
+        (id, label, icon): (String, &'static str, IconName),
+        disabled: bool,
+        target: Option<GroupTarget>,
+        action: GroupCommand,
+        focus_ring: bool,
+    ) -> AnyElement {
+        let selector = id.clone();
+        Button::new(SharedString::from(id))
+            .debug_selector(move || selector.clone())
+            .accessibility_label(label)
+            .tooltip(label)
+            .icon(Icon::new(icon))
+            .ghost()
+            .compact()
+            .xsmall()
+            .focus_ring(focus_ring)
+            .disabled(disabled)
+            .on_click(move |_, window, cx| {
+                if let Some(target) = &target {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.group_command(target, action.clone(), window, cx)
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_group_new_tab_actions(
+        &self,
+        slot: &str,
+        selected: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let remote = self.is_remote_selected();
+        let target = self
+            .selected_model()
+            .and_then(|model| GroupTarget::capture(model, slot, selected?))
+            .filter(|target| {
+                self.execution_token(target.pane.source_token().source_id())
+                    == Some(target.pane.source_token())
+            });
+        let weak = cx.entity().downgrade();
+        let mut actions = div()
+            .id(SharedString::from(format!("group-new-tab-actions-{slot}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .child(Self::group_button(
+                weak.clone(),
+                (
+                    format!("group-new-tab-{slot}"),
+                    "New tab in this group",
+                    IconName::Plus,
+                ),
+                target.is_none(),
+                target.clone(),
+                GroupCommand::NewTab,
+                focus_visible(cx),
+            ));
+        if !remote
+            || self
+                .selected_model()
+                .is_some_and(|m| !m.remote_agent_launchers().is_empty())
+        {
+            let trigger_selector = format!("shell-profile-trigger-{slot}");
+            let trigger_focus = window
+                .use_keyed_state(
+                    SharedString::from(format!("group-profile-trigger-focus-{slot}")),
+                    cx,
+                    |_, cx| cx.focus_handle().tab_stop(true),
+                )
+                .read(cx)
+                .clone();
+            let button = Button::new(SharedString::from(format!("group-profile-{slot}")))
+                .focus_ring(focus_visible(cx))
+                .debug_selector(move || trigger_selector.clone())
+                .track_focus(&trigger_focus)
+                .accessibility_label(if remote {
+                    "Start an agent on this host"
+                } else {
+                    "Choose shell profile for this group"
+                })
+                .tooltip(if remote {
+                    "Start an agent on this host"
+                } else {
+                    "Choose shell profile"
+                })
+                .icon(Icon::new(IconName::ChevronDown))
+                .ghost()
+                .compact()
+                .xsmall()
+                .disabled(target.is_none());
+            if let Some(picker_target) = target {
+                let picker_slot = slot.to_owned();
+                let close_focus = trigger_focus.clone();
+                let open = self.profile_picker_open_for(slot);
+                let content = self.profile_picker_content(slot, window, cx);
+                actions = actions.child(
+                    Popover::new(SharedString::from(format!("group-profile-popover-{slot}")))
+                        .anchor(Anchor::TopLeft)
+                        .open(open)
+                        .trigger(button)
+                        .on_open_change(move |open, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                if *open {
+                                    if this
+                                        .selected_model()
+                                        .is_some_and(|model| picker_target.valid_for(model))
+                                    {
+                                        this.toggle_profile_picker(
+                                            &picker_slot,
+                                            &picker_target.pane.pane_id,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                } else {
+                                    if this.dismiss_profile_picker(
+                                        &picker_slot,
+                                        &picker_target.pane,
+                                        window,
+                                        cx,
+                                    ) {
+                                        // Only the keyboard returns to the
+                                        // trigger; a click goes back to work.
+                                        if window.last_input_was_keyboard() {
+                                            close_focus.focus(window, cx);
+                                        } else {
+                                            this.focus_current(window, cx);
+                                        }
+                                    }
+                                }
+                            });
+                        })
+                        .content(move |_, _, _| {
+                            content.unwrap_or_else(|| div().into_any_element())
+                        }),
+                );
+            } else {
+                actions = actions.child(button);
+            }
+        }
+        actions.into_any_element()
+    }
+
+    pub(super) fn render_group_actions(
+        &self,
+        slot: &str,
+        selected: Option<&str>,
+        surface: Surface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let target = self
+            .selected_model()
+            .and_then(|model| GroupTarget::capture(model, slot, selected?))
+            .filter(|target| {
+                self.execution_token(target.pane.source_token().source_id())
+                    == Some(target.pane.source_token())
+            });
+        let can_float = target.as_ref().is_some_and(|target| {
+            self.selected_model()
+                .is_some_and(|model| model.can_float_pane(&target.pane))
+        });
+        let maximized = self
+            .selected_model()
+            .is_some_and(|model| model.maximized_slot_id() == Some(slot));
+        let tiled = surface == Surface::Tiled;
+        let compact = compact_group_actions(
+            self.current_layout_key(slot)
+                .and_then(|key| self.slot_bounds.get(&key))
+                .map(|bounds| bounds.size.width),
+            self.appearance.zoom.window_scale(),
+        );
+        // Like the web client, group actions show while the pointer is over
+        // their tab bar; a maximized group keeps its restore control visible.
+        let mut actions = div()
+            .id(SharedString::from(format!("group-actions-{slot}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .when(!maximized, |actions| {
+                actions
+                    .opacity(0.)
+                    .group_hover(screen_motion::TAB_BAR_GROUP, |style| style.opacity(1.))
+            });
+        if tiled {
+            if compact {
+                let menu_target = target.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("group-more-{slot}")))
+                        .accessibility_label("More group actions")
+                        .tooltip(if maximized {
+                            "Split or float this group"
+                        } else {
+                            "Split, float or maximize this group"
+                        })
+                        .icon(Icon::new(IconName::Ellipsis))
+                        .ghost()
+                        .compact()
+                        .xsmall()
+                        .focus_ring(focus_visible(cx))
+                        .selected(self.drawer_popover_is("group-more"))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let Some(target) = menu_target.clone() else {
+                                return;
+                            };
+                            let mut entries = Vec::new();
+                            for (key, label, icon, enabled, command) in [
+                                (
+                                    "scratchpad",
+                                    "Scratchpad",
+                                    IconName::FileText,
+                                    true,
+                                    GroupCommand::Scratchpad,
+                                ),
+                                (
+                                    "split-right",
+                                    "Split Right",
+                                    IconName::SquareSplitHorizontal,
+                                    true,
+                                    GroupCommand::Split(Axis::Horizontal),
+                                ),
+                                (
+                                    "split-below",
+                                    "Split Below",
+                                    IconName::SquareSplitVertical,
+                                    true,
+                                    GroupCommand::Split(Axis::Vertical),
+                                ),
+                                (
+                                    "float",
+                                    "Float Tab",
+                                    IconName::PanelsTopLeft,
+                                    can_float,
+                                    GroupCommand::Float,
+                                ),
+                                (
+                                    "maximize",
+                                    "Maximize Group",
+                                    IconName::Maximize,
+                                    true,
+                                    GroupCommand::Maximize,
+                                ),
+                            ] {
+                                let shown = match command {
+                                    GroupCommand::Split(_) => this.tab_prefs.show_split,
+                                    GroupCommand::Float => this.tab_prefs.show_float,
+                                    GroupCommand::Maximize => {
+                                        !maximized && this.tab_prefs.show_maximize
+                                    }
+                                    _ => true,
+                                };
+                                if !shown {
+                                    continue;
+                                }
+                                let target = target.clone();
+                                entries.push(
+                                    MenuEntry::new(key, label, move |this, window, cx| {
+                                        this.group_command(&target, command.clone(), window, cx)
+                                    })
+                                    .icon(icon)
+                                    .enabled(enabled),
+                                );
+                            }
+                            this.wheel_navigation.reset();
+                            this.drop_target = None;
+                            this.open_drawer_popover(
+                                PopoverKind::Actions(entries),
+                                PopoverAnchor::Pointer(event.position()),
+                                None,
+                                window,
+                                cx,
+                            );
+                            this.tag_drawer_popover("group-more");
+                        })),
+                );
+            } else {
+                for (suffix, label, icon, action) in [
+                    (
+                        "scratchpad",
+                        "Toggle scratchpad",
+                        IconName::FileText,
+                        GroupCommand::Scratchpad,
+                    ),
+                    (
+                        "split-right",
+                        "Split this group right",
+                        IconName::SquareSplitHorizontal,
+                        GroupCommand::Split(Axis::Horizontal),
+                    ),
+                    (
+                        "split-below",
+                        "Split this group below",
+                        IconName::SquareSplitVertical,
+                        GroupCommand::Split(Axis::Vertical),
+                    ),
+                ] {
+                    if matches!(action, GroupCommand::Split(_)) && !self.tab_prefs.show_split {
+                        continue;
+                    }
+                    actions = actions.child(Self::group_button(
+                        cx.entity().downgrade(),
+                        (format!("group-{suffix}-{slot}"), label, icon),
+                        target.is_none(),
+                        target.clone(),
+                        action,
+                        focus_visible(cx),
+                    ));
+                }
+                if self.tab_prefs.show_float {
+                    actions = actions.child(Self::group_button(
+                        cx.entity().downgrade(),
+                        (
+                            format!("group-float-{slot}"),
+                            "Float this tab",
+                            IconName::PanelsTopLeft,
+                        ),
+                        !can_float,
+                        target.clone(),
+                        GroupCommand::Float,
+                        focus_visible(cx),
+                    ));
+                }
+                if !maximized && self.tab_prefs.show_maximize {
+                    actions = actions.child(Self::group_button(
+                        cx.entity().downgrade(),
+                        (
+                            format!("group-maximize-{slot}"),
+                            "Maximize this group",
+                            IconName::Maximize,
+                        ),
+                        target.is_none(),
+                        target.clone(),
+                        GroupCommand::Maximize,
+                        focus_visible(cx),
+                    ));
+                }
+            }
+            if maximized {
+                let restore_target = target.clone();
+                let weak = cx.entity().downgrade();
+                let (state_text, restore_label) = maximized_chrome_copy(compact);
+                actions = actions
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("group-maximized-state-{slot}")))
+                            .debug_selector(|| "group-maximized-state".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(state_text),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("group-restore-{slot}")))
+                            .debug_selector(|| "group-restore-button".into())
+                            .label(restore_label)
+                            .accessibility_label("Restore layout")
+                            .tooltip("Restore layout")
+                            .icon(Icon::new(IconName::Minimize))
+                            .outline()
+                            .compact()
+                            .xsmall()
+                            .disabled(restore_target.is_none())
+                            .on_click(move |_, window, cx| {
+                                if let Some(target) = &restore_target {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.group_command(
+                                            target,
+                                            GroupCommand::Maximize,
+                                            window,
+                                            cx,
+                                        )
+                                    });
+                                }
+                            }),
+                    );
+            }
+        }
+        actions.into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{compact_group_actions, maximized_chrome_copy, selected_slot_matches};
@@ -573,493 +1061,5 @@ pub(super) mod view_tests {
                 assert_eq!(source.presentation_root().unwrap().id().as_str(), "split");
             });
         });
-    }
-}
-
-#[derive(Clone)]
-pub(super) enum GroupCommand {
-    NewTab,
-    Scratchpad,
-    Split(Axis),
-    Float,
-    Maximize,
-}
-
-impl Workspace {
-    pub(super) fn group_command(
-        &mut self,
-        target: &GroupTarget,
-        action: GroupCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(model) = self.selected_model() else {
-            return;
-        };
-        if !target.valid_for(model) {
-            self.status = "Group changed; action was not sent".into();
-            cx.notify();
-            return;
-        }
-        match action {
-            GroupCommand::NewTab => {
-                self.send_captured(
-                    target.pane.source_token(),
-                    Command::Tab {
-                        screen: model.screen_key(&target.pane.screen_id),
-                        pane: target.pane.pane_id.clone(),
-                    },
-                    cx,
-                );
-            }
-            GroupCommand::Scratchpad => {
-                self.toggle_scratchpad(&target.pane.pane_id, window, cx);
-                return;
-            }
-            GroupCommand::Split(axis) => {
-                if !model.is_root_pane(&target.pane.pane_id) {
-                    return;
-                }
-                self.send_captured(
-                    target.pane.source_token(),
-                    Command::Split {
-                        screen: model.screen_key(&target.pane.screen_id),
-                        pane: target.pane.pane_id.clone(),
-                        axis,
-                    },
-                    cx,
-                );
-            }
-            GroupCommand::Float => {
-                if !model.can_float_pane(&target.pane) {
-                    return;
-                }
-                let request_id = Uuid::new_v4();
-                self.submit_float_action(
-                    target.pane.source_token(),
-                    request_id,
-                    Command::FloatPane {
-                        request_id,
-                        source: target.pane.clone(),
-                    },
-                    true,
-                    cx,
-                );
-            }
-            GroupCommand::Maximize => {
-                let restoring = model.maximized_slot_id() == Some(target.slot.as_str());
-                let (slot, pane) = if restoring {
-                    (None, None)
-                } else {
-                    (Some(target.slot.clone()), Some(target.pane.pane_id.clone()))
-                };
-                match self.commands.try_send(WorkerCommand::new(
-                    target.pane.source_token(),
-                    Command::SetMaximized {
-                        screen: target.pane.screen_id.clone(),
-                        connection: target.pane.connection_id,
-                        slot,
-                        pane,
-                    },
-                )) {
-                    Ok(()) => {}
-                    Err(error) => {
-                        self.status = format!("Action not sent: {error}");
-                        cx.notify();
-                    }
-                }
-            }
-        }
-        self.focus_current(window, cx);
-    }
-
-    fn group_button(
-        weak: WeakEntity<Self>,
-        (id, label, icon): (String, &'static str, IconName),
-        disabled: bool,
-        target: Option<GroupTarget>,
-        action: GroupCommand,
-        focus_ring: bool,
-    ) -> AnyElement {
-        let selector = id.clone();
-        Button::new(SharedString::from(id))
-            .debug_selector(move || selector.clone())
-            .accessibility_label(label)
-            .tooltip(label)
-            .icon(Icon::new(icon))
-            .ghost()
-            .compact()
-            .xsmall()
-            .focus_ring(focus_ring)
-            .disabled(disabled)
-            .on_click(move |_, window, cx| {
-                if let Some(target) = &target {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.group_command(target, action.clone(), window, cx)
-                    });
-                }
-            })
-            .into_any_element()
-    }
-
-    pub(super) fn render_group_new_tab_actions(
-        &self,
-        slot: &str,
-        selected: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let remote = self.is_remote_selected();
-        let target = self
-            .selected_model()
-            .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| {
-                self.execution_token(target.pane.source_token().source_id())
-                    == Some(target.pane.source_token())
-            });
-        let weak = cx.entity().downgrade();
-        let mut actions = div()
-            .id(SharedString::from(format!("group-new-tab-actions-{slot}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_1()
-            .child(Self::group_button(
-                weak.clone(),
-                (
-                    format!("group-new-tab-{slot}"),
-                    "New tab in this group",
-                    IconName::Plus,
-                ),
-                target.is_none(),
-                target.clone(),
-                GroupCommand::NewTab,
-                focus_visible(cx),
-            ));
-        if !remote
-            || self
-                .selected_model()
-                .is_some_and(|m| !m.remote_agent_launchers().is_empty())
-        {
-            let trigger_selector = format!("shell-profile-trigger-{slot}");
-            let trigger_focus = window
-                .use_keyed_state(
-                    SharedString::from(format!("group-profile-trigger-focus-{slot}")),
-                    cx,
-                    |_, cx| cx.focus_handle().tab_stop(true),
-                )
-                .read(cx)
-                .clone();
-            let button = Button::new(SharedString::from(format!("group-profile-{slot}")))
-                .focus_ring(focus_visible(cx))
-                .debug_selector(move || trigger_selector.clone())
-                .track_focus(&trigger_focus)
-                .accessibility_label(if remote {
-                    "Start an agent on this host"
-                } else {
-                    "Choose shell profile for this group"
-                })
-                .tooltip(if remote {
-                    "Start an agent on this host"
-                } else {
-                    "Choose shell profile"
-                })
-                .icon(Icon::new(IconName::ChevronDown))
-                .ghost()
-                .compact()
-                .xsmall()
-                .disabled(target.is_none());
-            if let Some(picker_target) = target {
-                let picker_slot = slot.to_owned();
-                let close_focus = trigger_focus.clone();
-                let open = self.profile_picker_open_for(slot);
-                let content = self.profile_picker_content(slot, window, cx);
-                actions = actions.child(
-                    Popover::new(SharedString::from(format!("group-profile-popover-{slot}")))
-                        .anchor(Anchor::TopLeft)
-                        .open(open)
-                        .trigger(button)
-                        .on_open_change(move |open, window, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                if *open {
-                                    if this
-                                        .selected_model()
-                                        .is_some_and(|model| picker_target.valid_for(model))
-                                    {
-                                        this.toggle_profile_picker(
-                                            &picker_slot,
-                                            &picker_target.pane.pane_id,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                } else {
-                                    if this.dismiss_profile_picker(
-                                        &picker_slot,
-                                        &picker_target.pane,
-                                        window,
-                                        cx,
-                                    ) {
-                                        // Only the keyboard returns to the
-                                        // trigger; a click goes back to work.
-                                        if window.last_input_was_keyboard() {
-                                            close_focus.focus(window, cx);
-                                        } else {
-                                            this.focus_current(window, cx);
-                                        }
-                                    }
-                                }
-                            });
-                        })
-                        .content(move |_, _, _| {
-                            content.unwrap_or_else(|| div().into_any_element())
-                        }),
-                );
-            } else {
-                actions = actions.child(button);
-            }
-        }
-        actions.into_any_element()
-    }
-
-    pub(super) fn render_group_actions(
-        &self,
-        slot: &str,
-        selected: Option<&str>,
-        surface: Surface,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let target = self
-            .selected_model()
-            .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| {
-                self.execution_token(target.pane.source_token().source_id())
-                    == Some(target.pane.source_token())
-            });
-        let can_float = target.as_ref().is_some_and(|target| {
-            self.selected_model()
-                .is_some_and(|model| model.can_float_pane(&target.pane))
-        });
-        let maximized = self
-            .selected_model()
-            .is_some_and(|model| model.maximized_slot_id() == Some(slot));
-        let tiled = surface == Surface::Tiled;
-        let compact = compact_group_actions(
-            self.current_layout_key(slot)
-                .and_then(|key| self.slot_bounds.get(&key))
-                .map(|bounds| bounds.size.width),
-            self.appearance.zoom.window_scale(),
-        );
-        // Like the web client, group actions show while the pointer is over
-        // their tab bar; a maximized group keeps its restore control visible.
-        let mut actions = div()
-            .id(SharedString::from(format!("group-actions-{slot}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_1()
-            .when(!maximized, |actions| {
-                actions
-                    .opacity(0.)
-                    .group_hover(screen_motion::TAB_BAR_GROUP, |style| style.opacity(1.))
-            });
-        if tiled {
-            if compact {
-                let menu_target = target.clone();
-                actions = actions.child(
-                    Button::new(SharedString::from(format!("group-more-{slot}")))
-                        .accessibility_label("More group actions")
-                        .tooltip(if maximized {
-                            "Split or float this group"
-                        } else {
-                            "Split, float or maximize this group"
-                        })
-                        .icon(Icon::new(IconName::Ellipsis))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .focus_ring(focus_visible(cx))
-                        .selected(self.drawer_popover_is("group-more"))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            let Some(target) = menu_target.clone() else {
-                                return;
-                            };
-                            let mut entries = Vec::new();
-                            for (key, label, icon, enabled, command) in [
-                                (
-                                    "scratchpad",
-                                    "Scratchpad",
-                                    IconName::FileText,
-                                    true,
-                                    GroupCommand::Scratchpad,
-                                ),
-                                (
-                                    "split-right",
-                                    "Split Right",
-                                    IconName::SquareSplitHorizontal,
-                                    true,
-                                    GroupCommand::Split(Axis::Horizontal),
-                                ),
-                                (
-                                    "split-below",
-                                    "Split Below",
-                                    IconName::SquareSplitVertical,
-                                    true,
-                                    GroupCommand::Split(Axis::Vertical),
-                                ),
-                                (
-                                    "float",
-                                    "Float Tab",
-                                    IconName::PanelsTopLeft,
-                                    can_float,
-                                    GroupCommand::Float,
-                                ),
-                                (
-                                    "maximize",
-                                    "Maximize Group",
-                                    IconName::Maximize,
-                                    true,
-                                    GroupCommand::Maximize,
-                                ),
-                            ] {
-                                let shown = match command {
-                                    GroupCommand::Split(_) => this.tab_prefs.show_split,
-                                    GroupCommand::Float => this.tab_prefs.show_float,
-                                    GroupCommand::Maximize => {
-                                        !maximized && this.tab_prefs.show_maximize
-                                    }
-                                    _ => true,
-                                };
-                                if !shown {
-                                    continue;
-                                }
-                                let target = target.clone();
-                                entries.push(
-                                    MenuEntry::new(key, label, move |this, window, cx| {
-                                        this.group_command(&target, command.clone(), window, cx)
-                                    })
-                                    .icon(icon)
-                                    .enabled(enabled),
-                                );
-                            }
-                            this.wheel_navigation.reset();
-                            this.drop_target = None;
-                            this.open_drawer_popover(
-                                PopoverKind::Actions(entries),
-                                PopoverAnchor::Pointer(event.position()),
-                                None,
-                                window,
-                                cx,
-                            );
-                            this.tag_drawer_popover("group-more");
-                        })),
-                );
-            } else {
-                for (suffix, label, icon, action) in [
-                    (
-                        "scratchpad",
-                        "Toggle scratchpad",
-                        IconName::FileText,
-                        GroupCommand::Scratchpad,
-                    ),
-                    (
-                        "split-right",
-                        "Split this group right",
-                        IconName::SquareSplitHorizontal,
-                        GroupCommand::Split(Axis::Horizontal),
-                    ),
-                    (
-                        "split-below",
-                        "Split this group below",
-                        IconName::SquareSplitVertical,
-                        GroupCommand::Split(Axis::Vertical),
-                    ),
-                ] {
-                    if matches!(action, GroupCommand::Split(_)) && !self.tab_prefs.show_split {
-                        continue;
-                    }
-                    actions = actions.child(Self::group_button(
-                        cx.entity().downgrade(),
-                        (format!("group-{suffix}-{slot}"), label, icon),
-                        target.is_none(),
-                        target.clone(),
-                        action,
-                        focus_visible(cx),
-                    ));
-                }
-                if self.tab_prefs.show_float {
-                    actions = actions.child(Self::group_button(
-                        cx.entity().downgrade(),
-                        (
-                            format!("group-float-{slot}"),
-                            "Float this tab",
-                            IconName::PanelsTopLeft,
-                        ),
-                        !can_float,
-                        target.clone(),
-                        GroupCommand::Float,
-                        focus_visible(cx),
-                    ));
-                }
-                if !maximized && self.tab_prefs.show_maximize {
-                    actions = actions.child(Self::group_button(
-                        cx.entity().downgrade(),
-                        (
-                            format!("group-maximize-{slot}"),
-                            "Maximize this group",
-                            IconName::Maximize,
-                        ),
-                        target.is_none(),
-                        target.clone(),
-                        GroupCommand::Maximize,
-                        focus_visible(cx),
-                    ));
-                }
-            }
-            if maximized {
-                let restore_target = target.clone();
-                let weak = cx.entity().downgrade();
-                let (state_text, restore_label) = maximized_chrome_copy(compact);
-                actions = actions
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("group-maximized-state-{slot}")))
-                            .debug_selector(|| "group-maximized-state".into())
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(state_text),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("group-restore-{slot}")))
-                            .debug_selector(|| "group-restore-button".into())
-                            .label(restore_label)
-                            .accessibility_label("Restore layout")
-                            .tooltip("Restore layout")
-                            .icon(Icon::new(IconName::Minimize))
-                            .outline()
-                            .compact()
-                            .xsmall()
-                            .disabled(restore_target.is_none())
-                            .on_click(move |_, window, cx| {
-                                if let Some(target) = &restore_target {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.group_command(
-                                            target,
-                                            GroupCommand::Maximize,
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }
-                            }),
-                    );
-            }
-        }
-        actions.into_any_element()
     }
 }
