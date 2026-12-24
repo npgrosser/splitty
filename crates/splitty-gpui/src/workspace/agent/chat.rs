@@ -1093,7 +1093,10 @@ impl Panel {
             }
             list = list.child(centered(item.child(self.message(e, s, times[i], cx))));
         }
-        let pending = self.pending.iter().filter(|p| p.entry.session == s.address);
+        // Those of a new conversation that is about to get this name as well.
+        let here = [Some(&s.address), self.draft_for.as_ref()];
+        let pending = self.pending.iter();
+        let pending = pending.filter(|p| here.contains(&Some(&p.entry.session)));
         if empty && (filtered || self.unclear() || pending.clone().next().is_none()) {
             let text = if filtered {
                 Some("No matching messages")
@@ -1524,20 +1527,19 @@ impl Panel {
             let label = if self.media.reading {
                 "Reading images…"
             } else if self.sending {
-                match self.eager {
-                    true => "Goes out next",
-                    false => "Sending…",
+                match self.held {
+                    Some(_) => "Goes out next",
+                    None => "Sending…",
                 }
             } else if starting {
-                match self.eager {
-                    true => "Goes out as soon as the agent is up",
-                    false => "",
+                match self.held {
+                    Some(_) => "Goes out as soon as the agent is up",
+                    None => "",
                 }
+            } else if self.held.is_some() {
+                "Goes out after a check of the terminal"
             } else if self.restoring.is_some() {
-                match self.eager {
-                    true => "Goes out after a check of the terminal",
-                    false => "Checking the terminal…",
-                }
+                "Checking the terminal…"
             } else if native && !photos.is_empty() {
                 "Remove the images to run a command"
             } else if !ready {

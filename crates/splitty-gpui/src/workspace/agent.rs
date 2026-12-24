@@ -1,6 +1,7 @@
 //! An alternative surface for a live terminal. Its subscription and
 //! terminal entity remain owned by PaneView in both modes.
 mod chat;
+mod held;
 mod live;
 mod media;
 mod menu;
@@ -18,7 +19,10 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
+use held::Held;
 use live::{Live, Stage};
+#[cfg(all(test, feature = "ui-test-support"))]
+pub(super) use menu::fixture_process;
 pub(super) use menu::Agents;
 use splitty_client_core::agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
@@ -217,7 +221,10 @@ impl Workspace {
                 release_terminal(view, cx);
                 // Drafts are there again when the integration is.
                 if let Some(panel) = view.agent.as_ref().filter(|p| p.read(cx).has_drafts(cx)) {
-                    panel.update(cx, |panel, _| panel.suspend());
+                    panel.update(cx, |panel, cx| {
+                        panel.drop_held(held::LEFT, cx);
+                        panel.suspend();
+                    });
                 } else {
                     view.agent = None;
                     view.agent_route = Uuid::new_v4().to_string();
@@ -256,7 +263,7 @@ impl Workspace {
     /// With the setting on, an agent opens its chat once: at once when it has
     /// just started, otherwise when the chat is complete.
     pub(super) fn watch_agent_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut open: Vec<(TerminalToken, Option<String>)> = Vec::new();
+        let mut open: Vec<(TerminalToken, Option<worker::Row>)> = Vec::new();
         let mut prepare: Vec<(bool, PaneKey)> = Vec::new();
         for key in self.panes.keys().cloned().collect::<Vec<_>>() {
             let Some(view) = self.panes.get(&key) else {
@@ -302,7 +309,7 @@ impl Workspace {
                     match new {
                         _ if !chat => Start::Settled,
                         Some(row) => {
-                            open.push((view.route.clone(), Some(row.backend.clone())));
+                            open.push((view.route.clone(), Some(row.clone())));
                             Start::Opening
                         }
                         None => {
@@ -347,8 +354,10 @@ impl Workspace {
                     let typing = this.show_agent_surface(&route, true, window, cx);
                     let view = this.panes.get(&route.pane_key());
                     let panel = view.filter(|v| v.show_agent).and_then(|v| v.agent.clone());
-                    if let Some((panel, cli)) = panel.zip(new) {
-                        panel.update(cx, |panel, cx| panel.starts(&cli, window, cx));
+                    if let Some((panel, row)) = panel.zip(new) {
+                        panel.update(cx, |panel, cx| {
+                            panel.starts(&row.backend, row.process, window, cx)
+                        });
                         // Its composer is there only now.
                         if typing {
                             this.focus_current(window, cx);
@@ -536,6 +545,9 @@ impl Workspace {
         panel.update(cx, |panel, cx| {
             panel.close_picture(window, cx);
             panel.refocus |= shown;
+            if !shown {
+                panel.drop_held(held::LEFT, cx);
+            }
         });
         self.rest_agents(cx);
         // A quiet terminal reports nothing new, so tell the chat what it said.
@@ -618,7 +630,7 @@ pub(super) struct Panel {
     starting: Option<live::Starting>,
     /// The draft goes out as soon as the terminal can take it, unless it
     /// changes before.
-    eager: bool,
+    held: Option<Held>,
     owner: WeakEntity<Workspace>,
     route: TerminalToken,
     host: Option<String>,
@@ -652,6 +664,10 @@ pub(super) struct Panel {
     completion: usize,
     dismissed: bool,
     draft_for: Option<Address>,
+    /// The process of the new conversation that the composer belonged to.
+    new_in: Option<worker::Identity>,
+    /// Where the words in the composer were written, if they went along.
+    carried: Option<Address>,
     /// What was on display when each subagent was opened. None stands for the
     /// conversation that the host found in the terminal.
     opened_from: HashMap<Address, Option<Address>>,
@@ -744,7 +760,7 @@ impl Panel {
                 // history, which does not depend on the draft.
                 InputEvent::Change => {
                     this.dismissed = false;
-                    this.eager = false;
+                    (this.held, this.carried) = (None, None);
                     this.settings.open = false;
                     this.settings.notice = None;
                     this.completion = 0;
@@ -785,7 +801,11 @@ impl Panel {
             let _ = this.update(cx, |this, cx| {
                 this.restoring = None;
                 this.awaited = None;
-                this.problem = Some("Chat history is unavailable. The terminal works.".into());
+                let lost = "Chat history is unavailable. The terminal works.";
+                this.problem = Some(match this.held.take() {
+                    Some(_) => format!("Not sent. {lost}").into(),
+                    None => lost.into(),
+                });
                 this.frame = Arc::default();
                 cx.notify();
             });
@@ -794,7 +814,7 @@ impl Panel {
             owner,
             launch: None,
             starting: None,
-            eager: false,
+            held: None,
             route,
             host,
             pid,
@@ -818,6 +838,8 @@ impl Panel {
             completion: 0,
             dismissed: false,
             draft_for: None,
+            new_in: None,
+            carried: None,
             opened_from: HashMap::new(),
             press: None,
             rows: Default::default(),
@@ -855,7 +877,7 @@ impl Panel {
 
     /// Something of this chat is on its way through the terminal or the host.
     fn under_way(&self) -> bool {
-        let waits = self.eager || self.starting.is_some() || !self.pending.is_empty();
+        let waits = self.held.is_some() || self.starting.is_some() || !self.pending.is_empty();
         waits || self.sending || self.settings.applying || self.media.busy()
     }
 
@@ -924,10 +946,14 @@ impl Panel {
                 Some(t) => row
                     .and_then(|r| r.session.as_ref())
                     .is_some_and(|s| s.address == t.address && s.state.stale != Some(true)),
-                // A new conversation has no address.
+                // A new conversation has no address, only its process.
                 None => {
+                    let new = |r: &worker::Row| {
+                        r.shown == Some(Shown::New) && r.process == self.frame.process
+                    };
                     self.frame.shown == Some(Shown::New)
-                        && row.is_some_and(|r| r.shown == self.frame.shown)
+                        && self.frame.process.is_some()
+                        && row.is_some_and(new)
                 }
             };
             self.restoring = Some((seq.wrapping_add(1), same));
@@ -945,14 +971,14 @@ impl Panel {
         let quiet = *old == *next;
         let before = self.stage();
         let place = place(&next);
-        if let Some(place) = &place {
+        if place.is_some() {
             let new = !self.seen && self.live.no_line();
             if let Some(launch) = self.launch.filter(|_| new) {
                 self.starting = Some(live::Starting::new(launch.cli.id(), cx));
             }
             self.seen = true;
-            self.settle_in(place, window, cx);
         }
+        let notice = self.settle_in(&next, window, cx);
         for (id, entry) in settle(&mut self.pending, &mut self.settled, &next.entries) {
             self.media.recorded(&id, &entry);
         }
@@ -977,6 +1003,9 @@ impl Panel {
             self.flash = None;
             self.problem = None;
             self.expanded.clear();
+        }
+        if let Some(notice) = notice {
+            self.problem = Some(notice.into());
         }
         self.sync_images(&next);
         self.texts
@@ -1037,37 +1066,6 @@ impl Panel {
                 });
             }));
         }
-    }
-
-    /// Show the draft of this conversation. A new conversation gets its
-    /// address with the first message and takes what was written before.
-    fn settle_in(&mut self, place: &Address, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(new) = self
-            .draft_for
-            .clone()
-            .filter(|old| old.id() == NEW && old != place && old.backend() == place.backend())
-        {
-            for p in self.pending.iter_mut().filter(|p| p.entry.session == new) {
-                p.entry.session = place.clone();
-            }
-            let (own, before) = (self.media.count(&new), self.media.count(place));
-            self.media.rename(&new, place);
-            if own > 0 && before > 0 {
-                let text = self.draft.read(cx).value();
-                let text = media::renumber(&text, own, |n| Some(n + before));
-                self.set_draft(text.into(), window, cx);
-            }
-            if self.doubtful.remove(&new) {
-                self.doubtful.insert(place.clone());
-            }
-            self.draft_for = Some(place.clone());
-            if let Some(older) = self.drafts.remove(place) {
-                let draft = self.join(&older, &self.draft.read(cx).value());
-                self.set_draft(draft, window, cx);
-            }
-            return;
-        }
-        self.select_draft(place, window, cx);
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -1354,7 +1352,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         let mut next = (*self.frame).clone();
-        next.shown = shown;
+        (next.shown, next.ready) = (shown, true);
         if matches!(shown, None | Some(Shown::Unclear | Shown::New)) {
             next.target = None;
             next.entries.clear();
@@ -1399,6 +1397,17 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// What the chat says above its composer.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn notice(&self) -> &str {
+        self.problem.as_deref().unwrap_or_default()
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn selected_message(&self) -> Option<&str> {
         self.anchor.as_deref()
     }
@@ -1433,8 +1442,7 @@ impl Panel {
         if self.draft_for.as_ref() == Some(address) {
             return;
         }
-        // Enter was meant for the other one.
-        self.eager = false;
+        self.held = None;
         if let Some(old) = self.draft_for.replace(address.clone()) {
             let text = self.draft.read(cx).value();
             if !text.is_empty() {
@@ -1521,24 +1529,6 @@ impl Panel {
         self.checking() || self.sending || self.settings.applying || self.media.busy()
     }
 
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.holds() {
-            let text = !self.draft.read(cx).value().trim().is_empty();
-            self.eager = text || !self.draft_images().is_empty();
-            return cx.notify();
-        }
-        self.submit(window, cx);
-    }
-
-    /// Enter counts, but the terminal cannot take the message yet.
-    fn holds(&self) -> bool {
-        match self.stage() {
-            Stage::Starting => true,
-            Stage::Chat => self.sending || self.restoring.is_some(),
-            _ => false,
-        }
-    }
-
     /// The CLI's own list of sessions, inside the chat like any dialog.
     fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stage() != Stage::Chat || self.busy() {
@@ -1598,6 +1588,7 @@ impl Panel {
             self.problem = Some(typing::Refusal::NotReady.message().into());
             return cx.notify();
         }
+        self.held = None;
         self.arrange_images(window, cx);
         let text = typing::clean(&self.draft.read(cx).value());
         let place = self.draft_for.clone().filter(|_| !command);
@@ -1696,7 +1687,7 @@ impl Panel {
                     let _ = this.update_in(cx, |this, window, cx| {
                         let before = this.stage();
                         this.sending = false;
-                        this.eager = false;
+                        this.held = None;
                         this.moved(before, window, cx);
                         this.problem = Some(problem);
                         this.pending.retain(|p| p.entry.id != id);
@@ -1727,7 +1718,7 @@ impl Panel {
                     }
                     Err(refusal) => {
                         this.problem = Some(refusal.message().into());
-                        this.eager = false;
+                        this.held = None;
                         // What went wrong is on the screen.
                         this.live.failing |= !this.live.pinned;
                         this.live.pinned = true;
@@ -1938,9 +1929,10 @@ impl Panel {
         }
     }
 
-    /// A placeholder until the CLI has recorded the first message.
+    /// A placeholder until the CLI has recorded the first message, and while
+    /// it starts.
     fn session(&self) -> Option<std::borrow::Cow<'_, Session>> {
-        if let Some(session) = self.frame.selected() {
+        if let Some(session) = self.frame.selected().filter(|_| self.starting.is_none()) {
             return Some(std::borrow::Cow::Borrowed(session));
         }
         let mut session = Session::new(

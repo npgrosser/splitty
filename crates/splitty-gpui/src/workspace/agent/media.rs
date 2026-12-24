@@ -329,10 +329,15 @@ impl Media {
         }
     }
 
-    pub fn rename(&mut self, old: &Address, new: &Address) {
+    /// The pictures of a draft go along to another conversation.
+    pub fn carry(&mut self, old: &Address, new: &Address) {
         if let Some(photos) = self.drafts.remove(old) {
             self.drafts.entry(new.clone()).or_default().extend(photos);
         }
+    }
+
+    /// The new conversation, whose messages have pictures, has got its name.
+    pub fn rename(&mut self, old: &Address, new: &Address) {
         for sent in self.sent.iter_mut().filter(|s| s.address == *old) {
             sent.address = new.clone();
         }

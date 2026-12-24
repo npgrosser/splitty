@@ -47,6 +47,10 @@ pub(super) struct Starting {
 }
 
 impl Starting {
+    pub fn cli(&self) -> &str {
+        &self.cli
+    }
+
     pub fn new(cli: &str, cx: &mut Context<Panel>) -> Self {
         Self {
             cli: cli.to_owned(),
@@ -160,13 +164,14 @@ impl Panel {
                     .or_else(|| Some(f.selected()?.backend.as_str()))
             })
             // The host's first answer is on its way.
-            .or_else(|| Some(self.starting.as_ref()?.cli.as_str()))
+            .or_else(|| Some(self.starting.as_ref()?.cli()))
     }
 
     /// The chat of a CLI that has started this instant.
     pub(in crate::workspace) fn starts(
         &mut self,
         cli: &str,
+        process: Option<worker::Identity>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -174,7 +179,7 @@ impl Panel {
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
         starting.before = screen.map(|s| s.rows);
         self.starting = Some(starting);
-        self.eager = false;
+        self.held = None;
         self.live.lost = false;
         self.live.missing = None;
         // Nothing of an earlier conversation belongs to this one, and what is
@@ -183,6 +188,7 @@ impl Panel {
         let frame = Frame {
             foreground: Some(cli.to_owned()),
             shown: Some(Shown::New),
+            process,
             resume_sequence: self.frame.resume_sequence,
             manual_resume: self.frame.manual_resume,
             ..Frame::default()
@@ -238,7 +244,7 @@ impl Panel {
         self.unknown() || (silent && nothing && f.selected().is_some_and(|s| s.can_read))
     }
 
-    fn given_up(&self) -> bool {
+    pub(super) fn given_up(&self) -> bool {
         matches!(self.live.unclear, Some(None))
     }
 
@@ -485,17 +491,6 @@ impl Panel {
         self.strayed |= self.stage() != Stage::Chat;
         if self.has_focus(window, cx) {
             self.refocus = true;
-        }
-    }
-
-    /// A message that was held goes out as soon as it can, in sight or not.
-    pub(super) fn release_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.eager && !self.holds() {
-            self.eager = false;
-            // After a question or a list of sessions it is up to the user.
-            if self.stage() == Stage::Chat {
-                cx.defer_in(window, |panel, window, cx| panel.send(window, cx));
-            }
         }
     }
 

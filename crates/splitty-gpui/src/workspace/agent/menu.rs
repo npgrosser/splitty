@@ -822,6 +822,12 @@ impl Workspace {
     }
 }
 
+/// The agent of the fixtures, or another one with the same number.
+#[cfg(all(test, feature = "ui-test-support"))]
+pub(in crate::workspace) fn fixture_process(start: u64) -> worker::Identity {
+    serde_json::from_value(serde_json::json!({"pid": 40, "start": start})).unwrap()
+}
+
 #[cfg(all(test, feature = "ui-test-support"))]
 impl Workspace {
     /// The answer of a host that finds no agent.
@@ -836,6 +842,16 @@ impl Workspace {
         for source in self.agents.sources.values_mut() {
             for row in &mut Arc::get_mut(&mut source.index).unwrap().rows {
                 row.session = Some(session.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    /// The agents in these terminals have no conversation yet.
+    pub(in crate::workspace) fn fixture_new(&mut self, cx: &mut Context<Self>) {
+        for source in self.agents.sources.values_mut() {
+            for row in &mut Arc::get_mut(&mut source.index).unwrap().rows {
+                (row.shown, row.session) = (Some(Shown::New), None);
             }
         }
         cx.notify();
@@ -878,7 +894,7 @@ impl Workspace {
                 compare: false,
                 interactive: true,
                 fresh: Some(fresh),
-                process: None,
+                process: Some(fixture_process(123)),
                 backend: "claude".into(),
                 session: None,
                 at: None,

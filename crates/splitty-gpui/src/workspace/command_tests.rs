@@ -8,7 +8,7 @@ use gpui_kit::{
     point, px, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
     VisualTestContext,
 };
-use splitty_client_core::agent::{Frame, Shown};
+use splitty_client_core::agent::{Age, Frame, Shown};
 use splitty_client_core::workspace::WindowWorkspace;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
@@ -1980,11 +1980,39 @@ fn chat_of(
 
 /// A current host found the conversation in the terminal.
 fn found(frame: &mut Frame) {
+    use agentctl_protocol::{Address, Session, SessionState, Status};
+    if frame.sessions.is_empty() {
+        let address = Address::new("claude", "test").unwrap();
+        let mut session = Session::new(address, SessionState::new(Status::Idle));
+        session.can_read = true;
+        frame.sessions.push(session);
+    }
+    frame.ready = true;
     let address = frame.sessions[0].address.clone();
     let target = serde_json::json!({"address": address, "process": {"pid": 40, "start": 123}});
     frame.target = Some(serde_json::from_value(target).unwrap());
+    frame.shown = Some(Shown::Session);
+    frame.process = Some(super::agent::fixture_process(123));
+    frame.age = Some(Age::Earlier);
     frame.resume_sequence = Some(0);
     frame.history_read = Some(true);
+}
+
+/// A current host found an agent without a conversation.
+fn nameless(frame: &mut Frame) {
+    found(frame);
+    frame.shown = Some(Shown::New);
+    (frame.target, frame.age) = (None, None);
+    frame.entries.clear();
+    frame.thumbnails.clear();
+}
+
+/// The new conversation has got its name, and nothing was said in it yet.
+fn named(frame: &mut Frame) {
+    found(frame);
+    frame.age = Some(Age::Blank);
+    frame.entries.clear();
+    frame.thumbnails.clear();
 }
 
 /// The chat behind this terminal gets its history, and the terminal shows the
@@ -2103,10 +2131,16 @@ fn the_chat_is_there_while_its_agent_starts() {
             window.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     p.show_fixture(Some(Shown::New), window, cx);
-                    p.starts("claude", window, cx);
+                    let process = Some(super::agent::fixture_process(123));
+                    p.starts("claude", process, window, cx);
                 });
             });
             pass(window, 100);
+        };
+        let answers = |window: &mut VisualTestContext| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.frame_fixture(nameless, window, cx));
+            });
         };
         let starting = |window: &mut VisualTestContext| {
             pass(window, 0);
@@ -2124,11 +2158,14 @@ fn the_chat_is_there_while_its_agent_starts() {
         assert!(!starting(window) && !asks(window));
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
 
-        // Enter counts as well, and once.
+        // Enter counts as well, and once, when the host has seen the agent.
         start(window);
         assert!(inputs(&press(window, &mut receiver, "enter")).is_empty());
         assert!(starting(window));
         cli.paint(window, &terminal);
+        cli.run(window, &mut receiver, &terminal);
+        assert!(cli.keys.is_empty());
+        answers(window);
         for _ in 0..3 {
             cli.run(window, &mut receiver, &terminal);
         }
@@ -2136,6 +2173,7 @@ fn the_chat_is_there_while_its_agent_starts() {
 
         // The button is no different.
         start(window);
+        answers(window);
         press(window, &mut receiver, "o k");
         super::chrome::view_tests::click(window, "agent-send");
         cli.paint(window, &terminal);
@@ -2144,15 +2182,18 @@ fn the_chat_is_there_while_its_agent_starts() {
         }
         assert_eq!(cli.sent, ["hi", "ok"]);
 
-        // With another conversation opened first, it is up to the user.
+        // With another conversation opened first, it is up to the user, however
+        // quickly that went.
         start(window);
+        answers(window);
         press(window, &mut receiver, "n o enter");
-        for shown in [Shown::List, Shown::New] {
-            window.update(|window, cx| {
-                panel.update(cx, |p, cx| p.show_fixture(Some(shown), window, cx));
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.show_fixture(Some(Shown::List), window, cx);
+                p.show_fixture(Some(Shown::New), window, cx);
             });
-            pass(window, 100);
-        }
+        });
+        pass(window, 100);
         cli.paint(window, &terminal);
         cli.run(window, &mut receiver, &terminal);
         assert_eq!(cli.sent, ["hi", "ok"]);
@@ -2163,7 +2204,7 @@ fn the_chat_is_there_while_its_agent_starts() {
         window.update(|window, cx| {
             panel.update(cx, |p, cx| {
                 p.fixture_restoring(cx);
-                p.starts("claude", window, cx);
+                p.starts("claude", None, window, cx);
             });
         });
         pass(window, 100);
@@ -2192,7 +2233,7 @@ fn the_chat_is_there_while_its_agent_starts() {
 
         // Also one that was there before the chat was.
         feed(window, b"\x1b[2J\x1b[HDo you trust this folder?\x1b[?25l");
-        window.update(|window, cx| panel.update(cx, |p, cx| p.starts("claude", window, cx)));
+        window.update(|window, cx| panel.update(cx, |p, cx| p.starts("claude", None, window, cx)));
         pass(window, 100);
         assert!(starting(window));
         pass(window, 700);
@@ -2205,6 +2246,30 @@ fn the_chat_is_there_while_its_agent_starts() {
         start(window);
         pass(window, 4000);
         assert!(!starting(window));
+
+        // The words of an earlier conversation wait for it. Those for the new
+        // one do not depend on how soon the host answers.
+        let text =
+            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).draft_text(cx));
+        cli.paint(window, &terminal);
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
+        pass(window, 500);
+        let notes = press(window, &mut receiver, "secondary-a o l d");
+        assert!(inputs(&notes).is_empty());
+        window.update(|window, cx| {
+            let process = Some(super::agent::fixture_process(124));
+            panel.update(cx, |p, cx| p.starts("claude", process, window, cx));
+        });
+        pass(window, 100);
+        assert_eq!(text(window), "");
+        press(window, &mut receiver, "n e w");
+        answers(window);
+        pass(window, 100);
+        assert_eq!(text(window), "new");
+        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(found, window, cx)));
+        cli.paint(window, &terminal);
+        pass(window, 100);
+        assert_eq!(text(window), "old\n\nnew");
     });
 }
 
@@ -2668,95 +2733,364 @@ fn a_chat_rests_when_its_message_has_arrived() {
     });
 }
 
-#[test]
-fn a_chat_that_returns_sends_only_after_the_check() {
-    with_view(|window, view| {
-        let mut receiver = setup(window, &view, agent_model());
-        update(window, &view, |w, _, cx| {
+/// A chat that has opened by itself, with the side of its agent.
+struct Chat {
+    panel: Entity<super::agent::Panel>,
+    terminal: Entity<super::Terminal>,
+    requests: mpsc::Receiver<super::agent::TestRequest>,
+    receiver: mpsc::Receiver<WorkerCommand>,
+    cli: Cli,
+}
+
+impl Chat {
+    fn open(window: &mut VisualTestContext, view: &Entity<Workspace>) -> Self {
+        let receiver = setup(window, view, agent_model());
+        update(window, view, |w, _, cx| {
             w.tab_prefs.agent_chat = Some(true);
             w.fixture_running(&["p0"], false, cx);
             w.fixture_conversation("test", cx);
         });
         pass(window, 0);
         pass(window, 0);
-        let mut requests = load(window, &view, "p0");
-        let (panel, terminal) = chat_of(window, &view, "p0");
-        let panel = panel.unwrap();
-        let mut cli = Cli::default();
+        let requests = load(window, view, "p0");
+        let (panel, terminal) = chat_of(window, view, "p0");
+        Self {
+            panel: panel.unwrap(),
+            terminal,
+            requests,
+            receiver,
+            cli: Cli::default(),
+        }
+    }
+
+    /// The user looks at something else.
+    fn leave(&mut self, window: &mut VisualTestContext, view: &Entity<Workspace>) {
+        update(window, view, |w, window, cx| w.show_settings(window, cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn come_back(&mut self, window: &mut VisualTestContext, view: &Entity<Workspace>) {
+        let mut wake = rests(self.requests.try_recv().ok());
+        update(window, view, |w, window, cx| {
+            w.close_settings(window, cx);
+            w.focus_current(window, cx);
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        wake.try_recv().unwrap();
+    }
+
+    /// The next frame of the host differs in this.
+    fn answer(&self, window: &mut VisualTestContext, change: impl FnOnce(&mut Frame)) {
+        window.update(|window, cx| {
+            self.panel
+                .update(cx, |p, cx| p.frame_fixture(change, window, cx));
+        });
+        pass(window, 0);
+    }
+
+    fn run(&mut self, window: &mut VisualTestContext) {
+        for _ in 0..3 {
+            pass(window, 0);
+            self.cli.run(window, &mut self.receiver, &self.terminal);
+        }
+    }
+
+    fn text(&self, window: &mut VisualTestContext) -> String {
+        window.update(|_, cx| self.panel.read(cx).draft_text(cx).to_string())
+    }
+
+    /// Whether the chat says that a message was not sent.
+    fn unsent(&self, window: &mut VisualTestContext) -> bool {
+        window.update(|_, cx| self.panel.read(cx).notice().starts_with("Not sent."))
+    }
+}
+
+#[test]
+fn a_chat_that_returns_sends_only_after_the_check() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
         // Away, and back with a few words and Enter.
-        let mut back = |window: &mut VisualTestContext, words: &str| {
-            update(window, &view, |w, window, cx| w.show_settings(window, cx));
-            window.update(|window, cx| window.draw(cx).clear(cx));
-            let mut wake = rests(requests.try_recv().ok());
-            update(window, &view, |w, window, cx| w.close_settings(window, cx));
-            window.update(|window, cx| window.draw(cx).clear(cx));
-            wake.try_recv().unwrap();
+        let back = |window: &mut VisualTestContext, chat: &mut Chat, words: &str| {
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
             // Its last page is there, and nothing in it changes for the check.
             for calm in ["agent-body-answer", "agent-state-Ready", "agent-send"] {
                 assert!(window.debug_bounds(calm).is_some(), "{calm}");
             }
             assert!(window.debug_bounds("agent-check").is_none());
-            update(window, &view, |w, window, cx| w.focus_current(window, cx));
             window.simulate_keystrokes(words);
         };
-        let text =
-            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).draft_text(cx));
-
-        back(window, "h i enter");
-        cli.run(window, &mut receiver, &terminal);
-        assert!(cli.keys.is_empty(), "the host has not answered yet");
+        back(window, &mut chat, "h i enter");
+        chat.run(window);
+        assert!(chat.cli.keys.is_empty(), "the host has not answered yet");
         assert!(window.debug_bounds("agent-check").is_some());
-        assert_eq!(text(window), "hi");
-        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(|_| {}, window, cx)));
-        pass(window, 0);
+        assert_eq!(chat.text(window), "hi");
+        chat.answer(window, |_| {});
         assert!(window.debug_bounds("agent-check").is_none());
-        for _ in 0..3 {
-            cli.run(window, &mut receiver, &terminal);
-        }
-        assert_eq!(cli.sent, ["hi"]);
-        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("hi", window, cx)));
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        window.update(|window, cx| {
+            let panel = &chat.panel;
+            panel.update(cx, |p, cx| p.record_fixture("hi", window, cx));
+        });
         pass(window, 0);
 
         // Whoever leaves at once has sent it all the same.
-        back(window, "o k enter");
-        update(window, &view, |w, window, cx| w.show_settings(window, cx));
-        cli.run(window, &mut receiver, &terminal);
-        assert_eq!(cli.sent, ["hi"]);
-        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(|_| {}, window, cx)));
-        for _ in 0..3 {
-            pass(window, 0);
-            cli.run(window, &mut receiver, &terminal);
-        }
-        assert_eq!(cli.sent, ["hi", "ok"]);
-        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("ok", window, cx)));
+        back(window, &mut chat, "o k enter");
+        chat.leave(window, &view);
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        chat.answer(window, |_| {});
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi", "ok"]);
+        window.update(|window, cx| {
+            let panel = &chat.panel;
+            panel.update(cx, |p, cx| p.record_fixture("ok", window, cx));
+        });
         pass(window, 0);
 
-        // Somebody has opened another conversation in the terminal.
-        back(window, "n o enter");
-        let other = |frame: &mut Frame| {
-            let mut other = frame.sessions[0].clone();
-            other.address = agentctl_protocol::Address::new("claude", "other").unwrap();
-            other.id = "other".into();
-            frame.sessions.insert(0, other);
-            found(frame);
+        // Somebody has opened another conversation in the terminal, be it one
+        // without a message.
+        back(window, &mut chat, "n o enter");
+        let own = window.update(|_, cx| chat.panel.read(cx).frame().sessions[0].clone());
+        let open = |window: &mut VisualTestContext, chat: &mut Chat, id: &str| {
+            let mut session = own.clone();
+            session.address = agentctl_protocol::Address::new("claude", id).unwrap();
+            session.id = id.into();
+            chat.answer(window, |frame| {
+                frame.sessions = vec![session];
+                named(frame);
+            });
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["hi", "ok"]);
+            (chat.text(window), chat.unsent(window))
         };
-        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(other, window, cx)));
-        for _ in 0..3 {
-            pass(window, 0);
-            cli.run(window, &mut receiver, &terminal);
-        }
-        assert_eq!(cli.sent, ["hi", "ok"]);
-        assert_eq!(text(window), "");
-        // The words wait for their own.
-        let first = |frame: &mut Frame| {
-            frame.sessions.remove(0);
-            found(frame);
-        };
-        window.update(|window, cx| panel.update(cx, |p, cx| p.frame_fixture(first, window, cx)));
-        pass(window, 0);
-        cli.run(window, &mut receiver, &terminal);
-        assert_eq!((cli.sent.len(), text(window).as_ref()), (2, "no"));
+        assert_eq!(open(window, &mut chat, "other"), ("no".into(), true));
+        // The words go back with their own, now or later.
+        assert_eq!(open(window, &mut chat, "test"), ("no".into(), true));
+        assert_eq!(open(window, &mut chat, "third"), (String::new(), false));
+        assert_eq!(open(window, &mut chat, "test"), ("no".into(), false));
     });
+}
+
+/// What a host can find in a terminal that had no conversation before.
+type Answer = fn(&mut Frame);
+
+fn recorded(frame: &mut Frame) {
+    found(frame);
+    frame.age = Some(Age::Own);
+}
+
+fn uncertain(frame: &mut Frame) {
+    found(frame);
+    frame.age = None;
+}
+
+fn of_another_agent(frame: &mut Frame) {
+    named(frame);
+    frame.process = Some(super::agent::fixture_process(124));
+}
+
+/// The host still reads the history of this conversation.
+fn unread(answer: Answer) -> impl Fn(&mut Frame) {
+    move |frame| {
+        answer(frame);
+        if frame.target.is_some() {
+            (frame.history_read, frame.age) = (Some(false), None);
+        }
+    }
+}
+
+/// A new conversation gets its name while its agent starts or while nobody
+/// looks. Every other one that shows up has not been seen by the user.
+#[test]
+fn a_held_message_goes_to_the_new_conversation_it_was_written_for() {
+    let answers: [(&str, Answer, bool); 9] = [
+        ("no name yet", nameless, true),
+        ("its name", named, true),
+        ("a message is there", recorded, false),
+        ("an older one", found, false),
+        ("nobody can tell", uncertain, false),
+        ("of another agent", of_another_agent, false),
+        (
+            "another agent without one",
+            |frame| {
+                nameless(frame);
+                frame.process = Some(super::agent::fixture_process(124));
+            },
+            false,
+        ),
+        (
+            "an older host",
+            |frame| {
+                named(frame);
+                (frame.process, frame.age) = (None, None);
+            },
+            false,
+        ),
+        (
+            "no agent any more",
+            |frame| {
+                nameless(frame);
+                (frame.shown, frame.process) = (Some(Shown::Nothing), None);
+            },
+            false,
+        ),
+    ];
+    for starts in [true, false] {
+        for (what, answer, goes) in answers {
+            with_view(|window, view| {
+                let mut chat = Chat::open(window, &view);
+                chat.answer(window, nameless);
+                update(window, &view, |w, _, cx| w.fixture_new(cx));
+                if starts {
+                    window.update(|window, cx| {
+                        let screen = b"\x1b[2J\x1b[H$ claude\r\n";
+                        chat.terminal.update(cx, |t, cx| t.feed(screen, false, cx));
+                        let process = Some(super::agent::fixture_process(123));
+                        chat.panel
+                            .update(cx, |p, cx| p.starts("claude", process, window, cx));
+                    });
+                    pass(window, 0);
+                } else {
+                    chat.leave(window, &view);
+                    chat.come_back(window, &view);
+                }
+                window.simulate_keystrokes("n o enter");
+                chat.run(window);
+                chat.answer(window, unread(answer));
+                if starts {
+                    chat.cli.paint(window, &chat.terminal);
+                }
+                chat.run(window);
+                let case = format!("{what}, at a start: {starts}");
+                assert!(!goes || !chat.unsent(window), "{case}");
+                chat.answer(window, answer);
+                chat.run(window);
+                assert_eq!(chat.cli.sent.len(), usize::from(goes), "{case}");
+                assert_eq!(chat.unsent(window), !goes, "{case}");
+                if goes {
+                    assert_eq!(chat.text(window), "", "{case}");
+                    return;
+                }
+                assert_eq!(chat.text(window), "no", "{case}");
+                if what == "no agent any more" {
+                    return;
+                }
+                // The user knows now where it goes.
+                window.simulate_keystrokes("enter");
+                chat.run(window);
+                assert_eq!(chat.cli.sent, ["no"], "{case}");
+            });
+        }
+    }
+}
+
+/// Nobody has pressed Enter. The words stay in sight all the same.
+#[test]
+fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
+    let answers: [(&str, Answer, bool); 5] = [
+        ("its name", named, true),
+        ("with its message", recorded, true),
+        ("an older one", found, false),
+        ("nobody can tell", uncertain, false),
+        ("of another agent", of_another_agent, false),
+    ];
+    for (what, answer, same) in answers {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, nameless);
+            window.simulate_keystrokes("h i enter");
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["hi"]);
+            window.simulate_keystrokes("n o t e");
+            let says = |window: &mut VisualTestContext| {
+                pass(window, 0);
+                let notice = window.update(|_, cx| !chat.panel.read(cx).notice().is_empty());
+                let message = window.debug_bounds("agent-pending").is_some();
+                (chat.text(window), notice, message)
+            };
+            chat.answer(window, unread(answer));
+            if same {
+                assert_eq!(says(window), ("note".into(), false, true), "{what}");
+            }
+            chat.answer(window, answer);
+            assert_eq!(says(window), ("note".into(), !same, same), "{what}");
+            // The next look finds another one, or that it is the new one still.
+            if !same {
+                chat.answer(window, |frame| {
+                    let id = "another";
+                    frame.sessions[0].id = id.into();
+                    frame.sessions[0].address =
+                        agentctl_protocol::Address::new("claude", id).unwrap();
+                    found(frame);
+                });
+                assert_eq!(says(window), ("note".into(), true, false), "{what}");
+                chat.answer(window, nameless);
+                assert_eq!(says(window), ("note".into(), false, true), "{what}");
+            }
+        });
+    }
+}
+
+/// An older host does not say which agent it is. A new conversation that
+/// returns is then checked before anybody can write for it.
+#[test]
+fn a_new_conversation_of_an_unknown_agent_returns_without_its_composer() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        let unknown = |frame: &mut Frame| {
+            nameless(frame);
+            frame.process = None;
+        };
+        chat.answer(window, unknown);
+        update(window, &view, |w, _, cx| w.fixture_new(cx));
+        chat.leave(window, &view);
+        chat.come_back(window, &view);
+        assert!(window.debug_bounds("agent-send").is_none());
+        chat.answer(window, unknown);
+        assert!(window.debug_bounds("agent-send").is_some());
+    });
+}
+
+/// Enter counts for a minute, and only while its user stays in the chat.
+#[test]
+fn a_held_message_does_not_go_out_long_after_its_enter() {
+    for way in ["terminal", "minute", "sleep"] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
+            window.simulate_keystrokes("n o enter");
+            chat.run(window);
+            let toggle = |window: &mut VisualTestContext| {
+                update(window, &view, |w, window, cx| {
+                    w.toggle_focused_agent(window, cx)
+                });
+                pass(window, 0);
+            };
+            match way {
+                "terminal" => toggle(window),
+                "minute" => pass(window, 60_000),
+                // Timers stand still while the machine sleeps.
+                _ => window.update(|_, cx| {
+                    let minute = std::time::Duration::from_secs(60);
+                    chat.panel.update(cx, |p, _| p.fixture_slept(minute));
+                }),
+            }
+            chat.answer(window, |_| {});
+            chat.run(window);
+            if way == "terminal" {
+                rests(chat.requests.try_recv().ok());
+                toggle(window);
+                chat.answer(window, |_| {});
+                chat.run(window);
+            }
+            assert!(chat.cli.sent.is_empty(), "{way}");
+            let left = (chat.text(window), chat.unsent(window));
+            assert_eq!(left, ("no".into(), true), "{way}");
+        });
+    }
 }
 
 #[test]
