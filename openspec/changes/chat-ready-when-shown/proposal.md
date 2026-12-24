@@ -1,0 +1,39 @@
+# Proposal
+
+## Why
+
+With `agents.openInChat` on, the first seconds after a start are restless. A terminal appears, then an empty chat takes its place, says "No messages yet" and "Ready" about a long conversation, and fills half a second later. A tab that comes into sight for the first time repeats this. Each open chat also keeps its host busy while nobody sees it: 0.7 to 1.0 s of processor time in 9 s.
+
+## What Changes
+
+- A chat that opens by itself is prepared behind its terminal and takes its place when it is complete: the conversation is identified, its history read, and it is known whether the agent's input line is free. A key typed into the terminal, or five seconds, leaves the terminal in place. A chat that the user opens appears at once.
+- The host says whether it has read the history. Until then the chat neither calls the conversation empty nor the agent ready.
+- Chats of terminals out of sight are prepared in advance and then rest. A chat that goes out of sight rests as well. A resting chat costs its host nothing, keeps its drafts and shows its last page at once when it returns.
+- Every surface that waits for its content says so in the same way, and only when the wait takes longer than 150 ms: a chat, a terminal, a Screen and a document.
+- Only an agent that has just started is shown as starting.
+- Corrections: a chat follows the title of its terminal on any Screen, not only on the one in sight. A terminal behind its chat gets the size of its pane. The terminals in sight are attached first.
+
+## Out of scope
+
+- What happens when a connection or the local service is lost and comes back. A later change builds on this one.
+- Remembering which surface a pane showed before a restart. With this change there is one switch on the screen either way.
+- The text of an answer while the agent writes it.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `agent-session-view`: when a chat opens by itself, what it says before the history is read, chats out of sight, and a message sent while a returning chat is checked.
+- `desktop-windows`: how a surface says that it waits.
+
+## Impact
+
+- `crates/splitty-agent`: one optional field in a frame, one in a row of the overview. Older hosts and desktops keep working.
+- `crates/splitty-gpui`: opening, resting and waking of chats, the sign, the size of a covered terminal.
+- `crates/splitty-client-core`: the order of attachments.
+- `docs/architecture.md`, `docs/agent-sessions.md`, `docs/protocol.ts`.
+- No new dependency, no stored data, no roadmap milestone.

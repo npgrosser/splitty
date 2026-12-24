@@ -19,6 +19,12 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **AL-4:** the plan has the short name from the answer about the limits. Alternative: a second Claude process that knows the tier and whose answer names the account.
   - **AL-5:** the quotas of Antigravity for models of other providers are left out. Alternative: show them in the details.
   - **AL-6:** the setting is called `agents.showLimits`. Alternative: another name, settled before a release because it is stored in the user's configuration.
+- **[Chat ready when shown](changes/chat-ready-when-shown/design.md) CRS-1 to CRS-5** (2026-12-24, provisional, tbd):
+  - **CRS-1:** a chat that opens by itself takes the place of its terminal when it is complete. A key typed into the terminal, or five seconds, leaves the terminal in place until the agent ends. Alternative: the chat takes its place whenever it is complete.
+  - **CRS-2:** Enter in a chat that returns into sight counts at once and sends after the host has confirmed the conversation. Alternative: the composer is locked until then.
+  - **CRS-3:** up to twelve chats in a window are prepared out of sight, one at a time per host. Alternatives: only on display, or all of them.
+  - **CRS-4:** a chat out of sight rests, so what the agent wrote meanwhile appears a moment after the return. Alternative: keep it awake at the cost of processor time.
+  - **CRS-5:** an empty history of an older host counts as read after 2 s. Alternative: never say that it is empty.
 - **`viewer-sandboxed-html` VSH-1 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
   - **VSH-1:** the choice to run a document's scripts is kept in memory, for one document in one pane. Alternative: remember it with the pane.
   - **VSH-2:** a running document may write to the clipboard at a click in it. Alternative: never, which breaks the copy buttons of many documents.

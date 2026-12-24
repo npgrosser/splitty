@@ -1,0 +1,42 @@
+## 1. Host (`crates/splitty-agent`)
+
+- [ ] 1.1 `Frame::history_read`: false in the early frame unless the page of the same conversation is carried over, true in every complete one. A suspended panel releases its original pictures.
+- [ ] 1.2 `Row::fresh`: whether the process of the CLI is younger than 5 s, left out where its age is unknown.
+- [ ] 1.3 In-process (`host/tests.rs`, extend `manual_picker_and_watch_route_only_to_the_displayed_session`): a readable conversation is unread until its page is there, a wake with the same conversation keeps the page as read, no conversation counts as read. In-process (extend a test with a real PTY): the row of a CLI that has just started is fresh.
+
+## 2. Chat (`crates/splitty-gpui/src/workspace/agent`)
+
+- [ ] 2.1 What the chat waits for, in one place: no "No messages yet" and no "Ready" before the history was read, with the time limit for older hosts.
+- [ ] 2.2 Preparation behind the terminal, its end by a key or after 5 s, and the bar that is left out meanwhile. "Starting…" follows `Row::fresh`.
+- [ ] 2.3 One function that lets chats rest and wakes them, preparation out of sight with its bounds, the end of an agent while its chat rests.
+- [ ] 2.4 The return: the last page also for a new conversation, the composer open, a held Enter, the header unchanged.
+- [ ] 2.5 The title from the Screen of the pane.
+- [ ] 2.6 In-process (`workspace/command_tests.rs`, view tests). First the ones that fail today:
+  - A frame of a readable conversation that was not read says neither "No messages yet" nor "Ready". The same frame from an older host says so only after 2 s.
+  - The chat of a pane on a Screen that is not shown gets the title of its terminal.
+  - An agent that has run for long is never shown as starting, also after an answer of the overview without it.
+- [ ] 2.7 In-process (the same file, extend `an_agent_that_starts_opens_its_chat_once_where_the_setting_is_on`): the terminal stays until the first complete frame. A typed key, a paste and 5 s keep it. A chat opened by hand is there at once. A question is there with the switch.
+- [ ] 2.8 In-process (the same file): two tabs out of sight are loaded one after the other and then rest, no more than twelve, those of the shown Screen first. A chat with a message under way rests only after its record. The agent ends while its chat rests.
+- [ ] 2.9 In-process (the same file, extend `remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires`): Enter right after the return types nothing before the matching frame, then once. With another conversation it stays a draft.
+
+## 3. Window
+
+- [ ] 3.1 `workspace/working.rs`: the sign, used by the chat, a terminal without a picture, a Screen and a document.
+- [ ] 3.2 A terminal behind its chat is laid out with the size of its pane.
+- [ ] 3.3 In-process (`workspace/command_tests.rs`, view tests): the sign is there after 150 ms and not before. The covered terminal reports the size of its pane after the pane has changed, and a question sends no other size (extend `agent_chat_shows_the_terminal_while_the_agent_asks`).
+
+## 4. Client (`crates/splitty-client-core`)
+
+- [ ] 4.1 Attach the terminals in sight first, the others in a fixed order.
+- [ ] 4.2 In-process (`native_workspace/source.rs`, extend a test with the embedded service): the order of the attachments.
+
+## 5. Documentation and trial
+
+- [ ] 5.1 `docs/architecture.md` (Agent session view), `docs/agent-sessions.md`, `docs/protocol.ts` (`history_read`), `openspec/open-decisions.md` (CRS-1 to CRS-5).
+- [ ] 5.2 Processor time of the host for chats out of sight, before and after, with stand-in agents in a temporary home. Recorded here.
+- [ ] 5.3 Trial in the real window, recorded here: a start on Windows with a kept Screen, two chats side by side and a hidden tab, and on Linux with an SSH host.
+
+## 6. Completion
+
+- [ ] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [ ] 6.2 Full check before merge as listed in AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.
