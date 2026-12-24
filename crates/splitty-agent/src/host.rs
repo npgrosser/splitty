@@ -879,7 +879,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         let known = |address: &Address| {
                             events.borrow().sessions.contains_key(address)
                         };
-                        if addr.as_ref().is_none_or(&known) {
+                        if addr.as_ref().is_none_or(known) {
                             before = None;
                         } else if manual.as_ref().is_some_and(|t| known(&t.address)) {
                             before = manual.take();

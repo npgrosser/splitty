@@ -10,7 +10,7 @@
 set -eu
 
 zig_version=0.14.1
-zigbuild_version=0.23.4
+zigbuild_version=0.25.1
 
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)
