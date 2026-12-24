@@ -33,7 +33,13 @@ impl Foreground {
         } else {
             "/bin/sh"
         };
-        std::fs::copy(shell, &path).unwrap();
+        // By another process. While this one has the file open for writing, so
+        // has every program that another test starts, and nobody can run it.
+        let copy = std::process::Command::new("cp")
+            .arg(shell)
+            .arg(&path)
+            .status();
+        assert!(copy.unwrap().success());
         let mut argv = vec![
             path.to_str().unwrap().to_string(),
             "-c".into(),
