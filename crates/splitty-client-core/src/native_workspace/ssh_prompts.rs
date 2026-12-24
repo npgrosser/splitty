@@ -352,8 +352,8 @@ mod tests {
 
     // remote-hosts, A password question reaches the native window, asked
     // while the window connects: the service is still opening the window's
-    // other streams and refuses this one for the moment, and the question is
-    // shown once it accepts.
+    // other streams for longer than this one waits for its turn, and the
+    // question is shown once it accepts.
     #[tokio::test]
     async fn a_stream_refused_while_the_service_is_busy_is_opened_again() {
         let embedded = crate::EmbeddedService::isolated();
@@ -364,11 +364,12 @@ mod tests {
         let answer = splitty_remote::askpass::testing::ask(&target, "demo@host's password:");
         prompts.changed();
         // The refused opening is behind a retry, not a stop.
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), prompts.next_update())
-                .await
-                .is_err()
-        );
+        tokio::time::pause();
+        let wait = splitty_transport::admission::RETRY_FOR + REOPEN / 2;
+        assert!(tokio::time::timeout(wait, prompts.next_update())
+            .await
+            .is_err());
+        tokio::time::resume();
         assert!(prompts.reopen_at.is_some() && !prompts.stopped);
         drop(held);
         let id = loop {

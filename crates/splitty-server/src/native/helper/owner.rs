@@ -181,17 +181,18 @@ async fn serve(
                                         _ => { peer.sender.json(Kind::Text, &Closed { r#type: "closed", id, message: "invalid owner host target", retryable: false })?; continue; }
                                     };
                                     let resources = (|| {
-                                        if streams.len() >= STREAMS { return Err(native::busy("owner stream limit")); }
-                                        let carrier = admission.carrier().map_err(native::busy)?;
-                                        let opening = admission.begin(admission::Assignment::new(state.client_state.admission.clone(), domain.clone())).map_err(native::busy)?;
+                                        if streams.len() >= STREAMS { return Err(admission::Refused::Full.into()); }
+                                        let carrier = admission.carrier()?;
+                                        let opening = admission.begin(admission::Assignment::new(state.client_state.admission.clone(), domain.clone()))?;
                                         let context = queue::Context::default();
                                         // Two duplex ring buffers plus one outgoing read scratch buffer.
                                         let buffers = context.budget.reserve(CHUNK_BYTES * 3 + 4, false).map_err(native::busy)?;
-                                        Ok((carrier, opening, context, buffers))
+                                        Ok::<_, io::Error>((carrier, opening, context, buffers))
                                     })();
                                     let (carrier, opening, context, buffers) = match resources {
                                         Ok(resources) => resources,
-                                        Err(_) => { peer.sender.json(Kind::Text, &Closed { r#type: "closed", id, message: "owner stream capacity exhausted", retryable: true })?; continue; }
+                                        // The owner knows this one by its text and tries again.
+                                        Err(error) => { peer.sender.json(Kind::Text, &Closed { r#type: "closed", id, message: &error.to_string(), retryable: true })?; continue; }
                                     };
                                     let (input, incoming) = mpsc::channel(2);
                                     let (service, relay) = tokio::io::duplex(CHUNK_BYTES);

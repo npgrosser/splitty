@@ -61,6 +61,7 @@ model {
     flow -> queue 'Bound outstanding receipt metadata'
     flow -> wire 'Delivery and credit envelopes'
     admission -> budget 'Atomic RAII resource permits and counters'
+    admission -> queue 'End a repeated open with its caller'
     worker -> admission 'Acquire worker capacity before spawn'
     worker -> budget 'Retain the permit through exit observation'
     peer -> budget 'Transfer charged frames from reassembly through consumption'

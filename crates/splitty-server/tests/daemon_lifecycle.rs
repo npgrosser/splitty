@@ -3282,6 +3282,16 @@ fn rust_embedded_owner_shares_runtime_across_reload_and_reaps_its_jobs() {
         let mut first = owner.open_context(None, false, first_context.clone(), |_| {}).await.unwrap();
         let mut second = owner.open_context(None, false, second_context.clone(), |_| {}).await.unwrap();
         assert_eq!(owner.stream_count(), 2);
+        // A window opens its streams together, more than may be pending.
+        let opens = (0..12).map(|_| owner.open_context(None, false, queue::Context::default(), |_| {}));
+        let mut together = futures::future::join_all(opens).await.into_iter().collect::<std::io::Result<Vec<_>>>().unwrap();
+        for stream in &mut together {
+            assert_eq!(request(stream, "home.get", serde_json::json!({})).await.status, 200);
+        }
+        for stream in together {
+            stream.finish().await.unwrap();
+        }
+        assert_eq!(owner.stream_count(), 2);
         let mut session = owner.open_context(None, false, queue::Context::default(), |_| {}).await.unwrap();
         // An API-only receiver must never consume this session's welcome/output.
         let welcome = tokio::time::timeout(READ_TIMEOUT, async {

@@ -8,20 +8,11 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
-- **A start can lose the appearance and profile reads** (2026-12-20,
-  `polish-agent-conversations`; cause found 2026-12-22,
-  `agent-chat-follows-terminal`). The drawer then shows “transport byte budget
-  exhausted” for both. The byte budget is not involved. The desktop opens more
-  than four streams to its local service
-  at once, and `DOMAIN_OPENING` in `crates/splitty-transport/src/admission.rs`
-  allows four per window. `Owner::open_context` in
-  `crates/splitty-remote/src/owner.rs` refuses the fifth with the same error
-  text. A trace on Linux with kept Screens showed one refusal in each of five
-  starts, usually without a visible effect. In 93 starts with a fresh
-  configuration (2026-12-24, Linux, three builds, busy machine), 8 kept the
-  default theme instead of the chosen one for the 5 to 7 seconds they were
-  watched. Let the desktop wait a bounded time for a free slot, or retry a refused read, and give the refusal a text of its
-  own. Check with several starts in a row that no open is refused.
+- **An owned service can end with status 1 on a busy machine** (2026-12-24,
+  `start-opens-take-turns`). `rust_embedded_owner_shares_runtime_across_reload_and_reaps_its_jobs`
+  then reports "owned helper exited unsuccessfully: exit status: 1" when the
+  owner closes. With every processor busy it failed in 1 of 12 runs, and before
+  that change in 1 of 36. The reason is not known; the helper's own message is lost.
 
 - **A message can go out twice in one over a slow connection** (2026-12-23,
   `agent-chat-follows-terminal`). The CLI's line holds an unsent text that equals
@@ -420,13 +411,6 @@ Hardening candidates, not open holes.
   `vendor/gpui_platform_linux/src/linux/x11/client.rs`, as upstream). In the same way a keymap change can
   come after an event that followed it. No effect today: the app handles no key releases. It matters once
   the terminal reports them.
-- **A start can report "transport byte budget exhausted" for the appearance and the profiles.** Seen in
-  two of about seven starts on Linux with an embedded service, one of them right after several quick
-  restarts. The first replies are decoded while other startup traffic holds the connection's or the
-  process's byte budget (`splitty-transport/src/budget.rs`), and the refusal is shown as a permanent
-  error. Open: which reservation is that large, and whether both reads should wait or try again.
-  To provoke it: end the app and its service, and start the app again a second later. Without the settings,
-  `agents.openInChat` has no effect either until the next start.
 - **A review asked for before the viewer has read its file says the document changed** (found on 2026-11-20,
   read in the code, not observed in isolation). `splitty review <file>` right after `splitty open <file>`
   shows "The document changed since the review was asked for." although nothing changed:
@@ -697,7 +681,7 @@ that area touches them.
 - Seen on 2026-11-20 in a local full run under load, in `splitty-server`:
   `an_exit_while_no_daemon_runs_reaches_the_next_daemon` (`tests/daemon_lifecycle.rs`) gave up waiting for "the
   final output and the exit code". The test file alone then passed all 42 tests, and three repeats of the test
-  passed. Not investigated.
+  passed. Seen again on 2026-12-24 with every processor busy, in 1 of 25 repeats. Not investigated.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three

@@ -1,8 +1,17 @@
 //! Descriptor/task admission is independent of byte budgets. Quota objects are
 //! assigned by the authenticated native broker, never decoded from peer
 //! strings. There is no waiting queue and a failed promotion rolls back fully.
-use crate::budget::{Budget, Exhausted, Permit};
-use std::sync::{Arc, OnceLock};
+//! The opens of a window may try again (`retry_opening`).
+use crate::{
+    budget::{Budget, Exhausted, Permit},
+    queue,
+};
+use std::{
+    future::Future,
+    io,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 pub const CARRIERS: usize = 256;
 pub const STREAMS: usize = 128;
@@ -12,11 +21,76 @@ pub const DOMAIN_STREAMS: usize = 32;
 pub const DOMAIN_OPENING: usize = 4;
 pub const WORKERS: usize = 32;
 
+/// How long an open is tried again while others are pending. Local ones take
+/// milliseconds, one that asks for a password can take minutes.
+pub const RETRY_FOR: Duration = Duration::from_secs(10);
+const RETRY_AFTER: Duration = Duration::from_millis(20);
+
+#[derive(Clone, Copy, Debug, thiserror::Error, Eq, PartialEq)]
+pub enum Refused {
+    /// Other opens are on their way. It says so also between processes.
+    #[error("too many connections are being opened at once")]
+    Pending,
+    #[error("too many connections are open")]
+    Full,
+}
+
+impl From<Exhausted> for Refused {
+    fn from(_: Exhausted) -> Self {
+        Self::Full
+    }
+}
+
+impl From<Refused> for io::Error {
+    fn from(refused: Refused) -> Self {
+        Self::new(io::ErrorKind::WouldBlock, refused)
+    }
+}
+
+/// The opens that a window needs together at its start are more than may be
+/// pending. One that is refused for that is tried again for a bounded time. It
+/// holds no slot in between, so opens cannot wait for each other.
+pub async fn retry_opening<T, F: Future<Output = io::Result<T>>>(
+    context: &queue::Context,
+    mut open: impl FnMut() -> F,
+) -> io::Result<T> {
+    let end = tokio::time::Instant::now() + RETRY_FOR;
+    let mut closing = context.closing();
+    let mut waiting = None;
+    loop {
+        let error = match open().await {
+            Err(error) if pending(&error) => error,
+            result => return result,
+        };
+        if waiting.is_none() {
+            let Ok(place) = Admission::global().waiting.acquire(1) else {
+                return Err(error);
+            };
+            waiting = Some(place);
+        }
+        tokio::select! { biased;
+            _ = closing.wait_for(|closed| *closed) => return Err(error),
+            () = tokio::time::sleep(RETRY_AFTER) => {}
+        }
+        // Looked at after the pause, which can take longer than asked for.
+        if tokio::time::Instant::now() >= end {
+            return Err(error);
+        }
+    }
+}
+
+fn pending(error: &io::Error) -> bool {
+    let refused = error.get_ref().and_then(|e| e.downcast_ref());
+    refused == Some(&Refused::Pending)
+}
+
 pub struct Admission {
     carriers: Arc<Budget>,
     streams: Arc<Budget>,
     opening: Arc<Budget>,
     workers: Arc<Budget>,
+    /// Opens that are tried again.
+    waiting: Arc<Budget>,
 }
 pub struct Backend {
     streams: Arc<Budget>,
@@ -63,6 +137,7 @@ impl Default for Admission {
             streams: Budget::new(STREAMS),
             opening: Budget::new(OPENING),
             workers: Budget::new(WORKERS),
+            waiting: Budget::new(STREAMS),
         }
     }
 }
@@ -71,22 +146,24 @@ impl Admission {
         static GLOBAL: OnceLock<Arc<Admission>> = OnceLock::new();
         GLOBAL.get_or_init(|| Arc::new(Self::default())).clone()
     }
-    pub fn carrier(&self) -> Result<Carrier, Exhausted> {
+    pub fn carrier(&self) -> Result<Carrier, Refused> {
         Ok(Carrier {
             _slot: self.carriers.acquire(1)?,
         })
     }
-    pub fn begin(self: &Arc<Self>, assignment: Assignment) -> Result<Opening, Exhausted> {
-        let process = self.opening.acquire(1)?;
-        let domain = assignment.domain.opening.acquire(1)?;
+    pub fn begin(self: &Arc<Self>, assignment: Assignment) -> Result<Opening, Refused> {
         // Reserve the eventual live capacity before any dial/setup/spawn.
         // Promotion must never discover quota exhaustion after upstream work.
+        // It comes first: where that is taken too, waiting for others is vain.
         let slots = StreamSlots {
             _process: self.streams.acquire(1)?,
             _backend: assignment.backend.streams.acquire(1)?,
             _domain: assignment.domain.streams.acquire(1)?,
             _assignment: assignment,
         };
+        let turn = |slots: &Arc<Budget>| slots.acquire(1).map_err(|_| Refused::Pending);
+        let process = turn(&self.opening)?;
+        let domain = turn(&slots._assignment.domain.opening)?;
         Ok(Opening {
             slots,
             _process: process,
@@ -126,7 +203,7 @@ impl Assignment {
     }
 }
 impl Opening {
-    pub fn admit(self) -> Result<Stream, Exhausted> {
+    pub fn admit(self) -> Result<Stream, Refused> {
         Ok(Stream {
             _slots: Arc::new(self.slots),
         })
@@ -200,6 +277,50 @@ mod tests {
                 workers: 0
             }
         );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn an_open_is_tried_again_only_while_others_are_pending() {
+        let admission = Arc::new(Admission::default());
+        let assignment = Assignment::new(Backend::new(), Domain::new());
+        let begin = || async { Ok(admission.begin(assignment.clone())?) };
+        let context = queue::Context::default();
+        let mut others: Vec<_> = (0..DOMAIN_OPENING)
+            .map(|_| admission.begin(assignment.clone()).unwrap())
+            .collect();
+        let later = async {
+            tokio::time::sleep(RETRY_FOR / 2).await;
+            assert_eq!(admission.counts().opening, DOMAIN_OPENING);
+            others.pop();
+        };
+        let (opened, ()) = tokio::join!(retry_opening(&context, begin), later);
+        // Nothing is tried for ever.
+        let start = tokio::time::Instant::now();
+        let refused = retry_opening(&context, begin).await.err().unwrap();
+        assert!(pending(&refused) && refused.kind() == io::ErrorKind::WouldBlock);
+        assert!((RETRY_FOR / 2..=RETRY_FOR).contains(&start.elapsed()));
+        // Nor for somebody who is gone.
+        let start = tokio::time::Instant::now();
+        let close = async {
+            tokio::time::sleep(RETRY_AFTER * 3).await;
+            context.close();
+        };
+        let (refused, ()) = tokio::join!(retry_opening(&context, begin), close);
+        assert!(refused.is_err() && start.elapsed() <= RETRY_AFTER * 4);
+        drop((opened, others));
+        assert_eq!(admission.counts().opening, 0);
+
+        // Live streams do not end by waiting, also while others are pending.
+        let streams: Vec<_> = (DOMAIN_OPENING..DOMAIN_STREAMS)
+            .map(|_| admission.begin(assignment.clone()).unwrap().admit())
+            .collect();
+        let others: Vec<_> = (0..DOMAIN_OPENING)
+            .map(|_| admission.begin(assignment.clone()).unwrap())
+            .collect();
+        let start = tokio::time::Instant::now();
+        let refused = retry_opening(&queue::Context::default(), begin).await;
+        assert!(!pending(&refused.err().unwrap()) && start.elapsed().is_zero());
+        drop((streams, others));
+        assert_eq!(admission.counts().streams, 0);
     }
     #[test]
     fn streams_are_limited_by_process_backend_and_shared_trust_domain() {

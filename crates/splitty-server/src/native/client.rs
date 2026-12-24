@@ -217,13 +217,11 @@ impl Connector {
             ));
         }
         let admission = &self.admission;
-        let carrier = admission.carrier().map_err(super::busy)?;
-        let opening = admission
-            .begin(admission::Assignment::new(
-                self.backend.clone(),
-                self.domain.clone(),
-            ))
-            .map_err(super::busy)?;
+        let carrier = admission.carrier()?;
+        let opening = admission.begin(admission::Assignment::new(
+            self.backend.clone(),
+            self.domain.clone(),
+        ))?;
         Ok(Pending {
             carrier,
             opening,
@@ -260,13 +258,11 @@ impl Connector {
             ));
         }
         let admission = &self.admission;
-        let server_carrier = admission.carrier().map_err(super::busy)?;
-        let server_opening = admission
-            .begin(admission::Assignment::new(
-                state.client_state.admission.clone(),
-                self.server_domain.clone(),
-            ))
-            .map_err(super::busy)?;
+        let server_carrier = admission.carrier()?;
+        let server_opening = admission.begin(admission::Assignment::new(
+            state.client_state.admission.clone(),
+            self.server_domain.clone(),
+        ))?;
         let pipe_bytes = context
             .budget
             .reserve(2 * 64 * 1024, false)
@@ -363,13 +359,11 @@ impl Connector {
             ));
         }
         let admission = &self.admission;
-        let server_carrier = admission.carrier().map_err(super::busy)?;
-        let server_opening = admission
-            .begin(admission::Assignment::new(
-                state.client_state.admission.clone(),
-                self.server_domain.clone(),
-            ))
-            .map_err(super::busy)?;
+        let server_carrier = admission.carrier()?;
+        let server_opening = admission.begin(admission::Assignment::new(
+            state.client_state.admission.clone(),
+            self.server_domain.clone(),
+        ))?;
         let pipe_bytes = context
             .budget
             .reserve(2 * 64 * 1024, false)

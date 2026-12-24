@@ -2,7 +2,7 @@
 use crate::connection::Client;
 use splitty_remote::ssh::SshTarget;
 use splitty_server::{control, native::client::Connector, service};
-use splitty_transport::{budget::Charged, queue, wire};
+use splitty_transport::{admission, budget::Charged, queue, wire};
 use std::{io, sync::Arc};
 use uuid::Uuid;
 
@@ -99,14 +99,7 @@ impl EmbeddedService {
             .runtime
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "service closed"))?;
-        self.connector
-            .embedded_admitted(
-                runtime.state.clone(),
-                service::catalog::Role::Main,
-                self.connector.admit_context(context)?,
-            )
-            .await
-            .map(Into::into)
+        self.open(runtime, context).await.map(Into::into)
     }
 
     /// Call inside the Tokio runtime that remains alive until close completes.
@@ -134,10 +127,24 @@ impl EmbeddedService {
             .runtime
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "service closed"))?;
-        self.connector
-            .embedded(runtime.state.clone(), service::catalog::Role::Main)
+        self.open(runtime, self.connector.context())
             .await
             .map(Client::from_service)
+    }
+
+    async fn open(
+        &self,
+        runtime: &service::runtime::Runtime,
+        context: queue::Context,
+    ) -> io::Result<splitty_server::native::client::Client> {
+        admission::retry_opening(&context, || async {
+            let pending = self.connector.admit_context(context.clone())?;
+            let role = service::catalog::Role::Main;
+            self.connector
+                .embedded_admitted(runtime.state.clone(), role, pending)
+                .await
+        })
+        .await
     }
 
     /// Open one explicit host stream through this service's existing hub.
@@ -152,16 +159,18 @@ impl EmbeddedService {
             .runtime
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "service closed"))?;
-        self.connector
-            .host_admitted(
-                runtime.state.clone(),
-                target,
-                update,
-                self.connector.admit_context(context)?,
-                progress,
-            )
-            .await
-            .map(Client::from_service)
+        let progress = tokio::sync::Mutex::new(progress);
+        admission::retry_opening(&context, || async {
+            // Attempts follow each other, so it is always free.
+            let mut progress = progress.lock().await;
+            let pending = self.connector.admit_context(context.clone())?;
+            let state = runtime.state.clone();
+            self.connector
+                .host_admitted(state, target.clone(), update, pending, &mut *progress)
+                .await
+        })
+        .await
+        .map(Client::from_service)
     }
 
     /// Close active streams, then await all owned PTYs/jobs. Cancellation of
@@ -346,6 +355,18 @@ mod tests {
         }]}))
         .unwrap();
         service
+    }
+
+    #[tokio::test]
+    async fn streams_that_open_together_take_turns() {
+        let service = service();
+        let three = || async {
+            let open = || service.api_stream();
+            tokio::try_join!(open(), open(), open())
+        };
+        let streams = tokio::try_join!(three(), three(), three(), three()).unwrap();
+        drop(streams);
+        service.close().await.unwrap();
     }
 
     async fn event(client: &mut Client, predicate: impl Fn(&Event) -> bool) -> Event {

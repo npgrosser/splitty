@@ -12,7 +12,7 @@ use splitty_transport::{
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -29,6 +29,8 @@ struct Route {
     input: mpsc::Sender<Charged<Incoming>>,
     context: queue::Context,
     released: watch::Sender<bool>,
+    /// Why the helper has not begun with it.
+    refused: Arc<OnceLock<String>>,
     _capacity: Arc<Mutex<Capacity>>,
 }
 struct Capacity {
@@ -177,6 +179,22 @@ impl Owner {
         context: queue::Context,
         progress: impl FnMut(Charged<wire::Progress>),
     ) -> io::Result<Connection> {
+        let progress = tokio::sync::Mutex::new(progress);
+        admission::retry_opening(&context, || async {
+            // Attempts follow each other, so it is always free.
+            let mut progress = progress.lock().await;
+            self.open_once(target.clone(), update, context.clone(), &mut *progress)
+                .await
+        })
+        .await
+    }
+    async fn open_once(
+        &self,
+        target: Option<SshTarget>,
+        update: bool,
+        context: queue::Context,
+        progress: impl FnMut(Charged<wire::Progress>),
+    ) -> io::Result<Connection> {
         if self.is_closed() || context.is_closed() {
             return Err(broken());
         }
@@ -195,9 +213,7 @@ impl Owner {
                 "update requires host",
             ));
         }
-        let opening = admission::Admission::global()
-            .begin(self.assignment.clone())
-            .map_err(io::Error::other)?;
+        let opening = admission::Admission::global().begin(self.assignment.clone())?;
         let capacity = Arc::new(Mutex::new(Capacity {
             opening: Some(opening),
             stream: None,
@@ -210,6 +226,7 @@ impl Owner {
         let (input, incoming) = mpsc::channel(2);
         let (released, release) = watch::channel(false);
         let stream_context = context.child();
+        let refused = Arc::new(OnceLock::new());
         let id = {
             let mut routes = self.routes.lock().expect("owner routes");
             if self.is_closed() || routes.streams.len() >= 32 {
@@ -249,6 +266,7 @@ impl Owner {
                     input,
                     context: stream_context.clone(),
                     released,
+                    refused: refused.clone(),
                     _capacity: capacity.clone(),
                 },
             );
@@ -316,7 +334,17 @@ impl Owner {
                 let error = result.err().unwrap_or_else(broken);
                 drop((read, write));
                 let _ = connection.finish().await;
-                return Err(error);
+                // A failure that the stream itself has reported says more.
+                return Err(match refused.get() {
+                    Some(why) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                        if *why == refusal() {
+                            admission::Refused::Pending.into()
+                        } else {
+                            io::Error::new(io::ErrorKind::WouldBlock, why.clone())
+                        }
+                    }
+                    _ => error,
+                });
             }
         };
         {
@@ -339,6 +367,11 @@ impl Drop for Owner {
     fn drop(&mut self) {
         self.sender.close();
     }
+}
+
+/// What the helper answers to an open that it has not begun with.
+pub fn refusal() -> String {
+    admission::Refused::Pending.to_string()
 }
 
 #[derive(Deserialize)]
@@ -365,8 +398,11 @@ fn route(
             if closed.r#type != "closed" || closed.id == 0 || closed.id > routes.next {
                 return Err(io::Error::other("invalid owner result"));
             }
-            let _ = (&closed.message, closed.retryable);
             if let Some(stream) = routes.streams.remove(&closed.id) {
+                // The other retryable end is that of a stream that had begun.
+                if closed.retryable && closed.message != "stream ended" {
+                    let _ = stream.refused.set(closed.message.clone());
+                }
                 stream.released.send_replace(true);
             }
         }
@@ -673,6 +709,60 @@ mod tests {
         helper.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn an_open_that_the_helper_has_not_begun_with_is_asked_again() {
+        let (mut physical, mut helper) = peers();
+        let (_exit, exited) = watch::channel(true);
+        let owner = Owner {
+            sender: physical.sender.clone(),
+            mux: 1,
+            pid: None,
+            routes: Arc::new(Mutex::new(Routes::default())),
+            assignment: admission::Assignment::new(
+                admission::Backend::new(),
+                admission::Domain::new(),
+            ),
+            exited,
+            completion: Arc::new(Mutex::new(Some(Ok(())))),
+        };
+        let budget = queue::Context::default().budget;
+        let answers = async {
+            // Others are pending twice, then an older helper has no room.
+            for (asked, message) in [
+                refusal(),
+                refusal(),
+                "owner stream capacity exhausted".into(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = loop {
+                    let frame = helper.recv().await.unwrap();
+                    if frame.frame.kind == Kind::Text {
+                        let open: serde_json::Value = frame.frame.decode().unwrap();
+                        break open["id"].as_u64().unwrap();
+                    }
+                };
+                assert_eq!(id, asked as u64 + 1);
+                let closed = serde_json::json!({
+                    "type": "closed", "id": id, "message": message, "retryable": true
+                });
+                helper.sender.json(Kind::Text, &closed).unwrap();
+                let answer = physical.recv().await.unwrap();
+                route(&owner.routes, answer, &budget).unwrap();
+            }
+        };
+        let open = owner.open_context(None, false, queue::Context::default(), |_| {});
+        let (opened, ()) = tokio::join!(open, answers);
+        let error = opened.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(error.to_string(), "owner stream capacity exhausted");
+        assert_eq!(owner.stream_count(), 0);
+        drop(owner);
+        physical.shutdown().await;
+        helper.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn missing_stream_cleanup_escalates_but_retains_capacity_until_helper_exit() {
         for drop_connection in [false, true] {
@@ -943,6 +1033,7 @@ mod tests {
                     input,
                     context: context.clone(),
                     released,
+                    refused: Arc::default(),
                     _capacity: capacity,
                 },
             )]),

@@ -630,3 +630,5 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-20, polish-agent-conversations C2 (provisional, tbd). Preserve a manually picked Codex history on the same live client across view changes. Offer explicit model and effort changes for live Codex threads, and the CLI's command elsewhere (AFT-9). The alternatives are reselecting on every return and requiring CLI entry for all settings.
 
 - 2026-12-21, macos-agent-desktop MD1 (provisional, tbd). Use the in-process observer for local macOS terminals and the negotiated bridge for Linux SSH hosts. Remote macOS agent hosting stays outside this change.
+
+- 2026-12-24, start-opens-take-turns SO1 (provisional, tbd). An open that is refused because others are pending is tried again for up to 10 seconds. The alternatives are a queue, a retry in every reader and higher limits.
