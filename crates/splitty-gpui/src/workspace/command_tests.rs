@@ -1544,6 +1544,13 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
             else {
                 panic!("expected a store")
             };
+            // The message is in the chat, whatever its pictures still need.
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(panel.read(cx).draft_text(cx), "");
+            });
+            assert!(window.debug_bounds("agent-pending").is_some());
+            assert!(window.debug_bounds("agent-draft-image").is_none());
             assert!(!items.is_empty() && items.iter().all(|item| {
                 matches!(item, StoreItem::Image{extension:"png",bytes} if bytes.starts_with(b"\x89PNG"))
             }));
@@ -1569,6 +1576,7 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         cli.run(window, &mut receiver, &terminal);
         assert!(cli.keys.is_empty());
         assert!(window.debug_bounds("agent-draft-image").is_some());
+        assert!(window.debug_bounds("agent-pending").is_none());
         let stored = |request_id| FileUpdate::Stored {
             source,
             request_id,
@@ -1628,10 +1636,8 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         press(window, &mut receiver, "secondary-a secondary-v");
         cli.keys.clear();
         let request_id = upload(window, &mut receiver);
-        window.update(|_, cx| {
-            let text = panel.read(cx).draft_text(cx);
-            assert_eq!(text, "compare [Image #1] to [Image #2]");
-        });
+        // The next one can be written and sent meanwhile. It waits.
+        assert!(inputs(&press(window, &mut receiver, "o k enter")).is_empty());
         respond(
             window,
             FileUpdate::Stored {
@@ -1643,14 +1649,92 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         for _ in 0..4 {
             cli.run(window, &mut receiver, &terminal);
         }
-        assert_eq!(cli.sent.len(), 2, "{:?}", cli.keys);
+        for _ in 0..4 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.sent.len(), 3, "{:?}", cli.keys);
+        assert_eq!(cli.sent[2], "ok");
         let keys = String::from_utf8(cli.keys.concat()).unwrap();
         assert!(keys.find("/tmp/b.png") < keys.find(" to "), "{keys}");
         window.update(|window, cx| {
-            let sent = cli.sent[1].clone();
-            panel.update(cx, |p, cx| p.record_fixture(&sent, window, cx));
+            for sent in &cli.sent[1..] {
+                panel.update(cx, |p, cx| p.record_fixture(sent, window, cx));
+            }
             window.draw(cx).clear(cx);
         });
+
+        // Who goes on meanwhile gets the message back. The terminal gets
+        // nothing, whatever it shows by then.
+        for case in ["hidden", "other", "unclear", "off"] {
+            paste(
+                window,
+                &mut receiver,
+                image::ImageFormat::Bmp,
+                ImageFormat::Bmp,
+            );
+            cli.keys.clear();
+            let show = |window: &mut VisualTestContext, shown| {
+                window.update(|window, cx| {
+                    panel.update(cx, |p, cx| p.show_fixture(Some(shown), window, cx));
+                });
+                pass(window, 0);
+            };
+            let stays = matches!(case, "hidden" | "off");
+            if !stays {
+                show(window, Shown::New);
+                let images = window.update(|_, cx| panel.read(cx).draft_text(cx));
+                assert_eq!(images, "", "each conversation has its draft");
+                paste(
+                    window,
+                    &mut receiver,
+                    image::ImageFormat::Bmp,
+                    ImageFormat::Bmp,
+                );
+            }
+            let id = upload(window, &mut receiver);
+            let switch = |window: &mut VisualTestContext| {
+                update(window, &view, |w, window, cx| {
+                    w.toggle_focused_agent(window, cx)
+                });
+                pass(window, 0);
+            };
+            let integrate = |window: &mut VisualTestContext, on: bool| {
+                update(window, &view, |w, _, cx| {
+                    w.tab_prefs.agents = on;
+                    w.agents_switched(cx);
+                });
+                pass(window, 0);
+            };
+            match case {
+                "hidden" => switch(window),
+                "off" => integrate(window, false),
+                _ => show(window, Shown::List),
+            }
+            match case {
+                "other" => show(window, Shown::Session),
+                "unclear" => show(window, Shown::Unclear),
+                _ => {}
+            }
+            respond(window, stored(id));
+            pass(window, 100);
+            for _ in 0..3 {
+                cli.run(window, &mut receiver, &terminal);
+            }
+            assert!(cli.keys.is_empty(), "{case}: {:?}", cli.keys);
+            if case == "off" {
+                integrate(window, true);
+            }
+            if stays {
+                switch(window);
+            }
+            show(window, Shown::Session);
+            assert!(window.debug_bounds("agent-pending").is_none());
+            assert!(window.debug_bounds("agent-draft-image").is_some());
+            while window.debug_bounds("agent-draft-image").is_some() {
+                click(window, "agent-remove-image");
+                window.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
 
         // The first of two pictures says nothing about the second.
         for _ in 0..2 {
@@ -2002,6 +2086,68 @@ fn a_step_has_a_turning_sign_while_it_runs() {
     });
 }
 
+/// Its output is read again while it is on display, and stays when it ends.
+#[test]
+fn a_background_shell_shows_what_it_prints() {
+    use super::agent::TestRequest;
+    use super::chrome::view_tests::click;
+    use splitty_client_core::agent::ShellOutput;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let shell = |window: &mut VisualTestContext, runs: bool| {
+            window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_shell(runs, cx)));
+            pass(window, 0);
+        };
+        let asked = |requests: &mut mpsc::Receiver<_>| {
+            std::iter::from_fn(|| requests.try_recv().ok()).find_map(|request| match request {
+                TestRequest::Shell(id, answer) => Some((id, answer)),
+                _ => None,
+            })
+        };
+        let printed = |text: &str| {
+            Some(ShellOutput {
+                text: text.into(),
+                cut: false,
+            })
+        };
+        let shows = |window: &mut VisualTestContext| {
+            pass(window, 0);
+            window
+                .debug_bounds("agent-shell-output")
+                .map(|b| b.size.height)
+        };
+        shell(window, true);
+        assert!(asked(&mut requests).is_none(), "nobody reads it");
+        click(window, "agent-shell");
+        assert!(shows(window).is_none());
+        let (id, answer) = asked(&mut requests).unwrap();
+        assert_eq!(id, "task1");
+        answer.send(printed("ready")).unwrap();
+        let one = shows(window).unwrap();
+
+        pass(window, 1000);
+        let (_, answer) = asked(&mut requests).unwrap();
+        answer.send(printed("ready\nGET /\nGET /")).unwrap();
+        assert!(shows(window).unwrap() > one);
+
+        // The host cannot read it any more.
+        shell(window, false);
+        pass(window, 1000);
+        asked(&mut requests).unwrap().1.send(None).unwrap();
+        assert!(shows(window).unwrap() > one);
+
+        pass(window, 3000);
+        assert!(asked(&mut requests).is_none(), "it has ended");
+
+        click(window, "agent-shell");
+        assert!(shows(window).is_none());
+        pass(window, 3000);
+        assert!(asked(&mut requests).is_none());
+    });
+}
+
 #[test]
 fn messages_that_wait_come_back_into_the_composer() {
     use super::chrome::view_tests::click;
@@ -2269,7 +2415,8 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
             }
         };
         let answer = open(window, &mut requests);
-        assert_eq!(state(window).unwrap().1, Some("Loading…"));
+        assert_eq!(state(window).unwrap().1, Some("Loading"));
+        assert!(window.debug_bounds("agent-picture-loading").is_some());
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(6000, 1200, image::Rgba([9, 9, 9, 255]))
             .write_to(&mut png, image::ImageFormat::Png)
@@ -2302,6 +2449,17 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
         assert!(state(window).is_none() && window.debug_bounds("agent-picture").is_none());
         press(window, &mut receiver, "h i");
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
+
+        // The second time it is at hand.
+        click(window, "agent-thumbnail");
+        draw(window);
+        assert_eq!(state(window), Some((fit, None)));
+        assert!(window.debug_bounds("agent-picture-loading").is_none());
+        while let Ok(request) = requests.try_recv() {
+            assert!(!matches!(request, TestRequest::Picture(..)));
+        }
+        press(window, &mut receiver, "escape");
+        window.update(|_, cx| panel.update(cx, |p, _| p.forget_pictures()));
 
         // A question that opens behind the picture does not get the draft's
         // next key.

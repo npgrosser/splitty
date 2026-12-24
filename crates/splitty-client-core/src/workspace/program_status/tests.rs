@@ -52,6 +52,25 @@ fn local(window: &WindowWorkspace) -> SourceId {
 }
 
 #[test]
+fn a_shell_left_running_is_no_work_of_the_agent() {
+    let state = |app: &str, message: &str| {
+        let status = json!({"state":"working","app":app,"msg":message,"updatedAt":1});
+        ProgramStatus::parse(&status).unwrap().state()
+    };
+    for rests in ["1 shell still running", "12 shells still running"] {
+        assert_eq!(state("claude-code", rests), ProgramState::Done);
+        assert_eq!(state("other", rests), ProgramState::Working);
+    }
+    for works in [
+        "Starting the dev server",
+        "1 agent still running",
+        "a shell still running",
+    ] {
+        assert_eq!(state("claude-code", works), ProgramState::Working);
+    }
+}
+
+#[test]
 fn records_need_the_capability_and_the_current_connection() {
     let budget = ConnectionBudget::default();
     let mut window = WindowWorkspace::new(Uuid::new_v4());

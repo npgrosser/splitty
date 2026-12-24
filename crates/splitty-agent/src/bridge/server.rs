@@ -8,6 +8,7 @@ enum Subscription {
     Panel {
         requests: mpsc::Sender<Request>,
         facts: watch::Sender<Option<Facts>>,
+        held: watch::Sender<BTreeSet<String>>,
         resume: Option<oneshot::Sender<()>>,
         serial: u64,
     },
@@ -27,6 +28,38 @@ async fn snapshots<T: Send + Sync + 'static>(
         tx.send((id, output(value))).await.map_err(|_| invalid())?;
     }
     Ok(id)
+}
+
+/// Frames without what the desktop has of them.
+async fn frames(
+    id: u64,
+    mut updates: watch::Receiver<Arc<Frame>>,
+    mut held: watch::Receiver<BTreeSet<String>>,
+    tx: Downstream,
+) -> io::Result<u64> {
+    let mut left_out = Vec::new();
+    let mut listens = true;
+    loop {
+        let news = tokio::select! {
+            result = updates.changed() => match result {
+                Ok(()) => true,
+                Err(_) => return Ok(id),
+            },
+            result = held.changed(), if listens => {
+                listens = result.is_ok();
+                false
+            }
+        };
+        let held = held.borrow_and_update().clone();
+        // It may have dropped one while a frame without it was on its way.
+        if !news && left_out.iter().all(|key| held.contains(key)) {
+            continue;
+        }
+        let mut frame = updates.borrow_and_update().clone();
+        left_out = shared::leave_out(&mut frame, &held);
+        let output = Output::Frame(frame);
+        tx.send((id, output)).await.map_err(|_| invalid())?;
+    }
 }
 
 async fn serve(
@@ -110,10 +143,12 @@ async fn serve_routes(
                 let route = match open {
                     Input::Open(shell) => {
                         let panel = hub.connect(shell);
-                        tasks.spawn(snapshots(id, panel.frames, Output::Frame, tx.clone()));
+                        let (held, holds) = watch::channel(BTreeSet::new());
+                        tasks.spawn(frames(id, panel.frames, holds, tx.clone()));
                         Subscription::Panel {
                             requests: panel.requests,
                             facts: panel.facts,
+                            held,
                             resume: None,
                             serial: 0,
                         }
@@ -133,8 +168,16 @@ async fn serve_routes(
             (Some(Subscription::Index(query)), Input::Index(update)) => {
                 query.send(update).map_err(|_| invalid())?;
             }
-            (Some(Subscription::Panel { facts, .. }), Input::Observe(report)) => {
-                facts.send_replace(Some(report));
+            (Some(Subscription::Panel { facts, held, .. }), Input::Observe(mut report)) => {
+                // No news about the terminal, so the panel does not look again.
+                held.send_replace(std::mem::take(&mut report.held));
+                facts.send_if_modified(|old| {
+                    let news = old.as_ref() != Some(&report);
+                    if news {
+                        *old = Some(report);
+                    }
+                    news
+                });
             }
             (
                 Some(Subscription::Panel {
@@ -169,6 +212,21 @@ async fn serve_routes(
                         // for requests that must not get lost.
                         if requests.capacity() > ESSENTIAL {
                             let _ = requests.try_send(Request::Picture(entry, key, answer));
+                        }
+                        continue;
+                    }
+                    Input::Shell(seq, shell) => {
+                        let (answer, result) = oneshot::channel();
+                        let tx = tx.clone();
+                        tasks.spawn(async move {
+                            let output = result.await.ok().flatten();
+                            tx.send((id, Output::Shell(seq, output)))
+                                .await
+                                .map_err(|_| invalid())?;
+                            Ok(0)
+                        });
+                        if requests.capacity() > ESSENTIAL {
+                            let _ = requests.try_send(Request::Shell(shell, answer));
                         }
                         continue;
                     }
@@ -210,6 +268,89 @@ async fn serve_routes(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn what_the_desktop_has_does_not_travel_again() {
+        let output = "line\n".repeat(100);
+        let address: agentctl_protocol::Address = "claude:one".parse().unwrap();
+        let tool = |id: &str, output: &str| {
+            use agentctl_protocol::{Activity, ActivityKind, ActivityStatus};
+            let (kind, status) = (ActivityKind::ToolCall, ActivityStatus::Completed);
+            Activity::new(id, address.clone(), kind, status, "Bash").with_detail(output)
+        };
+        let frame = |keys: &[&str], output: &str| {
+            let thumbnail = |key: &&str| Thumbnail {
+                paste_number: None,
+                entry: "e".into(),
+                key: key.to_string(),
+                width: 1,
+                height: 1,
+                full: None,
+                pixels: String::new(),
+                file: Some(Picture::new(b"file")),
+            };
+            Arc::new(Frame {
+                thumbnails: keys.iter().map(thumbnail).map(Arc::new).collect(),
+                tools: vec![tool("t", output), tool("short", "ok")],
+                ..Frame::default()
+            })
+        };
+        // Host and desktop with what goes from one to the other.
+        let (updates, rx) = watch::channel(Arc::new(Frame::default()));
+        let (held, holds) = watch::channel(BTreeSet::new());
+        let (tx, mut sent) = mpsc::channel(4);
+        let task = tokio::spawn(frames(1, rx, holds, tx));
+        let mut desktop = Arc::new(Frame::default());
+        let next = async |sent: &mut mpsc::Receiver<(u64, Output)>, last: &mut Arc<Frame>| {
+            let Some((1, Output::Frame(mut frame))) = sent.recv().await else {
+                panic!("expected a frame")
+            };
+            let size = serde_json::to_vec(&frame).unwrap().len();
+            shared::fill_in(&mut frame, last);
+            *last = frame;
+            size
+        };
+        let full = |frame: &Frame, output: &str| {
+            assert!(frame.thumbnails.iter().all(|t| t.file().is_some()));
+            assert_eq!(frame.tools[0].detail.as_deref(), Some(output));
+            assert_eq!(frame.tools[1].detail.as_deref(), Some("ok"));
+        };
+        updates.send_replace(frame(&["a"], &output));
+        let whole = next(&mut sent, &mut desktop).await;
+        full(&desktop, &output);
+        held.send_replace(shared::holds(&desktop));
+        updates.send_replace(frame(&["a", "b"], &output));
+        assert!(next(&mut sent, &mut desktop).await + 400 < whole);
+        full(&desktop, &output);
+        assert_eq!(desktop.thumbnails.len(), 2);
+        // Nothing is missing there, so nothing follows.
+        held.send_replace(shared::holds(&desktop));
+        tokio::task::yield_now().await;
+        assert!(sent.try_recv().is_err());
+
+        // An output that goes on is a new one.
+        let longer = format!("{output}done");
+        updates.send_replace(frame(&["a", "b"], &longer));
+        next(&mut sent, &mut desktop).await;
+        full(&desktop, &longer);
+
+        // Nothing is left out where it could not be told apart.
+        let mut sent_twins = Arc::new(Frame {
+            tools: vec![tool("twin", "ok"), tool("twin", &output)],
+            ..Frame::default()
+        });
+        assert!(shared::leave_out(&mut sent_twins, &shared::holds(&desktop)).is_empty());
+        assert!(sent_twins.tool_keys.is_empty());
+
+        // A desktop that lost everything gets everything.
+        desktop = Arc::new(Frame::default());
+        held.send_replace(shared::holds(&desktop));
+        next(&mut sent, &mut desktop).await;
+        full(&desktop, &longer);
+        assert!(*updates.borrow() == frame(&["a", "b"], &longer));
+        drop(updates);
+        assert_eq!(task.await.unwrap().unwrap(), 1);
+    }
+
     #[test]
     fn oversized_optional_media_drops_only_from_outbound_copy() {
         let mut frame = Frame::default();
@@ -221,6 +362,7 @@ mod tests {
             height: 1,
             full: None,
             pixels: "AAAAAA==".into(),
+            file: None,
         }));
         let original = Arc::new(frame);
         let mut output = (1_u64, Output::Frame(original.clone()));
@@ -355,6 +497,20 @@ mod tests {
             assert_eq!(two.await.unwrap().unwrap().bytes().unwrap(), b"full");
             drop(answers);
             assert!(one.await.unwrap().is_none(), "the host has it no longer");
+            let (answer, printed_there) = oneshot::channel();
+            tx.send(Request::Shell("task1".into(), answer))
+                .await
+                .unwrap();
+            let Some(Request::Shell(shell, answer)) = client.requests.recv().await else {
+                panic!()
+            };
+            assert_eq!(shell, "task1");
+            let printed = ShellOutput {
+                text: "ready".into(),
+                cut: true,
+            };
+            answer.send(Some(printed.clone())).unwrap();
+            assert_eq!(printed_there.await.unwrap(), Some(printed));
             // Impatient clicks on a busy panel end no connection.
             let mut pictures = Vec::new();
             for _ in 0..12 {

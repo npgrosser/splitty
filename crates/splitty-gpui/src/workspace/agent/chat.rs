@@ -1,6 +1,6 @@
 //! Presentation only. The worker reads and pairs native records. Messages go
 //! through the terminal.
-mod activity;
+pub(super) mod activity;
 mod completion;
 mod records;
 mod settings;
@@ -371,6 +371,9 @@ impl Panel {
                         .child(role.to_owned()),
                 )
             })
+            .when(peer, |d| {
+                d.child(caption(cx).flex_none().child("· from another session"))
+            })
             .when_some(time, |d, t| d.child(caption(cx).child(clock(t))))
             .when(e.phase == Some(Phase::Summary), |d| {
                 d.child(
@@ -495,7 +498,22 @@ impl Panel {
                     .debug_selector(|| "agent-user-avatar".into()),
             );
         }
-        let accent = agent_color(&s.backend, cx);
+        // Neither the user nor this agent wrote it. It has a bubble like the
+        // user's, on the side of what comes in and without a color.
+        let accent = if peer {
+            cx.theme().muted_foreground
+        } else {
+            agent_color(&s.backend, cx)
+        };
+        let body = body.when(peer, |body| {
+            body.debug_selector(|| "agent-peer".into())
+                .max_w(relative(0.85))
+                .px_4()
+                .py_2p5()
+                .rounded(chrome_rems(17.))
+                .rounded_tl(chrome_rems(5.))
+                .bg(cx.theme().foreground.opacity(0.07))
+        });
         row()
             .items_start()
             .gap_3()
@@ -511,6 +529,7 @@ impl Panel {
                 column()
                     .flex_1()
                     .gap_1()
+                    .when(peer, |column| column.items_start())
                     .child(meta)
                     .children(pictures)
                     .when(!source.is_empty(), |column| {
@@ -555,6 +574,7 @@ impl Panel {
         for (index, (t, number, source)) in images.into_iter().enumerate() {
             let (width, height) = picture_size(t.width, t.height, several);
             let (image, full) = (t.image.clone(), t.full);
+            let expected = source.clone();
             pictures = pictures.child(
                 div()
                     .id(SharedString::from(format!("image-{id}-{index}-{}", t.key)))
@@ -587,6 +607,9 @@ impl Panel {
                                 .child(format!("#{n}")),
                         )
                     })
+                    .on_hover(cx.listener(move |this, rests: &bool, _, cx| {
+                        this.expect_picture(&expected, *rests, cx)
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_picture(image.clone(), full, source.clone(), window, cx)
                     })),
@@ -1445,10 +1468,11 @@ impl Panel {
             };
             let label = if self.media.reading {
                 "Reading images…"
-            } else if self.media.uploading {
-                "Uploading…"
             } else if self.sending {
-                "Sending…"
+                match self.eager {
+                    true => "Goes out next",
+                    false => "Sending…",
+                }
             } else if starting {
                 match self.eager {
                     true => "Goes out as soon as the agent is up",

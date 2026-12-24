@@ -6,8 +6,8 @@
 //! the one before, and Enter follows only while the line holds this message and
 //! nothing else. A question can open at any time, and a message must neither
 //! answer it nor be typed twice.
-use super::media;
 use super::prompt::{self, holds, Prompt, Typed};
+use super::{letters, media};
 use crate::terminal::Terminal;
 use gpui_kit::{AsyncApp, WeakEntity};
 use std::time::Duration;
@@ -104,6 +104,15 @@ fn named(text: &str, count: usize, kept: usize) -> String {
         }
     }
     result
+}
+
+/// What a CLI records of these, as `letters` leaves it.
+pub(super) fn recorded(writes: &[Write]) -> String {
+    let text = |write: &Write| match write {
+        Write::Text(text) | Write::Paste(text) => letters(text),
+        Write::Image(_) => String::new(),
+    };
+    writes.iter().map(text).collect()
 }
 
 pub(super) fn plan(cli: &str, text: &str, images: &[String]) -> Vec<Write> {

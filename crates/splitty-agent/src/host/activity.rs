@@ -66,8 +66,8 @@ fn current(p: &process::ProcessUsage) -> bool {
         && fields.nth(17).and_then(|v| v.parse().ok()) == Some(p.start_ticks)
 }
 
-// This is an observation of the task output stream, not a file to open.
-// Match the native per-user, project and session layout, never a basename alone.
+// Match the native per-user, project and session layout, never a basename
+// alone. Only a stream that a process of the agent has open is ever read.
 #[cfg(target_os = "linux")]
 fn task_id<'a>(path: &'a Path, session: &str) -> Option<&'a str> {
     let tasks = path.parent()?;
@@ -84,6 +84,95 @@ fn task_id<'a>(path: &'a Path, session: &str) -> Option<&'a str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
     .then_some(id)
+}
+
+/// How much of an output is read, from its end.
+#[cfg(target_os = "linux")]
+const TAIL: u64 = 32 * 1024;
+
+/// The end of a shell's output, through the process that writes it. That one
+/// can change its output at any time, so the opened file itself is checked.
+#[cfg(target_os = "linux")]
+pub(super) fn output(processes: &[u32], session: &str, shell: &str) -> Option<ShellOutput> {
+    use std::io::{Read, Seek, SeekFrom};
+    let link = processes.iter().find_map(|pid| {
+        [1, 2].into_iter().find_map(|fd| {
+            let link = std::path::PathBuf::from(format!("/proc/{pid}/fd/{fd}"));
+            let path = std::fs::read_link(&link).ok()?;
+            (task_id(&path, session)? == shell).then_some(link)
+        })
+    })?;
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+    // Opening a pipe would wait for its other end.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut file = std::fs::File::from(open(&link, flags, Mode::empty()).ok()?);
+    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    if task_id(&opened, session)? != shell || !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = match text.split_once('\n') {
+        Some((_, whole_lines)) if start > 0 && !whole_lines.is_empty() => whole_lines,
+        _ => &text,
+    };
+    Some(ShellOutput {
+        text: printed(text),
+        cut: start > 0,
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn output(_: &[u32], _: &str, _: &str) -> Option<ShellOutput> {
+    None
+}
+
+/// Text as a terminal would have left it: without colors and other controls,
+/// and with the last state of a line that was written several times.
+#[cfg(target_os = "linux")]
+fn printed(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' if chars.peek() != Some(&'\n') => {
+                let line = plain.rfind('\n').map_or(0, |at| at + 1);
+                plain.truncate(line);
+            }
+            '\n' | '\t' => plain.push(c),
+            c if c.is_control() => {}
+            c => plain.push(c),
+        }
+    }
+    plain
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::printed;
+
+    #[test]
+    fn output_is_plain_text() {
+        assert_eq!(printed("\x1b[32mok\x1b[0m\ta\r\nb"), "ok\ta\nb");
+        assert_eq!(printed("x\n10%\r50%\r100%\ndone\x07"), "x\n100%\ndone");
+        assert_eq!(printed("\x1b]8;;http://a\x1b\\link\x1b]8;;\x07!"), "link!");
+        assert_eq!(printed("cut \x1b[3"), "cut ");
+    }
 }
 
 fn project(s: &Session, owner: &Identity, tree: process::ProcessTree) -> Option<ProcessSnapshot> {

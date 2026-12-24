@@ -2,7 +2,7 @@
 //! resubmit an unacknowledged message. Subscription ids are never reused.
 use super::*;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io,
     process::{Command, Stdio},
     sync::Mutex,
@@ -35,6 +35,8 @@ pub enum Input {
     Observe(Facts),
     /// Number, entry and key. Only for hosts whose frames carry `pictures`.
     Picture(u64, String, String),
+    /// Number and shell. Only for hosts whose frames carry `shell_output`.
+    Shell(u64, String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +46,7 @@ pub enum Output {
     Ack(u64, Result<(), String>),
     Closed,
     Picture(u64, Option<Picture>),
+    Shell(u64, Option<ShellOutput>),
 }
 
 fn invalid() -> io::Error {
@@ -334,9 +337,13 @@ async fn desktop_routes(
                 message = &mut incoming => {
                     let (id, output) = message?.ok_or_else(invalid)?;
                     match (routes.get(&id), output) {
-                        (Some(Route::Panel(frames,_,takes,_)), Output::Frame(frame)) => {
+                        (Some(Route::Panel(frames,_,takes,_)), Output::Frame(mut frame)) => {
+                            shared::fill_in(&mut frame, &frames.borrow());
+                            let held = frame.shown.is_some().then(|| shared::holds(&frame));
                             takes.send_if_modified(|old| {
-                                !std::mem::replace(old, frame.shown.is_some()) && *old
+                                let news = held.is_some() && *old != held;
+                                *old = held;
+                                news
                             });
                             let _ = frames.send(frame);
                         }
@@ -344,7 +351,11 @@ async fn desktop_routes(
                         // Nobody waits for it once the viewer is closed.
                         (Some(Route::Panel(_,_,_,wanted)), Output::Picture(seq,picture)) => {
                             let answer = wanted.lock().unwrap().remove(&seq);
-                            if let Some(answer) = answer { let _ = answer.send(picture); }
+                            if let Some(Answer::Picture(answer)) = answer { let _ = answer.send(picture); }
+                        }
+                        (Some(Route::Panel(_,_,_,wanted)), Output::Shell(seq,output)) => {
+                            let answer = wanted.lock().unwrap().remove(&seq);
+                            if let Some(Answer::Shell(answer)) = answer { let _ = answer.send(output); }
                         }
                         (Some(Route::Panel(_,ack,..)), Output::Ack(seq,result)) => {
                             if let Err(mpsc::error::TrySendError::Full(_)) = ack.try_send((seq,result)) { return Err(invalid()); }
@@ -378,14 +389,29 @@ async fn desktop_routes(
 }
 
 type Ack = (u64, Result<(), String>);
-/// Pictures on their way, by their number.
-type Wanted = Arc<Mutex<HashMap<u64, oneshot::Sender<Option<Picture>>>>>;
+enum Answer {
+    Picture(oneshot::Sender<Option<Picture>>),
+    Shell(oneshot::Sender<Option<ShellOutput>>),
+}
+
+impl Answer {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Picture(answer) => answer.is_closed(),
+            Self::Shell(answer) => answer.is_closed(),
+        }
+    }
+}
+
+/// Pictures and outputs on their way, by their number.
+type Wanted = Arc<Mutex<HashMap<u64, Answer>>>;
 enum Route {
-    /// The last part tells the forwarder that this host takes `Facts`.
+    /// The third part tells the forwarder that this host takes `Facts`, and
+    /// what it can leave out of the next frame.
     Panel(
         watch::Sender<Arc<Frame>>,
         mpsc::Sender<Ack>,
-        watch::Sender<bool>,
+        watch::Sender<Option<BTreeSet<String>>>,
         Wanted,
     ),
     Index(watch::Sender<Arc<Index>>),
@@ -400,7 +426,7 @@ fn attach(
     match client {
         Subscriber::Panel(client) => {
             let (ack, replies) = mpsc::channel(1);
-            let (takes_facts, takes) = watch::channel(false);
+            let (takes_facts, takes) = watch::channel(None);
             let wanted = Wanted::default();
             let route = Route::Panel(client.frames.clone(), ack, takes_facts, wanted.clone());
             tasks.spawn(async move {
@@ -431,6 +457,12 @@ fn attach(
     }
 }
 
+fn want(wanted: &Wanted, number: u64, answer: Answer) {
+    let mut wanted = wanted.lock().unwrap();
+    wanted.retain(|_, answer| !answer.is_closed());
+    wanted.insert(number, answer);
+}
+
 // One outstanding send per panel. A broken pipe drops the oneshot, which
 // means delivery is uncertain even if the helper already wrote the receipt.
 async fn forward(
@@ -438,18 +470,20 @@ async fn forward(
     mut client: Client,
     tx: &Upstream,
     mut replies: mpsc::Receiver<Ack>,
-    mut takes: watch::Receiver<bool>,
+    mut takes: watch::Receiver<Option<BTreeSet<String>>>,
     wanted: &Wanted,
 ) -> io::Result<()> {
     let send = |input| async move { tx.send((id, input)).await.map_err(|_| invalid()) };
 
     let mut serial = 0u64;
-    let mut pictures = 0u64;
+    let mut asked = 0u64;
     let mut reported = None;
     loop {
-        let takes_facts = *takes.borrow_and_update();
+        let held = takes.borrow_and_update().clone();
+        let takes_facts = held.is_some();
         let facts = client.facts.borrow_and_update().clone();
-        if let Some(facts) = facts.filter(|_| takes_facts) {
+        if let Some((mut facts, held)) = facts.zip(held) {
+            facts.held = held;
             if reported.as_ref() != Some(&facts) {
                 send(Input::Observe(facts.clone())).await?;
                 reported = Some(facts);
@@ -460,7 +494,7 @@ async fn forward(
             _ = replies.recv() => return Ok(()),
             request = client.requests.recv() => request,
             _ = super::reported(&mut client.facts), if takes_facts => continue,
-            result = takes.changed(), if !takes_facts => match result {
+            result = takes.changed() => match result {
                 Ok(()) => continue,
                 Err(_) => return Ok(()),
             },
@@ -470,13 +504,14 @@ async fn forward(
             Some(Request::Choose(addr)) => send(Input::Choose(addr)).await?,
             Some(Request::Details(show)) => send(Input::Details(show)).await?,
             Some(Request::Picture(entry, key, answer)) => {
-                pictures += 1;
-                {
-                    let mut wanted = wanted.lock().unwrap();
-                    wanted.retain(|_, answer| !answer.is_closed());
-                    wanted.insert(pictures, answer);
-                }
-                send(Input::Picture(pictures, entry, key)).await?;
+                asked += 1;
+                want(wanted, asked, Answer::Picture(answer));
+                send(Input::Picture(asked, entry, key)).await?;
+            }
+            Some(Request::Shell(shell, answer)) => {
+                asked += 1;
+                want(wanted, asked, Answer::Shell(answer));
+                send(Input::Shell(asked, shell)).await?;
             }
             Some(Request::Suspend(resume)) => {
                 send(Input::Suspend).await?;
@@ -521,6 +556,8 @@ async fn forward(
         }
     }
 }
+
+mod shared;
 
 #[cfg(target_os = "linux")]
 mod server;

@@ -191,7 +191,7 @@ impl Workspace {
     fn terminal_facts(&mut self, view: &PaneKey, cx: &mut Context<Self>) -> Option<Facts> {
         let view = self.panes.get(view)?;
         let (title, status) = self.reported(&view.route);
-        let mut facts = live::facts(title.as_deref(), status.as_ref());
+        let mut facts = live::facts_of(title.as_deref(), status.as_ref());
         let route = &view.agent_route;
         let asks = self
             .agents

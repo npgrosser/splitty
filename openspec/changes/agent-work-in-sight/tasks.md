@@ -20,6 +20,13 @@
 - [x] 1.18 Independent review of 1.11 to 1.17.
 - [x] 1.19 Open the chat at once and say that the agent is starting (`host/index.rs`, unit; `command_tests.rs`, in-process; checked against the real CLIs).
 - [x] 1.20 Independent review of 1.19.
+- [x] 1.21 A shell left running is no work, and its output can be read in the activity (`program_status/tests.rs`, `host/activity.rs`, unit; `host/tests.rs`, `bridge/server.rs`, `command_tests.rs`, in-process).
+- [x] 1.22 Messages of other sessions in a gray bubble on the left.
+- [x] 1.23 Show a message at once while its pictures are stored (`command_tests.rs`, in-process).
+- [x] 1.24 Pictures: final size at once, a clear loading sign, compressed transfer, no second transfer (`host/images.rs`, unit; `command_tests.rs`, in-process).
+- [x] 1.25 Send thumbnails and outputs of tools to another machine once instead of with every change (`bridge/server.rs`, in-process).
+- [x] 1.26 Enter counts while an earlier message is on its way (`command_tests.rs`, in-process).
+- [x] 1.27 Independent review of 1.21 to 1.26.
 
 ## Review record
 
@@ -31,3 +38,5 @@ Scope: the difference to the commit before, in a disposable copy. Reviewer: a mo
 - **Rechecks.** Two rounds. The first found emoji that were taken for one another, a picture added while the line was emptied, and drafts lost when the integration is turned off. All fixed, the last round passed.
 - **Review of 1.19.** Same rules, with probes against the UI tests. Probe: Enter while the CLI starts, then its session list opens and another conversation is chosen. Expected: nothing is sent. Observed: the message went into that conversation. Four findings fixed: this one, typing lost in a chat that is used again, a question drawn before the chat was there, and the send button. Accepted: a host on macOS cannot read arguments, so the chat opens after a second there, and a single word after the CLI counts as a subcommand.
 - **Rechecks.** Two rounds. The first still lost typing while the host had not confirmed the wake of the chat. A start now does not wait for that. The last round passed.
+- **Review of 1.21 to 1.26.** Same rules, with probes against the UI tests, the reader of outputs and the bridge. Probe: send a picture from a new conversation, open the session list while it is stored, and choose another conversation. Expected: nothing is typed. Observed: the picture went there. Seven findings, all fixed: this one, the same behind a hidden chat, an output file that could be exchanged between check and open, limits after a failed upload, the bound of the picture store, polling after the end of a shell, and a tail of one long line that appeared empty.
+- **Rechecks.** Two rounds. The first found that a conversation without a name passed for a new one, that turning the integration off lost a message on its way, that thumbnails stayed uncompressed until the history changed, and that two tools with one id could swap their details. All fixed, the last round passed. Not covered: a live SSH connection with mixed versions, and hosts on macOS.

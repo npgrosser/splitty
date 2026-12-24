@@ -86,6 +86,12 @@ pub struct ProgramStatus {
     message: Option<String>,
     updated_at: u64,
 }
+/// `1 shell still running`
+fn only_shells_run(message: &str) -> bool {
+    let words = message.split(' ').collect::<Vec<_>>();
+    matches!(words[..], [count, "shell" | "shells", "still", "running"] if count.parse::<u32>().is_ok())
+}
+
 impl ProgramStatus {
     /// A record as `program_status.changed` carries it. A record outside the
     /// protocol's limits is refused whole; an unknown kind or a progress out
@@ -112,13 +118,23 @@ impl ProgramStatus {
                 Some(_) => None,
             }
         };
+        let app = text("app", MAX_APP_BYTES)?;
+        let message = text("msg", MAX_MESSAGE_BYTES)?;
+        // Claude Code goes on reporting work for a shell it left running, which
+        // can be a server that never ends. Its own turn is over.
+        let rests = app.as_deref() == Some("claude-code")
+            && message.as_deref().is_some_and(only_shells_run);
+        let state = match state {
+            ProgramState::Working if rests => ProgramState::Done,
+            state => state,
+        };
         Some(Self {
             state,
             kind,
-            progress,
-            app: text("app", MAX_APP_BYTES)?,
+            progress: progress.filter(|_| state != ProgramState::Done),
+            app,
             title: text("title", MAX_TITLE_BYTES)?,
-            message: text("msg", MAX_MESSAGE_BYTES)?,
+            message,
             updated_at: value.get("updatedAt")?.as_u64()?,
         })
     }

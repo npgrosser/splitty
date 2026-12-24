@@ -6,17 +6,20 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    anchored, deferred, div, point, prelude::*, px, AnyElement, Context, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
-    Point, RenderImage, ScrollEvent, Size, Window,
+    anchored, deferred, div, point, prelude::*, px, Animation, AnimationExt as _, AnyElement,
+    Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Size, Window,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Up to eight screen pixels for one of the picture.
 const CLOSEST: f32 = 8.;
 /// A small picture does not fill the window by itself.
 const FIT: f32 = 4.;
 const STEP: f32 = 1.25;
+pub(super) const FADE: Duration = Duration::from_millis(180);
+const LOADING_AFTER: Duration = Duration::from_millis(150);
 
 /// Size and place in the window, in window pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +104,10 @@ impl View {
 
 pub(super) struct Viewer {
     pub image: Arc<RenderImage>,
+    /// What the picture replaces while it fades in.
+    before: Option<Arc<RenderImage>>,
+    /// The picture itself is on its way.
+    pub loading: bool,
     /// Loaded for this viewer only.
     pub own: bool,
     pub view: View,
@@ -128,11 +135,70 @@ impl Viewer {
                 offset: Point::default(),
             },
             image,
+            before: None,
+            loading: false,
             own: false,
             press: None,
             note: None,
         }
     }
+
+    /// The picture itself instead of its preview.
+    pub fn sharpen(&mut self, full: Arc<RenderImage>) {
+        self.before = Some(std::mem::replace(&mut self.image, full));
+        (self.own, self.loading) = (true, false);
+    }
+
+    pub fn settle(&mut self) {
+        self.before = None;
+    }
+}
+
+/// Over the preview, as clear as a picture that is still coming needs it. One
+/// that comes at once shows no sign.
+fn loading_sign(view: &View, cx: &gpui_kit::App) -> impl IntoElement {
+    let (origin, size) = (view.origin(), view.size());
+    let visible = |start: f32, length: f32, room: f32| {
+        let (from, to) = (start.max(0.), (start + length).min(room));
+        (from, (to - from).max(0.))
+    };
+    let (left, width) = visible(origin.x, size.width, view.room.width);
+    let (top, height) = visible(origin.y, size.height, view.room.height);
+    div()
+        .debug_selector(|| "agent-picture-loading".into())
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background.opacity(0.92))
+                .text_color(cx.theme().foreground)
+                .child(
+                    gpui_kit::component::spinner::Spinner::new()
+                        .icon(Icon::new(IconName::Loader))
+                        .with_size(px(18.)),
+                )
+                .child("Loading picture…"),
+        )
+        .with_animation(
+            "picture-loading",
+            Animation::new(LOADING_AFTER * 2),
+            |sign, shown| sign.opacity((shown * 2. - 1.).max(0.)),
+        )
 }
 
 /// A view that can show a picture over the window.
@@ -192,11 +258,27 @@ pub(super) trait Shows: Sized + 'static {
             .top(px(origin.y))
             .w(px(size.width))
             .h(px(size.height))
-            .child(
-                gpui_kit::img(viewer.image.clone())
+            .children(viewer.before.clone().map(|before| {
+                gpui_kit::img(before)
+                    .absolute()
                     .size_full()
-                    .object_fit(ObjectFit::Fill),
-            );
+                    .object_fit(ObjectFit::Fill)
+            }))
+            .child({
+                let image = gpui_kit::img(viewer.image.clone())
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill);
+                match viewer.before {
+                    Some(_) => image
+                        .with_animation("picture-sharp", Animation::new(FADE), |image, shown| {
+                            image.opacity(shown)
+                        })
+                        .into_any_element(),
+                    None => image.into_any_element(),
+                }
+            });
+        let loading = viewer.loading.then(|| loading_sign(&view, cx));
         let button = |id: &'static str, icon: IconName, label: &'static str| {
             Button::new(id)
                 .debug_selector(move || id.into())
@@ -328,6 +410,7 @@ pub(super) trait Shows: Sized + 'static {
                 }
             }))
             .child(picture)
+            .children(loading)
             .child(bar);
         let layer = anchored().position(point(px(0.), px(0.))).child(overlay);
         Some(

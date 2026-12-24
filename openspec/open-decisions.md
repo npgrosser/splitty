@@ -9,6 +9,8 @@ Each point names what holds now, the alternative, and where it is recorded.
 ## Points
 
 - **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-1** (2026-12-23, provisional, tbd) A link in a message that is no web page is copied with a notice. Alternative: open files in a viewer pane.
+- **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-2** (2026-12-24, provisional, tbd) Over SSH pictures travel as lossless WebP where that is smaller, JPEG only beyond the size limit. Alternative: always the original file.
+- **[Agent work in sight](changes/agent-work-in-sight/proposal.md) AWS-3** (2026-12-24, provisional, tbd) A pointer that rests on a thumbnail loads its picture ahead. Alternative: load on click only.
 - **[Agent chat follows its terminal](changes/agent-chat-follows-terminal/design.md) AFT-1 to AFT-9** (2026-12-22, provisional, tbd):
   - **AFT-1:** the chat types messages into the terminal of its pane. Supersedes the delivery part of AT1, AR1, C1 and ACI-1. Alternative: the inbox or queue of each provider where one exists.
   - **AFT-2:** unsent text in the input line of Claude Code or Codex is put aside with the CLI's own key before a message is typed. Alternative: refuse and show the terminal.

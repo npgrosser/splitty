@@ -503,7 +503,7 @@ async fn claude_native_transcript_without_a_live_service() {
         ..Frame::default()
     };
     frame.target = automatic(&shell, &frame.sessions).await;
-    history(&host, &mut frame, false).await;
+    history(&host, &mut frame, false, &mut images::Shelf::default()).await;
     assert_eq!(frame.problem, None);
     let observed = frame.context.as_ref().unwrap();
     assert_eq!(observed.input_tokens, Some(14));
@@ -545,7 +545,7 @@ async fn claude_native_transcript_without_a_live_service() {
     let data = records[5..6].iter().chain(&set);
     let data = data.map(|line| format!("{line}\n")).collect::<String>();
     std::fs::write(dir.join(format!("{}.jsonl", old.id)), data).unwrap();
-    history(&host, &mut frame, false).await;
+    history(&host, &mut frame, false, &mut images::Shelf::default()).await;
     let observed = frame.context.as_ref().unwrap();
     assert_eq!(observed.effort.as_deref(), Some("max"));
     assert_eq!(observed.model.as_deref(), Some("Demo 2"));
@@ -569,7 +569,7 @@ async fn claude_native_transcript_without_a_live_service() {
         format!("{partial}\n{literal}\n{skill}\n{queued}\n"),
     )
     .unwrap();
-    history(&host, &mut frame, false).await;
+    history(&host, &mut frame, false, &mut images::Shelf::default()).await;
     assert_eq!(frame.entries.len(), 3);
     assert!(frame.entries[1].text.starts_with("[Image: source: "));
     assert_eq!(frame.entries[2].text, "[Image #7] And this?");
@@ -695,7 +695,15 @@ async fn a_moved_session_shows_its_earlier_history_until_it_has_its_own() {
         let last = std::mem::take(frame);
         frame.sessions.clone_from(&last.sessions);
         frame.target.clone_from(&last.target);
-        refresh_history(&host, frame, &last, false, &mut seen).await;
+        refresh_history(
+            &host,
+            frame,
+            &last,
+            false,
+            &mut seen,
+            &mut images::Shelf::default(),
+        )
+        .await;
         frame
             .entries
             .iter()
@@ -920,20 +928,23 @@ async fn open_details_read_an_unchanged_history_once() {
     let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
     let mut last = Frame::default();
     let mut revision = None;
-    for _ in 0..3 {
+    let mut shelf = images::Shelf::default();
+    for round in 0..4 {
+        // The desktop tells late that it reads files.
+        shelf.files = round == 3;
         let mut frame = Frame {
             sessions: vec![session.clone()],
             target: Some(target.clone()),
             ..Frame::default()
         };
-        refresh_history(&host, &mut frame, &last, true, &mut revision).await;
+        refresh_history(&host, &mut frame, &last, true, &mut revision, &mut shelf).await;
         assert_eq!(
             (frame.problem.as_deref(), frame.usage.as_deref()),
             (None, None)
         );
         last = frame;
+        assert_eq!(fake.reads(), if round == 3 { 2 } else { 1 });
     }
-    assert_eq!(fake.reads(), 1);
 }
 
 #[tokio::test]
@@ -1530,7 +1541,10 @@ async fn process_snapshots_group_task_streams_and_reject_wrong_or_stale_owners()
     for sid in ["my-session", "my-session", "other-session"] {
         let path = dir.join(sid).join("tasks");
         std::fs::create_dir_all(&path).unwrap();
-        let file = std::fs::File::create(path.join("task1.output")).unwrap();
+        let file = path.join("task1.output");
+        let line = format!("line of {sid}\n");
+        std::fs::write(&file, line.repeat(4000)).unwrap();
+        let file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         children.push(
             Command::new("sleep")
                 .arg("10")
@@ -1541,15 +1555,36 @@ async fn process_snapshots_group_task_streams_and_reject_wrong_or_stale_owners()
     }
     let mut sampler = activity::Sampler::default();
     let sample = sampler.snapshot(&frame).await;
+    let pids = children
+        .iter()
+        .map(std::process::Child::id)
+        .collect::<Vec<_>>();
+    let read = activity::output(&pids, "my-session", "task1");
+    let foreign = activity::output(&pids[2..], "my-session", "task1");
+    let unknown = activity::output(&pids, "my-session", "task2");
+    // One endless line has no whole one to begin with.
+    std::fs::write(
+        dir.join("my-session/tasks/task1.output"),
+        "x".repeat(40 * 1024) + "\n",
+    )
+    .unwrap();
+    let endless = activity::output(&pids, "my-session", "task1");
     for c in &mut children {
         let _ = c.kill();
         c.wait().unwrap();
     }
     let tree = sample.unwrap();
     #[cfg(target_os = "linux")]
-    assert_eq!(tree.shells.keys().collect::<Vec<_>>(), ["task1"]);
+    {
+        assert_eq!(tree.shells.keys().collect::<Vec<_>>(), ["task1"]);
+        let read = read.unwrap();
+        assert!(read.cut && read.text.len() <= 32 * 1024);
+        assert!(read.text.lines().all(|line| line == "line of my-session"));
+        assert!(endless.unwrap().text.len() > 30 * 1024);
+    }
+    assert!(foreign.is_none() && unknown.is_none());
     #[cfg(target_os = "macos")]
-    assert!(tree.shells.is_empty());
+    assert!(tree.shells.is_empty() && read.is_none() && endless.is_none());
     for (i, c) in children.iter().enumerate() {
         let process = tree.children.iter().find(|p| p.pid == c.id()).unwrap();
         assert_eq!(

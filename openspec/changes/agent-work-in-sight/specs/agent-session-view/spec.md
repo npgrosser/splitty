@@ -74,6 +74,42 @@ Where the CLI returns messages that wait to its input line, the view SHALL offer
 - **WHEN** two messages wait, the agent takes up the first and the user takes the messages back
 - **THEN** the composer holds the second one only
 
+### Requirement: Shells that the agent left running
+
+A shell that outlives the turn of its agent SHALL NOT count as work of the agent: the view SHALL offer to send, not to stop. Where the host can read it, the view SHALL show the end of a shell's output on request and follow it while it is on display. The host SHALL read only output files that belong to a running shell of the shown session, and the text SHALL reach the desktop without control sequences.
+
+#### Scenario: A development server keeps running
+- **WHEN** the agent ends its turn and a server that it started goes on
+- **THEN** the agent appears ready, the server stands among the activity, and its output can be read
+
+#### Scenario: A shell ends while its output is on display
+- **WHEN** the shell ends
+- **THEN** the last output stays readable and is marked as ended
+
+### Requirement: Pictures of the history
+
+A picture SHALL open at once with its preview at the size that it keeps, say that it is loading, and become sharp in place. The panel SHALL keep opened pictures in a bounded store and SHALL NOT transfer one again while it is there. A host SHALL send compressed previews only to a desktop that has announced that it reads them.
+
+#### Scenario: Opened again
+- **WHEN** a user closes a picture and opens it again
+- **THEN** it is shown without another request to the host
+
+### Requirement: Updates carry what is new
+
+To a desktop on another machine that reports what it has of the view, a host SHALL send thumbnails and long outputs of tools only while the desktop does not have them. If the desktop turns out to lack one that was left out, the host SHALL send it without a further change of the conversation. With an older host or desktop, every update SHALL be complete.
+
+#### Scenario: An agent works in a conversation with pictures
+- **WHEN** a new step appears in the conversation
+- **THEN** the update does not carry the thumbnails again, and the view shows all of them
+
+### Requirement: A message is in sight as soon as it is sent
+
+The view SHALL show a message in the conversation and empty the composer when the user sends it, before its pictures are stored on the host. If they cannot be stored or the session changes meanwhile, nothing SHALL be typed and the message SHALL return to the composer with its pictures.
+
+#### Scenario: The host cannot store a picture
+- **WHEN** storing the picture of a sent message fails
+- **THEN** the message leaves the conversation and stands in the composer again
+
 ### Requirement: Links in messages
 
 A deliberate click on a link in a message SHALL open HTTP and HTTPS addresses under the rules for links of the same terminal, including addresses that mean the machine of a remote terminal. Any other target SHALL NOT be opened, and the user SHALL learn what happened instead.

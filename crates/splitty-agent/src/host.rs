@@ -369,7 +369,7 @@ fn paired_tools(records: Vec<Activity>, inputs: &mut BTreeMap<String, Activity>)
     paired
 }
 
-async fn history(host: &Host, frame: &mut Frame, details: bool) {
+async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut images::Shelf) {
     let Some(s) = frame.selected().cloned() else {
         return;
     };
@@ -428,10 +428,14 @@ async fn history(host: &Host, frame: &mut Frame, details: bool) {
     let carrier = host.carrier;
     if !items.is_empty() {
         let cached = std::mem::take(&mut frame.thumbnails);
-        frame.thumbnails =
-            tokio::task::spawn_blocking(move || images::render(items, &cached, carrier))
-                .await
-                .unwrap_or_default();
+        let mut own = std::mem::take(shelf);
+        let files = own.files;
+        let rendered = tokio::task::spawn_blocking(move || {
+            let thumbnails = images::render(items, &cached, carrier, &mut own);
+            (thumbnails, own)
+        });
+        (frame.thumbnails, *shelf) = rendered.await.unwrap_or_default();
+        shelf.files = files;
     } else {
         frame.thumbnails.clear();
     }
@@ -468,7 +472,8 @@ async fn refresh_history(
     frame: &mut Frame,
     last: &Frame,
     details: bool,
-    previous: &mut Option<(String, bool)>,
+    previous: &mut Option<(String, bool, bool)>,
+    shelf: &mut images::Shelf,
 ) {
     if frame.address() == last.address() && frame.selected().is_some_and(|s| s.can_read) {
         frame.thumbnails.clone_from(&last.thumbnails);
@@ -480,7 +485,8 @@ async fn refresh_history(
         },
         None => None,
     }
-    .map(|r| (r, details));
+    // Thumbnails have another form for a desktop that reads files.
+    .map(|r| (r, details, shelf.files));
     if revision.is_some()
         && revision == *previous
         && frame.target == last.target
@@ -502,7 +508,7 @@ async fn refresh_history(
             }
         }
     } else {
-        history(host, frame, details).await;
+        history(host, frame, details, shelf).await;
     }
     *previous = revision.filter(|_| frame.problem.is_none());
 }
@@ -628,6 +634,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
     let mut next_id = libagentctl::new_message_id();
     let mut last = Arc::<Frame>::default();
     let mut history_revision = None;
+    let mut shelf = images::Shelf::default();
     let mut last_inspection = None;
     let mut sampler = activity::Sampler::default();
     let mut hints = None;
@@ -638,6 +645,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             resume_sequence: Some(resume_sequence),
             manual_resume: true,
             pictures: true,
+            shell_output: true,
             ..Frame::default()
         };
         let loading;
@@ -680,6 +688,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             let report = client.facts.borrow_and_update().clone();
             let reports = report.is_some();
             let facts = report.unwrap_or_default();
+            shelf.files = facts.files;
             let mut look = identity::look(
                 &host,
                 shell.as_ref(),
@@ -772,14 +781,29 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         .is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(3))
                 {
                     let ((), delivery) = tokio::join!(
-                        refresh_history(&host, &mut frame, &last, details, &mut history_revision),
+                        refresh_history(
+                            &host,
+                            &mut frame,
+                            &last,
+                            details,
+                            &mut history_revision,
+                            &mut shelf
+                        ),
                         host.store.inspect(&host.ctl, &address)
                     );
                     frame.delivery = delivery;
                     last_inspection = Some(std::time::Instant::now());
                     force_inspect = false;
                 } else {
-                    refresh_history(&host, &mut frame, &last, details, &mut history_revision).await;
+                    refresh_history(
+                        &host,
+                        &mut frame,
+                        &last,
+                        details,
+                        &mut history_revision,
+                        &mut shelf,
+                    )
+                    .await;
                     frame.delivery.clone_from(&last.delivery);
                 }
             }
@@ -816,10 +840,32 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     let shown = last.thumbnails.iter().any(|t| t.entry==entry && t.key==key);
                     if let Some(session) = last.selected().filter(|_| shown).cloned() {
                         let host = host.clone();
+                        let file = shelf.find(&entry, &key);
                         tokio::spawn(async move {
-                            let _ = answer.send(picture(&host, &session, entry, key).await);
+                            let carrier = host.carrier;
+                            let found = match file {
+                                Some(file) => tokio::task::spawn_blocking(move || {
+                                    images::fitting(&file, carrier)
+                                })
+                                .await
+                                .ok()
+                                .flatten(),
+                                None => picture(&host, &session, entry, key).await,
+                            };
+                            let _ = answer.send(found);
                         });
                     }
+                }
+                Some(Request::Shell(shell, answer))=>{
+                    // Only of a process that this panel shows.
+                    let tree = last.processes.as_ref().map(|tree| &tree.children);
+                    let found = tree.into_iter().flatten();
+                    let found = found.filter(|p| p.shell.as_ref()==Some(&shell)).map(|p| p.pid);
+                    let (found, session) = (found.collect::<Vec<_>>(), last.selected().map(|s| s.id.clone()));
+                    tokio::task::spawn_blocking(move || {
+                        let output = session.and_then(|session| activity::output(&found, &session, &shell));
+                        let _ = answer.send(output);
+                    });
                 }
                 Some(Request::Choose(addr))=>{
                     let child = addr.as_ref().is_some_and(|address| {

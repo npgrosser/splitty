@@ -13,6 +13,8 @@ use std::{
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// An SSH event holds 2 MiB, and Base64 adds a third.
 const MAX_CARRIED: usize = 1_400_000;
+/// Not worth the work of making it smaller.
+const SMALL: usize = 64 * 1024;
 
 fn source_bytes(source: &str) -> Option<Vec<u8>> {
     if let Some((
@@ -52,33 +54,83 @@ fn source_bytes(source: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BYTES).then_some(bytes)
 }
 
-/// The picture behind a thumbnail. The file stays as it is where it fits.
+/// What a panel keeps of the pictures on display.
+#[derive(Default)]
+pub(super) struct Shelf {
+    /// The desktop takes files instead of pixels.
+    pub files: bool,
+    /// Entry, digest and file. A click then needs no look into the history.
+    sources: Vec<(String, String, Arc<Vec<u8>>)>,
+}
+
+/// Files on a shelf in total.
+const SHELF: usize = 24 * 1024 * 1024;
+
+impl Shelf {
+    /// The file behind a thumbnail, by its entry and key.
+    pub fn find(&self, entry: &str, key: &str) -> Option<Arc<Vec<u8>>> {
+        let digest = key.split('-').next()?;
+        let mut sources = self.sources.iter();
+        let found = sources.find(|(id, own, _)| id == entry && own == digest)?;
+        Some(found.2.clone())
+    }
+}
+
+/// The picture behind a thumbnail.
 pub(super) fn full(
     items: Vec<(String, String, Option<u32>)>,
     entry: &str,
     key: &str,
     carrier: bool,
 ) -> Option<Picture> {
-    let limit = if carrier { MAX_CARRIED } else { MAX_BYTES };
     let bytes = items
         .into_iter()
         .filter(|(id, ..)| id == entry)
         .filter_map(|(_, source, _)| source_bytes(&source))
         .find(|bytes| key.split('-').next() == Some(&*format!("{:x}", Sha256::digest(bytes))))?;
-    let image = decode(&bytes)?;
-    if bytes.len() <= limit {
-        return Some(Picture::new(&bytes));
+    fitting(&bytes, carrier)
+}
+
+/// The file as it is, or what travels faster and looks the same.
+pub(super) fn fitting(bytes: &[u8], carrier: bool) -> Option<Picture> {
+    let image = decode(bytes)?;
+    if !carrier {
+        return Some(Picture::new(bytes));
+    }
+    // A screenshot in PNG loses a third and more without any loss.
+    let webp = (bytes.len() > SMALL).then(|| webp(&image)).flatten();
+    let webp = webp.filter(|webp| webp.len() < bytes.len());
+    let exact = webp.as_deref().unwrap_or(bytes);
+    if exact.len() <= MAX_CARRIED {
+        return Some(Picture::new(exact));
+    }
+    if let Some(whole) = jpeg(&image).filter(|whole| whole.len() <= MAX_CARRIED) {
+        return Some(Picture::new(&whole));
     }
     [2560, 1920, 1280, 960].into_iter().find_map(|side| {
-        let mut small = Cursor::new(Vec::new());
         let copy = image.thumbnail(side.min(image.width()), side.min(image.height()));
-        // JPEG has no transparency.
-        image::DynamicImage::from(copy.to_rgb8())
-            .write_to(&mut small, ImageFormat::Jpeg)
-            .ok()?;
-        let small = small.into_inner();
-        (small.len() <= limit).then(|| Picture::new(&small))
+        let small = jpeg(&copy)?;
+        (small.len() <= MAX_CARRIED).then(|| Picture::new(&small))
     })
+}
+
+fn webp(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let mut file = Cursor::new(Vec::new());
+    let plain = match image.color().has_alpha() {
+        true => image::DynamicImage::from(image.to_rgba8()),
+        false => image::DynamicImage::from(image.to_rgb8()),
+    };
+    plain.write_to(&mut file, ImageFormat::WebP).ok()?;
+    Some(file.into_inner())
+}
+
+/// Small text stays legible. JPEG has no transparency.
+fn jpeg(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let mut file = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 86)
+        .encode_image(&image.to_rgb8())
+        .ok()?;
+    Some(file)
 }
 
 fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
@@ -105,13 +157,26 @@ fn thumbnail(
     paste_number: Option<u32>,
     bytes: &[u8],
     bounds: (u32, u32),
+    as_file: bool,
 ) -> Option<Thumbnail> {
     let image = decode(bytes)?;
-    let mut rgba = image
-        .thumbnail(bounds.0.min(image.width()), bounds.1.min(image.height()))
-        .to_rgba8();
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
+    let small = image.thumbnail(bounds.0.min(image.width()), bounds.1.min(image.height()));
+    let mut rgba = small.to_rgba8();
+    let (mut pixels, mut file) = (String::new(), None);
+    if as_file {
+        let encoded = if rgba.pixels().all(|pixel| pixel.0[3] == 255) {
+            jpeg(&small)?
+        } else {
+            let mut png = Cursor::new(Vec::new());
+            rgba.write_to(&mut png, ImageFormat::Png).ok()?;
+            png.into_inner()
+        };
+        file = Some(Picture::new(&encoded));
+    } else {
+        for pixel in rgba.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        pixels = STANDARD.encode(rgba.as_raw());
     }
     Some(Thumbnail {
         paste_number,
@@ -120,7 +185,8 @@ fn thumbnail(
         width: rgba.width(),
         height: rgba.height(),
         full: Some((image.width(), image.height())),
-        pixels: STANDARD.encode(rgba.as_raw()),
+        pixels,
+        file,
     })
 }
 
@@ -128,6 +194,7 @@ pub(super) fn render(
     items: Vec<(String, String, Option<u32>)>,
     cached: &[Arc<Thumbnail>],
     carrier: bool,
+    shelf: &mut Shelf,
 ) -> Vec<Arc<Thumbnail>> {
     // Eight full BGRA previews would exceed the bridge budget. Size each
     // batch to fit, so newer screenshots don't silently evict earlier ones.
@@ -139,27 +206,40 @@ pub(super) fn render(
     };
     // An SSH event has a 2 MiB limit including text and tools. Size
     // previews before encoding rather than losing all photos to reduction.
-    let (bounds, mut budget) = if carrier {
+    let (bounds, mut budget) = if carrier && !shelf.files {
         ((bounds.0 / 2, bounds.1 / 2), 1024 * 1024)
+    } else if carrier {
+        (bounds, 1024 * 1024)
     } else {
         (bounds, 4 * 1024 * 1024)
     };
     let mut result = Vec::new();
+    let (mut sources, mut room) = (Vec::new(), SHELF);
+    let kind = if shelf.files { "f" } else { "" };
     for (entry, source, paste_number) in items.into_iter().rev().take(8) {
         let Some(bytes) = source_bytes(&source) else {
             continue;
         };
-        let key = format!("{:x}-{}", Sha256::digest(&bytes), bounds.0);
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let key = format!("{digest}-{}{kind}", bounds.0);
+        let id = entry.clone();
         let image = cached
             .iter()
             .find(|t| t.entry == entry && t.key == key && t.paste_number == paste_number)
             .cloned()
-            .or_else(|| thumbnail(entry, key, paste_number, &bytes, bounds).map(Arc::new));
-        if let Some(image) = image.filter(|t| t.pixels.len() <= budget) {
-            budget -= image.pixels.len();
+            .or_else(|| {
+                thumbnail(entry, key, paste_number, &bytes, bounds, shelf.files).map(Arc::new)
+            });
+        if let Some(image) = image.filter(|t| t.weight() <= budget) {
+            budget -= image.weight();
             result.push(image);
+            if let Some(rest) = room.checked_sub(bytes.len()) {
+                room = rest;
+                sources.push((id, digest, Arc::new(bytes)));
+            }
         }
     }
+    shelf.sources = sources;
     result.reverse();
     result
 }
@@ -211,7 +291,13 @@ mod tests {
             "data:image/svg+xml;base64,AAAA",
             "data:image/png;base64,AAAA",
         ] {
-            assert!(render(vec![("a".into(), s.into(), None)], &[], false).is_empty());
+            assert!(render(
+                vec![("a".into(), s.into(), None)],
+                &[],
+                false,
+                &mut Shelf::default()
+            )
+            .is_empty());
         }
         let mut bytes = Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(800, 200, image::Rgba([1, 2, 3, 255]))
@@ -221,7 +307,12 @@ mod tests {
             "data:image/png;base64,{}",
             STANDARD.encode(bytes.into_inner())
         );
-        let t = render(vec![("prompt".into(), data.clone(), None)], &[], false);
+        let t = render(
+            vec![("prompt".into(), data.clone(), None)],
+            &[],
+            false,
+            &mut Shelf::default(),
+        );
         assert_eq!((t[0].width, t[0].height), (720, 180));
         assert_eq!(&t[0].bgra().unwrap()[..4], &[3, 2, 1, 255]);
         let named = vec![("prompt".into(), data.clone(), None)];
@@ -236,6 +327,7 @@ mod tests {
                 .collect(),
             &t,
             false,
+            &mut Shelf::default(),
         );
         let remote = render(
             (0..8)
@@ -243,14 +335,59 @@ mod tests {
                 .collect(),
             &t,
             true,
+            &mut Shelf::default(),
         );
         assert_eq!(remote.len(), 8);
         assert_eq!(remote[7].paste_number, Some(7));
         assert!(remote.iter().map(|t| t.pixels.len()).sum::<usize>() <= 1024 * 1024);
         assert_eq!(batch.len(), 8);
         assert!(batch.iter().map(|t| t.pixels.len()).sum::<usize>() <= 4 * 1024 * 1024);
-        let reused = render(vec![("prompt".into(), data, None)], &t, false);
+        let reused = render(
+            vec![("prompt".into(), data, None)],
+            &t,
+            false,
+            &mut Shelf::default(),
+        );
         assert!(Arc::ptr_eq(&t[0], &reused[0]));
+    }
+
+    #[test]
+    fn a_desktop_that_reads_files_gets_sharper_thumbnails_for_less() {
+        // Lines of text are the usual content.
+        let page = image::RgbImage::from_fn(1280, 820, |x, y| {
+            let ink = y % 20 < 11 && (x * 7 + y * 3) % 13 < 6 && x % 400 < 320;
+            image::Rgb(if ink { [210, 210, 215] } else { [20, 22, 28] })
+        });
+        let mut png = Cursor::new(Vec::new());
+        page.write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let source = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+        let items = (0..8).map(|i| (i.to_string(), source.clone(), None));
+        let items = items.collect::<Vec<_>>();
+        let mut shelf = Shelf::default();
+        let pixels = render(items.clone(), &[], true, &mut shelf);
+        shelf.files = true;
+        let files = render(items, &pixels, true, &mut shelf);
+        assert_eq!((pixels.len(), files.len()), (8, 8));
+        assert_eq!(files[0].width, 2 * pixels[0].width);
+        let weight = |all: &[Arc<Thumbnail>]| all.iter().map(|t| t.weight()).sum::<usize>();
+        assert!(weight(&files) < weight(&pixels), "{}", weight(&files));
+        let shown = decode(&files[0].file().unwrap()).unwrap();
+        assert_eq!(
+            (shown.width(), shown.height()),
+            (files[0].width, files[0].height)
+        );
+        assert!(files[0].bgra().is_none());
+
+        // Nothing of it is lost on the way.
+        let sent = fitting(&png, true).unwrap().bytes().unwrap();
+        assert!(sent.len() <= png.len());
+        assert_eq!(decode(&sent).unwrap().to_rgb8(), page);
+
+        // The file behind it is at hand.
+        assert_eq!(*shelf.find("3", &files[3].key).unwrap(), png);
+        assert!(shelf.find("9", &files[3].key).is_none());
+        assert!(shelf.find("3", "0000-384f").is_none());
     }
 
     #[test]

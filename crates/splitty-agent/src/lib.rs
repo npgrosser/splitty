@@ -88,6 +88,14 @@ pub struct ProcessSnapshot {
     pub shells: std::collections::BTreeMap<String, String>,
 }
 
+/// The end of what a background shell has printed so far, as plain text.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellOutput {
+    pub text: String,
+    /// There is more in front of it.
+    pub cut: bool,
+}
+
 /// A completion hint from the agent's host. Never an executable action.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
@@ -108,6 +116,13 @@ pub struct Facts {
     /// Visible text, only while the host asks for a comparison.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
+    /// The desktop reads `Thumbnail::file`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
+    /// Only on the way to another machine: what the desktop has of the last
+    /// frame (`bridge::shared`).
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub held: std::collections::BTreeSet<String>,
 }
 
 /// The program status of the terminal (OSC 7501), by its server's clock.
@@ -148,6 +163,9 @@ pub struct Frame {
     /// The host sends a picture of this frame in full size on request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pictures: bool,
+    /// The host reads the output of a shell in `processes` on request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell_output: bool,
     /// Presence advertises support for the scoped SetModel control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelCatalog>,
@@ -187,6 +205,10 @@ pub struct Frame {
     pub next_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tool_inputs: std::collections::BTreeMap<String, Activity>,
+    /// Only on the way from another machine: names for the details of tools,
+    /// by the id of the tool (`bridge::shared`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_keys: std::collections::BTreeMap<String, String>,
     pub target: Option<Target>,
     pub entries: Vec<Entry>,
     pub tools: Vec<Activity>,
@@ -197,7 +219,7 @@ pub struct Frame {
 }
 
 /// Only bounded raster pixels cross the private adapter pipe.
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Thumbnail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste_number: Option<u32>,
@@ -208,9 +230,25 @@ pub struct Thumbnail {
     /// Width and height of the picture itself. Absent for legacy hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<(u32, u32)>,
+    /// BGRA. Empty where `file` has the picture.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pixels: String,
+    /// JPEG or PNG, for desktops that announce `Facts::files`. Absent where
+    /// the desktop has it already. A tenth of the
+    /// size of the pixels, so it can be larger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<Picture>,
 }
 impl Thumbnail {
+    pub fn file(&self) -> Option<Vec<u8>> {
+        self.file.as_ref()?.bytes()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn weight(&self) -> usize {
+        self.pixels.len() + self.file.as_ref().map_or(0, |file| file.data.len())
+    }
+
     pub fn bgra(&self) -> Option<Vec<u8>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         if !(1..=720).contains(&self.width) || !(1..=480).contains(&self.height) {
@@ -229,7 +267,7 @@ impl Thumbnail {
 
 /// One picture in the size its CLI recorded, or as large as the way to the
 /// desktop allows. PNG, JPEG or WebP.
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Picture {
     data: String,
 }
@@ -320,6 +358,9 @@ pub enum Request {
     /// Entry and key of a thumbnail in the current frame. Only for hosts that
     /// announce `Frame::pictures`.
     Picture(String, String, oneshot::Sender<Option<Picture>>),
+    /// A shell of the current frame. Only for hosts that announce
+    /// `Frame::shell_output`.
+    Shell(String, oneshot::Sender<Option<ShellOutput>>),
 }
 
 struct Client {

@@ -10,7 +10,7 @@ use std::io::{Cursor, Read};
 
 pub(super) const MAX_COUNT: usize = 4;
 const MAX_BYTES: usize = 10 * 1024 * 1024;
-const TOO_LARGE: &str = "Use up to 4 images, 10 MiB total.";
+pub(super) const TOO_LARGE: &str = "Use up to 4 images, 10 MiB total.";
 const INVALID: &str = "Choose a valid PNG, JPEG or WebP image up to 8192 × 8192.";
 const UNAVAILABLE: &str = "Could not read the selected image.";
 
@@ -44,9 +44,7 @@ struct Sent {
 pub(super) struct Media {
     drafts: HashMap<Address, Vec<Photo>>,
     sent: std::collections::VecDeque<Sent>,
-    revision: u64,
     pub reading: bool,
-    pub uploading: bool,
 }
 
 fn limits() -> Limits {
@@ -271,12 +269,8 @@ pub(super) fn unplaced(text: &str, paths: &[String]) -> Vec<String> {
 }
 
 impl Media {
-    pub fn changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     pub fn busy(&self) -> bool {
-        self.reading || self.uploading
+        self.reading
     }
 
     /// Pictures of a message that did not get through, before newer ones.
@@ -295,15 +289,10 @@ impl Media {
         self.drafts.get(address).map_or(0, Vec::len)
     }
 
-    pub fn submitted(
-        &mut self,
-        address: &Address,
-        id: &str,
-        text: &str,
-        paths: &[String],
-    ) -> Vec<Photo> {
+    /// The pictures of the draft go with the message `id`.
+    pub fn submitted(&mut self, address: &Address, id: &str) -> Vec<Photo> {
         let photos = self.drafts.remove(address).unwrap_or_default();
-        if !paths.is_empty() {
+        if !photos.is_empty() {
             // Retain thumbnails only. A path seen in message text is never
             // permission to load another file.
             let mut count = self.sent.iter().map(|s| s.previews.len()).sum::<usize>();
@@ -317,12 +306,20 @@ impl Media {
                 address: address.clone(),
                 attempt: id.to_owned(),
                 entry: None,
-                suffix: with_paths("", &unplaced(text, paths)),
-                paths: paths.to_vec(),
+                suffix: String::new(),
+                paths: Vec::new(),
                 previews: photos.iter().map(|p| p.preview.clone()).collect(),
             });
         }
         photos
+    }
+
+    /// The pictures of the message `id` have these paths on its host.
+    pub fn stored(&mut self, id: &str, text: &str, paths: &[String]) {
+        for sent in self.sent.iter_mut().filter(|s| s.attempt == id) {
+            sent.suffix = with_paths("", &unplaced(text, paths));
+            sent.paths = paths.to_vec();
+        }
     }
 
     /// The history shows the message `id` as `entry` from now on.
@@ -372,6 +369,11 @@ impl Panel {
         }
     }
 
+    pub(super) fn too_many_images(&self) -> bool {
+        let images = self.draft_images();
+        images.len() > MAX_COUNT || images.iter().map(|p| p.bytes.len()).sum::<usize>() > MAX_BYTES
+    }
+
     pub(super) fn draft_images(&self) -> &[Photo] {
         self.draft_for
             .as_ref()
@@ -408,7 +410,6 @@ impl Panel {
             .and_then(|a| self.media.drafts.get_mut(a))
         {
             photos.retain(|p| p.preview.key != key);
-            self.media.changed();
             self.problem = None;
             cx.notify();
         }
@@ -504,7 +505,6 @@ impl Panel {
                                     draft.insert(" ", window, cx);
                                 }
                             });
-                            this.media.changed();
                         }
                         Err(error) => this.problem = Some(error.into()),
                     }
@@ -538,70 +538,47 @@ impl Panel {
         self.set_draft(text.into(), window, cx);
     }
 
-    pub(super) fn store_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        let files = self
-            .draft_images()
-            .iter()
-            .map(|photo| PastedFile::Image {
-                extension: photo.extension,
-                bytes: photo.bytes.clone(),
-            })
-            .collect::<Vec<_>>();
+    /// Bring the pictures of a message to the agent's host. The answer has
+    /// their paths there, in the same order.
+    pub(super) fn store_images(
+        &self,
+        photos: &[Photo],
+        cx: &mut Context<Self>,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, SharedString>> + 'static {
+        let files = photos.iter().map(|photo| PastedFile::Image {
+            extension: photo.extension,
+            bytes: photo.bytes.clone(),
+        });
+        let files = files.collect::<Vec<_>>();
         let count = files.len();
         let (reply, result) = tokio::sync::oneshot::channel();
         let route = self.route.clone();
-        // Compared by content: numbering the pictures anew is no change of the
-        // user, but the field reports it later.
-        let draft = |this: &Self, cx: &App| {
-            let keys = this.draft_images().iter().map(|p| p.preview.key.clone());
-            (this.draft.read(cx).value(), keys.collect::<Vec<_>>())
-        };
-        let stored = draft(self, cx);
-        let revision = self.media.revision;
-        let place = self.draft_for.clone();
-        self.media.uploading = true;
-        self.problem = None;
-        owner.update(cx, |workspace, cx| {
-            workspace.store_pasted_files(
-                route.source_token(),
-                files,
-                StoreTarget::Agent { route, reply },
-                cx,
-            )
-        });
-        cx.notify();
-        cx.spawn_in(window, async move |panel, cx| {
-            let paths = result.await.ok();
-            let _ = panel.update_in(cx, |this, window, cx| {
-                this.media.uploading = false;
-                cx.notify();
-                if this.draft_for != place
-                    || this.media.revision != revision
-                    || draft(this, cx) != stored
-                    || this.stage() != Stage::Chat
-                {
-                    this.problem = Some("Message not sent. The draft or session changed.".into());
-                    return;
-                }
-                if let Some(Err(detail)) = paths {
-                    this.problem = Some(format!("Images not sent. {detail}").into());
-                    return;
-                }
-                let Some(paths) = paths.and_then(Result::ok).filter(|v| {
-                    v.len() == count
-                        && v.iter()
-                            .all(|p| p.starts_with('/') && !p.chars().any(char::is_control))
-                }) else {
-                    this.problem = Some("Images could not be stored. Message not sent.".into());
-                    return;
-                };
-                this.submit(Some(paths), window, cx);
+        if let Some(owner) = self.owner.upgrade().filter(|_| count > 0) {
+            owner.update(cx, |workspace, cx| {
+                workspace.store_pasted_files(
+                    route.source_token(),
+                    files,
+                    StoreTarget::Agent { route, reply },
+                    cx,
+                )
             });
-        })
-        .detach();
+        }
+        async move {
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let paths = match result.await {
+                Ok(Err(detail)) => return Err(format!("Images not sent. {detail}").into()),
+                Ok(Ok(paths)) => paths,
+                Err(_) => Vec::new(),
+            };
+            let usable =
+                |path: &String| path.starts_with('/') && !path.chars().any(char::is_control);
+            if paths.len() != count || !paths.iter().all(usable) {
+                return Err("Images could not be stored. Message not sent.".into());
+            }
+            Ok(paths)
+        }
     }
 }
 

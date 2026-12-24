@@ -109,7 +109,7 @@ impl Live {
     ) -> Self {
         let watch = cx.observe(&terminal, |panel, _, cx| panel.scan_soon(cx));
         // The host learns at once that this desktop reports.
-        facts.send_replace(Some(Facts::default()));
+        facts.send_replace(Some(facts_of(None, None)));
         Self {
             terminal,
             status: None,
@@ -264,7 +264,11 @@ impl Panel {
     pub(super) fn active(&self) -> bool {
         match &self.live.status {
             Some(status) => status.state() == ProgramState::Working,
-            None => self.conversation().is_some_and(chat::working),
+            // A terminal that reports nothing. A shell that the agent left
+            // running can be a server that never ends.
+            None => self
+                .conversation()
+                .is_some_and(|s| chat::working(s) && !chat::activity::rests(&self.frame, s)),
         }
     }
 
@@ -334,7 +338,7 @@ impl Panel {
 
     /// Pass on what the terminal reports, with its text only on request.
     pub(super) fn report(&mut self, cx: &mut Context<Self>) {
-        let mut facts = facts(self.live.title.as_deref(), self.live.status.as_ref());
+        let mut facts = facts_of(self.live.title.as_deref(), self.live.status.as_ref());
         let old = self.live.facts.borrow().clone().unwrap_or_default();
         if self.frame.compare {
             let recent = self.live.compared.is_some_and(|at| at.elapsed() < COMPARE);
@@ -435,13 +439,14 @@ impl Panel {
         }
         self.live.tall = None;
         self.live.kept &= self.stage() != Stage::Chat;
+        self.strayed |= self.stage() != Stage::Chat;
         if self.has_focus(window, cx) {
             self.refocus = true;
         }
     }
 
     pub(super) fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.eager && self.stage() != Stage::Starting {
+        if self.eager && !self.holds() {
             self.eager = false;
             // After a question or a list of sessions it is up to the user.
             if self.stage() == Stage::Chat {
@@ -486,7 +491,7 @@ impl Panel {
     }
 }
 
-pub(super) fn facts(title: Option<&str>, status: Option<&ProgramStatus>) -> Facts {
+pub(super) fn facts_of(title: Option<&str>, status: Option<&ProgramStatus>) -> Facts {
     // The activity mark in front of a title changes several times a second.
     let title = title.map(|title| drawer::split_title_icon(title.trim()).1.trim().to_owned());
     Facts {
@@ -497,5 +502,7 @@ pub(super) fn facts(title: Option<&str>, status: Option<&ProgramStatus>) -> Fact
             updated_at: status.updated_at(),
         }),
         screen: None,
+        files: true,
+        ..Facts::default()
     }
 }

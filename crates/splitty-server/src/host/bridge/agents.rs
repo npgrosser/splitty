@@ -205,6 +205,7 @@ impl Agents {
             | Input::SetModel(..)
             | Input::Observe(_)
             | Input::Picture(..)
+            | Input::Shell(..)
             | Input::Send(..)
                 if panel && self.has_shell(self.panels[&route]) => {}
             _ => return Err(invalid()),

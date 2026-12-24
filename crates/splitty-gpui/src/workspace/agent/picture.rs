@@ -1,8 +1,10 @@
 //! The chat holds small previews, so the picture itself comes from the agent's
 //! host while the preview is on display.
 use super::*;
-use crate::workspace::picture::{natural, Shows, Viewer};
+use crate::workspace::picture::{natural, Shows, Viewer, FADE};
+use futures::{future::Shared, FutureExt as _};
 use gpui_kit::{RenderImage, Size};
+use std::collections::VecDeque;
 
 /// Where the full size of a picture comes from.
 #[derive(Clone)]
@@ -15,7 +17,93 @@ pub(super) enum Source {
     Preview,
 }
 
+type File = Shared<Task<Option<Arc<Vec<u8>>>>>;
+
+/// Pictures that were opened, and those on their way. The files are small
+/// next to what they decode to.
+#[derive(Default)]
+pub(super) struct Files {
+    files: VecDeque<(String, File)>,
+    /// The pointer rests on a thumbnail.
+    rest: Option<Task<()>>,
+}
+
+const KEPT: usize = 24 * 1024 * 1024;
+const REST: Duration = Duration::from_millis(150);
+const AHEAD: usize = 2;
+
+impl Files {
+    /// Drops what did not arrive, and the oldest ones beyond the limit.
+    fn trim(&mut self) {
+        let mut room = KEPT;
+        self.files.retain(|(_, file)| match file.peek() {
+            Some(None) => false,
+            Some(Some(bytes)) => match room.checked_sub(bytes.len()) {
+                Some(rest) => {
+                    room = rest;
+                    true
+                }
+                None => false,
+            },
+            None => true,
+        });
+    }
+}
+
 impl Panel {
+    /// The file of a picture in the history, from the last time or from the
+    /// agent's host.
+    fn picture_file(&mut self, entry: String, key: String, cx: &mut Context<Self>) -> Option<File> {
+        self.picture_files.trim();
+        let digest = key.split('-').next()?.to_owned();
+        let files = &mut self.picture_files.files;
+        if let Some(at) = files.iter().position(|(known, _)| *known == digest) {
+            let found = files.remove(at)?;
+            let file = found.1.clone();
+            files.push_front(found);
+            return Some(file);
+        }
+        let (answer, picture) = tokio::sync::oneshot::channel();
+        let request = Request::Picture(entry, key, answer);
+        if !self.frame.pictures || self.requests.try_send(request).is_err() {
+            return None;
+        }
+        let file = cx
+            .background_spawn(async move { picture.await.ok()??.bytes().map(Arc::new) })
+            .shared();
+        // It arrives, or is known to be lost, also when nobody waits any more.
+        let arrival = file.clone();
+        cx.spawn(async move |panel, cx| {
+            arrival.await;
+            let _ = panel.update(cx, |panel, _| panel.picture_files.trim());
+        })
+        .detach();
+        self.picture_files.files.push_front((digest, file.clone()));
+        Some(file)
+    }
+
+    /// A pointer that rests on a thumbnail is about to open it.
+    pub(super) fn expect_picture(&mut self, source: &Source, rests: bool, cx: &mut Context<Self>) {
+        self.picture_files.rest = None;
+        let Source::History(entry, key) = source else {
+            return;
+        };
+        if rests {
+            let (entry, key) = (entry.clone(), key.clone());
+            self.picture_files.rest = Some(cx.spawn(async move |panel, cx| {
+                cx.background_executor().timer(REST).await;
+                let _ = panel.update(cx, |panel, cx| {
+                    let files = &panel.picture_files.files;
+                    let coming = files.iter().filter(|(_, file)| file.peek().is_none());
+                    // Guesses do not queue up in front of a click.
+                    if coming.count() < AHEAD {
+                        panel.picture_file(entry, key, cx);
+                    }
+                });
+            }));
+        }
+    }
+
     pub(super) fn open_picture(
         &mut self,
         image: Arc<RenderImage>,
@@ -27,13 +115,10 @@ impl Panel {
         self.close_picture(window, cx);
         let bytes = match source {
             Source::Preview => None,
-            Source::Draft(key) => self.draft_file(&key).map(|bytes| Task::ready(Some(bytes))),
-            Source::History(entry, key) => {
-                let (answer, picture) = tokio::sync::oneshot::channel();
-                let request = Request::Picture(entry, key, answer);
-                (self.frame.pictures && self.requests.try_send(request).is_ok())
-                    .then(|| cx.background_spawn(async move { picture.await.ok()??.bytes() }))
-            }
+            Source::Draft(key) => self
+                .draft_file(&key)
+                .map(|bytes| Task::ready(Some(Arc::new(bytes))).shared()),
+            Source::History(entry, key) => self.picture_file(entry, key, cx),
         };
         let loading = bytes.is_some();
         let sized = full.is_some();
@@ -49,7 +134,8 @@ impl Panel {
             // for the history fills the window.
             None => {
                 let size = natural(&image, window);
-                let reduced = loading && size.width.max(size.height) > 100.;
+                let pixels = image.size(0);
+                let reduced = loading && pixels.width.0.max(pixels.height.0) > 100;
                 size.map(|side| if reduced { side * 8. } else { side })
             }
         };
@@ -63,24 +149,28 @@ impl Panel {
                         return;
                     };
                     viewer.note = full.is_none().then_some("Preview only");
+                    viewer.loading = false;
                     if let Some(full) = full {
                         // At its known size the preview already had its place.
                         if !sized {
                             viewer.view.replace(natural(&full, window));
                         }
-                        viewer.image = full;
-                        viewer.own = true;
+                        viewer.sharpen(full);
                     }
                     cx.notify();
+                });
+                cx.background_executor().timer(FADE).await;
+                let _ = panel.update(cx, |panel, cx| {
+                    if let Some(viewer) = &mut panel.viewer {
+                        viewer.settle();
+                        cx.notify();
+                    }
                 });
             })
         });
         let mut viewer = Viewer::new(image, natural_size, window);
-        viewer.note = Some(if loading {
-            "Loading…"
-        } else {
-            "Preview only"
-        });
+        viewer.loading = loading;
+        viewer.note = (!loading).then_some("Preview only");
         self.viewer = Some(viewer);
         self.picture_load = load;
         self.focus.focus(window, cx);
@@ -96,8 +186,14 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn forget_pictures(&mut self) {
+        self.picture_files = Files::default();
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
     pub(in crate::workspace) fn picture_state(&self) -> Option<(f32, Option<&'static str>)> {
-        self.viewer.as_ref().map(|v| (v.view.scale(), v.note))
+        let note = |v: &Viewer| if v.loading { Some("Loading") } else { v.note };
+        self.viewer.as_ref().map(|v| (v.view.scale(), note(v)))
     }
 }
 

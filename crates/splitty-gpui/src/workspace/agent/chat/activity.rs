@@ -154,14 +154,203 @@ fn process_line(p: &worker::ChildProcess, cx: &App) -> Div {
         )))
 }
 
-fn processes(mut area: Div, tree: &worker::ProcessSnapshot, cx: &App) -> Div {
-    for (id, title) in &tree.shells {
-        let label = if title.is_empty() {
-            format!("Shell {id}")
-        } else {
-            format!("Shell {id}  ·  {title}")
+/// How often the output on display is read again.
+const REREAD: Duration = Duration::from_secs(1);
+
+/// A background shell whose output the user reads.
+pub(in crate::workspace::agent) struct OpenShell {
+    id: String,
+    title: String,
+    /// None before the first answer.
+    output: Option<worker::ShellOutput>,
+    /// The host has nothing of it, at least not any more.
+    gone: bool,
+    scroll: ScrollHandle,
+    _read: Task<()>,
+}
+
+/// The turn of the agent is over and only shells that it started go on.
+pub(in crate::workspace::agent) fn rests(frame: &Frame, s: &Session) -> bool {
+    frame.foreground_finished
+        && !frame.waiting_for_background
+        && (frame.processes.as_ref()).is_some_and(|p| !p.shells.is_empty())
+        && !children_work(frame, s)
+}
+
+fn children_work(frame: &Frame, s: &Session) -> bool {
+    children(s, &frame.sessions)
+        .iter()
+        .any(|(_, child)| current(child) && (working(child) || waiting(child)))
+}
+
+impl Panel {
+    fn toggle_shell(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.shell.take().is_some_and(|open| open.id == id) {
+            return;
+        }
+        let shell = id.to_owned();
+        let read = cx.spawn(async move |panel, cx| loop {
+            let (answer, output) = tokio::sync::oneshot::channel();
+            let Ok(asked) = panel.update(cx, |panel, _| {
+                let request = Request::Shell(shell.clone(), answer);
+                panel.details && panel.requests.try_send(request).is_ok()
+            }) else {
+                return;
+            };
+            let output = if asked { output.await.ok() } else { None };
+            let ended = panel.update(cx, |panel, cx| {
+                let shells = panel.frame.processes.as_ref().map(|p| &p.shells);
+                let runs = shells.is_some_and(|shells| shells.contains_key(&shell));
+                let Some(open) = panel.shell.as_mut().filter(|_| asked) else {
+                    return false;
+                };
+                let output = output.flatten();
+                let ended = output.is_none() && !runs;
+                let gone = output.is_none();
+                if open.gone == gone && (gone || open.output == output) {
+                    return ended;
+                }
+                open.gone = gone;
+                // What a shell has printed stays when it ends.
+                if let Some(output) = output {
+                    if at_chat_end(&open.scroll) {
+                        open.scroll.scroll_to_bottom();
+                    }
+                    open.output = Some(output);
+                }
+                cx.notify();
+                ended
+            });
+            // Nothing comes from a shell that is gone.
+            if !matches!(ended, Ok(false)) {
+                return;
+            }
+            cx.background_executor().timer(REREAD).await;
+        });
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_bottom();
+        self.shell = Some(OpenShell {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            output: None,
+            gone: false,
+            scroll,
+            _read: read,
+        });
+    }
+
+    /// The line of a shell. It opens the output where the host can read it.
+    fn shell_line(&self, id: &str, title: &str, runs: bool, cx: &mut Context<Self>) -> Div {
+        let open = self.shell.as_ref().filter(|open| open.id == id);
+        let opens = self.frame.shell_output || open.is_some();
+        let label = match title.is_empty() {
+            true => format!("Shell {id}"),
+            false => title.to_owned(),
         };
-        area = area.child(section(label, cx));
+        let toggle = (id.to_owned(), title.to_owned());
+        let muted = cx.theme().muted_foreground;
+        let line = row()
+            .id(SharedString::from(format!("shell-{id}")))
+            .debug_selector(|| "agent-shell".into())
+            .gap_2()
+            .px_1()
+            .rounded_md()
+            .when(opens, |line| {
+                line.cursor_pointer()
+                    .hover(|line| line.bg(cx.theme().muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_shell(&toggle.0, &toggle.1, cx)
+                    }))
+            })
+            .child(
+                Icon::new(IconName::Terminal)
+                    .size(chrome_rems(14.))
+                    .text_color(muted),
+            )
+            .child(div().text_sm().flex_1().min_w_0().truncate().child(label))
+            .child(caption(cx).child(if runs { "Running" } else { "Ended" }))
+            .when(opens, |line| {
+                line.child(
+                    Icon::new(match open {
+                        Some(_) => IconName::ChevronDown,
+                        None => IconName::ChevronRight,
+                    })
+                    .size(chrome_rems(14.)),
+                )
+            });
+        column()
+            .child(line)
+            .children(open.map(|open| self.shell_output(open, cx)))
+    }
+
+    fn shell_output(&self, open: &OpenShell, cx: &mut Context<Self>) -> Div {
+        let text = open.output.as_ref().map_or("", |o| o.text.trim_end());
+        let note = match &open.output {
+            None if open.gone => Some("The output is not available"),
+            None => Some("Reading…"),
+            Some(_) if text.is_empty() => Some("Nothing printed yet"),
+            Some(output) if output.cut => Some("Only the end of the output"),
+            Some(_) => None,
+        };
+        let copied = text.to_owned();
+        let head = row()
+            .gap_2()
+            .child(div().flex_1())
+            .children(note.map(|note| caption(cx).child(note)))
+            .when(!text.is_empty(), |head| {
+                head.child(
+                    icon_button("copy-shell", IconName::Copy, "Copy the output")
+                        .xsmall()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                        }),
+                )
+            });
+        let lines = text.lines().map(|line| {
+            // An empty line has the height of the others.
+            let line = if line.is_empty() { " " } else { line };
+            div().child(SharedString::from(line.to_owned()))
+        });
+        column()
+            .pl_5()
+            .pb_1()
+            .child(head)
+            .when(!text.is_empty(), |area| {
+                area.child(
+                    column()
+                        .id("shell-output")
+                        .debug_selector(|| "agent-shell-output".into())
+                        .max_h(chrome_rems(220.))
+                        .overflow_y_scroll()
+                        .track_scroll(&open.scroll)
+                        .rounded_md()
+                        .bg(cx.theme().muted)
+                        .px_2()
+                        .py_1()
+                        .font_family(crate::terminal::terminal_family(cx))
+                        .text_size(chrome_rems(11.5))
+                        .line_height(chrome_rems(16.))
+                        .children(lines),
+                )
+            })
+    }
+}
+
+fn processes(
+    panel: &Panel,
+    mut area: Div,
+    tree: &worker::ProcessSnapshot,
+    cx: &mut Context<Panel>,
+) -> Div {
+    let ended = panel.shell.as_ref();
+    let ended = ended.filter(|open| !tree.shells.contains_key(&open.id));
+    if !tree.shells.is_empty() || ended.is_some() {
+        area = area.child(section("Shells", cx));
+    }
+    area = area.children(ended.map(|open| panel.shell_line(&open.id, &open.title, false, cx)));
+    for (id, title) in &tree.shells {
+        area = area.child(panel.shell_line(id, title, true, cx));
         for p in tree
             .children
             .iter()
@@ -222,15 +411,7 @@ fn turn(frame: &Frame, s: &Session, active: bool) -> Turn {
     if frame.waiting_for_background {
         return Turn::WaitingForWork;
     }
-    if frame.foreground_finished
-        && (frame
-            .processes
-            .as_ref()
-            .is_some_and(|p| !p.shells.is_empty())
-            || children(s, &frame.sessions)
-                .iter()
-                .any(|(_, child)| current(child) && (working(child) || waiting(child))))
-    {
+    if frame.foreground_finished && children_work(frame, s) {
         return Turn::Background;
     }
     Turn::Active
@@ -525,6 +706,7 @@ impl Panel {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings.open = false;
                 this.details = !this.details;
+                this.shell = None;
                 let _ = this.requests.try_send(Request::Details(this.details));
                 cx.notify();
             }));
@@ -616,7 +798,7 @@ impl Panel {
             body = body.child(caption(cx).child("Showing the first 100 subagents"));
         }
         if let Some(tree) = tree {
-            body = processes(body, tree, cx);
+            body = processes(self, body, tree, cx);
         } else {
             body = body.child(caption(cx).child("No verified process tree for this session"));
         }
@@ -641,7 +823,7 @@ impl Panel {
         let inspector = column().gap_1().child(bar).child(
             div()
                 .id("session-details")
-                .max_h(chrome_rems(185.))
+                .max_h(chrome_rems(if self.shell.is_some() { 340. } else { 185. }))
                 .overflow_y_scroll()
                 .child(body),
         );
@@ -779,6 +961,18 @@ mod turn_tests {
         assert_eq!(turn(&f, &parent), Turn::Active);
         f.foreground_finished = true;
         assert_eq!(turn(&f, &parent), Turn::Background);
+        assert!(!super::rests(&f, &parent));
+        // A server that it left running is nothing that the agent does.
+        f.sessions[0].state.status = Status::Idle;
+        assert!(!super::rests(&f, &parent));
+        let shells = [("task1".to_owned(), String::new())].into();
+        f.processes = Some(super::worker::ProcessSnapshot {
+            shells,
+            ..Default::default()
+        });
+        assert!(super::rests(&f, &parent));
+        f.sessions[0].state.status = Status::Busy;
+        assert!(!super::rests(&f, &parent));
         f.sessions[0].state.stale = Some(true);
         assert_eq!(turn(&f, &parent), Turn::Active);
         f.waiting_for_background = true;

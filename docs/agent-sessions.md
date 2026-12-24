@@ -38,7 +38,8 @@ history the chat displays at that moment.
 Paste a screenshot with **Ctrl+V**, drop image files on the composer or use
 **Image**. PNG, JPEG and WebP are supported, up to four images and 10 MiB per
 message, with or without text. Splitty stores copies on the machine that runs
-the agent. Claude Code and Codex receive them as attachments, other agents as
+the agent. The message is in the chat at once and says **Sending…** until they
+are there. If they cannot be stored, it returns to the composer. Claude Code and Codex receive them as attachments, other agents as
 paths in the message.
 
 An image goes where the cursor is. `[Image #1]` marks its place in the text and
@@ -133,6 +134,17 @@ there is no composer.
 commands and the last settings that the agent recorded. These are observations.
 Process details need a session that runs on this host with a verified process,
 so shared services such as Codex and OpenCode show recent commands instead.
+
+A shell that Claude Code left running, such as a development server, stands
+there too. A click shows the end of what it has printed, and the text stays
+readable when the shell ends. A shell alone does not count as work: the agent
+is ready for the next message, and no sign turns. The output of shells on a
+macOS host cannot be read.
+
+A click on a picture opens it over the window. The preview takes the final size
+at once and gets sharp when the picture has arrived. Over SSH it travels
+compressed without loss where that suffices. Opened pictures stay at hand while
+the pane is open.
 
 **Model** beside the send button changes model and effort. For a Codex thread
 that its service has loaded, Splitty asks the service, and the change applies

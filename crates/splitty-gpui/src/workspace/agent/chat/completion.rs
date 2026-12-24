@@ -216,7 +216,6 @@ impl Panel {
             draft.replace(format!("{token} "), window, cx);
             draft.focus(window, cx);
         });
-        self.media.changed();
         self.dismissed = !matches!(token, "/model" | "/effort");
         self.completion = 0;
         self.follow_draft_resize();
