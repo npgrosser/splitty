@@ -338,7 +338,11 @@ impl NativeBridge {
         // Owner cancellation flows into this hop, not backwards. A malformed
         // host frame must remain a reportable backend failure rather than
         // masquerading as cancellation of the document preparing that host.
-        let peer_context = context.child();
+        let mut peer_context = context.child();
+        if live.owner_cleanup {
+            // The helper is a process of this machine.
+            peer_context = peer_context.local();
+        }
         let peer_closing = peer_context.clone();
         live.owner_watch = Some(tokio::spawn(async move {
             let mut owner = context.closing();
@@ -596,7 +600,8 @@ mod tests {
     }
 
     /// The app-owned helper must finish its lifecycle reaper after EOF. An
-    /// ordinary SSH relay retains the shorter teardown grace.
+    /// ordinary SSH relay retains the shorter teardown grace, and the deadline
+    /// for an answer.
     #[cfg(unix)]
     #[tokio::test]
     async fn embedded_owner_cleanup_outlives_the_ordinary_relay_grace() {
@@ -641,6 +646,12 @@ mod tests {
             )
             .await
             .unwrap();
+            let limit = wire::LIVENESS_TIMEOUT;
+            assert_eq!(
+                bridge.sender().context().patience(limit) > limit,
+                cleans_up,
+                "only the app's own helper may stand still without a deadline"
+            );
             let (_, ended) = tokio::time::timeout(Duration::from_secs(3), bridge.finish())
                 .await
                 .unwrap();

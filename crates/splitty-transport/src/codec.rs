@@ -3,7 +3,10 @@
 use crate::budget::{Charged, ConnectionBudget, Lease};
 use crate::wire::{self, Delivery, Kind};
 use serde::{de::DeserializeOwned, Serialize};
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{timeout_at, Instant};
 
@@ -276,19 +279,20 @@ pub async fn read<R: AsyncRead + Unpin>(
     reader: &mut R,
     budget: &ConnectionBudget,
 ) -> io::Result<Option<Charged<Frame>>> {
-    read_limited(reader, budget, wire::MAX_FRAME_BYTES).await
+    read_limited(reader, budget, wire::MAX_FRAME_BYTES, wire::FRAME_TIMEOUT).await
 }
 
 pub async fn read_limited<R: AsyncRead + Unpin>(
     reader: &mut R,
     budget: &ConnectionBudget,
     frame_limit: usize,
+    timeout: Duration,
 ) -> io::Result<Option<Charged<Frame>>> {
     let mut header = [0; wire::HEADER_BYTES];
     if reader.read(&mut header[..1]).await? == 0 {
         return Ok(None);
     }
-    let deadline = Instant::now() + wire::FRAME_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let kind = Kind::try_from(header[0]).map_err(invalid)?;
     timeout_at(deadline, reader.read_exact(&mut header[1..]))
         .await

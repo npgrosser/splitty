@@ -640,3 +640,5 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-24, start-opens-take-turns SO1 (provisional, tbd). An open that is refused because others are pending is tried again for up to 10 seconds. The alternatives are a queue, a retry in every reader and higher limits.
 
 - 2026-12-24, one-tab-per-swipe OT1 (provisional, tbd). A swipe over tabs counts from 24 pixels on. The alternative is to react at once as over Screens.
+
+- 2026-12-24, local-link-patience LLP-1 (provisional, tbd). The link between the desktop app and its own service waits without a limit when the other end stands still. The alternative is a longer limit, after which the Screens that are not kept would still be closed.

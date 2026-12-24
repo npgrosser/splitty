@@ -1,6 +1,8 @@
 //! The keyboard commands that had no key of their own: each runs through
 //! the path its pointer control takes.
-use crate::workspace::{chrome::view_tests::with_view, Command, Destination, WorkerCommand};
+use crate::workspace::{
+    chrome::view_tests::with_view, CloseTarget, Command, Destination, WorkerCommand,
+};
 use crate::workspace::{ScreenKey, Workspace};
 use gpui_kit::{
     point, px, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
@@ -593,17 +595,40 @@ fn open_selection_in_viewer_does_nothing_without_a_selection() {
 fn quit_closes_the_window_after_its_assessment() {
     with_view(|window, view| {
         let model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let screen = CloseTarget::Screen {
+            screen: model.shown_key().unwrap().screen_id().to_owned(),
+        };
         let mut receiver = setup(window, &view, model);
         // The fixture's worker has ended, which would end the app at once.
-        let sent: Vec<_> = update(window, &view, |workspace, window, cx| {
+        update(window, &view, |workspace, _, _| {
             workspace.worker_finished = std::sync::Arc::default();
             workspace.cleanup_complete = std::sync::Arc::default();
-            workspace.run_command(splitty_client_core::keymap::Command::Quit, window, cx);
-            std::iter::from_fn(|| receiver.try_recv().ok()).collect()
         });
-        assert!(sent
-            .iter()
-            .any(|command| matches!(command.kind(), Command::AssessClose { .. })));
+        let mut quits = |pending: Option<(CloseTarget, bool)>| {
+            let sent: Vec<_> = update(window, &view, |workspace, window, cx| {
+                workspace.pending_close = pending.map(|(target, prompting)| super::PendingClose {
+                    plan: workspace
+                        .local_model()
+                        .unwrap()
+                        .assess_close(1, target)
+                        .unwrap(),
+                    prompting,
+                    queued: Default::default(),
+                    confirmed: true,
+                });
+                workspace.run_command(splitty_client_core::keymap::Command::Quit, window, cx);
+                std::iter::from_fn(|| receiver.try_recv().ok()).collect()
+            });
+            sent.iter()
+                .any(|command| matches!(command.kind(), Command::AssessClose { .. }))
+        };
+        assert!(quits(None));
+        assert!(
+            quits(Some((screen.clone(), false))),
+            "a service that stands still never confirms a Screen"
+        );
+        assert!(!quits(Some((screen, true))), "a question comes first");
+        assert!(!quits(Some((CloseTarget::Window, false))));
     });
 }
 

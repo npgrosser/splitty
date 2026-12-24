@@ -447,6 +447,12 @@ impl OwnedService {
                 .map(ApiStream::Owned),
         }
     }
+    /// The app ends, so a service that stands still is no longer waited for.
+    pub fn end_soon(&self) {
+        if let Self::Owned { owner, .. } = self {
+            owner.end_soon();
+        }
+    }
     pub async fn close(self) -> io::Result<()> {
         match self {
             #[cfg(not(target_os = "windows"))]

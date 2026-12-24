@@ -383,13 +383,14 @@ async fn read_loop<R: AsyncRead + Unpin>(
             &mut reader,
             &sender.context.budget,
             sender.limits.frame_bytes as usize,
+            sender.context.patience(wire::FRAME_TIMEOUT),
         );
         tokio::pin!(read);
         let frame = loop {
             tokio::select! { biased;
                 _ = closing.wait_for(|closed| *closed) => return Ok(()),
                 _ = ping.tick() => {
-                    if last_pong.elapsed() >= wire::LIVENESS_TIMEOUT {
+                    if last_pong.elapsed() >= sender.context.patience(wire::LIVENESS_TIMEOUT) {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "native peer did not answer ping"));
                     }
                     if outstanding.is_none() {
@@ -406,7 +407,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                             let nonce = rand::random(); outstanding = Some(nonce);
                             sender.control(Kind::Ping, &wire::Ping { nonce })?;
                         }
-                        woken = Some(now.0 + wire::WAKE_GRACE);
+                        woken = Some(now.0 + sender.context.patience(wire::WAKE_GRACE));
                     }
                     if woken.is_some_and(|deadline| now.0 >= deadline) {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "native peer did not answer ping after the machine woke"));
@@ -561,7 +562,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         });
         tokio::select! { biased;
             _ = closing.wait_for(|closed| *closed) => return Ok(()),
-            result = time::timeout(wire::LIVENESS_TIMEOUT, write) => {
+            result = time::timeout(context.patience(wire::LIVENESS_TIMEOUT), write) => {
                 result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "native write stalled"))??;
             }
         }
@@ -1211,6 +1212,38 @@ mod tests {
             }
             peer.shutdown().await;
         }
+    }
+
+    /// The other end of a local link stands still, with a full pipe and half a
+    /// frame under way. Nothing is lost when it goes on.
+    #[tokio::test(start_paused = true)]
+    async fn a_local_link_outlasts_a_peer_that_stands_still() {
+        use tokio::io::AsyncWriteExt;
+        let (server, mut raw) = tokio::io::duplex(32);
+        let (read, write) = tokio::io::split(server);
+        let context = queue::Context::default().local();
+        let mut peer = Peer::start(read, write, &ready(), context.clone());
+        peer.sender.data(Kind::Text, &[b'x'; 100]).unwrap();
+        let mut late = Vec::new();
+        let frame = Frame::data(Kind::Text, Delivery::new(3), b"late").unwrap();
+        codec::write(&mut late, &frame).await.unwrap();
+        raw.write_all(&late[..9]).await.unwrap();
+        for _ in 0..40 {
+            WALL_AHEAD.set(WALL_AHEAD.get() + Duration::from_secs(3600));
+            time::sleep(wire::PING_INTERVAL).await;
+        }
+        assert!(!context.is_closed());
+
+        raw.write_all(&late[9..]).await.unwrap();
+        let received = peer.recv().await.expect("the rest of the frame");
+        assert_eq!(received.frame.application().unwrap().1, b"late");
+        drop(received);
+        let budget = ConnectionBudget::default();
+        let sent = codec::read(&mut raw, &budget).await.unwrap().unwrap();
+        assert_eq!(sent.value.application().unwrap().1, &[b'x'; 100]);
+        drop(raw);
+        assert!(peer.recv().await.is_none(), "an end that goes is noticed");
+        peer.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]

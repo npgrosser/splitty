@@ -2217,6 +2217,7 @@ async fn run_service_with_presence(
         }
         Ok::<(),anyhow::Error>(())
     }.await;
+    service.end_soon();
     let handoff_cleanup = match handoff.take() {
         Some(runtime) => runtime.finish().await.map_err(anyhow::Error::from),
         None => Ok(()),

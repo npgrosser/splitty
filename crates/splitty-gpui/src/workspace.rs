@@ -3151,7 +3151,7 @@ impl Workspace {
             cx.quit();
             return;
         }
-        if self.pending_close.is_some() {
+        if self.close_blocks(&target) {
             return;
         }
         let request_id = self.next_close_id.saturating_add(1);
@@ -3190,6 +3190,16 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// Whether another close comes first. The end of the app does not wait for
+    /// a pane or Screen that the service has yet to confirm: it may stand still.
+    fn close_blocks(&self, target: &CloseTarget) -> bool {
+        self.pending_close.as_ref().is_some_and(|pending| {
+            pending.prompting
+                || *target != CloseTarget::Window
+                || pending.plan.target == CloseTarget::Window
+        })
     }
 
     /// Asks the service of `plans` what closing `scope` ends, then decides
@@ -3261,7 +3271,11 @@ impl Workspace {
             return;
         }
         let waiting = self.assessing_close.take().expect("matched assessment");
-        if self.pending_close.is_some() {
+        if waiting
+            .plans
+            .back()
+            .is_none_or(|plan| self.close_blocks(&plan.target))
+        {
             return;
         }
         self.decide_close(waiting.plans, waiting.follow_up, &impact, window, cx);

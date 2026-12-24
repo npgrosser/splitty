@@ -2,16 +2,19 @@
 //! leases. Saturation closes only this connection; producers never wait for a
 //! slow consumer or spawn a task to hide its backlog.
 use crate::budget::{Charged, ConnectionBudget};
-use std::io;
+use std::{io, time::Duration};
 use tokio::sync::{mpsc, watch};
 
 pub const QUEUE_ITEMS: usize = 1024;
+/// Longer than any process runs, and short enough to add to the time of day.
+const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Context {
     pub budget: ConnectionBudget,
     closed: watch::Sender<bool>,
     parent: Option<std::sync::Arc<Context>>,
+    is_local: bool,
 }
 impl Default for Context {
     fn default() -> Self {
@@ -24,10 +27,31 @@ impl Context {
             budget,
             closed: watch::channel(false).0,
             parent: None,
+            is_local: false,
+        }
+    }
+    /// For a link between two processes of one machine. It cannot die
+    /// unnoticed: where one end goes, the system closes it for the other. An
+    /// end that is silent stands still, for example while the machine is out of
+    /// memory, and goes on later. So the link has no deadline for an answer.
+    pub fn local(self) -> Self {
+        Self {
+            is_local: true,
+            ..self
+        }
+    }
+    /// How long the other end has for something it must do within `limit` on a
+    /// link that can die unnoticed.
+    pub fn patience(&self, limit: Duration) -> Duration {
+        if self.is_local {
+            FOREVER
+        } else {
+            limit
         }
     }
     /// A backend hop has independent failure state, with the owner's byte
-    /// budget and synchronous rejection of work after owner revocation. Its
+    /// budget and synchronous rejection of work after owner revocation. It is
+    /// not `local`, since it can lead to another machine. Its
     /// owner must also forward the parent's close notification to `close` so
     /// already blocked IO wakes; closing this hop never closes the parent.
     pub fn child(&self) -> Self {
@@ -35,6 +59,7 @@ impl Context {
             budget: self.budget.clone(),
             closed: watch::channel(false).0,
             parent: Some(std::sync::Arc::new(self.clone())),
+            is_local: false,
         }
     }
     pub fn close(&self) {

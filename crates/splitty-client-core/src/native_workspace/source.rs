@@ -711,7 +711,9 @@ impl SourceRuntime {
                 return Ok(out);
             }
             let last_close_request = self.last_close_request.get(&sender).copied().unwrap_or(0);
-            let result = if self.pending_close.is_some() {
+            // A service that stands still never confirms a pane or Screen. The
+            // app must be able to end nevertheless.
+            let result = if self.pending_close.is_some() && plan.target != CloseTarget::Window {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::WouldBlock,
                     "previous close still settling",
@@ -4317,6 +4319,21 @@ mod tests {
             catalog_barrier_seen: false,
             failure: None,
         });
+        // A service that stands still never confirms it. The app ends anyway.
+        let mut window = WindowWorkspace::new(owner.connection_id());
+        let ended = source
+            .command(
+                &mut window,
+                Command::new(
+                    owner,
+                    CommandKind::RequestClose {
+                        plan: ClosePlan::startup_window(1),
+                        confirmed: true,
+                    },
+                ),
+            )
+            .unwrap();
+        assert!(ended.close_window);
         match source.reject_pending_close_on_loss().unwrap() {
             Update::CloseRejected {
                 source: captured,

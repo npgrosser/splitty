@@ -68,7 +68,7 @@ where
 {
     let admission = admission::Admission::global();
     let _carrier = admission.carrier().map_err(native::busy)?;
-    let context = queue::Context::default();
+    let context = queue::Context::default().local();
     negotiation::server(&mut read, &mut write, &context.budget).await?;
     #[cfg(unix)]
     let control_path = crate::control::socket_path();
@@ -97,7 +97,7 @@ pub(super) async fn attach_desktop(
 ) -> io::Result<()> {
     let admission = admission::Admission::global();
     let _carrier = admission.carrier().map_err(native::busy)?;
-    let context = queue::Context::default();
+    let context = queue::Context::default().local();
     let (mut read, mut write) = stream.into_split();
     negotiation::server(&mut read, &mut write, &context.budget).await?;
     negotiated(
@@ -184,7 +184,7 @@ async fn serve(
                                         if streams.len() >= STREAMS { return Err(admission::Refused::Full.into()); }
                                         let carrier = admission.carrier()?;
                                         let opening = admission.begin(admission::Assignment::new(state.client_state.admission.clone(), domain.clone()))?;
-                                        let context = queue::Context::default();
+                                        let context = queue::Context::default().local();
                                         // Two duplex ring buffers plus one outgoing read scratch buffer.
                                         let buffers = context.budget.reserve(CHUNK_BYTES * 3 + 4, false).map_err(native::busy)?;
                                         Ok::<_, io::Error>((carrier, opening, context, buffers))
@@ -304,12 +304,11 @@ async fn relay_stream(
             if length == 0 {
                 break;
             }
-            let delivered = sender.data_confirmed(Kind::Binary, &bytes[..length + 4])?;
-            tokio::time::timeout(wire::LIVENESS_TIMEOUT, delivered)
+            // Without a deadline: the app is on this machine, so its silence
+            // means that it stands still.
+            sender
+                .data_confirmed(Kind::Binary, &bytes[..length + 4])?
                 .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, "owner stream consumer stalled")
-                })?
                 .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "owner carrier closed"))?;
         }
         Ok::<_, io::Error>(())
@@ -341,6 +340,137 @@ mod tests {
             Peer::start(ar, aw, &ready, queue::Context::default()),
             Peer::start(br, bw, &ready, queue::Context::default()),
         )
+    }
+    /// The process between the app and its service stands still for ten
+    /// minutes, as in a machine that is out of memory. Ending the link would
+    /// end the terminals. In-process: the service side is the real one, and a
+    /// byte copy that can be halted takes the place of the process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_desktop_keeps_its_service_while_the_link_stands_still() {
+        use std::time::Duration;
+        async fn copy(
+            mut from: impl AsyncRead + Unpin,
+            mut to: impl AsyncWrite + Unpin,
+            mut runs: tokio::sync::watch::Receiver<bool>,
+        ) {
+            let mut bytes = vec![0; 4096];
+            while let Ok(length @ 1..) = from.read(&mut bytes).await {
+                let _ = runs.wait_for(|runs| *runs).await;
+                if to.write_all(&bytes[..length]).await.is_err() {
+                    break;
+                }
+            }
+        }
+        let expected = |purpose| negotiation::Expected {
+            instance: None,
+            purpose,
+            mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
+            preparation: wire::HANDSHAKE_TIMEOUT,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = crate::service::runtime::build(
+            "embedded",
+            None,
+            Arc::new(splitty_core::pty::terminal::LocalTerminals),
+            &directory.path().join("control.sock"),
+        );
+        let (service, link) = tokio::net::UnixStream::pair().unwrap();
+        let (app, end) = tokio::io::duplex(CHUNK_BYTES);
+        let (runs, halted) = tokio::sync::watch::channel(true);
+        let (from_app, to_app) = tokio::io::split(end);
+        let (from_service, to_service) = link.into_split();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(copy(from_app, to_service, halted.clone()));
+        tasks.spawn(copy(from_service, to_app, halted));
+        let (active, _started) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(attach_desktop(service, runtime.state.clone(), active));
+
+        // The app's end: the carrier, and one stream of the service in it.
+        let context = queue::Context::default().local();
+        let (mut read, mut write) = tokio::io::split(app);
+        negotiation::client(&mut read, &mut write, &context.budget)
+            .await
+            .unwrap();
+        let ready = negotiation::accept(
+            &mut read,
+            &mut write,
+            &context.budget,
+            expected(&wire::Purpose::Owner),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let mut carrier = Peer::start(read, write, &ready, context);
+        carrier
+            .sender
+            .json(Kind::Text, &serde_json::json!({"type": "open", "id": 1}))
+            .unwrap();
+        let (stream, relay) = tokio::io::duplex(CHUNK_BYTES);
+        let (input, incoming) = mpsc::channel(2);
+        let local = || queue::Context::default().local();
+        tasks.spawn({
+            let relaying = relay_stream(1, relay, incoming, carrier.sender.clone(), local());
+            async move {
+                let _ = relaying.await;
+            }
+        });
+        tasks.spawn(async move {
+            while let Some(message) = carrier.recv().await {
+                if message.frame.kind == Kind::Binary && input.send(message).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let context = local();
+        let (mut read, mut write) = tokio::io::split(stream);
+        negotiation::client(&mut read, &mut write, &context.budget)
+            .await
+            .unwrap();
+        let ready = negotiation::accept(
+            &mut read,
+            &mut write,
+            &context.budget,
+            expected(&wire::Purpose::Direct),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let mut client = Peer::start(read, write, &ready, context);
+        let welcome = client.recv().await.expect("welcome");
+        assert_eq!(welcome.frame.kind, Kind::Text);
+        drop(welcome);
+
+        tokio::time::pause();
+        runs.send_replace(false);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!serving.is_finished(), "the service gave up its desktop");
+        let clients = || runtime.state.client_state.clients.lock().unwrap().len();
+        assert_eq!(clients(), 1, "the service gave up the stream");
+        runs.send_replace(true);
+        client
+            .sender
+            .json(
+                Kind::Text,
+                &serde_json::json!({"type": "mux.workspace_resync"}),
+            )
+            .unwrap();
+        let answered = async {
+            loop {
+                let message = client.recv().await.expect("a living stream");
+                let text = message.frame.application().unwrap().1;
+                if text.starts_with(br#"{"type":"mux.workspace_snapshot""#) {
+                    break;
+                }
+            }
+        };
+        let answered = tokio::time::timeout(Duration::from_secs(30), answered);
+        answered.await.expect("the service goes on");
+
+        client.shutdown().await;
+        tasks.shutdown().await;
+        let _ = serving.await;
+        runtime.close().await.unwrap();
     }
     #[tokio::test]
     async fn service_eof_drains_final_bytes_before_stream_closure() {
