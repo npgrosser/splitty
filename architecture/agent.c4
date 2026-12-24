@@ -4,7 +4,7 @@ model {
       metadata { module 'splitty_agent' }
     }
     agent_host = component 'Linux and macOS adapters, conversation on display and receipts' {
-      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
+      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
       metadata { module 'splitty_agent::host' }
     }
     agent_bridge = component 'Desktop and host transport' {

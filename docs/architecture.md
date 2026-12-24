@@ -133,6 +133,20 @@ subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
 message parsing.
 
+**Usage limits.** The desktop knows what the user sees and the host how old its
+numbers are. So a chat in sight sends `Limits`, and only `host/limits.rs` decides
+whether that starts a query. It keeps one result per provider in memory for all
+panels of the process. The query is an optional operation of each adapter: a
+process of the CLI for one question (Claude Code, Antigravity) or a call to the
+running service (Codex). The adapter ends that process together with everything
+it has started before it returns, and also when the query is dropped. An exit
+drops nothing, so each process that has a host waits for `Hub::gone` first.
+Claude Code lists each of its processes as a session, so a query has a known
+beginning of its session ID and is left out of the catalog. The limits in Codex's
+session records follow each turn without a query. Frames carry the plan, the
+windows and the time of the numbers, never the answer itself, and only for a
+conversation the host is sure of. Names from a CLI pass a filter in the adapter.
+
 **Desktop.** The Agents overview subscribes when a terminal is attached, and
 open chats reuse its catalog. Suspending a chat stops history polling. On return
 it may paint the last page at once and replaces it when the host has resolved
@@ -145,7 +159,9 @@ thread after fresh validation. All other settings are commands in the terminal.
 it only on certain evidence or its explicit choice, suggests a likely
 conversation, accepts addressed messages at most once and keeps their receipts.
 A new desktop types on every host. With an older one the history follows that
-host's own link, or the user picks it.
+host's own link, or the user picks it. Requests that an older host does not know
+would end its stream, so the desktop sends `Observe`, `Picture`, `Shell` and
+`Limits` only to a host that announces them in its frames.
 
 **Launchers.** The local profile response advertises installed interactive CLIs,
 found by the same search as the observer's. A `new_agent_tab` operation validates

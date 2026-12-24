@@ -8,6 +8,13 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Agent limits](changes/agent-limits/design.md) AL-1 to AL-6** (2026-12-24, provisional, tbd):
+  - **AL-1:** the usage limits of Codex come from its running service and its session records. Alternative: a `codex app-server` of its own for each query.
+  - **AL-2:** coming back to a chat counts like opening it, once its pane has been in view for a second. Alternative: only opening the chat asks for the limits.
+  - **AL-3:** the composer shows every window that applies to all models, and the window of a single model or group only from 75 % on, with its name. Alternatives: the window with the highest share whatever it applies to, or only limits for the model of the chat.
+  - **AL-4:** the plan has the short name from the answer about the limits. Alternative: a second Claude process that knows the tier and whose answer names the account.
+  - **AL-5:** the quotas of Antigravity for models of other providers are left out. Alternative: show them in the details.
+  - **AL-6:** the setting is called `agents.showLimits`. Alternative: another name, settled before a release because it is stored in the user's configuration.
 - **`viewer-sandboxed-html` VSH-1 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
   - **VSH-1:** the choice to run a document's scripts is kept in memory, for one document in one pane. Alternative: remember it with the pane.
   - **VSH-2:** a running document may write to the clipboard at a click in it. Alternative: never, which breaks the copy buttons of many documents.

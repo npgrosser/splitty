@@ -151,6 +151,35 @@ that its service has loaded, Splitty asks the service, and the change applies
 from the next turn. Everywhere else the button runs the agent's command, for
 example `/effort high`.
 
+## Usage limits
+
+After the tokens in the context stands how much of the subscription's usage
+limits is used, for example `5h 12% · Week 6%`, for Claude Code, Codex and
+Antigravity. A share has a warning color from 75 % and a critical one from 90 %.
+The limit of a single model appears there only from 75 % on, with its name. A
+narrow pane shows the highest share only.
+
+A click lists every limit with its share and its reset, the plan, the time of
+the numbers and **Refresh**. When there are no numbers, for example because the
+CLI is signed in with an API key, the reason stands in **Activity**.
+
+Splitty asks for the numbers only while you look at the chat: when it comes into
+sight, when a reply is done, and when you refresh. Without **Refresh** it asks
+at most every five minutes, unless a limit has reset or Codex has recorded
+another plan. The machine that runs the agent asks the installed CLI. No message
+goes to a model, and Splitty reads no sign-in data. For Claude Code and
+Antigravity a second process of the CLI runs for a few seconds, without your
+hooks and plugins, and leaves no session behind. Claude Code itself lists this
+process as a session for about a second, for example in `claude agents`. Codex
+answers through its service and records its limits with every step.
+
+The numbers appear once Splitty is sure which conversation the terminal shows. A
+new Codex chat has them as soon as it has a name. After a change of the account,
+refresh them.
+
+**Usage limits** (Settings, Agents, `agents.showLimits`, on by default) turns
+this off. Splitty then asks for nothing and shows nothing of it.
+
 ## Agents overview
 
 **Agents** in the drawer lists the agents in all attached tabs of this window,
@@ -219,3 +248,6 @@ history returns after a reconnect.
 - The vim mode of an input line is not supported. Use the terminal for it.
 - Two sessions with the same name, the same terminal size and the same recent
   text cannot be told apart until one of them changes.
+- Usage limits are those of the account that the CLI is signed in with on the
+  machine. An agent that got other credentials in its terminal, such as an API
+  key, still shows them.
