@@ -2351,21 +2351,24 @@ mod view_tests {
 pub(super) struct WheelNavigation {
     target: Option<WheelTarget>,
     pixels: f32,
-    screen_switched: bool,
-    screen_last_scroll: Option<Instant>,
+    /// The swipe has done its step. What follows is its rest or momentum.
+    switched: bool,
+    last_scroll: Option<Instant>,
+    /// The swipe comes from a mouse wheel.
+    lines: bool,
 }
 
-impl WheelNavigation {
-    pub(super) fn reset(&mut self) {
-        *self = Self::default();
-    }
+/// How far a swipe over tabs goes before it changes one. Their strip also
+/// scrolls sideways, and that motion is rarely perfectly level.
+const TAB_SWIPE: f32 = 24.;
+/// A pause that ends a swipe where the platform reports no contact.
+const SWIPE_IDLE: Duration = Duration::from_millis(120);
 
-    pub(super) fn screen_changed(&mut self) {
-        // A navigation acknowledgement must not turn its remaining momentum
-        // into another gesture. Tab distance still belongs to its old group.
-        if self.target != Some(WheelTarget::Screens) {
-            self.reset();
-        }
+impl WheelNavigation {
+    /// Forget the way of an unfinished swipe. One that has done its step
+    /// stays done: the fingers or the momentum may still be moving.
+    pub(super) fn reset(&mut self) {
+        self.pixels = 0.;
     }
 
     fn admit(
@@ -2376,97 +2379,84 @@ impl WheelNavigation {
         now: Instant,
     ) -> i32 {
         if blocked {
+            self.follow(&target, event, now);
             self.reset();
             return 0;
         }
         self.steps(target, event, now)
     }
 
-    /// Drawer gestures follow the web swipe gate. Tabs retain their separate
-    /// distance-based scrolling; terminal content never uses this recognizer.
-    fn steps(&mut self, target: WheelTarget, event: &ScrollEvent, now: Instant) -> i32 {
-        let (x, y) = match event.delta {
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-        };
-        if event.touch_phase == TouchPhase::Cancelled {
+    /// Notice where one swipe ends and the next begins, whatever its
+    /// direction and target. Returns whether the event belongs to a swipe.
+    fn follow(&mut self, target: &WheelTarget, event: &ScrollEvent, now: Instant) -> bool {
+        let lines = matches!(event.delta, ScrollDelta::Lines(_));
+        if *target != WheelTarget::Screens && lines {
+            return false;
+        }
+        let other_device = std::mem::replace(&mut self.lines, lines) != lines;
+        let idle = |last| now.saturating_duration_since(last) > SWIPE_IDLE;
+        let paused = self.last_scroll.replace(now).is_none_or(idle);
+        // New finger contact is a new gesture. macOS reports trackpad
+        // momentum as ordinary moves, so the idle gap alone would keep the
+        // next swipe blocked until the momentum has died out.
+        let contact = matches!(
+            event.touch_phase,
+            TouchPhase::Started | TouchPhase::Cancelled
+        );
+        if paused || contact || other_device {
+            self.switched = false;
             self.reset();
-            return 0;
         }
-        if target == WheelTarget::Screens && event.touch_phase == TouchPhase::Started {
-            // New finger contact is a new gesture. macOS reports trackpad
-            // momentum as ordinary moves, so the idle gap alone would keep
-            // the next swipe blocked until the momentum has died out.
-            self.screen_switched = false;
-            self.screen_last_scroll = None;
-        }
-        if target == WheelTarget::Screens
-            && event.touch_phase == TouchPhase::Ended
-            && x == 0.
-            && y == 0.
-        {
-            // Trackpad momentum may continue after finger contact ends.
+        true
+    }
+
+    /// One swipe is one step, for Screens and for tabs. A mouse wheel over
+    /// tabs steps with each event. Terminal content never uses this.
+    fn steps(&mut self, target: WheelTarget, event: &ScrollEvent, now: Instant) -> i32 {
+        let swipe = self.follow(&target, event, now);
+        if event.touch_phase == TouchPhase::Cancelled {
             return 0;
         }
         if !Self::vertical(event) {
-            if target != WheelTarget::Screens || event.modifiers.shift {
+            // Trackpad momentum may continue after finger contact ends.
+            if event.touch_phase != TouchPhase::Ended {
                 self.reset();
             }
             return 0;
         }
-        if !x.is_finite() || !y.is_finite() || x.abs() >= y.abs() || y == 0. {
-            if target != WheelTarget::Screens {
-                self.reset();
-            }
-            return 0;
+        let (pixels, y) = match event.delta {
+            ScrollDelta::Lines(delta) => (false, delta.y),
+            ScrollDelta::Pixels(delta) => (true, f32::from(delta.y)),
+        };
+        let step = if y > 0. { 1 } else { -1 };
+        if !swipe {
+            // The line value is an OS scroll setting, not a detent count.
+            return step;
         }
         if self.target.as_ref() != Some(&target) {
             self.reset();
+            self.target = Some(target.clone());
         }
-        self.target = Some(target.clone());
-        if target == WheelTarget::Screens {
-            let magnitude = y.abs();
-            if self.screen_last_scroll.is_some_and(|last| {
-                now.saturating_duration_since(last) > Duration::from_millis(120)
-            }) {
-                self.screen_switched = false;
-            }
-            self.screen_last_scroll = Some(now);
-            // DOM wheel deltas use pixels in the web action. Native line events
-            // already represent wheel movement and need no pixel noise floor.
-            let below_threshold = matches!(event.delta, ScrollDelta::Pixels(_)) && magnitude < 2.;
-            if self.screen_switched || below_threshold {
-                return 0;
-            }
-            self.screen_switched = true;
-            return if y > 0. { 1 } else { -1 };
+        if self.switched {
+            return 0;
         }
-        if event.touch_phase == TouchPhase::Started {
-            self.pixels = 0.;
-        }
-        let result = match event.delta {
-            // The line value is an OS scroll setting, not a detent count.
-            ScrollDelta::Lines(_) => {
-                if y > 0. {
-                    1
-                } else {
-                    -1
-                }
-            }
-            ScrollDelta::Pixels(_) => {
+        let far_enough = match target {
+            // Native line events already represent wheel movement and need no
+            // noise floor.
+            WheelTarget::Screens => !pixels || y.abs() >= 2.,
+            WheelTarget::Slot { .. } => {
                 if self.pixels.signum() != y.signum() {
                     self.pixels = 0.;
                 }
-                self.pixels = (self.pixels + y).clamp(-192., 192.);
-                let steps = (self.pixels / 48.).trunc().clamp(-1., 1.) as i32;
-                self.pixels -= steps as f32 * 48.;
-                steps
+                self.pixels += y;
+                self.pixels.abs() >= TAB_SWIPE
             }
         };
-        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            self.reset();
+        if !far_enough {
+            return 0;
         }
-        result
+        self.switched = true;
+        step
     }
 
     fn vertical(event: &ScrollEvent) -> bool {
@@ -4600,28 +4590,58 @@ mod tests {
     }
 
     #[test]
-    fn tab_pixels_accumulate_and_reset_on_target_or_phase() {
+    fn a_swipe_over_tabs_changes_one_whatever_its_momentum() {
         let mut wheel = WheelNavigation::default();
-        let mut part = event(
-            ScrollDelta::Pixels(point(px(0.), px(25.))),
-            TouchPhase::Moved,
-        );
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let pixels = |x: f32, y: f32, phase| event(ScrollDelta::Pixels(point(px(x), px(y))), phase);
+        // The view learns about the new tab at any time.
+        let mut step = |x, y, phase, ms| {
+            wheel.reset();
+            wheel.steps(tab_target(), &pixels(x, y, phase), at(ms))
+        };
+        // Contact, too short a way, and enough of it.
+        assert_eq!(step(0., 0., TouchPhase::Started, 0), 0);
+        assert_eq!(step(0., -14., TouchPhase::Moved, 8), 0);
+        assert_eq!(step(0., -26., TouchPhase::Moved, 16), -1);
+        for ms in (24..=100).step_by(8) {
+            assert_eq!(step(0., -40., TouchPhase::Moved, ms), 0);
+        }
+        // The momentum is not another step, also where it drifts sideways.
+        assert_eq!(step(0., 0., TouchPhase::Ended, 104), 0);
+        for ms in (112..=1200).step_by(16) {
+            let x = if ms % 5 == 0 { 40. } else { 0. };
+            assert_eq!(step(x, -30., TouchPhase::Moved, ms), 0, "{ms}ms");
+        }
+        // The next contact is, in the middle of it and in either direction.
+        assert_eq!(step(0., 0., TouchPhase::Started, 1208), 0);
+        assert_eq!(step(0., 30., TouchPhase::Moved, 1216), 1);
+        // Without a report of contact a pause ends the swipe.
+        assert_eq!(step(0., 30., TouchPhase::Moved, 1330), 0);
+        assert_eq!(step(0., 30., TouchPhase::Moved, 1451), 1);
+    }
+
+    #[test]
+    fn a_sideways_or_unfinished_swipe_changes_no_tab() {
+        let mut wheel = WheelNavigation::default();
         let now = Instant::now();
-        assert_eq!(wheel.steps(tab_target(), &part, now), 0);
-        assert_eq!(wheel.steps(tab_target(), &part, now), 1);
+        let pixels =
+            |x: f32, y: f32| event(ScrollDelta::Pixels(point(px(x), px(y))), TouchPhase::Moved);
+        for _ in 0..8 {
+            assert_eq!(wheel.steps(tab_target(), &pixels(0., 10.), now), 0);
+            assert_eq!(wheel.steps(tab_target(), &pixels(30., 4.), now), 0);
+        }
+        // Another group counts from the start.
         let other = WheelTarget::Slot {
             screen: "s".into(),
             slot: "other".into(),
         };
-        assert_eq!(wheel.steps(other, &part, now), 0);
-        part.touch_phase = TouchPhase::Started;
-        assert_eq!(wheel.steps(tab_target(), &part, now), 0);
-        part.touch_phase = TouchPhase::Cancelled;
-        assert_eq!(wheel.steps(tab_target(), &part, now), 0);
-        part.touch_phase = TouchPhase::Moved;
-        assert_eq!(wheel.steps(tab_target(), &part, now), 0);
-        wheel.screen_changed();
-        assert_eq!(wheel.steps(tab_target(), &part, now), 0);
+        assert_eq!(wheel.steps(tab_target(), &pixels(0., 20.), now), 0);
+        assert_eq!(wheel.steps(other, &pixels(0., 20.), now), 0);
+        assert_eq!(wheel.steps(tab_target(), &pixels(0., 20.), now), 0);
+        wheel.reset();
+        assert_eq!(wheel.steps(tab_target(), &pixels(0., 20.), now), 0);
+        assert_eq!(wheel.steps(tab_target(), &pixels(0., 20.), now), 1);
     }
 
     #[test]
@@ -4631,7 +4651,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(wheel.steps(WheelTarget::Screens, &down, start), -1);
         for ms in (20..=300).step_by(20) {
-            wheel.screen_changed();
+            wheel.reset();
             assert_eq!(
                 wheel.steps(
                     WheelTarget::Screens,
@@ -4734,7 +4754,7 @@ mod tests {
     }
 
     #[test]
-    fn drawer_contact_end_does_not_rearm_momentum_but_cancel_or_target_change_does() {
+    fn only_contact_cancel_or_a_pause_ends_a_swipe() {
         let mut wheel = WheelNavigation::default();
         let now = Instant::now();
         let swipe = event(
@@ -4751,8 +4771,34 @@ mod tests {
         end.touch_phase = TouchPhase::Cancelled;
         assert_eq!(wheel.steps(WheelTarget::Screens, &end, now), 0);
         assert_eq!(wheel.steps(WheelTarget::Screens, &swipe, now), 1);
-        assert_eq!(wheel.steps(tab_target(), &swipe, now), 0);
-        assert_eq!(wheel.steps(WheelTarget::Screens, &swipe, now), 1);
+        // The same motion does nothing elsewhere, nor after an interruption.
+        let far = event(
+            ScrollDelta::Pixels(point(px(0.), px(40.))),
+            TouchPhase::Moved,
+        );
+        let mut shifted = far.clone();
+        shifted.modifiers.shift = true;
+        assert_eq!(wheel.steps(tab_target(), &far, now), 0);
+        assert_eq!(wheel.steps(tab_target(), &shifted, now), 0);
+        assert_eq!(wheel.admit(tab_target(), &far, true, now), 0);
+        wheel.reset();
+        assert_eq!(wheel.steps(tab_target(), &far, now), 0);
+        assert_eq!(wheel.steps(WheelTarget::Screens, &far, now), 0);
+        // Sideways motion for longer than the pause is no pause.
+        let level = event(
+            ScrollDelta::Pixels(point(px(40.), px(0.))),
+            TouchPhase::Moved,
+        );
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        for ms in (10..=300).step_by(10) {
+            assert_eq!(wheel.steps(tab_target(), &level, at(ms)), 0);
+        }
+        assert_eq!(wheel.steps(tab_target(), &far, at(310)), 0);
+        assert_eq!(wheel.steps(tab_target(), &far, at(440)), 1);
+        // A mouse wheel is no part of a touchpad's swipe.
+        let notch = event(ScrollDelta::Lines(point(0., 3.)), TouchPhase::Moved);
+        assert_eq!(wheel.steps(WheelTarget::Screens, &notch, at(450)), 1);
+        assert_eq!(wheel.steps(tab_target(), &far, at(460)), 1);
     }
 
     #[test]
@@ -4780,7 +4826,7 @@ mod tests {
     fn blocked_navigation_clears_partial_distance() {
         let mut wheel = WheelNavigation::default();
         let part = event(
-            ScrollDelta::Pixels(point(px(0.), px(30.))),
+            ScrollDelta::Pixels(point(px(0.), px(20.))),
             TouchPhase::Moved,
         );
         let now = Instant::now();

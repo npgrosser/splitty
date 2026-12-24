@@ -14,6 +14,12 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   owner closes. With every processor busy it failed in 1 of 12 runs, and before
   that change in 1 of 36. The reason is not known; the helper's own message is lost.
 
+- **A touchpad on X11 steps through several tabs in one swipe** (2026-12-24,
+  `one-tab-per-swipe`, read in the code and tried with made-up events, not with
+  a touchpad). The X11 client in `vendor/gpui_platform_linux` reports smooth
+  scrolling as fractions of lines, and over tabs each line event is a step of a
+  mouse wheel. Adding the fractions up to a whole line would tell them apart.
+
 - **A message can go out twice in one over a slow connection** (2026-12-23,
   `agent-chat-follows-terminal`). The CLI's line holds an unsent text that equals
   the message, the cursor stands in front of it, and the terminal answers later

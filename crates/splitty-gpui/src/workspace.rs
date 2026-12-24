@@ -4208,7 +4208,7 @@ impl Workspace {
             self.rename_subscription = None;
         }
         if old_screen != new_screen || catalog_changed {
-            self.wheel_navigation.screen_changed();
+            self.wheel_navigation.reset();
             if let Some(key) = &new_screen {
                 if let Some(slot) = self.drawer_row_slots.borrow().get(key) {
                     let viewport = self.drawer_scroll.bounds();

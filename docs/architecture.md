@@ -533,8 +533,9 @@ than 120 ms admits another Screen step, while accelerating or jittering frames
 within the same continuous touchpad swipe stay debounced. Pixel noise below two
 pixels does not start a swipe; native line events already represent wheel
 movement. Ordinary selection and catalog acknowledgements preserve this gate so
-residual momentum cannot repeat the change. Tab-strip distance handling and
-terminal scrolling remain separate.
+residual momentum cannot repeat the change. A touchpad swipe over a tab strip
+passes the same gate once it has gone 24 pixels; a mouse wheel steps there with
+each event. Terminal scrolling remains separate.
 
 Screen navigation retains at most one outgoing `ScreenModel` projection for a
 200 ms vertical Kit transition. Its terminal surfaces reuse the existing painter
