@@ -21,8 +21,9 @@ pub use bridge::Remote;
 #[cfg(target_os = "linux")]
 pub use bridge::{serve_stdio, Input as RemoteInput, Output as RemoteOutput, RemoteBridge};
 
+/// One process, also after its number is used again.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-struct Identity {
+pub struct Identity {
     pid: u32,
     start: u64,
 }
@@ -197,6 +198,19 @@ pub enum Shown {
     Unclear,
 }
 
+/// The age of a conversation beside the CLI that shows it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Age {
+    /// The host has looked for its history, and there is not one record.
+    Blank,
+    /// Its first record is from after the start of the CLI.
+    Own,
+    /// It was there before the CLI.
+    #[serde(other)]
+    Earlier,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Frame {
     /// Absent for hosts that do not take `Facts`.
@@ -209,6 +223,12 @@ pub struct Frame {
     /// Absent for hosts that do not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_read: Option<bool>,
+    /// The CLI in the terminal. Absent for hosts that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<Identity>,
+    /// Absent while the history is still read and where nobody can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<Age>,
     /// The host sends a picture of this frame in full size on request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pictures: bool,
@@ -482,6 +502,9 @@ pub struct Row {
     /// Its process started a moment ago. Absent where nobody can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<bool>,
+    /// As in a `Frame`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<Identity>,
     pub backend: String,
     pub session: Option<Session>,
     pub preview: Option<String>,

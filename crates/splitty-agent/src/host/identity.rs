@@ -37,7 +37,7 @@ struct Link {
 /// What earlier looks at the same foreground process established.
 #[derive(Default)]
 pub(super) struct Memory {
-    client: Option<Identity>,
+    pub client: Option<Identity>,
     link: Option<Link>,
     /// The process has shown something other than its start.
     moved: bool,

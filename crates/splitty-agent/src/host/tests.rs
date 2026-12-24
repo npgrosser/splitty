@@ -163,6 +163,8 @@ async fn the_title_of_a_codex_terminal_links_and_follows_its_thread() {
         let (backend, owner) = index::frontend(Some(&shell)).await.unwrap();
         assert_eq!(backend, "codex");
         assert_ne!(owner.pid, pid);
+        assert_eq!(row.rows[0].process.as_ref(), Some(&owner));
+        assert_eq!(rx.borrow().process.as_ref(), Some(&owner));
         let mut wrong = shell.clone();
         wrong.start += 1;
         assert!(index::frontend(Some(&wrong)).await.is_none());
@@ -1363,7 +1365,8 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
     );
     let events = host.subscribe().await;
     let (tx, requests) = mpsc::channel(4);
-    let (frames, mut rx) = watch::channel(Arc::default());
+    let (frames, mut rx) = watch::channel(Arc::<Frame>::default());
+    let mut updates = rx.clone();
     let worker = tokio::spawn(panel(
         Client {
             shell: Some(std::process::id()),
@@ -1386,10 +1389,13 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
                 .await
                 .unwrap();
         }
-        rx.wait_for(|f| f.selected().is_some()).await.unwrap();
+        rx.wait_for(|f| f.selected().is_some() && f.history_read == Some(true))
+            .await
+            .unwrap();
         {
             let frame = rx.borrow();
             assert!(frame.problem.is_none());
+            assert_eq!(frame.age, Some(Age::Blank), "nothing recorded yet");
             assert_eq!(
                 frame.target.as_ref().unwrap().automatic(),
                 cfg!(target_os = "linux")
@@ -1406,19 +1412,85 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
         let mut file = fs::File::create(dir.join("transcript.jsonl")).unwrap();
         for (i, text) in ["First", "Second"].iter().enumerate() {
             let entry = json!({"step_index": i, "type":"PLANNER_RESPONSE",
-                "source":"MODEL", "status":"DONE", "content":text});
+                "source":"MODEL", "status":"DONE", "content":text,
+                "created_at":"2026-01-01T00:00:00Z"});
             writeln!(file, "{entry}").unwrap();
             rx.wait_for(|f| f.entries.len() > i).await.unwrap();
             let frame = rx.borrow();
             assert_eq!(frame.entries[i].text, *text);
             assert!(frame.problem.is_none());
             assert!(mode(frame.selected().unwrap()).is_none());
+            // macOS does not say which process this is.
+            let earlier = cfg!(target_os = "linux").then_some(Age::Earlier);
+            assert_eq!(frame.age, earlier);
+        }
+        // A history that could not be read is not an empty one, nor is it
+        // before the next attempt.
+        writeln!(file, "{{}}").unwrap();
+        rx.wait_for(|f| f.problem.is_some()).await.unwrap();
+        assert!(rx.borrow().entries.is_empty() && rx.borrow().age.is_none());
+        let (resume, paused) = oneshot::channel();
+        tx.send(Request::Suspend(paused)).await.unwrap();
+        resume.send(()).unwrap();
+        let mut back = 0;
+        while back < 2 {
+            updates.changed().await.unwrap();
+            let frame = updates.borrow_and_update();
+            if frame.resume_sequence == Some(1) {
+                back += 1;
+                assert!(frame.problem.is_some() || frame.history_read != Some(true));
+            }
         }
         drop(tx);
         worker.await.unwrap();
     })
     .await
     .unwrap();
+}
+
+/// What was written for a new conversation only goes to one that began here.
+#[test]
+fn a_conversation_is_as_old_as_its_first_record() {
+    let launched = OffsetDateTime::parse("2026-01-01T10:00:00Z", &Rfc3339).unwrap();
+    let launched = Some(launched.unix_timestamp());
+    let (old, new) = ("2026-01-01T09:00:00Z", "2026-01-01T10:00:05Z");
+    let page = |times: &[Option<&str>]| {
+        let entries = times.iter().enumerate().map(|(i, at)| {
+            let (address, author) = (
+                Address::new("claude", "one").unwrap(),
+                Author::new(AuthorKind::Human, true),
+            );
+            let mut entry = Entry::new(i.to_string(), address, author, "text");
+            entry.at = at.map(str::to_owned);
+            entry
+        });
+        ReadPage::new(entries.collect(), Cursor::new("end").unwrap(), false)
+    };
+    let mut claude = session("claude", "one");
+    // This is when its process started.
+    claude.started_at = Some(new.into());
+    for (times, launched, expected) in [
+        (vec![], None, Some(Age::Blank)),
+        (vec![Some(new)], launched, Some(Age::Own)),
+        (
+            vec![Some("2026-01-01T09:59:58.500Z")],
+            launched,
+            Some(Age::Own),
+        ),
+        (vec![Some(old), Some(new)], launched, Some(Age::Earlier)),
+        (vec![None], launched, None),
+        (vec![Some(new)], None, None),
+        // It may have begun before this page.
+        (vec![Some(new); 100], launched, None),
+    ] {
+        assert_eq!(age(&claude, &page(&times), launched), expected, "{times:?}");
+    }
+    let mut codex = session("codex", "one");
+    for (created, expected) in [(new, Age::Own), (old, Age::Earlier)] {
+        codex.started_at = Some(created.into());
+        let long = page(&vec![Some(new); 100]);
+        assert_eq!(age(&codex, &long, launched), Some(expected));
+    }
 }
 
 #[test]

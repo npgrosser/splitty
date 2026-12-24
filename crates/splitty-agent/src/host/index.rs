@@ -141,6 +141,7 @@ async fn collect(
             compare: look.compare,
             interactive: args.is_some_and(|args| interactive(&args)),
             fresh: started.map(|started| fresh(started, now)),
+            process: memory.client.clone(),
             backend: cli.to_owned(),
             session: session.cloned(),
             at: session.and_then(|s| {

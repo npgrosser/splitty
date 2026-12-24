@@ -793,12 +793,16 @@ fn parse_lock_pid(records: &str, device: u64, inode: u64) -> Option<u32> {
 }
 
 fn transcript_path(root: &Path, id: &str) -> Result<PathBuf> {
-    native_path(
-        root,
-        &Path::new("brain")
-            .join(id)
-            .join(".system_generated/logs/transcript.jsonl"),
-    )
+    let relative = Path::new("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl");
+    if matches!(root.join(&relative).try_exists(), Ok(false)) {
+        return Err(Error::new(
+            ErrorCode::Unsupported,
+            "Antigravity transcript is not available",
+        ));
+    }
+    native_path(root, &relative)
 }
 
 #[derive(Serialize, Deserialize)]

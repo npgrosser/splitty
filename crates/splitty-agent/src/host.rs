@@ -1,7 +1,7 @@
 use super::*;
 use libagentctl::{
-    AgentCtl, AgyBackend, Backend, ClaudeBackend, CodexBackend, OpenCodeBackend, ReadQuery, Sender,
-    WatchItem,
+    AgentCtl, AgyBackend, Backend, ClaudeBackend, CodexBackend, OpenCodeBackend, ReadPage,
+    ReadQuery, Sender, WatchItem,
 };
 use splitty_core::mux::{effect_runner::installed_agent_path, AgentCli};
 use std::{
@@ -376,14 +376,37 @@ fn paired_tools(records: Vec<Activity>, inputs: &mut BTreeMap<String, Activity>)
     paired
 }
 
+/// Records in one page of a history.
+const PAGE: usize = 100;
+/// Seconds by which times of one second can differ here.
+const ROUNDING: i64 = 2;
+
+/// Whether the conversation of this page began in a CLI launched at this time.
+fn age(s: &Session, page: &ReadPage, launched: Option<i64>) -> Option<Age> {
+    let records = page.entries.len() + page.activities.len();
+    if records == 0 {
+        return Some(Age::Blank);
+    }
+    // Claude Code dates its process there.
+    let created = s.started_at.as_ref().filter(|_| s.backend != "claude");
+    let times = page.entries.iter().map(|e| &e.at);
+    let times = times.chain(page.activities.iter().map(|a| &a.at)).flatten();
+    let first = created
+        .into_iter()
+        .chain(times)
+        .filter_map(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .min()?;
+    if first.unix_timestamp() + ROUNDING < launched? {
+        return Some(Age::Earlier);
+    }
+    // A full page need not reach back to the beginning.
+    (created.is_some() || records < PAGE).then_some(Age::Own)
+}
+
 async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut images::Shelf) {
     let Some(s) = frame.selected().cloned() else {
         return;
     };
-    if !s.can_read {
-        // A new conversation can have a live owner and inbox before any JSONL.
-        return;
-    }
     let Some(backend) = host.adapter(&s.backend) else {
         return;
     };
@@ -391,11 +414,21 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
     // from pushing the last prompt or final answer out of sight.
     let mut query = ReadQuery::default();
     query.recent = true;
-    query.last = Some(100);
+    query.last = Some(PAGE);
     query.include_activity = true;
     query.include_images = true;
     query.include_context = true;
-    let Ok(page) = backend.read(&s, &query).await else {
+    let page = backend.read(&s, &query).await;
+    let launched = frame.process.as_ref().and_then(|p| launch_time(p.start));
+    frame.age = match &page {
+        Ok(page) => age(&s, page, launched),
+        // A new conversation can have a live owner and inbox before any JSONL.
+        Err(e) => (!s.can_read && e.code() == ErrorCode::Unsupported).then_some(Age::Blank),
+    };
+    if !s.can_read {
+        return;
+    }
+    let Ok(page) = page else {
         frame.problem = Some("History unavailable".into());
         return;
     };
@@ -423,7 +456,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
     frame.tools = paired_tools(page.activities, &mut frame.tool_inputs);
     frame.entries = page.entries;
     let mut media = page.images;
-    if records >= 100 && frame.entries.len() < 40 {
+    if records >= PAGE && frame.entries.len() < 40 {
         query.last = Some(80);
         query.include_activity = false;
         query.include_context = false;
@@ -506,6 +539,7 @@ async fn refresh_history(
         frame.tool_inputs.clone_from(&last.tool_inputs);
         frame.usage.clone_from(&last.usage);
         frame.context.clone_from(&last.context);
+        frame.age = last.age;
         frame.waiting_for_background = last.waiting_for_background;
         frame.foreground_finished = last.foreground_finished;
         if let (Some(tree), Some(old)) = (&mut frame.processes, &last.processes) {
@@ -719,6 +753,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             }
             frame.shown = Some(look.shown);
             frame.compare = look.compare;
+            frame.process.clone_from(&memory.client);
             sure = look.sure;
             if sure || reports {
                 frame.target = look.target;
@@ -774,7 +809,12 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                                 history_revision = None;
                             }
                         }
+                        // The last page counts with what was wrong about it.
+                        if last.selected().is_some() && early.problem.is_none() {
+                            early.problem.clone_from(&last.problem);
+                        }
                         early.history_read = last.history_read;
+                        early.age = last.age;
                         early.context.clone_from(&last.context);
                         early.entries.clone_from(&last.entries);
                         early.thumbnails.clone_from(&last.thumbnails);
