@@ -307,9 +307,10 @@ explains the design, `access-control` and `viewer-panes` the guarantees.
 - Limits: nothing on Linux. A document cannot be annotated while it runs. A
   screen reader does not see into it on Windows, and a document always hears
   `none` at the end of a drag there. On macOS nothing can be dragged within a
-  document, a file input opens no dialog and the context menu has no Cut.
-- Not verified on a device: macOS. It is type checked, and CI runs the engine test
-  there.
+  document, a file input opens no dialog, the context menu has no Cut, and a new
+  version of the document starts at its top.
+- Not verified by hand: macOS. CI runs the engine test there, which shows that a
+  document stays isolated.
 
 ## Architecture boundaries and recent regression lessons
 
