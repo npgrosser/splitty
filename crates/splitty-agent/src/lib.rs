@@ -205,6 +205,10 @@ pub struct Frame {
     /// The visible text of the terminal would settle or confirm the link.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compare: bool,
+    /// The history of the conversation was read, or there is none to read.
+    /// Absent for hosts that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_read: Option<bool>,
     /// The host sends a picture of this frame in full size on request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pictures: bool,
@@ -475,6 +479,9 @@ pub struct Row {
     /// Its arguments start the interface, not a command that prints and ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interactive: bool,
+    /// Its process started a moment ago. Absent where nobody can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
     pub backend: String,
     pub session: Option<Session>,
     pub preview: Option<String>,

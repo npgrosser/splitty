@@ -154,10 +154,12 @@ async fn the_title_of_a_codex_terminal_links_and_follows_its_thread() {
             .await
             .unwrap();
         assert!(rx.borrow().target.is_none(), "two threads, no evidence");
-        index
+        let row = index
             .wait_for(|i| i.rows.first().is_some_and(|r| r.session.is_none()))
             .await
-            .unwrap();
+            .unwrap()
+            .clone();
+        assert_eq!(row.rows[0].fresh, Some(true));
         let (backend, owner) = index::frontend(Some(&shell)).await.unwrap();
         assert_eq!(backend, "codex");
         assert_ne!(owner.pid, pid);
@@ -988,15 +990,40 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
         host,
         events,
     ));
+    // What each update says about the history.
+    let mut updates = rx.clone();
+    let (note, mut notes) = mpsc::unbounded_channel();
+    let witness = tokio::spawn(async move {
+        while updates.changed().await.is_ok() {
+            let f = updates.borrow_and_update();
+            let page = f.address().is_some().then_some(f.entries.len());
+            let _ = note.send((f.resume_sequence, page, f.history_read));
+        }
+    });
+    let mut said = move || {
+        let mut said: Vec<_> = std::iter::from_fn(|| notes.try_recv().ok()).collect();
+        said.dedup();
+        said
+    };
     tokio::time::timeout(Duration::from_secs(5), async {
         rx.wait_for(|f| f.ready).await.unwrap();
         assert!(rx.borrow().target.is_none());
+        assert_eq!(rx.borrow().history_read, Some(true), "none to read");
+        said();
         tx.send(Request::Choose(Some(s.address.clone())))
             .await
             .unwrap();
-        rx.wait_for(|f| f.target.as_ref() == Some(&target))
+        rx.wait_for(|f| f.target.as_ref() == Some(&target) && f.history_read == Some(true))
             .await
             .unwrap();
+        // It names the conversation before it reads it.
+        assert_eq!(
+            said(),
+            [
+                (Some(0), Some(0), Some(false)),
+                (Some(0), Some(0), Some(true))
+            ]
+        );
         let (answer, result) = oneshot::channel();
         let nonce = rx.borrow().next_message_id.clone().unwrap();
         tx.send(Request::Send(target.clone(), "First".into(), answer))
@@ -1013,6 +1040,7 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
         let (resume, paused) = oneshot::channel();
         tx.send(Request::Suspend(paused)).await.unwrap();
         observer.await.unwrap();
+        said();
         resume.send(()).unwrap();
         rx.wait_for(|f| f.resume_sequence == Some(1)).await.unwrap();
         // Reopening never emits an intermediate empty picker for this live session.
@@ -1021,6 +1049,12 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
         rx.wait_for(|f| f.target.as_ref() == Some(&target) && !f.delivery.is_empty())
             .await
             .unwrap();
+        // The page from before is one that was read.
+        let back = said();
+        assert!(!back.is_empty());
+        for update in back {
+            assert_eq!(update, (Some(1), Some(1), Some(true)));
+        }
         assert_eq!(fake.sends(), 1);
         tx.send(Request::Choose(None)).await.unwrap();
         rx.wait_for(|f| f.target.is_none()).await.unwrap();
@@ -1030,6 +1064,7 @@ async fn manual_picker_and_watch_route_only_to_the_displayed_session() {
             .unwrap();
         assert!(result.await.unwrap().is_err());
         assert_eq!(fake.sends(), 1);
+        witness.abort();
         drop(rx);
         worker.await.unwrap();
     })

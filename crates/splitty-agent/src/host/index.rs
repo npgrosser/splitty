@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 /// How soon a CLI that starts or ends is noticed.
 const LOOK: Duration = Duration::from_millis(150);
+/// Seconds in which a CLI counts as just started.
+const FRESH: i64 = 5;
 
 pub(super) fn cli(command: &str) -> Option<&'static str> {
     match command {
@@ -76,6 +78,10 @@ fn interactive(args: &[String]) -> bool {
         })
 }
 
+fn fresh(started: i64, now: i64) -> bool {
+    now - started < FRESH
+}
+
 /// Returns when another program than before is in front in one of the
 /// terminals. Reads a few small files per terminal.
 async fn moved(shells: Vec<u32>, before: Vec<Option<(&'static str, u32)>>) {
@@ -123,6 +129,8 @@ async fn collect(
         let Some(cli) = look.cli else { continue };
         let client = frontend(Some(&shell)).await.map(|(_, client)| client);
         let args = client.as_ref().and_then(arguments);
+        let started = client.as_ref().and_then(|client| launch_time(client.start));
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let session = look
             .target
             .as_ref()
@@ -132,6 +140,7 @@ async fn collect(
             shown: Some(look.shown),
             compare: look.compare,
             interactive: args.is_some_and(|args| interactive(&args)),
+            fresh: started.map(|started| fresh(started, now)),
             backend: cli.to_owned(),
             session: session.cloned(),
             at: session.and_then(|s| {
@@ -300,7 +309,15 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{cli, interactive};
+    use super::{cli, fresh, interactive};
+
+    #[test]
+    fn a_cli_has_just_started_for_a_few_seconds() {
+        assert!(fresh(100, 100) && fresh(100, 104));
+        assert!(!fresh(100, 105) && !fresh(100, 100_000));
+        // The clock was set back.
+        assert!(fresh(100, 40));
+    }
 
     #[test]
     fn commands_that_print_and_end_are_not_interactive() {

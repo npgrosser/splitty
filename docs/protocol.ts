@@ -2077,6 +2077,10 @@ interface RemoteReady {
  * for Shell, the end of what a background command of the Frame has printed.
  * `limits` (HostAgentLimits) does so for Limits. That input has no answer: the
  * host decides whether it asks the CLI, and later frames carry the numbers.
+ * `history_read` on a Frame is false while the host still reads the history of
+ * its conversation, and true once it is there or there is none. Older hosts
+ * omit it. `fresh` on an Index row tells in the same way whether the process
+ * of the agent started a few seconds ago.
  * `compare: true` on a Frame or row asks for the visible text. Without any
  * Observe the host takes the desktop for an older one: a likely conversation
  * is a `suggestion` and only a certain or chosen one a `target`. Current

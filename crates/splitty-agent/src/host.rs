@@ -652,6 +652,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
         let mut frame = Frame {
             resume_sequence: Some(resume_sequence),
             manual_resume: true,
+            history_read: Some(false),
             pictures: true,
             shell_output: true,
             ..Frame::default()
@@ -773,6 +774,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                                 history_revision = None;
                             }
                         }
+                        early.history_read = last.history_read;
                         early.context.clone_from(&last.context);
                         early.entries.clone_from(&last.entries);
                         early.thumbnails.clone_from(&last.thumbnails);
@@ -818,6 +820,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     frame.delivery.clone_from(&last.delivery);
                 }
             }
+            frame.history_read = Some(frame.ready);
         }
         if frame != *last || frame.selected().is_some_and(super::waiting) {
             last = Arc::new(frame);
@@ -831,9 +834,11 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             request=client.requests.recv()=>match request {
                 None=>break,
                 Some(Request::Suspend(resume))=>{
-                    // Suspended panels must not poll for history.
+                    // Suspended panels must not poll for history. Its pictures
+                    // can be read again.
                     drop(events);
                     hints = None;
+                    shelf = images::Shelf::default();
                     tokio::select!{
                         _=client.frames.closed()=>return,
                         result=resume=>if result.is_err(){return},

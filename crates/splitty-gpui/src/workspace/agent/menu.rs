@@ -873,6 +873,7 @@ impl Workspace {
                             shown: None,
                             compare: false,
                             interactive: false,
+                            fresh: None,
                             backend: "codex".into(),
                             session: None,
                             at: None,

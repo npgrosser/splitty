@@ -1,8 +1,8 @@
 ## 1. Host (`crates/splitty-agent`)
 
-- [ ] 1.1 `Frame::history_read`: false in the early frame unless the page of the same conversation is carried over, true in every complete one. A suspended panel releases its original pictures.
-- [ ] 1.2 `Row::fresh`: whether the process of the CLI is younger than 5 s, left out where its age is unknown.
-- [ ] 1.3 In-process (`host/tests.rs`, extend `manual_picker_and_watch_route_only_to_the_displayed_session`): a readable conversation is unread until its page is there, a wake with the same conversation keeps the page as read, no conversation counts as read. In-process (extend a test with a real PTY): the row of a CLI that has just started is fresh.
+- [x] 1.1 `Frame::history_read`: false in the early frame unless the page of the same conversation is carried over, true in every complete one. A suspended panel releases its original pictures.
+- [x] 1.2 `Row::fresh`: whether the process of the CLI is younger than 5 s, left out where its age is unknown.
+- [x] 1.3 In-process (`host/tests.rs`, extend `manual_picker_and_watch_route_only_to_the_displayed_session`): a readable conversation is unread until its page is there, a wake with the same conversation keeps the page as read, no conversation counts as read. In-process (extend a test with a real PTY): the row of a CLI that has just started is fresh.
 
 ## 2. Chat (`crates/splitty-gpui/src/workspace/agent`)
 
