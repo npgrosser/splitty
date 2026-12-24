@@ -27,6 +27,9 @@ struct State {
     identity: Option<String>,
     hide_delivery: bool,
     delivery_error: Option<Error>,
+    context: crate::NativeContext,
+    limits: Option<Result<crate::NativeLimits>>,
+    limit_queries: usize,
 }
 enum Record {
     Text(Entry),
@@ -45,6 +48,7 @@ impl Record {
 pub struct FakeBackend {
     kind: String,
     state: Arc<Mutex<State>>,
+    limits_gate: Arc<tokio::sync::Mutex<()>>,
 }
 impl FakeBackend {
     /// Construct an available test adapter.
@@ -55,6 +59,7 @@ impl FakeBackend {
                 available: true,
                 ..State::default()
             })),
+            limits_gate: Default::default(),
         }
     }
     /// Insert or update a session snapshot without changing its history.
@@ -147,6 +152,23 @@ impl FakeBackend {
     pub fn set_identity(&self, id: Option<String>) {
         self.state.lock().unwrap().identity = id;
     }
+    /// Set the observations that a read with context returns.
+    pub fn set_context(&self, context: crate::NativeContext) {
+        self.state.lock().unwrap().context = context;
+    }
+    /// Set the answer to a query for usage limits. None for no source. A query
+    /// that is running then panics.
+    pub fn set_limits(&self, limits: Option<Result<crate::NativeLimits>>) {
+        self.state.lock().unwrap().limits = limits;
+    }
+    /// Let such queries wait until the guard is dropped.
+    pub fn hold_limits(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.limits_gate.clone().try_lock_owned().unwrap()
+    }
+    /// Count queries for usage limits.
+    pub fn limit_queries(&self) -> usize {
+        self.state.lock().unwrap().limit_queries
+    }
     /// Count actual transport calls, useful for detecting accidental resends.
     pub fn sends(&self) -> usize {
         self.state.lock().unwrap().sends
@@ -168,6 +190,15 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn kind(&self) -> &str {
         &self.kind
+    }
+    fn reports_limits(&self) -> bool {
+        self.state.lock().unwrap().limits.is_some()
+    }
+    async fn limits(&self) -> Result<crate::NativeLimits> {
+        self.state.lock().unwrap().limit_queries += 1;
+        drop(self.limits_gate.lock().await);
+        let limits = self.state.lock().unwrap().limits.clone();
+        limits.expect("an answer")
     }
     async fn info(&self) -> BackendInfo {
         let available = self.state.lock().unwrap().available;
@@ -344,6 +375,9 @@ impl Backend for FakeBackend {
                 _ => None,
             })
             .collect();
+        if query.include_context {
+            page.context = s.context.clone();
+        }
         page.completion = s.completions.get(&session.id).cloned();
         if let Some(log) = s.completion_log.get(&session.id) {
             page.completions = log

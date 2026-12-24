@@ -256,6 +256,8 @@ pub struct NativeContext {
     pub window: Option<u64>,
     /// Task identifiers mapped to short descriptions.
     pub shells: std::collections::BTreeMap<String, String>,
+    /// Usage limits of the account, as recorded with the last turns.
+    pub limits: NativeLimits,
 }
 
 impl NativeContext {
@@ -265,6 +267,43 @@ impl NativeContext {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 120 && !s.contains(char::is_control))
             .map(str::to_owned)
+    }
+}
+
+/// What is used of one window of a usage limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeWindow {
+    /// A model or a group of models, unless the limit applies to all of them.
+    pub scope: Option<String>,
+    /// Length of the window.
+    pub minutes: Option<u32>,
+    /// Whole percent, 0 to 100.
+    pub used: u8,
+    /// When the window starts anew, in Unix seconds.
+    pub resets: Option<i64>,
+    /// When the provider stated this, in Unix seconds.
+    pub at: i64,
+}
+
+/// Usage limits of the subscription that a CLI is signed in with. Never an
+/// account name or identifier, a token or an amount of money. Without windows
+/// the account has no limits, or none are known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeLimits {
+    /// Short native name of the plan.
+    pub plan: Option<String>,
+    /// In native order.
+    pub windows: Vec<NativeWindow>,
+}
+impl NativeLimits {
+    /// Take over what was stated later. It replaces all windows of the limits
+    /// that it names, and everything if it names another plan.
+    pub fn follow(&mut self, later: Self) {
+        let other = later.plan.is_some() && self.plan.is_some() && later.plan != self.plan;
+        let named = |old: &NativeWindow| later.windows.iter().any(|new| new.scope == old.scope);
+        self.windows.retain(|old| !other && !named(old));
+        self.windows.extend(later.windows);
+        self.plan = later.plan.or(self.plan.take());
     }
 }
 
@@ -450,6 +489,20 @@ pub trait Backend: Send + Sync {
         Err(crate::Error::new(
             ErrorCode::Unsupported,
             "This backend does not report skills",
+        ))
+    }
+    /// Whether [`Self::limits`] has a source. Asks nobody.
+    fn reports_limits(&self) -> bool {
+        false
+    }
+    /// Experimental: ask once for the usage limits of the signed-in account.
+    /// This may start the native CLI for the question, without a model turn, a
+    /// session or the user's hooks, and returns when it is gone. Dropping it
+    /// kills the CLI, which could just renew its login. Do not ask often.
+    async fn limits(&self) -> Result<NativeLimits> {
+        Err(crate::Error::new(
+            ErrorCode::Unsupported,
+            "This backend does not report usage limits",
         ))
     }
     /// Cheap read-only history revision. None means that no reliable change

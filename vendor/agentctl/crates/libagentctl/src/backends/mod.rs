@@ -14,6 +14,8 @@ pub mod claude;
 pub mod codex;
 #[cfg(any(test, feature = "test-util"))]
 pub mod fake;
+#[cfg(all(unix, any(feature = "claude", feature = "codex", feature = "agy")))]
+mod limits;
 #[cfg(all(feature = "opencode", unix))]
 pub mod opencode;
 #[cfg(any(

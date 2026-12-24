@@ -1,5 +1,5 @@
 //! Claude's public session list, private inbox transport and observed transcript.
-use super::util;
+use super::{limits, util};
 #[path = "claude_registry.rs"]
 mod registry;
 use crate::{
@@ -45,6 +45,8 @@ pub struct ClaudeOptions {
     pub config_dir: Option<PathBuf>,
     /// Bounds each subprocess and transport operation; default 5 seconds.
     pub timeout: Duration,
+    /// Bounds a query for the usage limits; default 15 seconds.
+    pub limits_timeout: Duration,
 }
 impl Default for ClaudeOptions {
     fn default() -> Self {
@@ -54,6 +56,7 @@ impl Default for ClaudeOptions {
                 .unwrap_or_else(|| "claude".into()),
             config_dir: util::home("CLAUDE_CONFIG_DIR", ".claude"),
             timeout: Duration::from_secs(5),
+            limits_timeout: limits::TIME,
         }
     }
 }
@@ -129,8 +132,10 @@ impl ClaudeBackend {
         if !output.status.success() {
             return Err(Error::unavailable("claude"));
         }
-        serde_json::from_slice(&output.stdout)
-            .map_err(|_| Error::incompatible("claude", "session/list"))
+        let mut rows: Vec<Value> = serde_json::from_slice(&output.stdout)
+            .map_err(|_| Error::incompatible("claude", "session/list"))?;
+        rows.retain(|row| !row["sessionId"].as_str().is_some_and(limits::is_query));
+        Ok(rows)
     }
     /// Let Claude print names that have no redacted form yet. The records
     /// already tell which sessions exist, and the command can wait seconds for
@@ -532,6 +537,45 @@ fn find_transcript(projects: &Path, root_id: &str, child: Option<&str>) -> Resul
 impl Backend for ClaudeBackend {
     fn kind(&self) -> &str {
         "claude"
+    }
+    fn reports_limits(&self) -> bool {
+        true
+    }
+    async fn limits(&self) -> Result<crate::NativeLimits> {
+        let root = self.root()?;
+        let mut env = vec![
+            ("DISABLE_AUTOUPDATER", "1".into()),
+            ("DISABLE_TELEMETRY", "1".into()),
+            ("DISABLE_ERROR_REPORTING", "1".into()),
+        ];
+        // Set, even to the default directory, it selects another login.
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if home.is_none_or(|home| root != home.join(".claude")) {
+            env.push(("CLAUDE_CONFIG_DIR", root.into()));
+        }
+        let question = limits::Question {
+            backend: "claude",
+            program: &self.options.executable,
+            args: &[
+                "--safe-mode",
+                "--print",
+                "--no-session-persistence",
+                "--session-id",
+                &limits::query_id(),
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+            ],
+            env,
+            input: Some(limits::CLAUDE),
+            limit: self.options.limits_timeout,
+        };
+        question.ask(limits::claude).await
     }
     fn supports_direct_lookup(&self, id: &str) -> bool {
         if let Some((root, child)) = id.split_once("/subagent/") {

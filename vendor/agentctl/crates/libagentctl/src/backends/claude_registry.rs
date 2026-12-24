@@ -12,6 +12,7 @@
 //! Names are free text that can repeat a prompt, so Claude redacts anything
 //! resembling a credential before printing them. This reader never shows a
 //! native name: [`Names`] shows only what the command printed for it.
+use super::limits;
 use serde_json::{Map, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -338,6 +339,10 @@ fn live_sessions(dir: &Path) -> Option<Vec<Live>> {
         let pid: u32 = pid.parse().ok()?;
         let record = serde_json::from_slice::<Value>(&read(&entry.path(), SESSION_LIMIT)?).ok()?;
         let record = record.as_object()?;
+        let session = record.get("sessionId").and_then(Value::as_str);
+        if session.is_some_and(limits::is_query) {
+            continue;
+        }
         if record.get("pid")?.as_u64()? != u64::from(pid) {
             return None;
         }

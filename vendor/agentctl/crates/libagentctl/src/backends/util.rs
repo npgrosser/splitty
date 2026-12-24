@@ -179,20 +179,14 @@ fn resolve(executable: &Path) -> Option<std::path::PathBuf> {
         })
 }
 
-#[cfg(any(feature = "claude", feature = "codex"))]
-pub(super) async fn command(
-    executable: &Path,
-    args: &[OsString],
-    variable: &str,
-    home: &Path,
-    timeout: Duration,
+/// Finder does not load shell profiles. Keep PATH changes private to
+/// this command so a resolved npm shim can find its Node interpreter.
+#[cfg(target_os = "macos")]
+pub(super) fn extend_path(
+    command: &mut tokio::process::Command,
+    executable: &std::path::Path,
     backend: &str,
-    delivery: bool,
-) -> Result<std::process::Output> {
-    let mut command = tokio::process::Command::new(executable);
-    // Finder does not load shell profiles. Keep PATH changes private to
-    // this command so a resolved npm shim can find its Node interpreter.
-    #[cfg(target_os = "macos")]
+) -> Result<()> {
     if let Some(dir) = executable.parent().filter(|dir| dir.is_absolute()) {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::env::split_paths(&path)
@@ -205,6 +199,22 @@ pub(super) async fn command(
         let path = std::env::join_paths(dirs).map_err(|_| Error::unavailable(backend))?;
         command.env("PATH", path);
     }
+    Ok(())
+}
+
+#[cfg(any(feature = "claude", feature = "codex"))]
+pub(super) async fn command(
+    executable: &Path,
+    args: &[OsString],
+    variable: &str,
+    home: &Path,
+    timeout: Duration,
+    backend: &str,
+    delivery: bool,
+) -> Result<std::process::Output> {
+    let mut command = tokio::process::Command::new(executable);
+    #[cfg(target_os = "macos")]
+    extend_path(&mut command, executable, backend)?;
     command
         .args(args)
         .env(variable, home)

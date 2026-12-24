@@ -1,5 +1,5 @@
 //! Codex's queue CLI, pooled reads and an explicit one-shot thread model change.
-use super::util;
+use super::{limits, util};
 use crate::{
     Backend, DeliverOptions, Delivered, Error, ReadPage, ReadQuery, Result, TurnCompletion,
     WatchTrigger, envelope,
@@ -378,6 +378,7 @@ impl WsClient {
             "thread/goal/get",
             "skills/list",
             "model/list",
+            "account/rateLimits/read",
         ]
         .contains(&method)
         {
@@ -453,6 +454,12 @@ impl WsClient {
                                     drop_connection: false,
                                 });
                             }
+                            // An API key. Without any login it is another text.
+                            if method == "account/rateLimits/read"
+                                && message.starts_with("chatgpt authentication required")
+                            {
+                                return Ok(Value::Null);
+                            }
                             return Err(RpcError::Protocol {
                                 error: match error["code"].as_i64() {
                                     Some(-32601) => Error::new(
@@ -493,6 +500,19 @@ impl WsClient {
 impl Backend for CodexBackend {
     fn kind(&self) -> &str {
         "codex"
+    }
+    fn reports_limits(&self) -> bool {
+        true
+    }
+    /// Asks the running service on a connection of its own, without a retry.
+    async fn limits(&self) -> Result<crate::NativeLimits> {
+        let answer = tokio::time::timeout(limits::TIME, async {
+            let mut client = self.client().await?;
+            client.timeout = limits::TIME;
+            let read = client.call("account/rateLimits/read", Value::Null);
+            read.await.map_err(RpcError::into_error)
+        });
+        limits::codex(&answer.await.map_err(|_| Self::unavailable())??)
     }
     async fn info(&self) -> BackendInfo {
         let mut status = BackendStatus::available("codex");
@@ -904,6 +924,9 @@ fn rollout_context(path: &Path, id: &str) -> Option<crate::NativeContext> {
             obs.permissions = label(&row["approval_policy"]);
             obs.sandbox = label(&row["sandbox_policy"]["type"]);
         } else if value["type"] == "event_msg" && row["type"] == "token_count" {
+            if let Some(limits) = limits::codex_record(&value) {
+                obs.limits.follow(limits);
+            }
             let info = &row["info"];
             if let Some(n) = info["last_token_usage"]["input_tokens"].as_u64() {
                 obs.input_tokens = Some(n);
@@ -1944,5 +1967,152 @@ mod context_tests {
         assert_eq!(obs.model.as_deref(), Some("new"));
         assert_eq!((obs.input_tokens, obs.window), (None, None));
         assert!(obs.permissions.is_none());
+        assert_eq!(obs.limits, Default::default());
+
+        // The last record of each limit counts, also after a new turn.
+        let part = |used: f64, minutes: u32| json!({"used_percent":used,"window_minutes":minutes,"resets_at":1_762_700_000});
+        let limit = |id: &str, name: Value, primary: Value, secondary: Value| json!({"limit_id":id,"limit_name":name,"primary":primary,"secondary":secondary,"plan_type":"pro"});
+        let records = [
+            limit("codex", Value::Null, part(6.4, 300), part(2., 10_080)),
+            limit("other", json!("Other"), part(80., 10_080), Value::Null),
+            limit("codex", Value::Null, part(7.5, 300), part(3., 10_080)),
+            Value::Null,
+        ];
+        let mut text = format!("{text}{other}\n");
+        for (second, limits) in records.iter().enumerate() {
+            let row = json!({"type":"event_msg","timestamp":format!("2025-11-08T11:06:4{second}.5Z"),
+                "payload":{"type":"token_count","info":null,"rate_limits":limits}});
+            text += &format!("{row}\n");
+        }
+        std::fs::write(&path, format!("{text}{other}\n")).unwrap();
+        let limits = rollout_context(&path, "thread").unwrap().limits;
+        assert_eq!(limits.plan.as_deref(), Some("pro"));
+        let window = |scope: Option<&str>, minutes, used, at| crate::NativeWindow {
+            scope: scope.map(str::to_owned),
+            minutes: Some(minutes),
+            used,
+            resets: Some(1_762_700_000),
+            at,
+        };
+        assert_eq!(
+            limits.windows,
+            [
+                window(Some("Other"), 10_080, 80, 1_762_600_001),
+                window(None, 300, 8, 1_762_600_002),
+                window(None, 10_080, 3, 1_762_600_002),
+            ]
+        );
+        // Another plan belongs to another account.
+        let mut moved = limit("codex", Value::Null, part(1., 300), Value::Null);
+        moved["plan_type"] = json!("plus");
+        let row = json!({"type":"event_msg","timestamp":"2025-11-08T11:06:45Z",
+            "payload":{"type":"token_count","info":null,"rate_limits":moved}});
+        // A record with a time ahead of the clock does not replace a valid one.
+        let ahead = json!({"type":"event_msg","timestamp":i64::MAX,
+            "payload":{"type":"token_count","info":null,"rate_limits":records[0]}});
+        std::fs::write(&path, format!("{text}{row}\n{ahead}\n")).unwrap();
+        let limits = rollout_context(&path, "thread").unwrap().limits;
+        assert_eq!(limits.plan.as_deref(), Some("plus"));
+        assert_eq!(limits.windows, [window(None, 300, 1, 1_762_600_005)]);
+    }
+
+    #[tokio::test]
+    async fn usage_limits_take_one_call_on_a_connection_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let backend = CodexBackend::new(CodexOptions {
+            socket: Some(path),
+            home: Some(dir.path().into()),
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let part = |used: u8, minutes: u32| json!({"usedPercent":used,"windowDurationMins":minutes,"resetsAt":1_762_700_000});
+        let main = json!({"limitId":"codex","limitName":"All","primary":part(6, 300),
+            "secondary":part(120, 10_080),"planType":"plus","credits":{"balance":"12.34"}});
+        let refusal = |text: &str| json!({"error":{"code":-32600,"message":text}});
+        let many = (0..20).map(|n| {
+            (
+                format!("l{n}"),
+                json!({"limitId":"l","primary":part(1, 60)}),
+            )
+        });
+        let many: serde_json::Map<_, _> = many.collect();
+        let answers = [
+            json!({"result":{"accountId":"account-1","rateLimits":main,"rateLimitsByLimitId":{
+                "codex":main,
+                "unnamed":{"limitId":"unnamed","primary":part(1, 60)},
+                "x":{"limitId":"x","limitName":"person@example.test","primary":part(2, 60)},
+                "y":{"limitId":"person@example.test","primary":part(3, 60)},
+                "broken":{"limitId":"broken","primary":{"windowDurationMins":300}}}}}),
+            json!({"result":{"rateLimits":{"primary":part(7, 300),"planType":"unknown"}}}),
+            json!({"result":{"rateLimits":{"primary":part(7, 300),"planType":"person@example.test"}}}),
+            json!({"result":{"rateLimitsByLimitId":many}}),
+            refusal("chatgpt authentication required to read rate limits"),
+            json!({"result":{"rateLimits":{"primary":null}}}),
+            refusal("codex account authentication required to read rate limits"),
+            Value::Null,
+        ];
+        let server = tokio::spawn(async move {
+            for answer in answers {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut methods = vec![];
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    methods.push(request["method"].as_str().unwrap().to_owned());
+                    let mut reply = match methods.len() {
+                        1 => json!({"result":{}}),
+                        2 => continue,
+                        // The service is gone before it answers.
+                        _ if answer.is_null() => break,
+                        _ => answer.clone(),
+                    };
+                    assert!(methods.len() == 1 || request["params"].is_null());
+                    reply["id"] = request["id"].clone();
+                    ws.send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    methods,
+                    ["initialize", "initialized", "account/rateLimits/read"]
+                );
+            }
+            let again = tokio::time::timeout(Duration::from_millis(100), listener.accept());
+            assert!(again.await.is_err());
+        });
+        let limits = backend.limits().await.unwrap();
+        assert_eq!(limits.plan.as_deref(), Some("plus"));
+        let shown = |limits: &crate::NativeLimits| -> Vec<_> {
+            let windows = limits.windows.iter();
+            windows
+                .map(|w| (w.scope.clone(), w.minutes.unwrap(), w.used))
+                .collect()
+        };
+        assert_eq!(
+            shown(&limits),
+            [
+                (None, 300, 6),
+                (None, 10_080, 100),
+                (Some("unnamed".into()), 60, 1),
+                (Some("x".into()), 60, 2)
+            ]
+        );
+        // An older service knows one limit only.
+        for _ in ["unknown", "person@example.test"] {
+            let limits = backend.limits().await.unwrap();
+            assert_eq!((shown(&limits), limits.plan), (vec![(None, 300, 7)], None));
+        }
+        assert_eq!(backend.limits().await.unwrap().windows.len(), 16);
+        assert_eq!(backend.limits().await.unwrap(), Default::default());
+        for code in [
+            ErrorCode::Incompatible,
+            ErrorCode::Incompatible,
+            ErrorCode::BackendUnavailable,
+        ] {
+            assert_eq!(backend.limits().await.unwrap_err().code(), code);
+        }
+        server.await.unwrap();
     }
 }

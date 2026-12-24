@@ -1,8 +1,9 @@
-//! Passive Antigravity CLI discovery and text reading. Never starts `agy`.
+//! Passive Antigravity CLI discovery and text reading. Starts `agy` only for a
+//! question about its usage limits.
 //!
 //! Observed with Linux CLI 1.5.1. ACP load/resume opens another executor and is
 //! deliberately excluded: it is not a transport to an existing ordinary TUI.
-use super::util;
+use super::{limits, util};
 use crate::{Backend, DeliverOptions, Delivered, Error, ReadPage, ReadQuery, Result, envelope};
 use agentctl_protocol::*;
 use serde::{Deserialize, Serialize};
@@ -24,10 +25,14 @@ const MAX_CACHE: u64 = 16 * 1024 * 1024;
 const MAX_TRANSCRIPT: u64 = 128 * 1024 * 1024;
 const MAX_SESSIONS: usize = 100_000;
 
-/// Native data location. No executable, credentials, hooks or API are used.
+/// Native data location. No credentials, hooks or API are used.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AgyOptions {
+    /// Program for the usage limits; default AGENTCTL_AGY_BIN. None reports none.
+    pub executable: Option<PathBuf>,
+    /// Bounds a query for the usage limits; default 15 seconds.
+    pub limits_timeout: Duration,
     /// AGENTCTL_AGY_DATA_DIR, otherwise HOME/.gemini/antigravity-cli.
     /// Set explicitly for a CLI using a different native app-data directory.
     pub data_dir: Option<PathBuf>,
@@ -35,6 +40,8 @@ pub struct AgyOptions {
 impl Default for AgyOptions {
     fn default() -> Self {
         Self {
+            executable: std::env::var_os("AGENTCTL_AGY_BIN").map(PathBuf::from),
+            limits_timeout: limits::TIME,
             data_dir: std::env::var_os("AGENTCTL_AGY_DATA_DIR")
                 .map(PathBuf::from)
                 .or_else(|| {
@@ -75,6 +82,22 @@ impl AgyBackend {
 impl Backend for AgyBackend {
     fn kind(&self) -> &str {
         "agy"
+    }
+    fn reports_limits(&self) -> bool {
+        self.options.executable.is_some()
+    }
+    async fn limits(&self) -> Result<crate::NativeLimits> {
+        let program = self.options.executable.as_deref();
+        let question = limits::Question {
+            backend: "agy",
+            program: program.ok_or_else(|| Error::unavailable("agy"))?,
+            // Without it a shared server can start and stay.
+            args: &["--no-server", "usage", "--json"],
+            env: vec![],
+            input: None,
+            limit: self.options.limits_timeout,
+        };
+        question.ask(limits::agy).await
     }
     fn observes_state(&self) -> bool {
         false

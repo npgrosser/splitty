@@ -57,6 +57,13 @@ refreshing:
 - Queued Claude messages may carry blocks with images. Records with `isMeta`
   and without an origin, and the placeholder after an interrupted turn, are no
   messages.
+- `Backend::limits` asks a CLI once for the usage limits of its account
+  (`backends/limits.rs`). Claude and Antigravity run a process for the question
+  and end it with everything it has started, also when the question is dropped.
+  Codex is asked over its running service, on a connection of its own, and
+  `NativeContext.limits` carries what its session file recorded. Sessions whose
+  ID begins like that of a Claude query are never listed. Nothing that names an
+  account leaves the module, and names pass a filter there.
 
 On macOS, keep the command-local interpreter search path in the Claude
 and Codex adapters. Finder launches the desktop without a login shell.
