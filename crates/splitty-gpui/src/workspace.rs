@@ -92,6 +92,7 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+pub(crate) use self::agent::Moved as MovedChat;
 use self::drawer::{ScreenDrag, WheelNavigation, WheelTarget};
 use self::floating::{FloatGesture, FloatGestureKind};
 use self::hosts::{HostKey, HostsView};
@@ -949,6 +950,8 @@ struct PaneView {
     agent: Option<Entity<agent::Panel>>,
     show_agent: bool,
     agent_start: agent::Start,
+    /// What a chat in another window has left for the one here.
+    moved: agent::Moved,
     /// The chat shows this terminal and it has the keyboard.
     terminal_focused: Rc<Cell<bool>>,
     // A replacement terminal always gets a new identity, even in the same pane.
@@ -2181,11 +2184,10 @@ impl Workspace {
         self.stopping.store(true, Ordering::Release);
     }
     /// Park every terminal view for the window that takes this one's Screens.
-    fn park_terminals(&mut self, cx: &mut Context<Self>) {
-        for (pane, view) in self.panes.drain() {
-            view.terminal
-                .update(cx, |terminal, _| terminal.cancel_pointer());
-            crate::windows::Windows::park(pane, view.route.clone(), view.terminal.clone(), cx);
+    fn park_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (pane, mut view) in self.panes.drain() {
+            let chat = view.leave(window, cx);
+            crate::windows::Windows::park(pane, view.route, view.terminal, chat, cx);
         }
     }
     /// Ask the worker to remove this window; its Screens go to another one.
@@ -2937,7 +2939,7 @@ impl Workspace {
                 || self.worker_finished.load(Ordering::Acquire)
             {
                 // No worker is left to close or hand over anything.
-                self.park_terminals(cx);
+                self.park_terminals(window, cx);
                 crate::windows::Windows::closed(self.window_id, window, cx);
             } else {
                 self.request_close_window_screens(window, cx);
@@ -3888,16 +3890,19 @@ impl Workspace {
         let selection_background = self.appearance.selection_background;
         // A terminal view another window showed for this terminal comes with
         // its Screen; any other terminal starts a view of its own.
-        let terminal = match crate::windows::Windows::take_parked(&key, &route, cx) {
-            Some(terminal) => {
+        let (terminal, moved) = match crate::windows::Windows::take_parked(&key, &route, cx) {
+            Some((terminal, moved)) => {
                 terminal.update(cx, |terminal, cx| {
                     terminal.replace_commands(commands);
                     terminal.enter_window();
                     terminal.invalidate_size_report(cx);
                 });
-                terminal
+                (terminal, moved)
             }
-            None => cx.new(|cx| Terminal::new(commands, origin, cx)),
+            None => {
+                let terminal = cx.new(|cx| Terminal::new(commands, origin, cx));
+                (terminal, agent::Moved::default())
+            }
         };
         self.apply_known_pty_size(&route, &terminal, cx);
         let link_route = route.clone();
@@ -3965,6 +3970,7 @@ impl Workspace {
                 agent: None,
                 show_agent: false,
                 agent_start: agent::Start::default(),
+                moved,
                 terminal_focused: Rc::default(),
                 agent_route: Uuid::new_v4().to_string(),
                 route,
@@ -4154,23 +4160,27 @@ impl Workspace {
             self.tab_scrolls.clear();
         }
         self.retain_pty_sizes(&window_model);
-        self.invalidate_agent_views(&window_model, cx);
         let mut left = Vec::new();
         self.panes.retain(|pane, view| {
             let retained = *pane == view.route.pane_key()
                 && window_model.contains_terminal_binding(&view.route);
             if !retained {
-                view.terminal
-                    .update(cx, |terminal, _| terminal.cancel_pointer());
-                left.push((pane.clone(), view.route.clone(), view.terminal.clone()));
+                let chat = view.leave(window, cx);
+                left.push((
+                    pane.clone(),
+                    view.route.clone(),
+                    view.terminal.clone(),
+                    chat,
+                ));
             }
             retained
         });
         // The Screen may have gone to another window, which then shows the
         // same terminal views.
-        for (pane, route, terminal) in left {
-            crate::windows::Windows::park(pane, route, terminal, cx);
+        for (pane, route, terminal, chat) in left {
+            crate::windows::Windows::park(pane, route, terminal, chat, cx);
         }
+        self.invalidate_agent_views(&window_model, cx);
         for route in window_model.routes() {
             let origin = if route.terminal().source_token().source_id()
                 == window_model.local_source().source_id()
@@ -4306,6 +4316,7 @@ impl Workspace {
         self.flush_scheme();
         self.sync_visible(cx);
         self.open_agent_tabs(window, cx);
+        self.show_moved_agents(window, cx);
         if self.destination == Destination::Screens
             && self.rename.is_none()
             && !self
@@ -5198,7 +5209,7 @@ impl Workspace {
                 Update::ForWindow { .. } => {}
                 Update::WindowClosed { .. } => {
                     // The window is gone with this: nothing of it is kept up.
-                    self.park_terminals(cx);
+                    self.park_terminals(window, cx);
                     crate::windows::Windows::closed(self.window_id, window, cx);
                     return (false, processed);
                 }

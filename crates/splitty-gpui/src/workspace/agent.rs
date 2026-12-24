@@ -5,6 +5,7 @@ mod held;
 mod live;
 mod media;
 mod menu;
+mod moved;
 mod picture;
 mod prompt;
 mod typing;
@@ -24,6 +25,7 @@ use live::{Live, Stage};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use menu::fixture_process;
 pub(super) use menu::Agents;
+pub(crate) use moved::Moved;
 use splitty_client_core::agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
 use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
@@ -517,10 +519,12 @@ impl Workspace {
             let owner = cx.entity().downgrade();
             let focused = view.terminal_focused.clone();
             let terminal = (view.terminal.clone(), focused, reported);
+            let moved = std::mem::take(&mut view.moved);
             let panel = cx.new(|cx| {
                 let route = route.clone();
                 let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
                 panel.compact = narrow;
+                panel.unpack(moved, window, cx);
                 panel
             });
             // Out of sight nothing draws it, so nobody would see it complete
@@ -575,7 +579,7 @@ struct Pending {
     sent: Option<Instant>,
     /// No history has shown it for so long that its host may rest.
     unconfirmed: bool,
-    /// Its pictures, until the CLI has taken it up.
+    /// Its pictures, in case it comes back.
     photos: Vec<media::Photo>,
 }
 
@@ -1000,7 +1004,8 @@ impl Panel {
             self.completion = 0;
             self.dismissed = false;
         }
-        if place != crate::workspace::agent::place(&self.frame) {
+        let left = crate::workspace::agent::place(&self.frame);
+        if place != left {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.details = false;
             self.prompts = false;
@@ -1013,7 +1018,8 @@ impl Panel {
             self.scroll = ScrollHandle::new();
             self.anchor = None;
             self.flash = None;
-            self.problem = None;
+            // The first conversation of a panel can come with a notice.
+            self.problem.take_if(|_| left.is_some());
             self.expanded.clear();
         }
         if let Some(notice) = notice {
@@ -1127,6 +1133,15 @@ impl Panel {
         assert_eq!(self.draft.read(cx).value(), "unsubmitted");
     }
 
+    /// Only the test answers this panel from now on.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn fixture_host(&mut self, cx: &mut Context<Self>) -> mpsc::Receiver<Request> {
+        self._reader = cx.spawn(async |_, _| std::future::pending().await);
+        let (tx, rx) = mpsc::channel(4);
+        self.requests = tx;
+        rx
+    }
+
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn fixture_chat(
         &mut self,
@@ -1161,9 +1176,7 @@ impl Panel {
             "From another session",
         );
         peer.role = Some(ConversationRole::User);
-        self._reader = cx.spawn(async |_, _| std::future::pending().await);
-        let (tx, rx) = mpsc::channel(4);
-        self.requests = tx;
+        let rx = self.fixture_host(cx);
         self.pending.clear();
         self.frame =
             Arc::new(Frame {
@@ -1628,7 +1641,6 @@ impl Panel {
                 .draft_for
                 .as_ref()
                 .is_some_and(|place| self.doubtful.remove(place));
-        let mut photos = Vec::new();
         if let Some(place) = &place {
             let mut entry = Entry::new(
                 &id,
@@ -1641,14 +1653,14 @@ impl Panel {
             if self.pending.len() >= 32 {
                 self.pending.remove(0);
             }
-            photos = self.media.submitted(place, &id);
+            let photos = self.media.submitted(place, &id);
             self.pending.push(Pending {
                 entry,
                 earlier: self.frame.entries.iter().map(|e| e.id.clone()).collect(),
                 text: None,
                 sent: None,
                 unconfirmed: false,
-                photos: Vec::new(),
+                photos,
             });
         }
         self.sending = true;
@@ -1662,13 +1674,15 @@ impl Panel {
         cx.notify();
         let terminal = self.live.terminal.downgrade();
         // The message is in the chat already while its pictures travel.
-        let stored = self.store_images(&photos, cx);
+        let own = self.pending.last().filter(|p| p.entry.id == id);
+        let photos = own.map_or(&[][..], |p| p.photos.as_slice());
+        let pictures = !photos.is_empty();
+        let stored = self.store_images(photos, cx);
         cx.spawn_in(window, async move |this, cx| {
             let stored = stored.await;
             // A chat that came back into sight asks its host what is there.
             // That ends with an answer or with the panel.
-            while !photos.is_empty() && matches!(this.update(cx, |this, _| this.checks()), Ok(true))
-            {
+            while pictures && matches!(this.update(cx, |this, _| this.checks()), Ok(true)) {
                 cx.background_executor().timer(RECHECK).await;
             }
             let ready = match stored {
@@ -1699,7 +1713,7 @@ impl Panel {
                         this.held = None;
                         this.moved(before, window, cx);
                         this.problem = Some(problem);
-                        this.pending.retain(|p| p.entry.id != id);
+                        let photos = this.withdraw(&id);
                         if written {
                             this.give_back(place, text, photos, doubtful, window, cx);
                         }
@@ -1713,16 +1727,15 @@ impl Panel {
                 let before = this.stage();
                 this.sending = false;
                 this.moved(before, window, cx);
-                let own = this.pending.iter().position(|p| p.entry.id == id);
                 match result {
                     Ok(()) => {
                         if std::mem::take(&mut this.live.failing) {
                             this.live.pinned = false;
                         }
-                        if let Some(p) = own.and_then(|i| this.pending.get_mut(i)) {
-                            p.sent = Some(Instant::now());
-                            p.photos = photos;
-                            this.expire(id.clone(), cx);
+                        let sent = Instant::now();
+                        if let Some(p) = this.pending.iter_mut().find(|p| p.entry.id == id) {
+                            p.sent = Some(sent);
+                            this.expire(id.clone(), sent, cx);
                         }
                     }
                     Err(refusal) => {
@@ -1731,9 +1744,7 @@ impl Panel {
                         // What went wrong is on the screen.
                         this.live.failing |= !this.live.pinned;
                         this.live.pinned = true;
-                        if let Some(i) = own {
-                            this.pending.remove(i);
-                        }
+                        let photos = this.withdraw(&id);
                         if written {
                             let doubtful = doubtful
                                 || matches!(
@@ -1872,17 +1883,18 @@ impl Panel {
 
     /// The CLI took the message. If its record never appears here, it belongs
     /// to a conversation that the terminal no longer shows.
-    fn expire(&self, id: String, cx: &mut Context<Self>) {
+    fn expire(&self, id: String, sent: Instant, cx: &mut Context<Self>) {
         // A message that waits gets a different label, and later one that
         // nothing has confirmed.
         let waits = chat::QUEUED + Duration::from_millis(50);
         for (after, unconfirmed) in [(waits, false), (CONFIRMED, true)] {
             let id = id.clone();
+            let after = after.saturating_sub(sent.elapsed());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(after).await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(p) = this.pending.iter_mut().find(|p| p.entry.id == id) {
-                        p.unconfirmed = unconfirmed;
+                        p.unconfirmed |= unconfirmed;
                         cx.notify();
                     }
                 });
@@ -1910,6 +1922,12 @@ impl Panel {
             }
         })
         .detach();
+    }
+
+    /// Take a message out that did not get through, and return its pictures.
+    fn withdraw(&mut self, id: &str) -> Vec<media::Photo> {
+        let at = self.pending.iter().position(|p| p.entry.id == id);
+        at.map_or_else(Vec::new, |at| self.pending.remove(at).photos)
     }
 
     /// Return a message to its draft. Words written meanwhile follow it.

@@ -760,7 +760,7 @@ pub(super) struct Cli {
     marker: Option<char>,
     draft: String,
     stash: String,
-    sent: Vec<String>,
+    pub(super) sent: Vec<String>,
     keys: Vec<Vec<u8>>,
     dialog: Option<&'static str>,
     /// Opens on the next text, or after some inputs, and takes it.
@@ -803,7 +803,7 @@ impl Cli {
         }
     }
 
-    fn paint(&self, window: &mut VisualTestContext, terminal: &Entity<super::Terminal>) {
+    pub(super) fn paint(&self, window: &mut VisualTestContext, terminal: &Entity<super::Terminal>) {
         window.update(|_, cx| {
             terminal.update(cx, |terminal, cx| {
                 terminal.feed(b"\x1b[?2004h", false, cx);
@@ -863,7 +863,7 @@ impl Cli {
     }
 
     /// Let the CLI and the chat react to each other for a while.
-    fn run(
+    pub(super) fn run(
         &mut self,
         window: &mut VisualTestContext,
         receiver: &mut mpsc::Receiver<WorkerCommand>,
@@ -1997,7 +1997,7 @@ fn chat_of(
 }
 
 /// A current host found the conversation in the terminal.
-fn found(frame: &mut Frame) {
+pub(super) fn found(frame: &mut Frame) {
     use agentctl_protocol::{Address, Session, SessionState, Status};
     if frame.sessions.is_empty() {
         let address = Address::new("claude", "test").unwrap();
@@ -2017,7 +2017,7 @@ fn found(frame: &mut Frame) {
 }
 
 /// A current host found an agent without a conversation.
-fn nameless(frame: &mut Frame) {
+pub(super) fn nameless(frame: &mut Frame) {
     found(frame);
     frame.shown = Some(Shown::New);
     (frame.target, frame.age) = (None, None);
@@ -2026,7 +2026,7 @@ fn nameless(frame: &mut Frame) {
 }
 
 /// The new conversation has got its name, and nothing was said in it yet.
-fn named(frame: &mut Frame) {
+pub(super) fn named(frame: &mut Frame) {
     found(frame);
     frame.age = Some(Age::Blank);
     frame.entries.clear();
@@ -2676,7 +2676,9 @@ fn hidden_tabs() -> (WindowWorkspace, Vec<ScreenKey>) {
     (model, screens)
 }
 
-fn rests(request: Option<super::agent::TestRequest>) -> tokio::sync::oneshot::Receiver<()> {
+pub(super) fn rests(
+    request: Option<super::agent::TestRequest>,
+) -> tokio::sync::oneshot::Receiver<()> {
     match request {
         Some(super::agent::TestRequest::Suspend(wake)) => wake,
         _ => panic!("the host has nothing to do for this chat"),
@@ -3036,7 +3038,7 @@ fn a_message_that_waits_is_there_when_its_chat_returns() {
 }
 
 /// What a host can find in a terminal that had no conversation before.
-type Answer = fn(&mut Frame);
+pub(super) type Answer = fn(&mut Frame);
 
 fn recorded(frame: &mut Frame) {
     found(frame);

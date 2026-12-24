@@ -3,9 +3,9 @@
 //! here hands to the window each update is for, in order. A window that
 //! loses a Screen to another window parks its terminal views here, and the
 //! window that gets the Screen takes them, so a Screen changes windows with
-//! what its terminals show.
+//! what its terminals show and what is written in their chats.
 use crate::terminal::Terminal;
-use crate::workspace::{UpdateSource, WorkerLink, Workspace};
+use crate::workspace::{MovedChat, UpdateSource, WorkerLink, Workspace};
 use gpui_kit::*;
 use splitty_client_core::native_workspace::{Update, WindowPresenceCell};
 use splitty_client_core::workspace::{PaneKey, ScreenKey, TerminalToken, WindowId};
@@ -43,6 +43,7 @@ struct Entry {
 
 struct Parked {
     terminal: Entity<Terminal>,
+    chat: MovedChat,
     route: TerminalToken,
     since: Instant,
 }
@@ -277,12 +278,13 @@ impl Windows {
         Some((entry.handle, entry.workspace.upgrade()?))
     }
 
-    /// Keep a terminal view of a Screen this window no longer holds, for
-    /// the window that holds the Screen now.
+    /// Keep a terminal view of a Screen this window no longer holds, with what
+    /// its chat had, for the window that holds the Screen now.
     pub(crate) fn park(
         pane: PaneKey,
         route: TerminalToken,
         terminal: Entity<Terminal>,
+        chat: MovedChat,
         cx: &mut App,
     ) {
         if let Some(windows) = Self::get_mut(cx) {
@@ -290,6 +292,7 @@ impl Windows {
                 pane,
                 Parked {
                     terminal,
+                    chat,
                     route,
                     since: Instant::now(),
                 },
@@ -302,17 +305,14 @@ impl Windows {
         pane: &PaneKey,
         route: &TerminalToken,
         cx: &mut App,
-    ) -> Option<Entity<Terminal>> {
+    ) -> Option<(Entity<Terminal>, MovedChat)> {
         let windows = Self::get_mut(cx)?;
-        if windows
+        windows
             .parked
             .get(pane)
-            .is_some_and(|parked| parked.route == *route)
-        {
-            windows.parked.remove(pane).map(|parked| parked.terminal)
-        } else {
-            None
-        }
+            .filter(|parked| parked.route == *route)?;
+        let parked = windows.parked.remove(pane)?;
+        Some((parked.terminal, parked.chat))
     }
 
     /// Hand an update, or the tick between updates, to the windows.

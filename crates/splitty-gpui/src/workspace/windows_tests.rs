@@ -1,14 +1,17 @@
 //! Several windows of the application on one worker: each view reads its part
 //! of the one stream, a Screen changes windows with its terminal views, and a
 //! window closes by handing its Screens over.
-use super::{Commands, Update, WorkerLink, Workspace};
+use super::command_tests::{found, named, nameless, pass, rests, Answer, Cli};
+use super::{agent, Commands, Update, WorkerLink, Workspace};
 use crate::windows::Windows;
-use gpui_kit::{App, AppContext, Entity, EntityId, Task, TestAppContext, WindowOptions};
+use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, EntityId, Image, ImageFormat};
+use gpui_kit::{Task, TestAppContext, VisualTestContext, Window, WindowOptions};
+use splitty_client_core::agent::Frame;
 use splitty_client_core::keymap::Command as KeyCommand;
 use splitty_client_core::native_workspace::{
     Command as WorkerCommand, CommandKind, WindowPresenceCell, WindowStart,
 };
-use splitty_client_core::workspace::{ScreenKey, WindowId, WindowWorkspace};
+use splitty_client_core::workspace::{PaneKey, ScreenKey, WindowId, WindowWorkspace};
 use std::sync::{atomic::AtomicBool, Arc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -182,6 +185,270 @@ fn a_screen_changes_windows_with_its_terminal_view() {
             && matches!(command.kind(), CommandKind::SwitchScreen(screen) if screen == &keys[1])
     }));
     assert!(!shown.iter().any(|command| command.window() == SECOND));
+}
+
+/// An agent in the Screen `work`, whose chat goes from window to window.
+struct Agent {
+    app: TestAppContext,
+    commands: mpsc::Receiver<WorkerCommand>,
+    model: WindowWorkspace,
+    screen: ScreenKey,
+}
+
+impl Agent {
+    /// The first window shows the chat, the second one is open.
+    fn new() -> Self {
+        let (mut app, commands) = application();
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let keys = model
+            .ui_test_local_screens_fixture(&["work", "notes"])
+            .unwrap();
+        let source = model.lifecycle_token().source_id();
+        model.ui_test_attach(source, "s-work", 40).unwrap();
+        model_for(&mut app, &model, WindowId::FIRST);
+        run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+        model.ui_test_open_window(SECOND).unwrap();
+        let screen = keys[0].clone();
+        let mut agent = Self {
+            app,
+            commands,
+            model,
+            screen,
+        };
+        agent.toggle(WindowId::FIRST);
+        agent
+    }
+
+    /// Its Screen goes to the second window, or back when that one closes.
+    fn go(&mut self, to: WindowId) {
+        let first = WindowId::FIRST;
+        if to == SECOND {
+            self.model
+                .ui_test_move_screen(&self.screen, SECOND)
+                .unwrap();
+            model_for(&mut self.app, &self.model, first);
+        } else {
+            self.model.ui_test_close_window(SECOND, first).unwrap();
+            let (window, update) = (SECOND, Update::WindowClosed { window: SECOND });
+            let update = Update::ForWindow {
+                window,
+                update: Box::new(update),
+            };
+            self.app.update(|cx| Windows::ui_test_deliver(update, cx));
+            let owner = self.model.lifecycle_token();
+            self.model.select(owner, &self.screen).unwrap();
+        }
+        model_for(&mut self.app, &self.model, to);
+    }
+
+    fn toggle(&mut self, id: WindowId) {
+        run(&mut self.app, id, KeyCommand::ToggleAgentChat);
+    }
+
+    fn with<R>(
+        &mut self,
+        id: WindowId,
+        run: impl FnOnce(&mut Workspace, &PaneKey, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        let (handle, view) = self
+            .app
+            .update(|cx| Windows::ui_test_window(id, cx))
+            .expect("an open window");
+        let key = self.model.local_source().pane_key("p-work");
+        VisualTestContext::from_window(handle, &self.app)
+            .update(|window, cx| view.update(cx, |view, cx| run(view, &key, window, cx)))
+    }
+
+    /// Whether this window shows the chat, or only the terminal.
+    fn shows(&mut self, id: WindowId) -> bool {
+        self.with(id, |view, key, _, _| view.panes[key].show_agent)
+    }
+
+    /// The chat in this window with an answer of its host.
+    fn chat(&mut self, id: WindowId, answer: Answer) -> Chat {
+        let (terminal, panel, requests) = self.with(id, |view, key, window, cx| {
+            view.fixture_running(&["p-work"], false, cx);
+            view.fixture_conversation("test", cx);
+            let pane = &view.panes[key];
+            let (terminal, panel) = (pane.terminal.clone(), pane.agent.clone().expect("a chat"));
+            let requests = panel.update(cx, |panel, cx| {
+                let requests = panel.fixture_host(cx);
+                let answer = |frame: &mut Frame| {
+                    answer(frame);
+                    frame.foreground = Some("claude".into());
+                };
+                panel.frame_fixture(answer, window, cx);
+                requests
+            });
+            (terminal, panel, requests)
+        });
+        let handle = self.app.update(|cx| Windows::ui_test_window(id, cx));
+        let mut window = VisualTestContext::from_window(handle.unwrap().0, &self.app);
+        Cli::default().paint(&mut window, &terminal);
+        pass(&mut window, 100);
+        pass(&mut window, 0);
+        Chat {
+            window,
+            panel,
+            terminal,
+            requests,
+        }
+    }
+
+    /// Whether anything went into a terminal or to its host.
+    fn sent(&mut self) -> bool {
+        sent(&mut self.commands).iter().any(|command| {
+            matches!(
+                command.kind(),
+                CommandKind::Input { .. } | CommandKind::StoreFiles { .. }
+            )
+        })
+    }
+}
+
+struct Chat {
+    window: VisualTestContext,
+    panel: Entity<agent::Panel>,
+    terminal: Entity<crate::terminal::Terminal>,
+    requests: mpsc::Receiver<agent::TestRequest>,
+}
+
+impl Chat {
+    fn text(&mut self) -> String {
+        let panel = &self.panel;
+        self.window
+            .update(|_, cx| panel.read(cx).draft_text(cx).to_string())
+    }
+
+    fn notice(&mut self) -> String {
+        let panel = &self.panel;
+        self.window
+            .update(|_, cx| panel.read(cx).notice().to_owned())
+    }
+
+    fn has(&mut self, selector: &'static str) -> bool {
+        self.window.debug_bounds(selector).is_some()
+    }
+}
+
+/// A panel belongs to its window, so the other one builds its own. What is
+/// written goes along. An Enter that waits does not.
+#[test]
+fn a_chat_changes_windows_with_what_is_written_in_it() {
+    for case in [
+        "a draft",
+        "a new conversation",
+        "a held Enter",
+        "a message on its way",
+        "behind its terminal",
+        "the window closes",
+    ] {
+        let mut agent = Agent::new();
+        let (from, to) = match case {
+            "the window closes" => (SECOND, WindowId::FIRST),
+            _ => (WindowId::FIRST, SECOND),
+        };
+        if from == SECOND {
+            agent.go(SECOND);
+        }
+        let new = case == "a new conversation";
+        let mut chat = agent.chat(from, if new { nameless } else { found });
+
+        // A picture with some words.
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = Image::from_bytes(ImageFormat::Png, png.into_inner());
+        chat.window.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+            chat.panel
+                .update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        chat.window.simulate_keystrokes("secondary-v");
+        pass(&mut chat.window, 0);
+        assert!(chat.has("agent-draft-image"));
+        chat.window.simulate_keystrokes("n o");
+        let text = chat.text();
+        assert!(text.ends_with(" no"), "{text}");
+        match case {
+            "a held Enter" => {
+                agent.with(from, |view, _, window, cx| view.show_settings(window, cx));
+                pass(&mut chat.window, 0);
+                rests(chat.requests.try_recv().ok());
+                agent.with(from, |view, _, window, cx| {
+                    view.close_settings(window, cx);
+                    view.focus_current(window, cx);
+                });
+                pass(&mut chat.window, 0);
+                chat.window.simulate_keystrokes("enter");
+                pass(&mut chat.window, 1000);
+                pass(&mut chat.window, 0);
+                assert!(chat.has("agent-check"), "it waits");
+                assert_eq!(chat.text(), text);
+            }
+            "a message on its way" => {
+                chat.window.simulate_keystrokes("enter");
+                assert_eq!(chat.text(), "");
+            }
+            "behind its terminal" => agent.toggle(from),
+            _ => {}
+        }
+        let gone = chat.panel.downgrade();
+        drop(chat);
+        agent.sent();
+
+        agent.go(to);
+        assert!(gone.upgrade().is_none(), "{case}");
+        if case == "behind its terminal" {
+            assert!(!agent.shows(to));
+            agent.toggle(to);
+        }
+        assert!(agent.shows(to), "{case}");
+        let mut chat = agent.chat(to, if new { named } else { found });
+        pass(&mut chat.window, 2000);
+        assert_eq!(chat.text(), text, "{case}");
+        assert!(chat.has("agent-draft-image"), "{case}");
+        let unsent = chat.notice().starts_with("Not sent.");
+        assert_eq!(unsent, case == "a held Enter", "{case}");
+        assert_eq!(chat.notice().is_empty(), !unsent, "{case}");
+        // Whether that one has arrived is not known, so Enter is not enough.
+        if case == "a message on its way" {
+            chat.window.simulate_keystrokes("enter");
+            pass(&mut chat.window, 0);
+        }
+        chat.window.simulate_keystrokes("x");
+        assert_eq!(chat.text(), format!("{text}x"), "{case}");
+        assert!(!agent.sent(), "{case}");
+    }
+}
+
+/// A message that the terminal has is not lost either, only not confirmed yet.
+#[test]
+fn a_delivered_message_changes_windows_with_its_chat() {
+    let mut agent = Agent::new();
+    let mut chat = agent.chat(WindowId::FIRST, found);
+    chat.window.update(|window, cx| {
+        chat.panel
+            .update(cx, |panel, cx| panel.focus_draft(window, cx));
+    });
+    chat.window.simulate_keystrokes("h i enter");
+    let mut cli = Cli::default();
+    cli.run(&mut chat.window, &mut agent.commands, &chat.terminal);
+    assert_eq!(cli.sent, ["hi"]);
+    drop(chat);
+    agent.go(SECOND);
+    let mut chat = agent.chat(SECOND, |frame| {
+        found(frame);
+        frame.problem = Some("History unavailable".into());
+    });
+    let unconfirmed = "agent-message-Sent, but the history has not confirmed it";
+    assert!(chat.has("agent-pending") && !chat.has(unconfirmed));
+    pass(&mut chat.window, 60_000);
+    pass(&mut chat.window, 0);
+    assert!(chat.has(unconfirmed));
+    assert!(!agent.sent());
 }
 
 // The worker hears of a window once it is open, so nothing it sends is lost,
