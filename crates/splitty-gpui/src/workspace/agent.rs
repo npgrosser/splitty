@@ -573,6 +573,8 @@ struct Pending {
     /// Older messages with the same text cannot stand for this one.
     earlier: HashSet<String>,
     sent: Option<Instant>,
+    /// No history has shown it for so long that its host may rest.
+    unconfirmed: bool,
     /// Its pictures, until the CLI has taken it up.
     photos: Vec<media::Photo>,
 }
@@ -581,6 +583,8 @@ struct Pending {
 const CLOCKS: Duration = Duration::from_secs(5);
 /// How long a finished agent may take to record a message.
 const RECORDED: Duration = Duration::from_secs(8);
+/// How long a delivered message keeps its host busy at most.
+const CONFIRMED: Duration = Duration::from_secs(60);
 
 /// CLIs record attachments and references with their own marks.
 fn letters(text: &str) -> String {
@@ -881,7 +885,8 @@ impl Panel {
 
     /// Something of this chat is on its way through the terminal or the host.
     fn under_way(&self) -> bool {
-        let waits = self.held.is_some() || self.starting.is_some() || !self.pending.is_empty();
+        let waits = self.held.is_some() || self.starting.is_some();
+        let waits = waits || self.pending.iter().any(|p| !p.unconfirmed);
         waits || self.sending || self.settings.applying || self.media.busy()
     }
 
@@ -1642,6 +1647,7 @@ impl Panel {
                 earlier: self.frame.entries.iter().map(|e| e.id.clone()).collect(),
                 text: None,
                 sent: None,
+                unconfirmed: false,
                 photos: Vec::new(),
             });
         }
@@ -1867,20 +1873,31 @@ impl Panel {
     /// The CLI took the message. If its record never appears here, it belongs
     /// to a conversation that the terminal no longer shows.
     fn expire(&self, id: String, cx: &mut Context<Self>) {
-        // A message that waits gets a different label.
-        cx.spawn(async move |this, cx| {
-            let wait = chat::QUEUED + Duration::from_millis(50);
-            cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
+        // A message that waits gets a different label, and later one that
+        // nothing has confirmed.
+        let waits = chat::QUEUED + Duration::from_millis(50);
+        for (after, unconfirmed) in [(waits, false), (CONFIRMED, true)] {
+            let id = id.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(after).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(p) = this.pending.iter_mut().find(|p| p.entry.id == id) {
+                        p.unconfirmed = unconfirmed;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(RECORDED).await;
             let done = this.update(cx, |this, cx| {
                 let Some(at) = this.pending.iter().position(|p| p.entry.id == id) else {
                     return true;
                 };
-                let readable = this.frame.selected().is_some_and(|s| s.can_read);
+                // Only a history that was read can say that it is not there.
+                let read = !this.checks() && this.loaded() && this.frame.problem.is_none();
+                let readable = read && this.frame.selected().is_some_and(|s| s.can_read);
                 if this.active() || this.stage() != Stage::Chat || !readable {
                     return false;
                 }
@@ -2039,6 +2056,7 @@ mod tests {
                 .map(|id| (*id).to_owned())
                 .collect::<HashSet<_>>(),
             sent: None,
+            unconfirmed: false,
             photos: Vec::new(),
         };
         let old = entry("old", "Continue", AuthorKind::Unknown);

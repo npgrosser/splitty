@@ -1139,7 +1139,13 @@ impl Panel {
                                     .justify_end()
                                     .gap_1()
                                     .pr(chrome_rems(42.))
-                                    .child(caption(cx).child(label))
+                                    .child(
+                                        caption(cx)
+                                            .debug_selector(move || {
+                                                format!("agent-message-{label}")
+                                            })
+                                            .child(label),
+                                    )
                                     .when(
                                         self.can_take_back(p) && last == Some(&p.entry.id),
                                         |line| {
@@ -1204,6 +1210,7 @@ impl Panel {
         match p.sent {
             None => Some("Sending…"),
             Some(_) if self.waits(p) => Some("Waiting for its turn"),
+            Some(_) if p.unconfirmed => Some("Sent, but the history has not confirmed it"),
             Some(_) => None,
         }
     }

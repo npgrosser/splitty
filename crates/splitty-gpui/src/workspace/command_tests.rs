@@ -948,6 +948,17 @@ fn agent_model() -> WindowWorkspace {
     model
 }
 
+/// The program in the terminal tells that it is done.
+fn report_done(model: &mut WindowWorkspace) {
+    let source = model.lifecycle_token().source_id();
+    let status = serde_json::json!({"type":"program_status.changed","id":"status-1",
+    "timestamp":1,"sessionId":"s0","paneId":"p0","screenId":"work",
+    "status":{"state":"done","updatedAt":1_700_000_000_000_u64},
+    "notify":true,"notice":{"kind":"program-status","severity":"success",
+        "title":"work: status","setting":"programStatus"}});
+    assert!(model.ui_test_program_status(source, &status).unwrap());
+}
+
 /// The agent has been quiet since before the chat was opened, by the user or
 /// by itself.
 #[test]
@@ -966,14 +977,7 @@ fn a_new_agent_chat_knows_what_its_terminal_reported_before() {
                 .unwrap()
                 .apply_snapshot(owner.connection_id(), &title)
                 .unwrap();
-            let status = serde_json::json!({"type":"program_status.changed","id":"status-1",
-            "timestamp":1,"sessionId":"s0","paneId":"p0","screenId":"work",
-            "status":{"state":"done","updatedAt":1_700_000_000_000_u64},
-            "notify":true,"notice":{"kind":"program-status","severity":"success",
-                "title":"work: status","setting":"programStatus"}});
-            assert!(model
-                .ui_test_program_status(owner.source_id(), &status)
-                .unwrap());
+            report_done(&mut model);
             let mut receiver = setup(window, &view, model);
             let panel = if by_itself {
                 update(window, &view, |w, _, cx| {
@@ -2941,6 +2945,93 @@ fn a_chat_that_returns_sends_only_after_the_check() {
         assert_eq!(open(window, &mut chat, "test"), ("no".into(), true));
         assert_eq!(open(window, &mut chat, "third"), (String::new(), false));
         assert_eq!(open(window, &mut chat, "test"), ("no".into(), false));
+    });
+}
+
+/// No history shows a message whose conversation nobody knows, or whose history
+/// cannot be read. Its host is not needed for ever because of that.
+#[test]
+fn a_chat_rests_although_nothing_confirms_its_message() {
+    for known in [false, true] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, |frame| {
+                if known {
+                    frame.problem = Some("History unavailable".into());
+                } else {
+                    nameless(frame);
+                    frame.shown = Some(Shown::Unclear);
+                }
+            });
+            pass(window, 2100);
+            window.simulate_keystrokes("h i enter");
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["hi"]);
+            let unconfirmed = |window: &mut VisualTestContext| {
+                let says = "agent-message-Sent, but the history has not confirmed it";
+                assert!(window.debug_bounds("agent-pending").is_some(), "{known}");
+                window.debug_bounds(says).is_some()
+            };
+            assert!(!unconfirmed(window));
+            chat.leave(window, &view);
+            pass(window, 55_000);
+            assert!(chat.requests.try_recv().is_err(), "it can still come");
+            pass(window, 5_000);
+            chat.come_back(window, &view);
+            chat.answer(window, |_| {});
+            assert!(unconfirmed(window));
+            // A minute later as well, unless its history shows it.
+            pass(window, 60_000);
+            assert!(unconfirmed(window));
+            chat.answer(window, |frame| {
+                found(frame);
+                frame.problem = None;
+                let mut entry = agentctl_protocol::Entry::new(
+                    "late",
+                    frame.sessions[0].address.clone(),
+                    agentctl_protocol::Author::new(agentctl_protocol::AuthorKind::Human, true),
+                    "hi",
+                );
+                entry.role = Some(agentctl_protocol::ConversationRole::User);
+                entry.at = Some("2100-01-01T00:00:00Z".into());
+                frame.entries.push(entry);
+            });
+            assert!(window.debug_bounds("agent-pending").is_none());
+        });
+    }
+}
+
+/// An agent can take up a message long after its chat has gone to rest. The
+/// last page is there first on the return, with the message in it.
+#[test]
+fn a_message_that_waits_is_there_when_its_chat_returns() {
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, |frame| {
+            frame.sessions[0].state.status = agentctl_protocol::Status::Busy;
+        });
+        window.simulate_keystrokes("h i enter");
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        chat.leave(window, &view);
+        pass(window, 60_000);
+        update(window, &view, |w, window, cx| {
+            let mut model = w.model.clone().unwrap();
+            report_done(&mut model);
+            w.reconcile(model, window, cx);
+        });
+        pass(window, 10_000);
+        chat.come_back(window, &view);
+        assert!(window.debug_bounds("agent-body-answer").is_some());
+        assert!(window.debug_bounds("agent-pending").is_some());
+        window.update(|window, cx| {
+            let panel = &chat.panel;
+            panel.update(cx, |p, cx| p.record_fixture("hi", window, cx));
+        });
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-pending").is_none());
     });
 }
 
