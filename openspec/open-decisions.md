@@ -8,7 +8,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
-- **[Running HTML documents](changes/viewer-sandboxed-html/design.md) VSH-1 to VSH-5** (2026-12-24, provisional, tbd):
+- **`viewer-sandboxed-html` VSH-1 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
   - **VSH-1:** the choice to run a document's scripts is kept in memory, for one document in one pane. Alternative: remember it with the pane.
   - **VSH-2:** a running document may write to the clipboard at a click in it. Alternative: never, which breaks the copy buttons of many documents.
   - **VSH-3:** links in a running document do nothing. Alternative: open one after a confirmation that shows the full address.
