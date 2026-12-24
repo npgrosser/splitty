@@ -942,6 +942,9 @@ fn retry_pending_resize(
     Ok(())
 }
 
+/// What a pane says before its terminal has a picture.
+const OPENING: &str = "Opening the terminal…";
+
 struct PaneView {
     agent: Option<Entity<agent::Panel>>,
     show_agent: bool,
@@ -7229,6 +7232,10 @@ impl Workspace {
                         let focus = pane.to_owned();
                         let focus_source = identity;
                         let focus_screen = slot_key.screen().clone();
+                        let model = self.selected_model();
+                        let attached =
+                            model.is_some_and(|m| m.session_ready(view.route.session_id()));
+                        let blank = !attached && view.terminal.read(cx).bytes == 0;
                         if ready && interactive && self.agent_current(&view.route) {
                             let compact = chrome::compact_group_actions(
                                 self.slot_bounds
@@ -7242,6 +7249,7 @@ impl Workspace {
                         }
                         slot = slot.child(
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
@@ -7268,7 +7276,8 @@ impl Workspace {
                                     } else {
                                         view.terminal.clone().into_any_element()
                                     }
-                                }),
+                                })
+                                .when(blank, |d| d.child(working::Wait(OPENING.into()))),
                         );
                         if interactive {
                             if let Some(scratchpad) = self.render_scratchpad(pane, &slot_key, cx) {
@@ -7283,9 +7292,13 @@ impl Workspace {
                             .selected_model()
                             .and_then(|model| model.template_launch_error(pane))
                             .map(|reason| format!("Terminal failed to start: {reason}"))
-                            .or_else(|| job_outcome(self.selected_model()?.snapshot()?, pane))
-                            .unwrap_or_else(|| "Starting terminal…".to_owned());
-                        slot = slot.child(div().p_3().child(message));
+                            .or_else(|| job_outcome(self.selected_model()?.snapshot()?, pane));
+                        slot = slot.child(div().relative().flex_1().min_h_0().map(
+                            |d| match message {
+                                Some(message) => d.p_3().child(message),
+                                None => d.child(working::Wait(OPENING.into())),
+                            },
+                        ));
                     }
                 }
                 match if surface == Surface::Tiled {
@@ -8155,12 +8168,8 @@ impl Render for Workspace {
                     );
                 }
             } else {
-                main_content =
-                    main_content.child(div().flex_1().p_4().child(if self.is_remote_selected() {
-                        "Loading remote Screen…"
-                    } else {
-                        "Loading local Screen…"
-                    }));
+                let wait = working::Wait("Loading the Screen…".into());
+                main_content = main_content.child(div().relative().flex_1().child(wait));
             }
         } else if self.model.as_ref().is_some_and(|window| {
             window.opened().is_empty() && window.local_source().catalog_initialized()

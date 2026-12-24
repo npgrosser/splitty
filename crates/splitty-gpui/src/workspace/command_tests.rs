@@ -2135,6 +2135,43 @@ fn the_terminal_comes_back_when_the_agent_has_ended() {
 }
 
 #[test]
+fn a_surface_says_what_it_waits_for_after_a_moment() {
+    with_view(|window, view| {
+        let waits = |window: &mut VisualTestContext| {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.debug_bounds("wait").is_some()
+        };
+        // A terminal that is not attached.
+        let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let _receiver = setup(window, &view, model.clone());
+        pass(window, 100);
+        assert!(!waits(window));
+        pass(window, 60);
+        assert!(waits(window));
+        let owner = model.lifecycle_token();
+        let mut local = model.source_mut(owner.source_id()).unwrap();
+        local.observe_attached(owner.connection_id(), "s0");
+        drop(local);
+        update(window, &view, |w, window, cx| {
+            w.reconcile(model, window, cx)
+        });
+        assert!(!waits(window), "a shell may take its time to print");
+
+        // A Screen that is not there.
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let screens = model
+            .ui_test_screen_order_fixture(&[("a", "A")], None)
+            .unwrap();
+        model.select(model.lifecycle_token(), &screens[0]).unwrap();
+        let _receiver = setup(window, &view, model);
+        pass(window, 100);
+        assert!(!waits(window));
+        pass(window, 60);
+        assert!(waits(window));
+    });
+}
+
+#[test]
 fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
     with_view(|window, view| {
         let mut model = WindowWorkspace::new(Uuid::new_v4());

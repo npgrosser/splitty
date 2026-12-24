@@ -1,9 +1,13 @@
-//! Signs that a program is still working, in tabs, the drawer and the chat.
+//! Signs that a program is still working, in tabs, the drawer and the chat,
+//! and that a surface waits for its content.
 //! An agent can work for hours. A sign that moves with every frame would lay
 //! out and draw the whole window all that time, so these move in steps.
+use super::chrome_rems;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    canvas, point, prelude::*, App, Bounds, ContentMask, Context, Div, Hsla, IntoElement,
-    PathBuilder, Pixels, Rems, ScrollHandle, Task, Window,
+    canvas, div, point, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds,
+    ContentMask, Context, Div, Hsla, IntoElement, PathBuilder, Pixels, Rems, ScrollHandle,
+    SharedString, Task, Window,
 };
 use std::{
     cell::Cell,
@@ -163,6 +167,69 @@ impl RenderOnce for TurningAt {
         )
         .absolute()
         .size_0()
+    }
+}
+
+/// What is over before this would only flicker.
+const SOON: Duration = Duration::from_millis(150);
+
+/// Shows something once it has been due for a moment.
+#[derive(IntoElement)]
+pub(super) struct Later {
+    pub id: &'static str,
+    pub what: AnyElement,
+}
+
+impl RenderOnce for Later {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let due = window.use_keyed_state(self.id, cx, |_, cx| {
+            cx.spawn(async move |due, cx| {
+                cx.background_executor().timer(SOON).await;
+                let _ = due.update(cx, |due, cx| {
+                    *due = true;
+                    cx.notify();
+                });
+            })
+            .detach();
+            false
+        });
+        div().when(*due.read(cx), |place| place.child(self.what))
+    }
+}
+
+/// What a surface waits for, in its middle. The time goes on when only the
+/// words change.
+#[derive(IntoElement)]
+pub(super) struct Wait(pub SharedString);
+
+impl RenderOnce for Wait {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = cx.theme().muted_foreground;
+        let sign = div()
+            .debug_selector(|| "wait".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(chrome_rems(12.))
+            .text_color(color)
+            .child(Turning {
+                size: px(16.),
+                color,
+            })
+            .child(self.0)
+            .with_animation("wait-shown", Animation::new(SOON), |sign, shown| {
+                sign.opacity(shown)
+            });
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Later {
+                id: "wait",
+                what: sign.into_any_element(),
+            })
     }
 }
 

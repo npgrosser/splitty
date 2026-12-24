@@ -814,8 +814,13 @@ impl Workspace {
                 .text_color(rgb(colors.secondary))
                 .child(text)
         };
+        let reading = || {
+            let wait = super::working::Wait("Reading the document…".into());
+            let place = div().relative().size_full();
+            place.child(wait).into_any_element()
+        };
         let body: AnyElement = match entry {
-            None => notice("Reading document…".into()).into_any_element(),
+            None => reading(),
             Some(entry) if entry.shown_running().is_some() => self.render_running(&key, cx),
             Some(entry) => match (&entry.shown, &entry.failure) {
                 (_, Some(failure)) => {
@@ -843,7 +848,7 @@ impl Workspace {
                         )
                         .into_any_element()
                 }
-                (None, None) => notice("Reading document…".into()).into_any_element(),
+                (None, None) => reading(),
                 (Some(Shown::Binary(size)), None) => notice(
                     format!(
                         "This document is not text and is not shown ({}).",
