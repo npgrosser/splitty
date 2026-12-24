@@ -350,12 +350,15 @@ pub struct AgentSettings {
     pub enabled: bool,
     /// An agent that starts in a terminal shows its chat.
     pub open_in_chat: bool,
+    /// The chat asks for the usage limits of the subscription and shows them.
+    pub show_limits: bool,
 }
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             enabled: true,
             open_in_chat: false,
+            show_limits: true,
         }
     }
 }
@@ -1616,14 +1619,20 @@ mod tests {
         fs::write(&path, "[terminal]\ntheme = \"dark\"\n").unwrap();
         assert_eq!(load_from(&path).agents, AgentSettings::default());
         assert!(AgentSettings::default().enabled);
+        // One with the section and without the limits shows them.
+        fs::write(&path, "[agents]\nopen_in_chat = false\n").unwrap();
+        assert!(load_from(&path).agents.show_limits);
 
         let partial = serde_json::json!({"agents": {"enabled": false}});
         assert!(!update_at(&path, partial).unwrap().agents.enabled);
         let partial = serde_json::json!({"agents": {"openInChat": true}});
         assert!(update_at(&path, partial).unwrap().agents.open_in_chat);
+        let partial = serde_json::json!({"agents": {"showLimits": false}});
+        assert!(!update_at(&path, partial).unwrap().agents.show_limits);
         assert!(!load_from(&path).agents.enabled);
         let toml = fs::read_to_string(&path).unwrap();
         assert!(toml.contains("open_in_chat = true"), "{toml}");
+        assert!(toml.contains("show_limits = false"), "{toml}");
     }
 
     #[test]

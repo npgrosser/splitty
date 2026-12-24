@@ -49,6 +49,7 @@ pub enum SettingsField {
     /// The agents in the terminals (`agents`).
     AgentsEnabled,
     AgentsOpenInChat,
+    AgentsShowLimits,
     /// The editor a pane's request opens a file or a folder in.
     EditorFile,
     EditorFolder,
@@ -62,7 +63,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -97,6 +98,7 @@ impl SettingsField {
         Self::TabsLocked,
         Self::AgentsEnabled,
         Self::AgentsOpenInChat,
+        Self::AgentsShowLimits,
         Self::EditorFile,
         Self::EditorFolder,
         Self::NotificationEnabled,
@@ -155,6 +157,7 @@ impl SettingsField {
             Self::TabsLocked => "nativeTabs.locked",
             Self::AgentsEnabled => "agents.enabled",
             Self::AgentsOpenInChat => "agents.openInChat",
+            Self::AgentsShowLimits => "agents.showLimits",
             Self::EditorFile => "editors.file",
             Self::EditorFolder => "editors.folder",
             Self::NotificationEnabled => "notifications.enabled",
@@ -210,6 +213,7 @@ impl SettingsField {
                 | Self::TabsLocked
                 | Self::AgentsEnabled
                 | Self::AgentsOpenInChat
+                | Self::AgentsShowLimits
                 | Self::TerminalThemeDark
                 | Self::TerminalThemeLight
                 | Self::TerminalFontFamily
@@ -258,6 +262,7 @@ impl SettingsEdit {
                 | F::TabsLocked
                 | F::AgentsEnabled
                 | F::AgentsOpenInChat
+                | F::AgentsShowLimits
                 | F::NotificationEnabled
                 | F::NotificationToasts
                 | F::NotificationDesktop
@@ -634,7 +639,7 @@ mod tests {
                 .into_iter()
                 .filter(|field| field.domain() == SettingsDomain::Appearance)
                 .count(),
-            36
+            37
         );
     }
 

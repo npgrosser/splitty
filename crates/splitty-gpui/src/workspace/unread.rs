@@ -56,7 +56,7 @@ impl ViewWatch {
         seen
     }
 
-    fn seen(&self, pane: &PaneKey) -> bool {
+    pub(super) fn seen(&self, pane: &PaneKey) -> bool {
         self.panes.get(pane) == Some(&None)
     }
 }
@@ -105,6 +105,7 @@ impl Workspace {
                     for pane in this.view_watch.settle(round) {
                         changed |= this.see_pane(&pane);
                     }
+                    this.follow_limits(cx);
                     if changed {
                         cx.notify();
                     }
@@ -117,6 +118,7 @@ impl Workspace {
                 cx.notify();
             }
         }
+        self.follow_limits(cx);
     }
 
     /// Mark what a pane holds as read and its `done` or failed record as seen.

@@ -2,6 +2,7 @@
 //! through the terminal.
 pub(super) mod activity;
 mod completion;
+pub(super) mod limits;
 mod records;
 mod settings;
 pub(super) use settings::Settings;
@@ -1431,6 +1432,7 @@ impl Panel {
         );
         area = area
             .children(self.goal_text(s, cx))
+            .children(self.limits_details(false, cx))
             .child(self.activity(s, cx));
         if let Some(notice) = &self.settings.notice {
             area = area.child(

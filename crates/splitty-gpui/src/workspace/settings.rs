@@ -64,6 +64,7 @@ const WORKSPACE: &[SettingsField] = &[
 const AGENTS: &[SettingsField] = &[
     SettingsField::AgentsEnabled,
     SettingsField::AgentsOpenInChat,
+    SettingsField::AgentsShowLimits,
 ];
 const REMOTE: &[SettingsField] = &[SettingsField::AutoForwardPorts];
 const NOTIFICATIONS: &[SettingsField] = &[
@@ -96,6 +97,7 @@ fn is_switch(field: SettingsField) -> bool {
             | SettingsField::TabsLocked
             | SettingsField::AgentsEnabled
             | SettingsField::AgentsOpenInChat
+            | SettingsField::AgentsShowLimits
     ) || field.domain() == SettingsDomain::Notifications
 }
 
@@ -897,6 +899,7 @@ impl SettingsView {
             | SettingsField::TabsLocked
             | SettingsField::AgentsEnabled
             | SettingsField::AgentsOpenInChat
+            | SettingsField::AgentsShowLimits
             | SettingsField::BackgroundImage
             | SettingsField::NotificationEnabled
             | SettingsField::NotificationToasts
@@ -1672,6 +1675,7 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::TabsLocked => "Lock tabs",
         SettingsField::AgentsEnabled => "Agent integration",
         SettingsField::AgentsOpenInChat => "Open agents in chat",
+        SettingsField::AgentsShowLimits => "Usage limits",
         SettingsField::EditorFile => "Editor for files",
         SettingsField::EditorFolder => "Editor for folders",
         SettingsField::NotificationEnabled => "Enable notifications",
@@ -1742,6 +1746,7 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::TabsLocked => "Tabs keep their place; no drag and drop",
         SettingsField::AgentsEnabled => "Find coding agents in terminals and offer their chat",
         SettingsField::AgentsOpenInChat => "Show the chat when an agent starts in a terminal",
+        SettingsField::AgentsShowLimits => "Show in the chat how much of the subscription is used",
         SettingsField::EditorFile => "Opens a file a terminal asks for, after you confirm",
         SettingsField::EditorFolder => "Opens a folder a terminal asks for, after you confirm",
         SettingsField::NotificationEnabled => "Show activity from other terminals in the drawer",

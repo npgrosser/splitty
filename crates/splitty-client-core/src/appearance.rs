@@ -205,6 +205,7 @@ impl AppearanceSnapshot {
             F::TabsLocked => V::Bool(self.settings.native_tabs.locked),
             F::AgentsEnabled => V::Bool(self.settings.agents.enabled),
             F::AgentsOpenInChat => V::Bool(self.settings.agents.open_in_chat),
+            F::AgentsShowLimits => V::Bool(self.settings.agents.show_limits),
             F::EditorFile => V::Text(self.settings.editors.file.clone()),
             F::EditorFolder => V::Text(self.settings.editors.folder.clone()),
             F::NotificationEnabled

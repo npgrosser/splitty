@@ -50,7 +50,15 @@ enum Endpoint {
 impl Endpoint {
     fn hub(&self, cx: &mut App) -> Arc<worker::Hub> {
         match self {
-            Self::Local(_) => cx.default_global::<Hub>().0.clone(),
+            Self::Local(_) => {
+                // This host is a part of the app and ends with it.
+                #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
+                if !cx.has_global::<Hub>() {
+                    cx.on_app_quit(|cx| cx.remove_global::<Hub>().0.gone())
+                        .detach();
+                }
+                cx.default_global::<Hub>().0.clone()
+            }
             Self::Remote(hub, _) => hub.clone(),
         }
     }
@@ -394,6 +402,7 @@ impl Workspace {
         }
         // A quiet terminal reports nothing new, so tell the chat what it said.
         self.follow_agent_terminals(window, cx);
+        self.follow_limits(cx);
         self.sync_agents(cx);
         cx.notify();
     }
@@ -495,6 +504,7 @@ pub(super) struct Panel {
     seen: bool,
     /// The whole goal is on display, not only its first line.
     goal_open: bool,
+    limits: chat::limits::Watch,
     /// The background shell whose output is on display.
     shell: Option<chat::activity::OpenShell>,
     /// Running while the end of the agent has to prove itself.
@@ -657,6 +667,7 @@ impl Panel {
             running: Default::default(),
             seen: false,
             goal_open: false,
+            limits: Default::default(),
             shell: None,
             ending: None,
             settings: Default::default(),
@@ -820,6 +831,7 @@ impl Panel {
             self.starting = None;
         }
         self.follow_shown(cx);
+        self.follow_limits();
         self.report(cx);
         self.scan_soon(cx);
         self.moved(before, window, cx);

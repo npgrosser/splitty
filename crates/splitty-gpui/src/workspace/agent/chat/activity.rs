@@ -93,23 +93,33 @@ fn fill(info: &worker::SessionContext) -> Option<(String, Option<f32>)> {
     Some((text, Some(share)))
 }
 
+/// One of three: usual, high from three quarters on, critical from nine tenths.
+pub(super) fn shade<T>(share: f32, [usual, high, critical]: [T; 3]) -> T {
+    match share {
+        0.9.. => critical,
+        0.75.. => high,
+        _ => usual,
+    }
+}
+
+pub(super) fn share_bar(share: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = shade(share, [theme.info, theme.warning, theme.danger]);
+    let filled = div().h_full().w(relative(share.min(1.)));
+    div()
+        .flex_none()
+        .w(chrome_rems(48.))
+        .h(chrome_rems(5.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.muted_foreground.opacity(0.25))
+        .child(filled.rounded_full().bg(color))
+}
+
 fn fill_view(info: &worker::SessionContext, cx: &App) -> Option<Div> {
     let (text, share) = fill(info)?;
-    let view = row().flex_none().gap_1p5().children(share.map(|share| {
-        let color = match share {
-            0.9.. => cx.theme().danger,
-            0.75.. => cx.theme().warning,
-            _ => cx.theme().info,
-        };
-        div()
-            .debug_selector(|| "agent-context".into())
-            .w(chrome_rems(48.))
-            .h(chrome_rems(5.))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(cx.theme().muted_foreground.opacity(0.25))
-            .child(div().h_full().w(relative(share)).rounded_full().bg(color))
-    }));
+    let bar = |share| share_bar(share, cx).debug_selector(|| "agent-context".into());
+    let view = row().flex_none().gap_1p5().children(share.map(bar));
     Some(view.child(caption(cx).flex_none().child(text)))
 }
 
@@ -734,6 +744,7 @@ impl Panel {
             bar = bar.child(caption(cx).min_w_0().truncate().child(text.clone()));
         }
         bar = bar.children(context.and_then(|info| fill_view(info, cx)));
+        bar = bar.children(self.limits_toggle(cx));
         if !self.details {
             return bar;
         }
@@ -820,6 +831,7 @@ impl Panel {
         if let Some(usage) = &self.frame.usage {
             body = body.child(caption(cx).child(usage.clone()));
         }
+        body = body.children(self.limits_details(true, cx));
         let inspector = column().gap_1().child(bar).child(
             div()
                 .id("session-details")

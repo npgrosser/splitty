@@ -755,7 +755,7 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
 /// An agent CLI as its terminal sees it: an input line that echoes text,
 /// sends it on Enter and gives way to dialogs. Claude Code unless `codex`.
 #[derive(Default)]
-struct Cli {
+pub(super) struct Cli {
     codex: bool,
     marker: Option<char>,
     draft: String,
@@ -891,13 +891,13 @@ impl Cli {
     }
 }
 
-type OpenChat = (
+pub(super) type OpenChat = (
     Entity<super::agent::Panel>,
     Entity<super::Terminal>,
     mpsc::Receiver<super::agent::TestRequest>,
 );
 
-fn open_chat(
+pub(super) fn open_chat(
     window: &mut VisualTestContext,
     view: &Entity<Workspace>,
     receiver: &mut mpsc::Receiver<WorkerCommand>,
@@ -927,7 +927,7 @@ fn open_chat(
     (panel, terminal, requests)
 }
 
-fn attached_model() -> WindowWorkspace {
+pub(super) fn attached_model() -> WindowWorkspace {
     let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
     let owner = model.lifecycle_token();
     model
@@ -1904,7 +1904,7 @@ fn a_summary_is_marked_as_one() {
     });
 }
 
-fn pass(window: &mut VisualTestContext, millis: u64) {
+pub(super) fn pass(window: &mut VisualTestContext, millis: u64) {
     window
         .executor()
         .advance_clock(std::time::Duration::from_millis(millis));

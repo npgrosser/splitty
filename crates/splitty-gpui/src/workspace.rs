@@ -326,6 +326,9 @@ pub(crate) struct TabPrefs {
     /// An agent that starts in a terminal shows its chat. `None` until the
     /// settings are there.
     agent_chat: Option<bool>,
+    /// Ask for usage limits and show them in the chat. Not before the settings
+    /// are there.
+    agent_limits: bool,
 }
 impl Default for TabPrefs {
     fn default() -> Self {
@@ -337,6 +340,7 @@ impl Default for TabPrefs {
             locked: false,
             agents: true,
             agent_chat: None,
+            agent_limits: false,
         }
     }
 }
@@ -376,6 +380,10 @@ impl TabPrefs {
                 splitty_client_core::settings::SettingsField::AgentsOpenInChat,
                 false,
             )),
+            agent_limits: on(
+                splitty_client_core::settings::SettingsField::AgentsShowLimits,
+                true,
+            ),
         }
     }
 }
@@ -2304,6 +2312,7 @@ impl Workspace {
         if agents != self.tab_prefs.agents {
             self.agents_switched(cx);
         }
+        self.follow_limits(cx);
         self.editor_prefs = snapshot.editors().clone();
         self.confirmed_appearance = Some(snapshot.clone());
         self.appearance_generation = snapshot.generation();
