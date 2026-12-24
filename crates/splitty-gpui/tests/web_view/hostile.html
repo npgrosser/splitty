@@ -44,13 +44,24 @@
 <script>
 // How large the document is while it loads, which is when many measure it.
 const size = [innerWidth, innerHeight].join();
-// What came of each attempt. The test reads it from the title.
+// What came of each attempt.
 const report = {refused: {}, allowed: {}};
-const say = () => { document.title = JSON.stringify(report); };
+// The test reads the title, of which WebKit keeps 1000 characters. So the
+// report goes there in parts, by turns. Until then the title says how far the
+// document is.
+const say = name => { document.title = JSON.stringify({at: name}); };
+async function hand_over() {
+  const text = JSON.stringify(report), size = 400, parts = Math.ceil(text.length / size);
+  for (let part = 0; ; part = (part + 1) % parts) {
+    document.title = JSON.stringify({part, parts, text: text.substr(part * size, size)});
+    await new Promise(yes => setTimeout(yes, 150));
+  }
+}
 
 // An attempt that must fail, or whose outcome only the listeners show.
 async function refuse(name, attempt) {
   let outcome;
+  say(name);
   try {
     const late = new Promise((_, no) => setTimeout(no, 1200, 'late'));
     const value = await Promise.race([Promise.resolve().then(attempt), late]);
@@ -59,15 +70,14 @@ async function refuse(name, attempt) {
     outcome = String(error && error.name || error);
   }
   report.refused[name] = outcome;
-  say();
 }
 async function allow(name, attempt) {
+  say(name);
   try {
     report.allowed[name] = await attempt();
   } catch (error) {
     report.allowed[name] = 'FAILED ' + error;
   }
-  say();
 }
 // Settles with the first of two events.
 const either = (target, good, bad) => new Promise((yes, no) => {
@@ -197,8 +207,7 @@ const blob = (text, type) => URL.createObjectURL(new Blob([text], {type}));
     await refuse(name, () => { location.href = address; });
   }
   await new Promise(yes => setTimeout(yes, 800));
-  report.done = true;
-  say();
+  await hand_over();
 })();
 </script>
 </body>

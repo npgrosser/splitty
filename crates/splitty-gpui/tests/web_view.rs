@@ -13,8 +13,10 @@ mod app {
 
 use app::{keys, web_view};
 use gpui_kit::{px, size, AppContext, AsyncApp, Hsla, WindowBounds, WindowHandle, WindowOptions};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     io::Read,
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex},
@@ -41,7 +43,7 @@ fn main() {
         return;
     }
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(120));
+        std::thread::sleep(Duration::from_secs(240));
         eprintln!("the web engine did not finish");
         std::process::exit(1);
     });
@@ -50,19 +52,25 @@ fn main() {
         gpui_kit::init(cx);
         cx.spawn(async move |cx| {
             // The run loop of macOS does not come back, so this is the end.
-            std::process::exit(match check(&listeners, cx).await {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("{error}");
-                    1
-                }
-            });
+            let mut wrong = Vec::new();
+            let end = check(&listeners, cx, &mut wrong).await;
+            wrong.extend(end.err());
+            for problem in &wrong {
+                eprintln!("wrong: {problem}");
+            }
+            std::process::exit((!wrong.is_empty()).into());
         })
         .detach();
     });
 }
 
-async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
+/// Notes all that is `wrong`, because one run on another system takes long.
+/// Fails where it cannot go on.
+async fn check(
+    listeners: &Listeners,
+    cx: &mut AsyncApp,
+    wrong: &mut Vec<String>,
+) -> Result<(), String> {
     let document = listeners.address(HOSTILE);
     let window = cx
         .update(|cx| {
@@ -78,7 +86,18 @@ async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
         .await
         .map_err(|error| format!("no window: {error}"))?;
 
-    let report = report(&window, cx, |report| report["done"] == true).await?;
+    // It comes in parts, by turns.
+    let parts = RefCell::new(BTreeMap::new());
+    report(&window, cx, 60, |title| {
+        let mut parts = parts.borrow_mut();
+        if let (Some(part), Some(text)) = (title["part"].as_u64(), title["text"].as_str()) {
+            parts.insert(part, text.to_owned());
+        }
+        title["parts"].as_u64() == Some(parts.len() as u64)
+    })
+    .await?;
+    let text: String = parts.into_inner().into_values().collect();
+    let report: Value = serde_json::from_str(&text).map_err(|error| format!("{error}: {text}"))?;
     println!("{report:#}");
     for (name, wanted) in [
         ("image", "load"),
@@ -89,13 +108,18 @@ async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
         ("size", "kept"),
     ] {
         let outcome = &report["allowed"][name];
-        ensure(outcome == wanted, || format!("{name} is wrong: {outcome}"))?;
+        if outcome != wanted {
+            wrong.push(format!("{name}: {outcome}"));
+        }
     }
     let refused = report["refused"].as_object().ok_or("no attempts")?;
-    ensure(refused.len() > 35, || "attempts are missing".into())?;
+    if refused.len() <= 35 {
+        wrong.push(format!("only {} attempts", refused.len()));
+    }
     for (name, outcome) in refused {
-        let reached = outcome.as_str().is_none_or(|it| it.starts_with("REACHED"));
-        ensure(!reached, || format!("a document may: {name}, {outcome}"))?;
+        if outcome.as_str().is_none_or(|it| it.starts_with("REACHED")) {
+            wrong.push(format!("a document may: {name}, {outcome}"));
+        }
     }
     // An update of the engine can offer more than the policy knows. That is no
     // way out by itself, but needs a look, and GitHub shows such a line.
@@ -104,17 +128,18 @@ async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
         println!("::warning::PERMISSIONS_POLICY does not name {offered:?}");
     }
     let heard = listeners.heard();
-    ensure(heard.is_empty(), || format!("it got out: {heard:?}"))?;
+    if !heard.is_empty() {
+        wrong.push(format!("it got out: {heard:?}"));
+    }
     // They do hear whoever comes.
     listeners.knock();
     cx.background_executor()
         .timer(Duration::from_millis(300))
         .await;
-    ensure(listeners.heard().len() == 2, || {
-        "the listeners are deaf".into()
-    })?;
+    if listeners.heard().len() != heard.len() + 2 {
+        wrong.push("the listeners are deaf".into());
+    }
 
-    // Another version of the document stays at the reading position.
     let show = |version: u8, script: &str, cx: &mut AsyncApp| {
         let document = format!(
             "<title>{{}}</title><body style='height:5000px'><script>
@@ -130,31 +155,40 @@ async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
             .update(cx, |view, _, cx| view.load(document.into(), cx))
             .map_err(|error| error.to_string())
     };
-    show(1, "scrollTo(0, 400)", cx)?;
-    self::report(&window, cx, |report| {
-        report["version"] == 1 && report["scroll"] == 400 && report["dark"] == false
-    })
-    .await?;
-    show(2, "", cx)?;
-    self::report(&window, cx, |report| {
-        report["version"] == 2 && report["scroll"] == 400
-    })
-    .await?;
-
-    // So it does where the document has moved itself to another address.
-    show(3, "history.replaceState(null, '', '?part=2')", cx)?;
-    self::report(&window, cx, |report| report["place"] == "/?part=2").await?;
-    show(4, "history.pushState(null, '', '/elsewhere')", cx)?;
-    self::report(&window, cx, |report| {
-        report["version"] == 4 && report["scroll"] == 400 && report["place"] == "/?part=2"
-    })
-    .await?;
-    self::report(&window, cx, |report| report["place"] == "/elsewhere").await?;
-    show(5, "", cx)?;
-    self::report(&window, cx, |report| {
-        report["version"] == 5 && report["scroll"] == 400 && report["place"] == "/elsewhere"
-    })
-    .await?;
+    // Another version of the document stays at the reading position, also where
+    // the document has moved itself to another address.
+    for (version, script, states) in [
+        (
+            1,
+            "scrollTo(0, 400)",
+            vec![json!({"version": 1, "scroll": 400, "dark": false})],
+        ),
+        (2, "", vec![json!({"version": 2, "scroll": 400})]),
+        (
+            3,
+            "history.replaceState(null, '', '?part=2')",
+            vec![json!({"version": 3, "place": "/?part=2"})],
+        ),
+        (
+            4,
+            "history.pushState(null, '', '/elsewhere')",
+            vec![
+                json!({"version": 4, "scroll": 400, "place": "/?part=2"}),
+                json!({"version": 4, "place": "/elsewhere"}),
+            ],
+        ),
+        (
+            5,
+            "",
+            vec![json!({"version": 5, "scroll": 400, "place": "/elsewhere"})],
+        ),
+    ] {
+        show(version, script, cx)?;
+        for state in states {
+            wrong.extend(comes_to(&window, cx, &state).await.err());
+        }
+    }
+    // A new version starts in the scheme that the window has by then.
     window
         .update(cx, |view, _, cx| {
             view.set_look(
@@ -166,24 +200,35 @@ async fn check(listeners: &Listeners, cx: &mut AsyncApp) -> Result<(), String> {
             )
         })
         .map_err(|error| error.to_string())?;
-    self::report(&window, cx, |report| report["dark"] == true).await?;
+    let state = json!({"version": 5, "dark": true});
+    wrong.extend(comes_to(&window, cx, &state).await.err());
     show(6, "", cx)?;
-    let report = self::report(&window, cx, |report| report["version"] == 6).await?;
-    ensure(report["wasDark"] == true, || {
-        "a new version starts in the wrong scheme".into()
-    })
+    let state = json!({"version": 6, "wasDark": true});
+    wrong.extend(comes_to(&window, cx, &state).await.err());
+    Ok(())
 }
 
-fn ensure(holds: bool, why: impl FnOnce() -> String) -> Result<(), String> {
-    holds.then_some(()).ok_or_else(why)
+/// Waits until the document's title has these values.
+async fn comes_to(
+    window: &WindowHandle<WebView>,
+    cx: &mut AsyncApp,
+    state: &Value,
+) -> Result<(), String> {
+    let wanted = state.as_object().ok_or("no state")?;
+    report(window, cx, 15, |title| {
+        wanted.iter().all(|(name, value)| title[name] == *value)
+    })
+    .await
+    .map_err(|error| format!("not {state}: {error}"))
 }
 
 /// Waits until the document's title, which is JSON, is as wanted.
 async fn report(
     window: &WindowHandle<WebView>,
     cx: &mut AsyncApp,
+    seconds: u64,
     is_wanted: impl Fn(&Value) -> bool,
-) -> Result<Value, String> {
+) -> Result<(), String> {
     let start = Instant::now();
     loop {
         let (title, failure) = window
@@ -192,11 +237,10 @@ async fn report(
         if let Some(failure) = failure {
             return Err(failure.to_string());
         }
-        let report = serde_json::from_str(&title).unwrap_or(Value::Null);
-        if is_wanted(&report) {
-            return Ok(report);
+        if is_wanted(&serde_json::from_str(&title).unwrap_or(Value::Null)) {
+            return Ok(());
         }
-        if start.elapsed() > Duration::from_secs(60) {
+        if start.elapsed() > Duration::from_secs(seconds) {
             return Err(format!("the document stopped at {title}"));
         }
         cx.background_executor()
