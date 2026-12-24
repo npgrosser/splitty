@@ -2876,9 +2876,13 @@ impl Chat {
         window.update(|_, cx| self.panel.read(cx).draft_text(cx).to_string())
     }
 
+    fn notice(&self, window: &mut VisualTestContext) -> String {
+        window.update(|_, cx| self.panel.read(cx).notice().to_owned())
+    }
+
     /// Whether the chat says that a message was not sent.
     fn unsent(&self, window: &mut VisualTestContext) -> bool {
-        window.update(|_, cx| self.panel.read(cx).notice().starts_with("Not sent."))
+        self.notice(window).starts_with("Not sent.")
     }
 }
 
@@ -3055,6 +3059,13 @@ fn of_another_agent(frame: &mut Frame) {
     frame.process = Some(super::agent::fixture_process(124));
 }
 
+fn another(frame: &mut Frame) {
+    let id = "another";
+    frame.sessions[0].id = id.into();
+    frame.sessions[0].address = agentctl_protocol::Address::new("claude", id).unwrap();
+    found(frame);
+}
+
 /// The host still reads the history of this conversation.
 fn unread(answer: Answer) -> impl Fn(&mut Frame) {
     move |frame| {
@@ -3185,6 +3196,108 @@ fn a_held_message_waits_a_moment_for_the_title_of_its_terminal() {
     }
 }
 
+/// A picture that the next paste puts into the composer.
+pub(super) fn copy_picture(window: &mut VisualTestContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+    window.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&image));
+    });
+}
+
+/// Images are on their way to the host for a moment, in which a new
+/// conversation can get its name.
+#[test]
+fn a_first_message_with_images_goes_to_its_new_conversation_only() {
+    use splitty_client_core::native_workspace::FileUpdate;
+    let answers: [(&str, Answer, bool); 6] = [
+        ("still new", nameless, true),
+        ("its name", named, true),
+        ("its name, but late", named, false),
+        ("a message is there", recorded, false),
+        ("an older one", found, false),
+        ("of another agent", of_another_agent, false),
+    ];
+    for (what, answer, goes) in answers {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            chat.answer(window, nameless);
+            copy_picture(window);
+            window.simulate_keystrokes("secondary-v");
+            pass(window, 0);
+            window.simulate_keystrokes("h i enter");
+            pass(window, 0);
+            let commands = std::iter::from_fn(|| chat.receiver.try_recv().ok());
+            let request_id = commands.into_iter().find_map(|c| match c.kind() {
+                Command::StoreFiles { request_id, .. } => Some(*request_id),
+                _ => None,
+            });
+            chat.answer(window, unread(answer));
+            update(window, &view, |w, window, cx| {
+                let stored = FileUpdate::Stored {
+                    source: w.lifecycle_token().unwrap(),
+                    request_id: request_id.expect("the picture goes to the host"),
+                    paths: vec!["/tmp/a.png".into()],
+                };
+                w.file_update(stored, window, cx);
+            });
+            chat.run(window);
+            if what != "still new" {
+                assert!(chat.cli.keys.is_empty(), "{what}: not known yet");
+            }
+            if what == "its name, but late" {
+                pass(window, 61_000);
+                assert!(chat.unsent(window));
+                assert!(window.debug_bounds("agent-draft-image").is_some());
+            }
+            chat.answer(window, answer);
+            chat.run(window);
+            assert_eq!(chat.cli.sent.len(), usize::from(goes), "{what}");
+            assert_eq!(chat.text(window).is_empty(), goes, "{what}");
+            assert_eq!(chat.notice(window).is_empty(), goes, "{what}");
+        });
+    }
+}
+
+/// The composer waits for the host before it changes with the conversation. An
+/// Enter meanwhile counts for a new one that has got its name, and for one
+/// whose user was warned.
+#[test]
+fn an_enter_before_the_host_is_sure_does_not_reach_another_conversation() {
+    let answers: [(&str, Answer, bool); 5] = [
+        ("its name", named, true),
+        ("with its message", recorded, true),
+        ("an older one", found, false),
+        ("nobody can tell", uncertain, false),
+        ("of another agent", of_another_agent, true),
+    ];
+    let known = answers.map(|(what, answer, goes)| (what, nameless as Answer, answer, goes));
+    let changed: (&str, Answer, Answer, bool) = ("instead of a known one", found, another, false);
+    for (what, before, answer, goes) in known.into_iter().chain([changed]) {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, before);
+            window.simulate_keystrokes("n o t e");
+            chat.answer(window, |frame| {
+                unread(answer)(frame);
+                frame.ready = what != "instead of a known one";
+            });
+            let warned = !chat.notice(window).is_empty();
+            assert_eq!(warned, what == "of another agent", "{what}");
+            window.simulate_keystrokes("enter");
+            chat.answer(window, answer);
+            chat.run(window);
+            assert_eq!(chat.cli.sent.len(), usize::from(goes), "{what}");
+            assert_eq!(chat.unsent(window), !goes, "{what}");
+            assert_eq!(chat.text(window).is_empty(), goes, "{what}");
+        });
+    }
+}
+
 /// Nobody has pressed Enter. The words stay in sight all the same.
 #[test]
 fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
@@ -3205,7 +3318,7 @@ fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
             window.simulate_keystrokes("n o t e");
             let says = |window: &mut VisualTestContext| {
                 pass(window, 0);
-                let notice = window.update(|_, cx| !chat.panel.read(cx).notice().is_empty());
+                let notice = !chat.notice(window).is_empty();
                 let message = window.debug_bounds("agent-pending").is_some();
                 (chat.text(window), notice, message)
             };
@@ -3217,13 +3330,7 @@ fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
             assert_eq!(says(window), ("note".into(), !same, same), "{what}");
             // The next look finds another one, or that it is the new one still.
             if !same {
-                chat.answer(window, |frame| {
-                    let id = "another";
-                    frame.sessions[0].id = id.into();
-                    frame.sessions[0].address =
-                        agentctl_protocol::Address::new("claude", id).unwrap();
-                    found(frame);
-                });
+                chat.answer(window, another);
                 assert_eq!(says(window), ("note".into(), true, false), "{what}");
                 chat.answer(window, nameless);
                 assert_eq!(says(window), ("note".into(), false, true), "{what}");

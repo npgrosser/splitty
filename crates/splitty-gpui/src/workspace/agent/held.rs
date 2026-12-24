@@ -7,10 +7,10 @@ use std::time::SystemTime;
 use worker::{Age, Identity};
 
 /// Nobody expects a message to go out this long after Enter.
-const LIMIT: Duration = Duration::from_secs(60);
+pub(super) const LIMIT: Duration = Duration::from_secs(60);
 const CHANGED: &str =
     "Not sent. The conversation in the terminal has changed. Check it and press Enter again.";
-const LATE: &str = "Not sent. The terminal was not ready within a minute.";
+pub(super) const LATE: &str = "Not sent. The terminal was not ready within a minute.";
 pub(super) const LEFT: &str = "Not sent. You went to the terminal first.";
 const ANOTHER: &str =
     "The conversation in the terminal has changed. Check it before you send this.";
@@ -47,7 +47,7 @@ impl Panel {
 
     /// The composer still belongs to a new conversation, while the host reads
     /// the history of the one that has shown up.
-    fn unsettled(&self) -> bool {
+    pub(super) fn unsettled(&self) -> bool {
         let place = self.place(&self.frame);
         place.is_some_and(|place| self.draft_for.as_ref() != Some(&place))
     }
@@ -178,29 +178,34 @@ impl Panel {
         };
         let words = self.has_words(cx);
         let under_way = self.pending.iter().any(|p| p.entry.session == old);
-        if old.id() == NEW && place.id() != NEW && (words || under_way) {
-            // Without its history nobody knows whether it is the same one.
-            if age_beside(process.as_ref(), next)? != Age::Earlier {
-                for p in self.pending.iter_mut().filter(|p| p.entry.session == old) {
-                    p.entry.session = place.clone();
-                }
-                self.media.rename(&old, &place);
-                self.carry(&place, window, cx);
-                return unsent;
+        let new = old.id() == NEW && place.id() != NEW && (words || under_way);
+        // Without its history nobody knows whether it is the same one.
+        let age = if new {
+            age_beside(process.as_ref(), next)?
+        } else {
+            Age::Earlier
+        };
+        if age != Age::Earlier {
+            // One that waits for its pictures is for a conversation in which
+            // nobody has said anything, like one that waits for its Enter.
+            self.strayed |= age != Age::Blank;
+            for p in self.pending.iter_mut().filter(|p| p.entry.session == old) {
+                p.entry.session = place.clone();
             }
-            if words {
-                self.carry(&place, window, cx);
-                self.carried = Some(old);
-                return unsent.or(Some(ANOTHER));
-            }
+            self.media.rename(&old, &place);
+            self.carry(&place, window, cx);
+            return unsent;
         }
+        // The words are for another conversation than the one on display, so
+        // an Enter ends here, also one from before anybody could know that.
+        let lost = lost || self.held.take().is_some();
         // A subagent takes no message.
-        if lost && !next.selected().is_some_and(worker::is_subagent) {
+        if words && (new || lost) && !next.selected().is_some_and(worker::is_subagent) {
             self.carry(&place, window, cx);
             self.carried = Some(old);
-        } else {
-            self.select_draft(&place, window, cx);
+            return unsent.or(Some(if lost { CHANGED } else { ANOTHER }));
         }
+        self.select_draft(&place, window, cx);
         lost.then_some(CHANGED)
     }
 

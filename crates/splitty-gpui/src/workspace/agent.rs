@@ -700,8 +700,9 @@ pub(super) struct Panel {
     viewer: Option<crate::workspace::picture::Viewer>,
     picture_load: Option<gpui::Task<()>>,
     picture_files: picture::Files,
-    /// The terminal has shown something other than the conversation since the
-    /// last message left. Not every conversation has a name to tell it by.
+    /// Since the last message left, the terminal has shown something other than
+    /// the conversation, or a new one has got a record. Not every conversation
+    /// has a name to tell it by.
     strayed: bool,
     /// Records of messages from here.
     settled: HashSet<String>,
@@ -1680,17 +1681,20 @@ impl Panel {
         let stored = self.store_images(photos, cx);
         cx.spawn_in(window, async move |this, cx| {
             let stored = stored.await;
-            // A chat that came back into sight asks its host what is there.
-            // That ends with an answer or with the panel.
-            while pictures && matches!(this.update(cx, |this, _| this.checks()), Ok(true)) {
+            // The host may have to say first which conversation is there.
+            let open = |this: &mut Self, _: &mut Context<Self>| this.checks() || this.unsettled();
+            let mut waited = Duration::ZERO;
+            while pictures && waited < held::LIMIT && matches!(this.update(cx, open), Ok(true)) {
                 cx.background_executor().timer(RECHECK).await;
+                waited += RECHECK;
             }
             let ready = match stored {
+                Ok(_) if waited >= held::LIMIT => Err(held::LATE.into()),
                 Ok(images) => this
                     .update(cx, |this, cx| {
                         // Storing takes time, in which the user can go on.
                         if this.stage() != Stage::Chat
-                            || (!images.is_empty() && !this.may_deliver(place.as_ref(), cx))
+                            || (!images.is_empty() && !this.may_deliver(&id, cx))
                         {
                             return Err("Message not sent. The session changed.".into());
                         }
@@ -1763,8 +1767,11 @@ impl Panel {
     }
 
     /// Whether a message whose pictures are stored may still go into the
-    /// terminal. The user can have used that directly in the meantime.
-    fn may_deliver(&self, place: Option<&Address>, cx: &Context<Self>) -> bool {
+    /// terminal. The user can have used that directly in the meantime, and a
+    /// new conversation can have got its name.
+    fn may_deliver(&self, id: &str, cx: &Context<Self>) -> bool {
+        let own = self.pending.iter().find(|p| p.entry.id == id);
+        let place = own.map(|p| &p.entry.session);
         self.stage() == Stage::Chat
             && !self.strayed
             && self.draft_for.as_ref() == place

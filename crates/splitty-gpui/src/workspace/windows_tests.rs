@@ -1,11 +1,11 @@
 //! Several windows of the application on one worker: each view reads its part
 //! of the one stream, a Screen changes windows with its terminal views, and a
 //! window closes by handing its Screens over.
-use super::command_tests::{found, named, nameless, pass, rests, Answer, Cli};
+use super::command_tests::{copy_picture, found, named, nameless, pass, rests, Answer, Cli};
 use super::{agent, Commands, Update, WorkerLink, Workspace};
 use crate::windows::Windows;
-use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, EntityId, Image, ImageFormat};
-use gpui_kit::{Task, TestAppContext, VisualTestContext, Window, WindowOptions};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, Task, TestAppContext};
+use gpui_kit::{VisualTestContext, Window, WindowOptions};
 use splitty_client_core::agent::Frame;
 use splitty_client_core::keymap::Command as KeyCommand;
 use splitty_client_core::native_workspace::{
@@ -355,13 +355,8 @@ fn a_chat_changes_windows_with_what_is_written_in_it() {
         let mut chat = agent.chat(from, if new { nameless } else { found });
 
         // A picture with some words.
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let picture = Image::from_bytes(ImageFormat::Png, png.into_inner());
+        copy_picture(&mut chat.window);
         chat.window.update(|window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_image(&picture));
             chat.panel
                 .update(cx, |panel, cx| panel.focus_draft(window, cx));
             window.draw(cx).clear(cx);
