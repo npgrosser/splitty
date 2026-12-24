@@ -39,6 +39,8 @@ splitty open --tab build.log      # as a tab next to the terminal instead of a s
 
 Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Further files from the same terminal open as tabs next to the first one, so the terminal keeps its width. Nothing needs confirming, since only the file is shown. Files up to 8 MB.
 
+**An image** is fitted into its pane. Click it to open it over the window: the wheel zooms at the pointer, dragging moves the image, a click switches between the whole image and its details, and `Esc` closes it. `+`, `-` and `0` work as well. The large image follows changes to its file too.
+
 Rendered documents run no scripts and load nothing. In the app their links open nothing.
 
 **A terminal selection** opens the same way: select text in a terminal, for example a long answer of an agent, right-click and choose **Open Selection in Viewer**. The pane keeps the selected text, on a daemon also through a restart; processes in panes cannot read it through `splitty`.

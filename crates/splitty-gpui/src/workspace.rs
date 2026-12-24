@@ -22,6 +22,7 @@ mod keyboard;
 mod menu_style;
 mod palette;
 mod pane_command;
+mod picture;
 mod popover;
 mod ports;
 mod program_status;
@@ -1382,6 +1383,8 @@ pub struct Workspace {
     activity_serial: u64,
     /// The documents of the viewer panes that were shown, by pane.
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
+    /// The picture of a viewer pane over the whole window.
+    picture: Option<viewer::OpenPicture>,
     /// The local ports shared with hosts, as the local service has them.
     shares: Option<Arc<splitty_client_core::hub::SharesSnapshot>>,
     /// The dialogs of the local service's SSH questions.
@@ -2014,6 +2017,7 @@ impl Workspace {
             file_notices: Vec::new(),
             activity_serial: 0,
             viewers: HashMap::new(),
+            picture: None,
             shares: None,
             ssh_prompts: Default::default(),
             pending_notified: None,
@@ -4680,6 +4684,9 @@ impl Workspace {
         }
         if self.palette.is_some() {
             self.palette_key(&event.keystroke, window, cx);
+            return;
+        }
+        if self.viewer_picture_key(&event.keystroke, window, cx) {
             return;
         }
         if self.drawer_popover.is_some() {
@@ -8205,6 +8212,7 @@ impl Render for Workspace {
                 )
             })
             .children(hosts_overlay)
+            .children(self.render_viewer_picture(window, cx))
             .children(self.render_terminal_menu(window, cx))
             .children(self.render_file_notices(cx))
             .children(self.render_tab_context_menu(window, cx))

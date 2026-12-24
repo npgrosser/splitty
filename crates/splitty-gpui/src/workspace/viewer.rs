@@ -3,6 +3,7 @@
 //! read again when it changes; nothing in it is run, loaded or followed.
 mod notes;
 mod syntax;
+use super::picture::{natural, Shows, Viewer};
 use super::*;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
@@ -205,7 +206,92 @@ fn source_lines(text: &str) -> Arc<Vec<SharedString>> {
     )
 }
 
+/// The picture of this pane is over the whole window.
+pub(super) struct OpenPicture {
+    pane: PaneKey,
+    image: Arc<Image>,
+    viewer: Viewer,
+}
+
+impl Shows for Workspace {
+    fn viewer(&mut self) -> Option<&mut Viewer> {
+        self.picture.as_mut().map(|open| &mut open.viewer)
+    }
+
+    fn close_picture(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.picture = None;
+        cx.notify();
+    }
+}
+
 impl Workspace {
+    fn open_viewer_picture(
+        &mut self,
+        pane: &PaneKey,
+        image: &Arc<Image>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The pane has painted it, so it is decoded.
+        let Some(decoded) = image.clone().get_render_image(window, cx) else {
+            return;
+        };
+        let size = natural(&decoded, window);
+        self.picture = Some(OpenPicture {
+            pane: pane.clone(),
+            image: image.clone(),
+            viewer: Viewer::new(decoded, size, window),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn viewer_picture_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let taken = self.picture_key(key, window, cx);
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+        taken
+    }
+
+    /// The picture follows its file like the pane does, and goes with it.
+    pub(super) fn render_viewer_picture(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.picture.as_ref()?;
+        let shown = self
+            .selected_model()
+            .filter(|_| self.destination == Destination::Screens)
+            .is_some_and(|model| {
+                let mut panes = model.displayed_panes().into_iter();
+                panes.any(|pane| model.pane_key(&pane) == open.pane)
+            });
+        let now = self.viewers.get(&open.pane).filter(|_| shown);
+        let Some(Shown::Image(now)) = now.and_then(|entry| entry.shown.as_ref()) else {
+            self.picture = None;
+            return None;
+        };
+        let changed = (!Arc::ptr_eq(now, &open.image)).then(|| now.clone());
+        // Until the new one is decoded the old one stays.
+        let decoded = changed.and_then(|now| {
+            let decoded = now.clone().use_render_image(window, cx)?;
+            Some((now, decoded))
+        });
+        if let Some(((now, decoded), open)) = decoded.zip(self.picture.as_mut()) {
+            open.viewer.view.replace(natural(&decoded, window));
+            open.viewer.image = decoded;
+            open.image = now;
+        }
+        self.picture_viewer(window, cx)
+    }
+
     /// The viewer record of a pane of the shown Screen.
     fn viewer_source(&self, pane: &str) -> Option<ViewerSource> {
         self.selected_model()?
@@ -748,9 +834,18 @@ impl Workspace {
                     .justify_center()
                     .child(
                         img(image.clone())
+                            .id(SharedString::from(format!("viewer-picture-{key}")))
+                            .debug_selector(|| "viewer-picture".into())
                             .max_w_full()
                             .max_h_full()
-                            .object_fit(ObjectFit::Contain),
+                            .object_fit(ObjectFit::Contain)
+                            .cursor_pointer()
+                            .on_click({
+                                let (key, image) = (key.clone(), image.clone());
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_viewer_picture(&key, &image, window, cx)
+                                })
+                            }),
                     )
                     .into_any_element(),
                 (Some(Shown::Text(lines)), None) => self.render_source_lines(

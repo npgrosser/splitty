@@ -2203,6 +2203,135 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
     });
 }
 
+/// The picture of a file over the window follows its file and its pane.
+#[test]
+fn the_picture_of_a_viewer_pane_opens_over_the_window() {
+    use super::chrome::view_tests::click;
+    use super::picture::Shows as _;
+    use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
+    let png = |width, height| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(width, height, image::Rgba([9, 90, 9, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    };
+    with_view(|window, view| {
+        let mut model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
+        let source = model.lifecycle_token();
+        let connection = source.connection_id();
+        model
+            .source_mut(source.source_id())
+            .unwrap()
+            .apply_snapshot(
+                connection,
+                &serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                    "id":"work","revision":3,"root":side_by_side(),"floating":no_floats(),
+                    "panes":{
+                        "p0":{"id":"p0","sessionId":"s0"},
+                        "p1":{"id":"p1","role":"viewer","viewer":{
+                            "source":{"kind":"file","path":"/srv/shot.png"},
+                            "originPaneId":"p0","revision":1
+                        }}
+                    },
+                    "sessions":{"s0":{"id":"s0","status":"running"}}
+                }}),
+            )
+            .unwrap();
+        let mut receiver = setup(window, &view, model);
+        let draw = |window: &mut VisualTestContext| {
+            for _ in 0..3 {
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                window.run_until_parked();
+            }
+        };
+        let arrive = |window: &mut VisualTestContext, version: &str, content: Option<Vec<u8>>| {
+            window.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.sync_viewers(cx);
+                    let source = view.selected_model().unwrap().source_token();
+                    let content = match content {
+                        Some(bytes) => ViewerContent::Document {
+                            version: version.into(),
+                            bytes: bytes.into(),
+                        },
+                        None => ViewerContent::Failed {
+                            code: "not_found".into(),
+                            error: String::new(),
+                        },
+                    };
+                    let pane = "p1".into();
+                    view.viewer_update(
+                        ViewerUpdate {
+                            source,
+                            pane,
+                            content,
+                        },
+                        cx,
+                    );
+                });
+            });
+            draw(window);
+        };
+        let scale = |window: &mut VisualTestContext| {
+            window.update(|_, cx| {
+                view.update(cx, |view, _| view.viewer().map(|open| open.view.scale()))
+            })
+        };
+        assert!(!inputs(&press(window, &mut receiver, "a")).is_empty());
+        arrive(window, "1", Some(png(6000, 1200)));
+        assert!(scale(window).is_none());
+        click(window, "viewer-picture");
+        draw(window);
+        let fit = scale(window).expect("open");
+        assert!(fit < 1., "{fit}");
+
+        // A terminal that has the keyboard gets nothing of it.
+        let to_terminal = |window: &mut VisualTestContext| {
+            window.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    let source = view.selected_model().unwrap().source_token();
+                    let mut source = view
+                        .model
+                        .as_mut()
+                        .unwrap()
+                        .source_mut(source.source_id())
+                        .unwrap();
+                    source.focus_pane("p0");
+                    drop(source);
+                    view.focus_current(window, cx);
+                });
+            });
+            draw(window);
+        };
+        to_terminal(window);
+        assert!(inputs(&press(window, &mut receiver, "+ a")).is_empty());
+        assert!(scale(window).unwrap() > fit);
+        press(window, &mut receiver, "0");
+        draw(window);
+        click(window, "agent-picture");
+        assert_eq!(scale(window), Some(1.));
+
+        // The file is written again, with another shape.
+        press(window, &mut receiver, "0");
+        arrive(window, "2", Some(png(3000, 3000)));
+        let bounds = window.debug_bounds("agent-picture").unwrap();
+        assert!((bounds.size.width / bounds.size.height - 1.).abs() < 0.01);
+
+        assert!(inputs(&press(window, &mut receiver, "escape")).is_empty());
+        draw(window);
+        assert!(scale(window).is_none() && window.debug_bounds("agent-picture").is_none());
+        assert!(!inputs(&press(window, &mut receiver, "a")).is_empty());
+
+        // Without its file there is nothing to show.
+        click(window, "viewer-picture");
+        draw(window);
+        assert!(scale(window).is_some());
+        arrive(window, "3", None);
+        assert!(scale(window).is_none());
+    });
+}
+
 #[test]
 fn agent_chat_jumps_to_prompts() {
     use super::chrome::view_tests::click;

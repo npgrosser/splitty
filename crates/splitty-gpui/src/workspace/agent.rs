@@ -7,6 +7,7 @@ mod menu;
 mod picture;
 mod prompt;
 mod typing;
+use super::picture::Shows as _;
 use super::*;
 use agentctl_protocol::{
     ActivityStatus, Address, AuthorKind, ConversationRole, Entry, Phase, Session, SessionState,
@@ -482,7 +483,8 @@ pub(super) struct Panel {
     media: media::Media,
     pending: Vec<Pending>,
     images: HashMap<String, Arc<gpui_kit::RenderImage>>,
-    viewer: Option<picture::Viewer>,
+    viewer: Option<crate::workspace::picture::Viewer>,
+    picture_load: Option<gpui::Task<()>>,
     /// Records of messages from here.
     settled: HashSet<String>,
     /// Drafts with a message that may have arrived. They need a click until
@@ -633,6 +635,7 @@ impl Panel {
             pending: Vec::new(),
             images: HashMap::new(),
             viewer: None,
+            picture_load: None,
             settled: HashSet::new(),
             doubtful: HashSet::new(),
             compact: false,
