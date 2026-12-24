@@ -251,3 +251,83 @@ fn bad_dimensions_or_excessive_work_fall_back_to_legacy_replay() {
     vt.feed(b"\x1b[4hX\x1b[65535b", 0);
     assert!(vt.snapshot().is_none());
 }
+
+/// A narrower client wraps every cell a snapshot paints, so a row must not be
+/// filled up to the width it had.
+#[test]
+fn rows_are_not_padded_to_the_width_of_the_snapshot() {
+    let mut source = VirtualTerminal::new(40, 8, 1 << 20);
+    source.feed(
+        b"\x1b[1;34mdoc\x1b[0m\r\nabc  \r\n\x1b[44m          \x1b[0m\r\n",
+        0,
+    );
+    // Wide characters, a full row that wraps into a blank one, the bottom row.
+    source.feed("\u{6f22}\u{5b57}\r\n".as_bytes(), 0);
+    source.feed("x".repeat(41).as_bytes(), 0);
+    source.feed(b"\x08 \r\n$ ", 0);
+    let snapshot = String::from_utf8(source.snapshot().expect("snapshot")).expect("utf8");
+    compare(&source, &replay(&source));
+    for text in [
+        "doc\x1b[0m\r\n",
+        "\r\nabc\r\n",
+        // The colored cells are content and stay.
+        "\x1b[44m \x1b[9b\x1b[49m\r\n",
+        "\r\n\u{6f22}\u{5b57}\r\n",
+        // The blank row keeps the cell that commits the wrap.
+        "x\x1b[39b \r\n$",
+    ] {
+        assert!(snapshot.contains(text), "{text:?} in {snapshot:?}");
+    }
+}
+
+/// Any blank cell left at the end of a row wraps in a client one column
+/// narrower than it, in the bottom row as well.
+#[test]
+fn short_padding_is_dropped_from_every_row() {
+    for (live, rows) in [
+        ("123456789\r\nB", "123456789\r\nB\r\n\x1b"),
+        ("\r\n\r\n\r\n123456\x1b[2;2H", "\r\n123456\x1b"),
+        ("\r\n\r\n\r\n123456789\x1b[2;2H", "\r\n123456789\x1b"),
+    ] {
+        let mut source = VirtualTerminal::new(10, 4, 1 << 20);
+        source.feed(live.as_bytes(), 0);
+        let snapshot = String::from_utf8(source.snapshot().expect("snapshot")).expect("utf8");
+        assert!(snapshot.contains(rows), "{rows:?} in {snapshot:?}");
+        compare(&source, &replay(&source));
+    }
+}
+
+/// REP repeats the character a client printed last, which a snapshot must
+/// leave as the one before the cursor and not as the end of another row.
+#[test]
+fn a_snapshot_ends_with_the_character_that_was_printed_last() {
+    for (live, last) in [
+        ("AB", "\x1b[1;2H\x1b[0mB"),
+        ("A ", "\x1b[1;2H\x1b[0m "),
+        ("A\x1b[1m \x1b[", "\x1b[1;2H\x1b[0;1m "),
+        (
+            "\x1b[4;1Hstatus\x1b[1;1H\u{6f22}",
+            "\x1b[1;1H\x1b[0m\u{6f22}",
+        ),
+    ] {
+        let mut source = VirtualTerminal::new(10, 4, 1 << 20);
+        source.feed(live.as_bytes(), 0);
+        let snapshot = String::from_utf8(source.snapshot().expect("snapshot")).expect("utf8");
+        let (_, after) = snapshot.rsplit_once(last).expect("printed again");
+        // Only the state of the pen and the modes follows.
+        assert!(!after.contains('H'), "{snapshot:?}");
+        compare(&source, &replay(&source));
+    }
+    // A moved cursor stands behind no printed character, and without autowrap
+    // it stays on the one in the last column. Nothing is written.
+    for (live, cursor) in [
+        ("A\x1b[2;5H", "\x1b[2;5H"),
+        ("\x1b[?7labcdefgh\u{6f22}", "\x1b[1;10H"),
+    ] {
+        let mut source = VirtualTerminal::new(10, 4, 1 << 20);
+        source.feed(live.as_bytes(), 0);
+        let snapshot = String::from_utf8(source.snapshot().expect("snapshot")).expect("utf8");
+        assert!(snapshot.contains(cursor), "{snapshot:?}");
+        compare(&source, &replay(&source));
+    }
+}

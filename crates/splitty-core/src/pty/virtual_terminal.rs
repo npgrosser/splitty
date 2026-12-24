@@ -28,6 +28,9 @@ struct Screen {
     terminal: Terminal,
     utf8: Vec<u8>,
     history_bytes: usize,
+    // The last operation printed a character. Only then is it defined what a
+    // following REP repeats.
+    printed: bool,
 }
 
 fn supported(cols: u16, rows: u16) -> bool {
@@ -49,6 +52,7 @@ impl VirtualTerminal {
             .expect("validated dimensions"),
             utf8: Vec::new(),
             history_bytes: history_bytes.min(MAX_SNAPSHOT / 2),
+            printed: false,
         });
         Self {
             modes: ModeTracker::new(),
@@ -168,6 +172,11 @@ impl Screen {
                     return false;
                 };
                 work = left;
+                match &op {
+                    Function::Print(_) | Function::Rep(_) => self.printed = true,
+                    Function::Sgr(_) => {}
+                    _ => self.printed = false,
+                }
                 if let Function::Print(text) = op {
                     // Ghostty keeps presentation selectors on the preceding
                     // cell. avt would advance a column for each one. Keep
@@ -202,6 +211,7 @@ impl Screen {
                     self.utf8.extend_from_slice(chunk.invalid());
                 } else {
                     self.terminal.execute(self.parser.feed("\u{fffd}"));
+                    self.printed = true;
                 }
             }
         }
@@ -287,7 +297,7 @@ impl Screen {
         }
         // avt encodes cursor positions as DECRSPS, unsupported by libghostty
         // 1.0. Convert the generated records (including saved cursors) to CUP.
-        let dump = self.terminal.dump();
+        let dump = without_padding(self.terminal.dump(), primary);
         let mut rest = dump.as_str();
         let mut screen = primary;
         while let Some(dcs) = rest.find('\u{90}') {
@@ -320,13 +330,79 @@ impl Screen {
                 style(out, cell.pen());
                 write!(out, "{}", cell.char()).ok()?;
             } else {
-                write!(out, "\x1b[{row};{col}H").ok()?;
+                // The live cursor is the last record. The client remembers what
+                // it printed last, so print that character again in its place.
+                // Without autowrap the cursor can stand on it in the last column.
+                let on_edge = col == self.terminal.size().0 && after.contains("\x1b[?7l");
+                let last = (self.printed && !on_edge && !after.contains('\u{90}'))
+                    .then(|| screen.row(row.checked_sub(1)?))
+                    .flatten()
+                    .and_then(|line| line.cells().get(..col.checked_sub(1)?))
+                    .and_then(|cells| cells.iter().rfind(|cell| cell.width() != 0));
+                if let Some(cell) = last {
+                    let start = col - usize::from(cell.width());
+                    write!(out, "\x1b[{row};{start}H").ok()?;
+                    style(out, cell.pen());
+                    write!(out, "{}", cell.char()).ok()?;
+                } else {
+                    write!(out, "\x1b[{row};{col}H").ok()?;
+                }
             }
             rest = after;
         }
         out.extend_from_slice(rest.as_bytes());
         Some(())
     }
+}
+
+/// avt paints the rows of the primary screen up to their right edge. A client
+/// that then shows the terminal narrower would wrap this padding into blank
+/// rows. A row without text keeps one blank cell: it commits the wrap of a full
+/// row above it.
+fn without_padding(dump: String, primary: avt::Screen<'_>) -> String {
+    // The primary screen comes first and ends before the first cursor record.
+    let end = dump.find('\u{90}').unwrap_or(dump.len());
+    let (mut rest, after) = dump.split_at(end);
+    let mut out = String::with_capacity(dump.len());
+    for row in primary.visible_rows().filter(|row| !row.wraps_to_next()) {
+        let blank = row
+            .cells()
+            .iter()
+            .rev()
+            .take_while(|cell| {
+                // The second half of a wide character is part of the text.
+                cell.width() != 0 && cell.char() == ' ' && cell.pen().is_default()
+            })
+            .count();
+        let kept = if blank == row.cells().len() { " " } else { "" };
+        // As avt encodes a run of one character.
+        let padding = match blank {
+            0..=5 => " ".repeat(blank),
+            _ => format!(" \x1b[{}b", blank - 1),
+        };
+        let Some((line, next)) = rest.split_once("\r\n") else {
+            // The bottom row has no line break. What follows it are control
+            // sequences without a space, so the last padding is this row's.
+            if let Some(at) = rest.rfind(&padding).filter(|_| blank > 0) {
+                out.push_str(&rest[..at]);
+                out.push_str(kept);
+                rest = &rest[at + padding.len()..];
+            }
+            break;
+        };
+        match line.strip_suffix(&padding).filter(|_| blank > 0) {
+            Some(text) => {
+                out.push_str(text);
+                out.push_str(kept);
+            }
+            None => out.push_str(line),
+        }
+        out.push_str("\r\n");
+        rest = next;
+    }
+    out.push_str(rest);
+    out.push_str(after);
+    out
 }
 
 // Limit the temporary operation list built by avt for alternating styles.
