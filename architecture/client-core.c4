@@ -27,6 +27,7 @@ model {
     owned_service -> splitty.transport.budget 'Preserve charged host progress ownership'
     owned_service -> splitty.transport.wire 'Return existing typed host progress envelopes'
     owned_service -> splitty.transport.queue 'Cancel startup while retaining its cleanup future'
+    owned_service -> splitty.transport.codec 'Script a helper that falls silent in tests'
     owned_service -> splitty.core.protocol 'Verify the helper mux version'
     native_workspace -> owned_service 'Open and join local and deliberately requested host streams through existing service ownership'
     native_workspace -> client_hub 'Schedule owner-bound host metadata jobs and passive directory updates independently of terminal and settings streams'

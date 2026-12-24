@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use splitty_client_core::agent::Shown;
 use splitty_client_core::workspace::WindowWorkspace;
+use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -629,6 +630,62 @@ fn quit_closes_the_window_after_its_assessment() {
         );
         assert!(!quits(Some((screen, true))), "a question comes first");
         assert!(!quits(Some((CloseTarget::Window, false))));
+
+        // The service ends before it has approved the close, as after a start
+        // that failed.
+        update(window, &view, |workspace, window, cx| {
+            workspace.stopping = std::sync::Arc::default();
+            let (worker, mut updates) = mpsc::channel(1);
+            let mut ends = |workspace: &mut Workspace| {
+                workspace.poll(None, &mut updates, window, cx);
+                workspace.stopping.load(Ordering::Acquire)
+            };
+            assert!(!ends(workspace));
+            drop(worker);
+            assert!(!ends(workspace), "its cleanup goes on");
+            workspace.worker_finished.store(true, Ordering::Release);
+            assert!(ends(workspace));
+        });
+    });
+}
+
+/// Three tabs are being closed when the user asks to quit, and stays.
+#[test]
+fn a_cancelled_quit_says_which_tabs_stayed_open() {
+    with_view(|window, view| {
+        let panes = ["p0", "p1", "p2"];
+        let model = model(tabs(&panes, "p0"), no_floats(), &panes, "p0");
+        let screen = model.shown_key().unwrap().screen_id().to_owned();
+        let _receiver = setup(window, &view, model);
+        update(window, &view, |workspace, window, cx| {
+            let model = workspace.local_model().unwrap();
+            let plan = |target| model.assess_close(1, target).unwrap();
+            let [first, second, third] = panes.map(|pane| {
+                plan(CloseTarget::Pane {
+                    screen: screen.clone(),
+                    pane: pane.to_owned(),
+                })
+            });
+            let quit = plan(CloseTarget::Window);
+            workspace.pending_close = Some(super::PendingClose {
+                plan: first,
+                prompting: false,
+                queued: [second, third].into(),
+                confirmed: true,
+            });
+            let prompt = super::ClosePrompt {
+                title: "Quit",
+                detail: "",
+                answers: &["Keep open", "Close"],
+            };
+            workspace.prompt_close(quit, Default::default(), prompt, window, cx);
+        });
+        window.simulate_prompt_answer("Keep open");
+        window.run_until_parked();
+        update(window, &view, |workspace, _, _| {
+            assert_eq!(workspace.status, "2 tabs stayed open");
+            assert!(workspace.pending_close.is_none());
+        });
     });
 }
 

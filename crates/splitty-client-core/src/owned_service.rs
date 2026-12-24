@@ -403,6 +403,18 @@ impl OwnedService {
                 .map(Client::from_owned),
         }
     }
+    /// A service that stands still is waited for, but not once the app ends.
+    pub async fn first_client(&self, stop: &AtomicBool) -> io::Result<Client> {
+        let stopped = async {
+            while !stop.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(16)).await;
+            }
+        };
+        tokio::select! { biased;
+            client = self.connect() => client,
+            _ = stopped => Err(io::ErrorKind::Interrupted.into()),
+        }
+    }
     pub async fn host_stream(
         &self,
         target: SshTarget,
@@ -656,6 +668,71 @@ mod tests {
             assert!(WslLaunch::new(distro.into(), binary.into(), Some(config.into())).is_err());
         }
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_app_that_ends_does_not_wait_for_its_first_stream() {
+        use splitty_transport::{
+            codec::{self, Frame},
+            wire::Kind,
+        };
+        let ready = wire::Ready {
+            generation: 1,
+            instance: "a".repeat(32),
+            mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
+            purpose: wire::Purpose::Owner,
+            limits: wire::Limits::default(),
+        };
+        let hello = wire::Hello {
+            transport_version: wire::VERSION,
+        };
+        // The service accepts the app and then its first stream, in frames that
+        // do not depend on what the app says. After that it is silent.
+        let mut accepted = wire::MAGIC.to_vec();
+        codec::write(&mut accepted, &Frame::json(Kind::Accept, &hello).unwrap())
+            .await
+            .unwrap();
+        let stream = [&1_u32.to_be_bytes()[..], &accepted].concat();
+        codec::write(&mut accepted, &Frame::json(Kind::Ready, &ready).unwrap())
+            .await
+            .unwrap();
+        let mut first = Vec::new();
+        let chunk = Frame::data(Kind::Binary, wire::Delivery::new(1), &stream).unwrap();
+        codec::write(&mut first, &chunk).await.unwrap();
+
+        let scratch = std::env::temp_dir().join(format!("splitty-silent-{}", Uuid::new_v4()));
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("accepted"), &accepted).unwrap();
+        std::fs::write(scratch.join("first"), &first).unwrap();
+        let mut command = tokio::process::Command::new("python3");
+        let service = "import os, sys
+os.chdir(sys.argv[1])
+os.write(1, open('accepted', 'rb').read())
+seen = b''
+while b'\"open\"' not in seen: seen += os.read(0, 4096)
+os.write(1, open('first', 'rb').read())
+open('silent', 'w').close()
+while os.read(0, 4096): pass";
+        command.args(["-I", "-c", service]).arg(&scratch);
+        let stop = Arc::new(AtomicBool::new(false));
+        let service = OwnedService::start_owner(command, false, &stop)
+            .await
+            .unwrap();
+        let ended = async {
+            while !scratch.join("silent").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Longer than any deadline of a handshake that has yet to begin.
+            tokio::time::sleep(wire::HANDSHAKE_TIMEOUT + Duration::from_millis(500)).await;
+            stop.store(true, Ordering::Release);
+            tokio::time::Instant::now()
+        };
+        let (client, asked) = tokio::join!(service.first_client(&stop), ended);
+        assert_eq!(client.err().unwrap().kind(), io::ErrorKind::Interrupted);
+        service.close().await.unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(3));
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn worker_stop_during_startup_joins_only_its_owned_child() {

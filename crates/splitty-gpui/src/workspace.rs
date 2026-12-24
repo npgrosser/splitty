@@ -3453,6 +3453,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let request_id = plan.request_id;
+        // Only the end of the app comes before a close that the service has
+        // yet to confirm. The tabs that were to follow it then stay open.
+        let earlier = self.pending_close.take();
+        let left = earlier.map_or(0, |earlier| earlier.queued.len());
         self.pending_close = Some(PendingClose {
             plan,
             prompting: true,
@@ -3487,6 +3491,7 @@ impl Workspace {
                     .unwrap_or_default();
                 match decision {
                     Ok(Some(plan)) => this.submit_close_queued(plan, true, queued, cx),
+                    Ok(None) if left > 0 => this.status = tabs_stayed_open(left),
                     Ok(None) => {}
                     Err(error) => this.status = error,
                 }
@@ -5569,16 +5574,20 @@ impl Workspace {
         self.flush_visible(cx);
         self.flush_resizes(cx);
         self.flush_scheme();
-        if updates.ended() && self.cleanup_complete.load(Ordering::Acquire) {
-            if let Some(pending) = self.pending_close.take() {
-                if pending.plan.target == CloseTarget::Window {
-                    self.stop();
-                    cx.quit();
-                } else {
-                    self.status = "Local service ended after close cleanup".into();
-                    self.focus_current(window, cx);
-                    cx.notify();
-                }
+        if updates.ended() {
+            let quits = (self.pending_close.as_ref())
+                .is_some_and(|pending| pending.plan.target == CloseTarget::Window);
+            let clean = self.cleanup_complete.load(Ordering::Acquire);
+            if quits && (clean || self.worker_finished.load(Ordering::Acquire)) {
+                // Nobody is left to approve it, also where the service has
+                // never answered.
+                self.pending_close = None;
+                self.stop();
+                cx.quit();
+            } else if clean && self.pending_close.take().is_some() {
+                self.status = "Local service ended after close cleanup".into();
+                self.focus_current(window, cx);
+                cx.notify();
             }
         }
         (processed == 64 || bytes >= 256 * 1024, processed)

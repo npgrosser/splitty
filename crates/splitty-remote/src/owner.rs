@@ -51,7 +51,6 @@ pub struct Owner {
     pid: Option<u32>,
     routes: Arc<Mutex<Routes>>,
     assignment: admission::Assignment,
-    ending: watch::Sender<bool>,
     exited: watch::Receiver<bool>,
     completion: Arc<Mutex<Option<CleanupResult>>>,
 }
@@ -104,7 +103,6 @@ impl Owner {
             pid,
             routes: routes.clone(),
             assignment,
-            ending: watch::channel(false).0,
             exited: exit,
             completion: completion.clone(),
         });
@@ -157,9 +155,15 @@ impl Owner {
         self.sender.context().is_closed()
     }
     /// The app ends. Until then a helper that stands still is waited for,
-    /// since its end would be that of every terminal; from now on not for long.
+    /// since its end would be that of every terminal. From now on it has a
+    /// moment for all that is still open, whatever that waits for. Then the
+    /// supervisor ends it.
     pub fn end_soon(&self) {
-        self.ending.send_replace(true);
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wire::HANDSHAKE_TIMEOUT).await;
+            sender.close();
+        });
     }
     /// Close the carrier and wait for the owned helper to be reaped. Dropping
     /// this wait leaves the supervisor running with its worker/admission slots.
@@ -318,8 +322,6 @@ impl Owner {
             relay: Some(relay),
             released: release,
             capacity: capacity.clone(),
-            owner: self.sender.clone(),
-            ending: self.ending.subscribe(),
             cleaning: false,
         };
         let (mut read, mut write) = tokio::io::split(service);
@@ -341,7 +343,9 @@ impl Owner {
             result => {
                 let error = result.err().unwrap_or_else(broken);
                 drop((read, write));
-                let _ = connection.finish().await;
+                // The cleanup goes on without this wait, so that a helper
+                // that stands still does not keep the caller from ending.
+                let _ = tokio::time::timeout(wire::HANDSHAKE_TIMEOUT, connection.finish()).await;
                 // A failure that the stream itself has reported says more.
                 return Err(match refused.get() {
                     Some(why) if error.kind() == io::ErrorKind::UnexpectedEof => {
@@ -484,8 +488,6 @@ pub struct Connection {
     relay: Option<JoinHandle<()>>,
     released: watch::Receiver<bool>,
     capacity: Arc<Mutex<Capacity>>,
-    owner: Sender,
-    ending: watch::Receiver<bool>,
     cleaning: bool,
 }
 impl Connection {
@@ -528,8 +530,6 @@ impl Connection {
         let relay = self.relay.take();
         let mut released = self.released.clone();
         let capacity = self.capacity.clone();
-        let owner = self.owner.clone();
-        let mut ending = self.ending.clone();
         async move {
             let _capacity = capacity;
             let result = match peer {
@@ -539,24 +539,9 @@ impl Connection {
             if let Some(relay) = relay {
                 let _ = relay.await;
             }
-            let given_up = async {
-                if ending.wait_for(|ending| *ending).await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-                tokio::time::sleep(wire::HANDSHAKE_TIMEOUT).await;
-            };
-            tokio::select! { biased;
-                _ = released.wait_for(|done| *done) => return result,
-                _ = given_up => {}
-            }
-            // The app ends and its helper does not confirm. The bridge
-            // supervisor reaps the helper before releasing routes.
-            owner.close();
+            // From the helper, or from the supervisor once it has ended.
             let _ = released.wait_for(|done| *done).await;
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "embedded stream cleanup timed out; helper stopped",
-            ))
+            result
         }
     }
     pub async fn finish(mut self) -> io::Result<()> {
@@ -612,8 +597,6 @@ mod tests {
                 opening: None,
                 stream: None,
             })),
-            owner: physical.sender.clone(),
-            ending: watch::channel(false).1,
             cleaning: false,
         };
         codec::write(
@@ -666,23 +649,25 @@ mod tests {
             Peer::start(br, bw, &ready, queue::Context::default()),
         )
     }
-    #[tokio::test]
-    async fn host_open_carries_only_its_explicit_update_and_keeps_cancellation_owned() {
-        let (physical, mut helper) = peers();
-        let (_exit, exited) = watch::channel(true);
-        let owner = Arc::new(Owner {
+    /// Whose helper is the other end of `physical`.
+    fn owner(physical: &Peer) -> Owner {
+        Owner {
             sender: physical.sender.clone(),
             mux: 1,
             pid: None,
-            routes: Arc::new(Mutex::new(Routes::default())),
+            routes: Arc::default(),
             assignment: admission::Assignment::new(
                 admission::Backend::new(),
                 admission::Domain::new(),
             ),
-            ending: watch::channel(false).0,
-            exited,
+            exited: watch::channel(true).1,
             completion: Arc::new(Mutex::new(Some(Ok(())))),
-        });
+        }
+    }
+    #[tokio::test]
+    async fn host_open_carries_only_its_explicit_update_and_keeps_cancellation_owned() {
+        let (physical, mut helper) = peers();
+        let owner = Arc::new(owner(&physical));
         for update in [false, true, false] {
             let context = queue::Context::default();
             let pending_context = context.clone();
@@ -733,20 +718,7 @@ mod tests {
     #[tokio::test]
     async fn an_open_that_the_helper_has_not_begun_with_is_asked_again() {
         let (mut physical, mut helper) = peers();
-        let (_exit, exited) = watch::channel(true);
-        let owner = Owner {
-            sender: physical.sender.clone(),
-            mux: 1,
-            pid: None,
-            routes: Arc::new(Mutex::new(Routes::default())),
-            assignment: admission::Assignment::new(
-                admission::Backend::new(),
-                admission::Domain::new(),
-            ),
-            ending: watch::channel(false).0,
-            exited,
-            completion: Arc::new(Mutex::new(Some(Ok(())))),
-        };
+        let owner = owner(&physical);
         let budget = queue::Context::default().budget;
         let answers = async {
             // Others are pending twice, then an older helper has no room.
@@ -785,12 +757,22 @@ mod tests {
         helper.shutdown().await;
     }
 
+    /// The helper stands still and confirms neither a stream that ends nor
+    /// one that never began.
     #[tokio::test(start_paused = true)]
     async fn missing_stream_cleanup_ends_the_helper_only_with_the_app() {
         for drop_connection in [false, true] {
             let (physical, helper) = peers();
+            let owner = owner(&physical);
+            let started = tokio::time::Instant::now();
+            let opened = owner
+                .open_context(None, false, queue::Context::default(), |_| {})
+                .await;
+            assert_eq!(opened.err().unwrap().kind(), io::ErrorKind::TimedOut);
+            assert!(started.elapsed() <= 2 * wire::HANDSHAKE_TIMEOUT);
+            assert_eq!(owner.stream_count(), 1, "its cleanup goes on");
+
             let (release, released) = watch::channel(false);
-            let (end, ending) = watch::channel(false);
             let capacity = Arc::new(Mutex::new(Capacity {
                 opening: None,
                 stream: None,
@@ -804,8 +786,6 @@ mod tests {
                 relay: None,
                 released,
                 capacity,
-                owner: physical.sender.clone(),
-                ending,
                 cleaning: false,
             };
             let waiter = tokio::spawn(async move {
@@ -816,11 +796,11 @@ mod tests {
                     connection.finish().await
                 }
             });
-            // The helper stands still, and with it every terminal it owns.
+            // With the helper every terminal it owns would end.
             tokio::time::sleep(Duration::from_secs(600)).await;
             assert!(!physical.sender.context().is_closed());
             // An app that ends waits a little longer, using virtual time.
-            end.send_replace(true);
+            owner.end_soon();
             let started = tokio::time::Instant::now();
             let mut closing = physical.sender.context().closing();
             closing.wait_for(|closed| *closed).await.unwrap();
@@ -829,19 +809,10 @@ mod tests {
                 retained.upgrade().is_some(),
                 "deadline cannot release unconfirmed capacity"
             );
-            if !drop_connection {
-                assert!(!waiter.is_finished());
-            }
+            assert_eq!(waiter.is_finished(), drop_connection);
             // Models the supervisor's notification only after observed helper exit.
             release.send_replace(true);
-            if !drop_connection {
-                assert_eq!(
-                    waiter.await.unwrap().unwrap_err().kind(),
-                    io::ErrorKind::TimedOut
-                );
-            } else {
-                waiter.await.unwrap().unwrap();
-            }
+            waiter.await.unwrap().unwrap();
             while retained.upgrade().is_some() {
                 tokio::task::yield_now().await;
             }
@@ -865,8 +836,6 @@ mod tests {
                 opening: None,
                 stream: None,
             })),
-            owner: physical.sender.clone(),
-            ending: watch::channel(false).1,
             cleaning: false,
         };
         connection.finish().await.unwrap();

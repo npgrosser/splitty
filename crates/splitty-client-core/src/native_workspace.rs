@@ -1699,7 +1699,7 @@ async fn run_service_with_presence(
 ) -> anyhow::Result<()> {
     let service = service.into();
     let updates = Outbox::new(updates);
-    let client = match service.connect().await {
+    let client = match service.first_client(&stop).await {
         Ok(client) => client,
         Err(error) => {
             return finish_owned_run(service, Err(error.into()), Ok(()), &cleanup_complete, &stop)

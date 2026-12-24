@@ -2977,7 +2977,8 @@ export interface StopDaemonInstance { instance: string; }
  * transport phase such as `connecting`, repeated as a pulse), then send
  * remote.ready before mux.welcome. Liveness is the carrier's: Ping every 15 s
  * while none is unanswered, the connection ends at a check that finds no
- * matching Pong for 30 s; session messages carry no heartbeat.
+ * matching Pong for 30 s; session messages carry no heartbeat. The link
+ * between the desktop app and its own service has no such deadline.
  * Golden bytes: native-transport-v1.json.
  */
 export const NativeFrameKind = {
