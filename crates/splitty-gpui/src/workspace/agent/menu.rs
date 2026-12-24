@@ -178,7 +178,10 @@ impl Workspace {
         let Some(source) = self.model_for_source(route.source_token().source_id()) else {
             return (None, None);
         };
-        let title = source.snapshot().and_then(|state| {
+        // Its Screen need not be the one in sight.
+        let screen = source.screen_for(route.pane_id());
+        let screen = screen.and_then(|id| source.screen(id)?.snapshot());
+        let title = screen.and_then(|state| {
             let mut panes = state.panes.iter();
             let (_, pane) = panes.find(|(id, _)| id.as_str() == route.pane_id())?;
             pane.title.clone()

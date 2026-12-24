@@ -2135,6 +2135,42 @@ fn the_terminal_comes_back_when_the_agent_has_ended() {
 }
 
 #[test]
+fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
+    with_view(|window, view| {
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let screens = model.ui_test_local_screens_fixture(&["a", "b"]).unwrap();
+        let owner = model.lifecycle_token();
+        let source = owner.source_id();
+        for session in ["s-a", "s-b"] {
+            let mut source = model.source_mut(source).unwrap();
+            source.observe_attached(owner.connection_id(), session);
+        }
+        let _receiver = setup(window, &view, model.clone());
+        let panel = update(window, &view, |w, window, cx| {
+            w.toggle_focused_agent(window, cx);
+            w.panes.values().find_map(|p| p.agent.clone()).unwrap()
+        });
+        // The agent goes on while the user looks at another Screen.
+        let title = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+            "id":"a","revision":2,
+            "root":{"type":"slot","id":"slot-a","paneIds":["p-a"],"activePaneId":"p-a"},
+            "panes":{"p-a":{"id":"p-a","sessionId":"s-a","title":"check the exporter"}},
+            "sessions":{"s-a":{"id":"s-a","status":"running"}}
+        }});
+        let mut local = model.source_mut(source).unwrap();
+        local.apply_snapshot(owner.connection_id(), &title).unwrap();
+        drop(local);
+        model.select(owner, &screens[1]).unwrap();
+        update(window, &view, |w, window, cx| {
+            w.reconcile(model, window, cx)
+        });
+        pass(window, 0);
+        let (title, _) = window.update(|_, cx| panel.read(cx).test_facts());
+        assert_eq!(title.as_deref(), Some("check the exporter"));
+    });
+}
+
+#[test]
 fn without_the_integration_nothing_of_the_agents_shows() {
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
