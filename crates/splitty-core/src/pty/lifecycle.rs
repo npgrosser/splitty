@@ -242,18 +242,20 @@ impl UnixChild {
         // direct signal already ended the leader. WNOWAIT keeps that exact PID
         // owned. Exit alone is insufficient: another group member might still
         // be alive but inaccessible. Accept only a complete, sole-leader list.
-        // A leader that the direct signal ends can still be on its way out
-        // when the group signal finds nobody to deliver to: its exit gets a
-        // moment to show. One that outlives the signal keeps the error.
-        let exited = (0..50).any(|attempt| {
+        // Processes that were just signalled can still be on their way out when
+        // the group signal finds nobody to deliver to, the leader as well as
+        // its children: they get a moment to leave. A process that outlives
+        // the signal keeps the error.
+        (0..50).any(|attempt| {
             if attempt > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            matches!(self.observe(), Ok(Some(_)))
-        });
-        if !exited {
-            return false;
-        }
+            matches!(self.observe(), Ok(Some(_))) && self.alone_in_group()
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn alone_in_group(&self) -> bool {
         let mut members: [nix::libc::pid_t; 2] = [0; 2];
         let size = i32::try_from(std::mem::size_of_val(&members)).expect("two PID buffer size");
         // SAFETY: the buffer is writable for exactly `size` bytes. libproc lists

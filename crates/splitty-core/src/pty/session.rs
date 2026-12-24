@@ -2658,6 +2658,8 @@ mod tests {
             r"printf '\033]7501;state=working:app=claude-code\007'; printf done; sleep 5",
         );
         assert!(wait_until(TIMEOUT, || text(&session.scrollback()).contains("done")).await);
+        // The output is in the scrollback a moment before the report counts.
+        assert!(wait_until(TIMEOUT, || session.program_status().record.is_some()).await);
         let root = session.program_status();
         let record = root.record.expect("a root record");
         assert_eq!(record.state, crate::pty::status::StatusState::Working);

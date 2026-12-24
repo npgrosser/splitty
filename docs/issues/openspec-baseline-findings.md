@@ -728,7 +728,8 @@ that area touches them.
   `pty::session::tests::managed_stop_escalates_and_retains_final_output` (`splitty-core`), where the first of two
   stops at once failed with "killpg owned leader group … with SIGKILL: EPERM". Darwin answers `killpg` with
   EPERM once the leader is a zombie; `group_has_only_exited_leader` (`pty/lifecycle.rs`) accepts that only for a
-  complete, sole-leader group. Not investigated.
+  complete, sole-leader group. Seen again on 2026-12-24. The likely cause is a child of the leader that had just
+  ended and was still listed in the group. The check now gives the whole group up to 100 ms to empty.
 - **Fixed (2026-11-14): the role-catalog test compared another test's SSH question.** Seen once, in the static
   release build (`framed_native_welcomes_before_replies_and_enforces_the_fixed_role_catalog`,
   `crates/splitty-server/src/http/tests/conformance.rs`): its snapshot of the local management state read
