@@ -1116,6 +1116,9 @@ impl Panel {
             }
         }
         if !filtered {
+            // All that wait go out together, so the last one has the button.
+            let last = pending.clone().rfind(|p| self.waits(p));
+            let last = last.filter(|_| self.live.now).map(|p| &p.entry.id);
             for p in pending {
                 list = list.child(centered(
                     column()
@@ -1128,6 +1131,29 @@ impl Panel {
                                     .gap_1()
                                     .pr(chrome_rems(42.))
                                     .child(caption(cx).child(label))
+                                    .when(
+                                        self.can_take_back(p) && last == Some(&p.entry.id),
+                                        |line| {
+                                            line.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "send-now-{}",
+                                                    p.entry.id
+                                                )))
+                                                .ghost()
+                                                .xsmall()
+                                                .debug_selector(|| "agent-send-now".into())
+                                                .icon(Icon::new(IconName::ArrowUp))
+                                                .label("Send now")
+                                                .tooltip(
+                                                    "Interrupt the agent, so that it takes up the \
+                                                 messages that wait",
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.send_now(window, cx)
+                                                })),
+                                            )
+                                        },
+                                    )
                                     .when(self.can_take_back(p), |line| {
                                         line.child(
                                             Button::new(SharedString::from(format!(

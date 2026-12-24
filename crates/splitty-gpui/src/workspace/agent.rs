@@ -1622,6 +1622,43 @@ impl Panel {
         .detach();
     }
 
+    /// End what the agent is doing, so that it takes up what waits.
+    fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.stage() != Stage::Chat {
+            return;
+        }
+        self.focus_draft(window, cx);
+        self.sending = true;
+        self.problem = None;
+        cx.notify();
+        let terminal = self.live.terminal.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = typing::send_now(terminal, cx).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let before = this.stage();
+                this.sending = false;
+                this.moved(before, window, cx);
+                this.problem = match result {
+                    Ok(true) => None,
+                    Ok(false) => Some("Not sent. The terminal does not offer it right now.".into()),
+                    Err(typing::Refusal::Draft) => {
+                        Some("Not sent. The terminal may have text that was not sent yet.".into())
+                    }
+                    Err(typing::Refusal::NotReady) => {
+                        Some("The terminal shows something else right now.".into())
+                    }
+                    Err(typing::Refusal::Unsent) => {
+                        Some("The terminal still shows a waiting message.".into())
+                    }
+                    Err(refusal) => Some(refusal.message().into()),
+                };
+                this.scan_soon(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The CLI took the message. If its record never appears here, it belongs
     /// to a conversation that the terminal no longer shows.
     fn expire(&self, id: String, cx: &mut Context<Self>) {

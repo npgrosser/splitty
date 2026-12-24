@@ -76,6 +76,8 @@ pub(super) struct Live {
     line: Option<Prompt>,
     /// The line has been missing for longer than a redraw takes.
     lost: bool,
+    /// The CLI offers to take up at once what waits.
+    pub now: bool,
     /// Kept open by the user, or after a message that did not get through.
     pub pinned: bool,
     /// Pinned by a message that did not get through, until one does.
@@ -117,6 +119,7 @@ impl Live {
             facts,
             line: None,
             lost: false,
+            now: false,
             pinned: false,
             failing: false,
             kept: false,
@@ -373,6 +376,10 @@ impl Panel {
         };
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
         let line = screen.as_ref().and_then(|s| prompt::find(&cli, s));
+        let now = cli == "claude" && screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
+        if std::mem::replace(&mut self.live.now, now) != now {
+            cx.notify();
+        }
         let dialog = screen
             .filter(|_| line.is_none())
             .and_then(|s| prompt::dialog(&cli, &s));

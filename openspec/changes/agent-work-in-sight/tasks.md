@@ -27,6 +27,10 @@
 - [x] 1.25 Send thumbnails and outputs of tools to another machine once instead of with every change (`bridge/server.rs`, in-process).
 - [x] 1.26 Enter counts while an earlier message is on its way (`command_tests.rs`, in-process).
 - [x] 1.27 Independent review of 1.21 to 1.26.
+- [x] 1.28 Copy the code of a block in a message (`command_tests.rs`, in-process).
+- [x] 1.29 Independent review of 1.28. The confirmation stood at every block of a message; it now belongs to one block and the code that was copied.
+- [x] 1.30 Let the agent take up at once what waits (`typing.rs`; `command_tests.rs`, in-process; checked against the real CLI).
+- [x] 1.31 Independent review of 1.30, four rounds. Probe: the terminal holds unsent text with the cursor in front of it, and its redraw is late. Expected: only the waiting message goes out. Observed: the key was pressed with the text in the line. The key now follows only a line that is certainly empty. The last round passed.
 
 ## Review record
 

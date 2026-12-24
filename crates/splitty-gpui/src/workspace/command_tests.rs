@@ -701,6 +701,10 @@ impl Cli {
             true => "",
             false => "  draft stashed\r\n",
         };
+        let waits = match self.queue.as_deref() {
+            None | Some([]) => "",
+            Some(_) => "❯ later\r\n  ⎿  Queued · ctrl+enter to send now\r\n",
+        };
         let screen = match self.dialog {
             None if self.codex => {
                 format!("\x1b[2J\x1b[H\r\n› {line}\x1b7\r\n\r\n  ready\x1b8")
@@ -711,7 +715,7 @@ impl Cli {
             None => {
                 let marker = self.marker.unwrap_or('❯');
                 format!(
-                    "\x1b[2J\x1b[H{kept}{rule}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
+                    "\x1b[2J\x1b[H{waits}{kept}{rule}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
                 )
             }
         };
@@ -739,6 +743,10 @@ impl Cli {
                 let message = std::mem::take(&mut self.draft);
                 self.queue.as_mut().unwrap_or(&mut self.sent).push(message);
                 self.draft = std::mem::take(&mut self.stash);
+            }
+            b"\x1b[13;5u" => {
+                let queue = self.queue.as_mut().map(std::mem::take);
+                self.sent.extend(queue.unwrap_or_default());
             }
             b"\x05" => self.home = false,
             b"\x1b[A" | b"\x1bOA" => {
@@ -1768,6 +1776,37 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
 }
 
 #[test]
+fn a_code_block_copies_its_code() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
+        let reply =
+            "Run this:\n\n```sh\necho one\necho two\n```\n\nThen wait:\n\n```\nsleep 1\n```";
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_text("How?", reply, cx)));
+        pass(window, 0);
+        pass(window, 0);
+        click(window, "agent-copy-code-echo one\necho two");
+        // Without the last line end, which a shell would take for Enter.
+        let copied = window.read_from_clipboard().unwrap().text().unwrap();
+        assert_eq!(copied, "echo one\necho two");
+        // Only this block says so, and only as long as it is what was copied.
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let first = "agent-copied-code-echo one\necho two";
+        assert!(window.debug_bounds(first).is_some());
+        assert!(window.debug_bounds("agent-copy-code-sleep 1").is_some());
+        let longer = reply.replace("two", "two three");
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_text("How?", &longer, cx)));
+        pass(window, 0);
+        pass(window, 0);
+        let grown = "agent-copy-code-echo one\necho two three";
+        assert!(window.debug_bounds(grown).is_some());
+        assert!(inputs(&press(window, &mut receiver, "x")).is_empty());
+    });
+}
+
+#[test]
 fn a_summary_is_marked_as_one() {
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
@@ -2194,6 +2233,51 @@ fn messages_that_wait_come_back_into_the_composer() {
         }
         assert_eq!((cli.draft.as_str(), cli.sent.len()), ("", 0));
         assert_eq!(draft(window), "three\n\nnew");
+    });
+}
+
+#[test]
+fn a_message_that_waits_can_go_out_now() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.step_fixture(agentctl_protocol::ActivityStatus::Started, window, cx);
+                p.focus_draft(window, cx);
+            });
+        });
+        cli.queue = Some(Vec::new());
+        window.simulate_keystrokes("w a i t enter");
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        pass(window, 0);
+        // The CLI reads this key in the newer key protocol only.
+        window.update(|_, cx| terminal.update(cx, |t, cx| t.feed(b"\x1b[>1u", false, cx)));
+        window.simulate_keystrokes("n e x t");
+        // Text in the terminal would go along, so nothing is pressed.
+        cli.draft = "secret".into();
+        cli.paint(window, &terminal);
+        let before = cli.keys.len();
+        click(window, "agent-send-now");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!((cli.keys.len(), cli.draft.as_str()), (before, "secret"));
+        cli.draft.clear();
+        cli.paint(window, &terminal);
+        click(window, "agent-send-now");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["wait"]);
+        assert_eq!(cli.keys.last().unwrap(), b"\x1b[13;5u");
+        // What the user writes meanwhile stays where it is.
+        let draft = window.update(|_, cx| panel.read(cx).draft_text(cx).to_string());
+        assert_eq!(draft, "next");
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-send-now").is_none());
     });
 }
 

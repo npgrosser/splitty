@@ -72,6 +72,46 @@ impl Prompt {
 
 /// None for a CLI whose input line is not known. A visible cursor alone could
 /// also be that of the shell after the CLI has ended.
+/// Claude Code offers to take up at once what waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Offer {
+    /// Its input line is certainly empty.
+    Free,
+    /// The line has a text, or may have one.
+    WithDraft,
+}
+
+/// The offer stands below the last message that waits, above the input line.
+/// Only the state of the agent comes in between, never a part of the
+/// conversation, which can quote the same words.
+pub(super) fn offer(screen: &Screen) -> Option<Offer> {
+    find("claude", screen)?;
+    let (col, line) = (screen.cursor.0, usize::from(screen.cursor.1));
+    let above = screen.rows.get(..line)?;
+    let offers = |row: &String| {
+        let text = row.trim().strip_prefix('⎿').map(str::trim);
+        text == Some("Queued · ctrl+enter to send now")
+    };
+    let at = above.iter().rposition(offers)?;
+    // Further rows of a message are indented.
+    let said = |row: &String| row.starts_with(['●', '❯']);
+    let message = above[..at].iter().rfind(|row| said(row));
+    if above[at..].iter().any(said) || !message.is_some_and(|row| row.starts_with('❯')) {
+        return None;
+    }
+    // The line is empty where the cursor waits at the start of the only row,
+    // with nothing behind it but the hint for this state.
+    let text = screen.rows[line].strip_prefix('❯').map(str::trim);
+    let empty = matches!(text, Some("" | "Press up to edit queued messages"));
+    let only = screen.rows.get(line + 1).is_some_and(|row| border(row))
+        && above.last().is_some_and(|row| scrolled(row, '↑').is_none());
+    Some(if empty && only && col <= 2 {
+        Offer::Free
+    } else {
+        Offer::WithDraft
+    })
+}
+
 pub(super) fn find(cli: &str, screen: &Screen) -> Option<Prompt> {
     match cli {
         "claude" => boxed(screen, '❯'),
@@ -432,6 +472,65 @@ mod tests {
     }
 
     const LINE: &str = "────────────────────────────────";
+
+    #[test]
+    fn claude_offers_to_send_only_below_what_waits() {
+        const QUEUED: &str = "  ⎿  Queued · ctrl+enter to send now";
+        const HINT: &str = "❯\u{a0}Press up to edit queued messages";
+        let offered = |rows: &[&str], line: &[&str], end: &str, col| {
+            let rows = [rows, &["", "✻ Working… (9s)", LINE], line, &[end]].concat();
+            let row = rows.iter().rposition(|row| row.starts_with('❯')).unwrap();
+            offer(&screen(&rows, (col, row as u16), false))
+        };
+        let waits = ["● Text", "❯ first", "❯ later:", "  ● in two rows", QUEUED];
+        for line in ["❯", HINT] {
+            assert_eq!(offered(&waits, &[line], LINE, 2), Some(Offer::Free));
+        }
+        // Text that nobody has sent, whole or in part, with the cursor at its
+        // start or end.
+        let mixed = "❯\u{a0}private Press up to edit queued messages";
+        let more = "──────── ↓ 2 more ──────────────";
+        for (line, end, col) in [
+            (&["❯\u{a0}secret"][..], LINE, 2),
+            (&["❯\u{a0}secret"], LINE, 8),
+            (&[mixed], LINE, 2),
+            (&[HINT, "  secret"], LINE, 2),
+            (&["❯", "  secret"], LINE, 2),
+            (&["❯"], more, 2),
+            (&["❯", "  ────────────", "  secret"], LINE, 2),
+            (&[HINT], LINE, 34),
+        ] {
+            let found = offered(&waits, line, end, col);
+            assert_ne!(found, Some(Offer::Free), "{line:?} {end}");
+        }
+        // The name of a session in the border.
+        let named = [
+            "❯ later",
+            QUEUED,
+            "✻ Working… (9s)",
+            " a-rather-long-session-name-for-a-narrow-pa… ─",
+            "❯",
+            LINE,
+        ];
+        assert_eq!(offer(&screen(&named, (2, 4), false)), Some(Offer::Free));
+        // The same words in the conversation.
+        for rows in [
+            &["❯ later", "● Try ctrl+enter to send now"][..],
+            &["● Example:", QUEUED],
+            &["❯ later", QUEUED, "● Done"],
+        ] {
+            assert_eq!(offered(rows, &["❯"], LINE, 2), None, "{rows:?}");
+        }
+        let dialog = [
+            "❯ later",
+            QUEUED,
+            LINE,
+            " Proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ];
+        assert_eq!(offer(&screen(&dialog, (1, 4), false)), None);
+    }
 
     #[test]
     fn claude_shows_its_line_while_idle_working_and_with_a_draft() {

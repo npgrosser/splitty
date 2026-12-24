@@ -74,6 +74,14 @@ Where the CLI returns messages that wait to its input line, the view SHALL offer
 - **WHEN** two messages wait, the agent takes up the first and the user takes the messages back
 - **THEN** the composer holds the second one only
 
+### Requirement: Waiting messages can go out at once
+
+While the CLI offers to take up at once what waits, the view SHALL offer the same. It ends the current work of the agent, and all messages that wait go out together. A draft in the composer SHALL NOT go with them. While the terminal has or may have unsent text, and where the CLI does not offer it any more, the view SHALL say so and press nothing.
+
+#### Scenario: Several messages wait
+- **WHEN** two messages wait, the composer holds a draft and the user sends what waits
+- **THEN** the agent takes up both messages, and the draft stays in the composer
+
 ### Requirement: Shells that the agent left running
 
 A shell that outlives the turn of its agent SHALL NOT count as work of the agent: the view SHALL offer to send, not to stop. Where the host can read it, the view SHALL show the end of a shell's output on request and follow it while it is on display. The host SHALL read only output files that belong to a running shell of the shown session, and the text SHALL reach the desktop without control sequences.

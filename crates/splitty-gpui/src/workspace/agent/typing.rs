@@ -9,6 +9,7 @@
 use super::prompt::{self, holds, Prompt, Typed};
 use super::{letters, media};
 use crate::terminal::Terminal;
+use crate::terminal_engine::Screen;
 use gpui_kit::{AsyncApp, WeakEntity};
 use std::time::Duration;
 
@@ -214,10 +215,7 @@ struct Line<'a> {
 
 impl Line<'_> {
     fn read(&self, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
-        let screen = self
-            .terminal
-            .update(cx, |terminal, _| terminal.screen())
-            .map_err(|_| Refusal::Gone)?;
+        let screen = self.screen(cx)?;
         Ok(screen.and_then(|screen| prompt::find(self.cli, &screen)))
     }
 
@@ -260,12 +258,15 @@ impl Line<'_> {
         line.ok_or(Refusal::Unsent)
     }
 
+    fn screen(&self, cx: &mut AsyncApp) -> Result<Option<Screen>, Refusal> {
+        self.terminal
+            .update(cx, |terminal, _| terminal.screen())
+            .map_err(|_| Refusal::Gone)
+    }
+
     /// Claude Code says so while it keeps a text that it will put back.
     fn stashed(&self, cx: &mut AsyncApp) -> Result<bool, Refusal> {
-        let screen = self
-            .terminal
-            .update(cx, |terminal, _| terminal.screen())
-            .map_err(|_| Refusal::Gone)?;
+        let screen = self.screen(cx)?;
         let says = |row: &String| row.trim_end().ends_with("stashed");
         Ok(self.cli == "claude" && screen.is_some_and(|s| s.rows.iter().any(says)))
     }
@@ -469,6 +470,49 @@ pub(super) async fn take_back(
         }
     }
     Ok(Returned::Partly(from))
+}
+
+/// Let Claude Code take up what waits. Whether anything did. It takes a text in
+/// its line along, so there must be none. The look at the screen and the key
+/// belong together: nothing may change in between.
+pub(super) async fn send_now(
+    terminal: WeakEntity<Terminal>,
+    cx: &mut AsyncApp,
+) -> Result<bool, Refusal> {
+    let line = Line {
+        terminal: &terminal,
+        cli: "claude",
+    };
+    let screen = line.screen(cx)?.ok_or(Refusal::NotReady)?;
+    if prompt::find(line.cli, &screen).is_none() {
+        return Err(Refusal::NotReady);
+    }
+    match prompt::offer(&screen) {
+        None => return Ok(false),
+        Some(prompt::Offer::WithDraft) => return Err(Refusal::Draft),
+        Some(prompt::Offer::Free) => line.press("enter", true, cx)?,
+    }
+    // Without an input line the screen says nothing: it can be a redraw, or a
+    // question of the agent, which stays.
+    let mut waited = Duration::ZERO;
+    let mut gone = Duration::ZERO;
+    let mut offered = true;
+    while gone < MOVE && waited < ECHO {
+        cx.background_executor().timer(POLL).await;
+        waited += POLL;
+        let screen = line.screen(cx)?;
+        let screen = screen.filter(|screen| prompt::find(line.cli, screen).is_some());
+        offered = screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
+        gone = match screen {
+            Some(_) if !offered => gone + POLL,
+            _ => Duration::ZERO,
+        };
+    }
+    if offered {
+        Err(Refusal::Unsent)
+    } else {
+        Ok(true)
+    }
 }
 
 /// A key that the CLI understands in an empty line only.

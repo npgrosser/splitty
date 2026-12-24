@@ -77,6 +77,66 @@ impl Panel {
     }
 }
 
+/// The language of a code block and a button that copies the code. An element
+/// of its own, so that its state belongs to this block.
+#[derive(IntoElement)]
+struct CodeActions {
+    code: SharedString,
+    lang: Option<SharedString>,
+}
+
+impl RenderOnce for CodeActions {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { code, lang } = self;
+        // What was copied, as the block can grow while the agent writes.
+        let copied = window.use_keyed_state("copied", cx, |_, _| None::<SharedString>);
+        let icon = match copied.read(cx).as_ref() == Some(&code) {
+            true => IconName::Check,
+            false => IconName::Copy,
+        };
+        row()
+            .gap_1()
+            .children(
+                lang.filter(|lang| !lang.is_empty())
+                    .map(|lang| caption(cx).child(lang)),
+            )
+            .child(
+                icon_button("copy-code", icon, "Copy code")
+                    .debug_selector({
+                        let mark = if icon == IconName::Check {
+                            "copied"
+                        } else {
+                            "copy"
+                        };
+                        let code = code.clone();
+                        move || format!("agent-{mark}-code-{}", code.trim_end())
+                    })
+                    .xsmall()
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        // Ready to be pasted into a shell without running at once.
+                        let text = code.trim_end_matches('\n').to_owned();
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        let show = |code: Option<SharedString>| {
+                            move |copied: &mut Option<SharedString>, cx: &mut Context<_>| {
+                                *copied = code;
+                                cx.notify();
+                            }
+                        };
+                        copied.update(cx, show(Some(code.clone())));
+                        let copied = copied.downgrade();
+                        cx.spawn(async move |cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(1400))
+                                .await;
+                            let _ = copied.update(cx, show(None));
+                        })
+                        .detach();
+                    }),
+            )
+    }
+}
+
 fn markdown(state: &Entity<TextViewState>, entry: &str, panel: WeakEntity<Panel>) -> TextView {
     let entry = entry.to_owned();
     // Shrink and wrap wide columns before allowing horizontal scrolling.
@@ -84,8 +144,14 @@ fn markdown(state: &Entity<TextViewState>, entry: &str, panel: WeakEntity<Panel>
     table.overflow.x = Some(Overflow::Scroll);
     TextView::new(state)
         .selectable(true)
+        .code_block_actions(|block, _, _| CodeActions {
+            code: block.code(),
+            lang: block.lang(),
+        })
         .style(
             TextViewStyle::default()
+                // The code begins below its actions.
+                .code_block(StyleRefinement::default().pt(px(32.)))
                 .table(table)
                 .table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD))
                 .table_cell(StyleRefinement::default().px_2().py_1()),

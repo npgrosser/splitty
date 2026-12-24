@@ -174,6 +174,8 @@ menu for new tabs. Agents in your terminals go on as before.
 
 While Claude Code works, further messages wait for their turn. **Edit** below one
 of them takes all that still wait back into the composer, with their pictures.
+**Send now** below the last one interrupts Claude Code, which then takes up all of
+them at once.
 
 To leave an agent, send `/exit`. The pane then shows its terminal again, with
 the shell that the agent was started from.
