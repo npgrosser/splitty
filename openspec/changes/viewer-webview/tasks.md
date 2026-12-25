@@ -5,6 +5,7 @@
 - [x] 1.1 `splitty-core`: `page` in the `text` source of a viewer record and the kind `page` of `open_viewer`, with the check of its address, kept in snapshots, and `viewer-pages-v1`. Unit in `mux/page.rs` and `mux/reducer.rs`: a page, every refused address, a page shown again, a record without `page` as before, the JSON of a page as an older version reads it.
 - [x] 1.2 `splitty-server`: `splitty open <url>`. Unit in `cli/viewer.rs`: the address, the refusals, a server without pages.
 - [x] 1.3 The host and port of an address are checked as a client reads them, and the address stays out of the control API's answers. Unit in `mux/page.rs`; in-process: extend `the_control_api_leaves_out_the_text_a_viewer_shows`.
+- [x] 1.4 The local service names each of its forwards (`ForwardInfo::id`, `docs/protocol.ts`). In-process: extend `ipv6_occupation_blocks_saved_open_and_supervisor_rebuild_without_moving` in `hub/forwards.rs`: the same name while it is built anew, another one for the next forward of the same ports.
 
 ## 2. Window
 
@@ -12,7 +13,7 @@
 - [x] 2.2 `web_view.rs`: `Content::Page` beside `Content::Document`, and what an engine reports of a page: address, title, loading, ways back and forward, not reachable, an address for the system browser.
 - [x] 2.3 `workspace/viewer/page.rs`: the pane with its bar, the question before a page of a host, the wait for a server, the forward, the keyboard. View tests with the engine that only notes what it is told: opened by the user and by a program, on this computer and on a host, a server that comes later, a new forward after a reconnect, an address entered, a window without an engine.
 - [x] 2.4 "Open in Pane" for a link in a terminal, the addresses that a chat's message names, and a port of the host in view. Unit in `external_links.rs` for the addresses in a message; view tests beside those of the pane.
-- [x] 2.5 A page lives as long as its forward, also out of view, and who stops the forward takes back the word for its port (`Ways`, `ForwardSnapshot::keeps`). Unit: `a_way_that_has_ended_leads_nowhere_until_it_is_taken_again`. View: `a_page_lives_as_long_as_its_forward`, `a_page_does_not_go_back_through_a_forward_that_has_ended`, `a_page_whose_address_nobody_can_read_ends_with_its_forward`, `a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended`.
+- [x] 2.5 A page lives as long as the forwards that it may have come through, also out of view, and the user's word for a port as long as its forward (`Ways`, `Opened`, `ForwardSnapshot::keeps`). View: `a_page_lives_as_long_as_its_forward`, `a_page_ends_with_the_forward_that_it_is_about_to_come_through`, `a_page_that_has_left_a_forward_starts_anew_when_it_ends`, `a_page_whose_address_nobody_can_read_ends_with_its_forward`, `a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended`, `a_service_that_names_no_forward_has_no_word_for_later`.
 - [x] 2.6 A page that goes to another port of its host by itself asks first, and elsewhere it goes as in a browser. View: `a_page_that_goes_to_another_port_by_itself_waits_for_the_user`, `a_page_of_a_host_leads_elsewhere_and_back`.
 - [x] 2.7 A page outlasts the connection to its host, another pane under its name starts anew, and an address that cannot be read is named. View: `a_page_outlasts_the_connection_to_its_host_but_not_its_pane`, `a_page_ends_with_its_screen_while_others_are_still_to_come`, `a_record_without_an_address_shows_what_it_names`.
 - [x] 2.8 "Try again" asks once, a server that has been asked is left alone, an address can follow a page that has failed, and a covered page has no keyboard. View: `a_page_asks_a_server_that_does_not_answer_again`, `another_page_follows_one_that_has_failed`, `a_page_has_the_keyboard_only_in_the_focused_pane`.
@@ -22,7 +23,7 @@
 
 - [x] 3.1 Windows: an engine of its own for pages, a profile per host, the refusals. `tests/web_view.rs` with a small server of its own on `localhost`: a page with a WebSocket that reloads itself, a cookie that lasts and that another profile does not see, windows, downloads, permissions and other schemes refused, no bridge to the app, and documents still reach nothing.
 - [x] 3.2 macOS: the same with a store per host, and `http` pages in the packaged app. Written and type-checked here; the engine test runs on macOS in CI only.
-- [x] 3.3 Windows: a refused address gets no request. Engine test: a redirect, a script and a page whose forward has ended lead to a server that notes who asks. A page that was refused an address no longer says that it loads. It also names what the page was refused and why.
+- [x] 3.3 Windows: a refused address gets no request. Engine test: a redirect and a script lead to a server that notes who asks. A page that was refused an address no longer says that it loads. It also names what the page was refused and why.
 
 ## 4. Documents
 

@@ -4,27 +4,40 @@
 //! such a page of a host through the host's forward of that port, which is a
 //! port of the window's own computer.
 use crate::external_links::{is_own_machine, WebUrl};
+use splitty_core::ids::ForwardId;
 use url::Url;
 
-/// Where this computer reaches a port of a host.
+/// Where this computer reaches a port of a host: through one forward. Another
+/// one in its place is another way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Way {
     port: u16,
     host: String,
     local: u16,
+    forward: Option<ForwardId>,
 }
 
 impl Way {
     /// The way to the host's `port` through a forward that listens on `local`
     /// at the address `bind`.
-    pub fn new(port: u16, bind: std::net::IpAddr, local: u16) -> Self {
+    pub fn new(port: u16, bind: std::net::IpAddr, local: u16, forward: Option<ForwardId>) -> Self {
         let host = splitty_core::native_api::forwards::browser_host(bind);
-        Self { port, host, local }
+        Self {
+            port,
+            host,
+            local,
+            forward,
+        }
     }
 
     /// The port at the host.
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The forward that it leads through, where the service names it.
+    pub fn forward(&self) -> Option<&ForwardId> {
+        self.forward.as_ref()
     }
 
     /// Where this computer loads the host's `address` from, if the way leads
@@ -51,54 +64,25 @@ impl Way {
     }
 }
 
-/// The ways to its host's ports that a pane has used, the latest last, each
-/// with whether its forward is still there.
+/// The ways to its host's ports that a running page has come through or is on.
+/// It ends with the first of them that ends, so each of them is there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ways(Vec<(Way, bool)>);
-
-impl FromIterator<Way> for Ways {
-    fn from_iter<I: IntoIterator<Item = Way>>(ways: I) -> Self {
-        Self(ways.into_iter().map(|way| (way, true)).collect())
-    }
-}
+pub struct Ways(Vec<Way>);
 
 impl Ways {
-    /// The pane goes through `way` from now on.
     pub fn take(&mut self, way: Way) {
-        self.0.retain(|(used, _)| *used != way);
-        self.0.push((way, true));
-    }
-
-    /// Notes which forwards are still there, and tells whether another one has
-    /// ended. Anything can listen at its local port now.
-    pub fn note_ended(&mut self, is_there: impl Fn(&Way) -> bool) -> bool {
-        let mut has_ended = false;
-        for (way, is_open) in &mut self.0 {
-            has_ended |= *is_open && !is_there(way);
-            *is_open &= is_there(way);
+        if !self.0.contains(&way) {
+            self.0.push(way);
         }
-        has_ended
     }
 
-    /// Whether the forward that the pane has used last for the host's `port`
-    /// has ended.
-    pub fn has_ended(&self, port: u16) -> bool {
-        self.latest(port).is_some_and(|(_, is_open)| !is_open)
-    }
-
-    fn latest(&self, port: u16) -> Option<&(Way, bool)> {
-        self.0.iter().rev().find(|(way, _)| way.port == port)
+    pub fn iter(&self) -> impl Iterator<Item = &Way> {
+        self.0.iter()
     }
 
     /// The way that an address of this computer leads through.
     fn of(&self, url: &Url) -> Option<&Way> {
-        let mut ways = self.0.iter().rev().map(|(way, _)| way);
-        ways.find(|way| way.is_used_by(url))
-    }
-
-    /// Whether `way` still leads to the host, and is the latest to its port.
-    fn is_open(&self, way: &Way) -> bool {
-        matches!(self.latest(way.port), Some((latest, true)) if latest == way)
+        self.iter().find(|way| way.is_used_by(url))
     }
 }
 
@@ -147,7 +131,7 @@ pub fn server(address: &WebUrl) -> String {
 pub enum Home {
     /// The window's own computer.
     Here,
-    /// A host, with the ways that the pane has used.
+    /// A host, with the ways that lead there.
     Host(Ways),
 }
 
@@ -156,7 +140,7 @@ pub enum Home {
 pub enum Next {
     /// The engine loads it.
     Load,
-    /// It is the host's, and no way that the pane has used leads there now.
+    /// It is the host's, and the page has no way there.
     Host(WebUrl),
     /// No page has it.
     Refuse,
@@ -174,19 +158,11 @@ impl Home {
         let Self::Host(ways) = self else {
             return Next::Load;
         };
-        let way = ways.of(&url);
         // Any other port of `localhost` would be one of the user's computer.
-        let is_elsewhere = way.is_none() && !is_own_machine(&url);
-        if is_elsewhere || way.is_some_and(|way| ways.is_open(way)) {
+        if ways.of(&url).is_some() || !is_own_machine(&url) {
             return Next::Load;
         }
-        match WebUrl::parse(url.as_str()) {
-            Some(address) => Next::Host(match way {
-                Some(way) => way.there(&address),
-                None => address,
-            }),
-            None => Next::Refuse,
-        }
+        WebUrl::parse(url.as_str()).map_or(Next::Refuse, Next::Host)
     }
 
     /// The pane's address of what the engine has loaded from `address`.
@@ -239,7 +215,11 @@ mod tests {
     }
 
     fn way(port: u16, bind: &str, local: u16) -> Way {
-        Way::new(port, bind.parse::<IpAddr>().unwrap(), local)
+        Way::new(port, bind.parse::<IpAddr>().unwrap(), local, None)
+    }
+
+    fn host<const N: usize>(ways: [Way; N]) -> Home {
+        Home::Host(Ways(ways.into()))
     }
 
     /// page-panes, The Address Belongs To The Pane's Machine (The local port is
@@ -298,7 +278,7 @@ mod tests {
     /// service of the host); access-control, Pages Get Nothing Of Splitty.
     #[test]
     fn a_page_of_a_host_never_goes_to_a_port_of_this_computer() {
-        let host = Home::Host(Ways::from_iter([way(5173, "127.0.0.1", 5174)]));
+        let shop = host([way(5173, "127.0.0.1", 5174)]);
         for (address, next) in [
             ("http://localhost:5174/next", Next::Load),
             ("http://shop.localhost:5174/", Next::Load),
@@ -323,16 +303,16 @@ mod tests {
             ("ms-settings:", Next::Refuse),
             ("", Next::Refuse),
         ] {
-            assert_eq!(host.next(address), next, "{address}");
+            assert_eq!(shop.next(address), next, "{address}");
         }
         assert_eq!(
-            Home::Host(Ways::default()).next("http://localhost:5174/"),
+            host([]).next("http://localhost:5174/"),
             Next::Host(url("http://localhost:5174/"))
         );
         assert_eq!(Home::Here.next("http://localhost:8080/"), Next::Load);
         assert_eq!(Home::Here.next("file:///etc/passwd"), Next::Refuse);
         assert_eq!(
-            host.address("http://localhost:5174/a"),
+            shop.address("http://localhost:5174/a"),
             Some(url("http://localhost:5173/a"))
         );
         assert_eq!(
@@ -341,58 +321,27 @@ mod tests {
         );
     }
 
-    /// The engine's way back leads to what the pane has loaded before: through
-    /// another way, or through one that has got another port meanwhile.
+    /// The engine's way back leads to what the page has come from.
     #[test]
     fn a_page_goes_back_to_where_it_came_from() {
-        let shop = way(5173, "127.0.0.1", 5174);
-        let docs = way(8080, "127.0.0.1", 8080);
-        let mut ways = Ways::from_iter([shop, docs]);
-        let host = Home::Host(ways.clone());
-        assert_eq!(host.next("http://localhost:5174/cart"), Next::Load);
-        assert_eq!(
-            host.address("http://localhost:5174/cart"),
-            Some(url("http://localhost:5173/cart"))
-        );
-        ways.take(way(5173, "127.0.0.1", 6000));
+        let mut ways = Ways::default();
+        for way in [
+            way(5173, "127.0.0.1", 5174),
+            way(8080, "192.168.0.7", 8081),
+            way(5173, "127.0.0.1", 5174),
+        ] {
+            ways.take(way);
+        }
+        assert_eq!(ways.iter().count(), 2);
         let host = Home::Host(ways);
-        assert_eq!(
-            host.next("http://localhost:5174/cart"),
-            Next::Host(url("http://localhost:5173/cart"))
-        );
-        assert_eq!(host.next("http://localhost:6000/cart"), Next::Load);
-    }
-
-    /// page-panes, The Address Belongs To The Pane's Machine (The forward is
-    /// stopped).
-    #[test]
-    fn a_way_that_has_ended_leads_nowhere_until_it_is_taken_again() {
-        let shop = way(5173, "127.0.0.1", 5174);
-        let docs = way(8080, "192.168.0.7", 8080);
-        let mut ways = Ways::from_iter([shop.clone(), docs.clone()]);
-        assert!(!ways.note_ended(|_| true));
-        assert!(ways.note_ended(|way| *way == docs));
-        assert!(!ways.note_ended(|way| *way == docs), "known");
-        assert_eq!((ways.has_ended(5173), ways.has_ended(8080)), (true, false));
-        let host = Home::Host(ways.clone());
         for (here, there) in [
             ("http://localhost:5174/cart", "http://localhost:5173/cart"),
             ("http://a.localhost:5174/", "http://a.localhost:5173/"),
+            ("http://192.168.0.7:8081/a", "http://localhost:8080/a"),
         ] {
-            assert_eq!(host.next(here), Next::Host(url(there)));
-            assert_eq!(host.address(here), Some(url(there)), "the pane names it");
+            assert_eq!(host.next(here), Next::Load);
+            assert_eq!(host.address(here), Some(url(there)));
         }
-        assert_eq!(host.next("http://192.168.0.7:8080/"), Next::Load);
-        assert!(ways.note_ended(|_| false));
-        assert_eq!(
-            Home::Host(ways.clone()).next("http://192.168.0.7:8080/"),
-            Next::Host(url("http://localhost:8080/"))
-        );
-
-        ways.take(shop);
-        assert!(!ways.has_ended(5173));
-        let host = Home::Host(ways);
-        assert_eq!(host.next("http://localhost:5174/cart"), Next::Load);
     }
 
     /// page-panes, Pages That Programs Open: what one answer holds for.

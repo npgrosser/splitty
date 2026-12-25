@@ -137,10 +137,6 @@ impl Shown {
         self.0.give(content);
     }
 
-    pub(super) fn set_site(&self, site: &Site) {
-        self.0.site.replace(Some(site.clone()));
-    }
-
     pub(super) fn go(&self, to: Go) {
         self.0.steps.borrow_mut().push(to);
     }

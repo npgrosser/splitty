@@ -398,16 +398,6 @@ impl WebView {
         }
     }
 
-    /// Lets a page stay as it is, though the ways to its host are others now.
-    pub(crate) fn set_home(&mut self, home: Home) {
-        if let Content::Page(site) = &mut self.content {
-            site.home = home;
-            if let State::Running { page, .. } = &self.state {
-                page.set_site(site);
-            }
-        }
-    }
-
     pub(crate) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         if self.look == look {
             return;

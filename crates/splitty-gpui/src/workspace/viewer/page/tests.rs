@@ -1,5 +1,5 @@
 //! Page panes in a window, with an engine that only notes what it is told.
-use super::{Welcome, LONGEST_WAIT};
+use super::{Opened, LONGEST_WAIT, WISH};
 use crate::web_view::{fake::Document, Go, PageEvent, PageState, FIRST_LOOK};
 use crate::workspace::{
     chrome::view_tests::{click, with_view},
@@ -78,7 +78,7 @@ fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
         let sent = setup(window, &view, model);
         window.update(|window, cx| {
             window.activate_window();
-            cx.set_global(Welcome::default());
+            cx.set_global(Opened::default());
             view.update(cx, |view, _| view.ports.set_owner(owner));
         });
         let mut pane = Pane {
@@ -91,6 +91,9 @@ fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
         };
         pane.forward("[]");
         run(&mut pane);
+        // The next page of the same test finds no engine of this one.
+        pane.window
+            .update(|_, cx| pane.view.update(cx, |view, _| view.pages.clear()));
     });
 }
 
@@ -118,11 +121,16 @@ impl Pane<'_> {
     }
 
     fn tells(&mut self, active: Option<&str>) {
-        self.generation += 1;
         self.asked();
         for command in std::mem::take(&mut self.open) {
             self.answer(&command, None);
         }
+        self.lists(active);
+    }
+
+    /// The service tells of its forwards, whatever it still has to do.
+    fn lists(&mut self, active: Option<&str>) {
+        self.generation += 1;
         self.window.update(|_, cx| {
             self.view.update(cx, |view, _| {
                 let owner = view.lifecycle_token().unwrap();
@@ -298,11 +306,19 @@ impl Pane<'_> {
     }
 }
 
+/// The host's forwards as the service tells of them: from which port to which.
 fn active(ports: &[(u16, u16)]) -> String {
     let rows = ports.iter().map(|(remote, local)| {
-        format!(r#"{{"target":"vm1","remote":{remote},"local":{local},"state":"up"}}"#)
+        format!(
+            r#"{{"id":"{remote} to {local}","target":"vm1","remote":{remote},"local":{local},"state":"up"}}"#
+        )
     });
     format!("[{}]", rows.collect::<Vec<_>>().join(","))
+}
+
+/// Forwards of the same ports that others have taken the place of.
+fn anew(forwards: &str) -> String {
+    forwards.replace(" to ", " again to ")
 }
 
 fn state(address: &str, title: &str) -> PageState {
@@ -405,14 +421,21 @@ fn a_page_lives_as_long_as_its_forward() {
         // It is built anew on the same port.
         pane.forward(&way.replace("up", "down"));
         assert_eq!(pane.loaded(), [SHOP]);
-        // Another one has taken its place.
-        pane.forward(&active(&[(5173, 6000)]));
-        assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
-        assert!(pane.asked().is_empty());
-
         // A service that does not tell of its forwards has not ended them.
         pane.tells(None);
-        assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
+        assert_eq!(pane.loaded(), [SHOP]);
+        // Others have taken its place, on the same port or on another one.
+        for (way, here) in [
+            (anew(&way), "http://localhost:5173/cart"),
+            (active(&[(5173, 6000)]), "http://localhost:6000/cart"),
+        ] {
+            pane.forward(&way);
+            assert!(Document::all().is_empty(), "{way}");
+            assert!(pane.is_shown("page-stopped"));
+            pane.click("page-open-button");
+            assert_eq!(pane.loaded(), [here]);
+            assert!(pane.asked().is_empty(), "it is there already");
+        }
 
         // The wait for its server ends with it.
         pane.happens(PageEvent::Answers(false));
@@ -422,15 +445,13 @@ fn a_page_lives_as_long_as_its_forward() {
         assert!(pane.is_shown("page-stopped"));
         assert!(pane.asked().is_empty(), "the user has stopped it");
         pane.open_again(SHOP);
-        assert!(pane.is_shown("page-stopped"), "and a program is not enough");
+        assert!(pane.is_shown("page-unasked"), "and a program is not enough");
         assert!(pane.asked().is_empty());
         pane.click("page-open-button");
         assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
-        pane.forward("[]");
-        assert!(
-            pane.asked().is_empty(),
-            "once, also where it has not helped"
-        );
+        pane.lists(Some("[]"));
+        assert!(pane.asked().is_empty(), "once is enough");
+        assert!(pane.is_shown("page-connecting"));
         pane.forward(&way);
         assert_eq!(pane.loaded(), [SHOP]);
         assert!(!pane.is_shown("page-waiting"));
@@ -445,28 +466,70 @@ fn a_page_lives_as_long_as_its_forward() {
     });
 }
 
-/// What the page has come from before is no longer at hand either.
+/// A page that has gone elsewhere meanwhile ends as well. It is loaded again
+/// there by an engine that has never come through the forward.
 #[test]
-fn a_page_does_not_go_back_through_a_forward_that_has_ended() {
+fn a_page_that_has_left_a_forward_starts_anew_when_it_ends() {
+    let docs = ("http://localhost:8080/docs", "http://localhost:8081/docs");
+    let elsewhere = ("https://example.com/", "https://example.com/");
+    for (address, here) in [docs, elsewhere] {
+        with_page(Some("vm1"), SHOP, |pane| {
+            pane.click("page-open-button");
+            pane.forward(&active(&[(5173, 5173)]));
+            let is_elsewhere = address == here;
+            if !is_elsewhere {
+                let address = WebUrl::parse(address).unwrap();
+                let by_click = true;
+                pane.happens(PageEvent::Leads { address, by_click });
+                pane.forward(&active(&[(5173, 5173), (8080, 8081)]));
+                assert_eq!(pane.loaded(), [SHOP, here]);
+            }
+            pane.engine().change(state(here, "Elsewhere"));
+            pane.draw();
+            let next = |pane: &mut Pane| {
+                let site = pane.engine().site.borrow().clone().unwrap();
+                site.home.next(SHOP)
+            };
+            assert_eq!(next(pane), Next::Load);
+            pane.asked();
+            pane.forward(&active(&[(8080, 8081)]));
+            assert_eq!(pane.is_shown("page-stopped"), is_elsewhere);
+            if is_elsewhere {
+                assert!(Document::all().is_empty());
+                pane.click("page-open-button");
+            }
+            assert_eq!(pane.loaded(), [here]);
+            assert_eq!(next(pane), Next::Host(WebUrl::parse(SHOP).unwrap()));
+            assert_eq!(pane.field(), address);
+            assert!(pane.asked().is_empty());
+        });
+    }
+}
+
+/// An engine tells late where it has gone. Its page ends also with a forward
+/// that it is still on its way through.
+#[test]
+fn a_page_ends_with_the_forward_that_it_is_about_to_come_through() {
     with_page(Some("vm1"), SHOP, |pane| {
         pane.click("page-open-button");
-        pane.forward(&active(&[(5173, 5173)]));
+        pane.forward(&active(&[(5173, 5173), (8080, 8080)]));
+        pane.engine().show();
         let address = WebUrl::parse("http://localhost:8080/docs").unwrap();
         let by_click = true;
         pane.happens(PageEvent::Leads { address, by_click });
-        pane.forward(&active(&[(5173, 5173), (8080, 8080)]));
-        pane.engine()
-            .change(state("http://localhost:8080/docs", "The docs"));
+        pane.engine().change(PageState {
+            is_loading: true,
+            ..state(SHOP, "The shop")
+        });
         pane.draw();
-        let next = |pane: &mut Pane| {
-            let site = pane.engine().site.borrow().clone().unwrap();
-            site.home.next(SHOP)
-        };
-        assert_eq!(next(pane), Next::Load);
-        pane.forward(&active(&[(8080, 8080)]));
-        assert_eq!(next(pane), Next::Host(WebUrl::parse(SHOP).unwrap()));
-        assert_eq!(pane.loaded().len(), 2, "the docs stay");
-        assert_eq!(pane.field(), "http://localhost:8080/docs");
+        let engine = pane.engine();
+        assert_eq!(engine.versions.borrow().len(), 2);
+        pane.forward(&active(&[(5173, 5173)]));
+        engine.change(state("http://localhost:8080/docs", "Somebody else"));
+        pane.draw();
+        assert!(!Rc::ptr_eq(&pane.engine(), &engine));
+        assert_eq!(pane.loaded(), [SHOP], "it is back where it was");
+        assert_eq!(pane.field(), SHOP);
     });
 }
 
@@ -500,17 +563,26 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
                     .update(cx, |view, _| view.destination = destination)
             });
         };
-        shows(pane, Destination::Settings);
-        pane.step(|model, host| {
-            model.ui_test_reconnecting(host).unwrap();
-            model.ui_test_reached(host).unwrap();
-            record(model, 1, "http://localhost:9000/");
-        });
-        assert!(Document::all().is_empty());
-        shows(pane, Destination::Screens);
-        pane.draw();
-        assert!(pane.is_shown("page-unasked"));
-        assert_eq!(pane.field(), "http://localhost:9000/");
+        // The other one can have been opened again as often as this one.
+        for revision in [1, 9] {
+            let address = format!("http://localhost:900{revision}/");
+            shows(pane, Destination::Settings);
+            pane.step(|model, host| {
+                model.ui_test_reconnecting(host).unwrap();
+                model.ui_test_reached(host).unwrap();
+                record(model, revision, &address);
+            });
+            assert!(Document::all().is_empty());
+            shows(pane, Destination::Screens);
+            pane.draw();
+            assert!(pane.is_shown("page-unasked"));
+            assert_eq!(pane.field(), address);
+            pane.click("page-open-button");
+            let port = 9000 + revision as u16;
+            assert_eq!(pane.asked(), [(port, ForwardAction::Start)]);
+            pane.forward(&active(&[(5173, 5173), (port, port)]));
+            assert_eq!(pane.loaded(), [address]);
+        }
     });
     with_page(None, SHOP, |pane| {
         pane.close();
@@ -551,8 +623,20 @@ fn a_page_ends_with_its_screen_while_others_are_still_to_come() {
 fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
     with_page(Some("vm1"), SHOP, |pane| {
         pane.click("page-open-button");
-        pane.forward("[]");
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+        pane.lists(Some("[]"));
         assert!(pane.is_shown("page-connecting"), "it is still to come");
+        // It has come and gone before the window has heard of it.
+        pane.forward("[]");
+        assert!(pane.is_shown("page-stopped"));
+        pane.step(|model, host| {
+            model.ui_test_reconnecting(host).unwrap();
+            model.ui_test_reached(host).unwrap();
+            record(model, 3, SHOP);
+        });
+        assert!(pane.is_shown("page-stopped"));
+        assert!(pane.asked().is_empty());
+        pane.click("page-open-button");
         pane.forward(&active(&[(5173, 5174)]));
         pane.asked();
         pane.close();
@@ -563,19 +647,45 @@ fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
         pane.forward(&active(&[(5173, 5174)]));
         pane.open_again(SHOP);
         assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+        // Another one has taken its place, or none.
+        for forwards in [anew(&active(&[(5173, 5174)])), "[]".into()] {
+            pane.close();
+            pane.forward(&forwards);
+            pane.open_again(SHOP);
+            assert!(pane.is_shown("page-unasked"), "{forwards}");
+            assert!(pane.asked().is_empty());
+        }
+
+        // The user has closed the page before its forward was there. Nobody
+        // can tell whether it has come and gone since, or is still to come.
+        pane.click("page-open-button");
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
         pane.close();
         pane.forward("[]");
         pane.open_again(SHOP);
         assert!(pane.is_shown("page-unasked"));
-
-        // It has ended before there was a window.
-        pane.window.update(|_, cx| {
-            Welcome::add("vm1", &WebUrl::parse(SHOP).unwrap(), cx);
-            pane.view.update(cx, |view, _| view.known_forwards = None);
-        });
-        pane.forward("[]");
-        assert!(pane.is_shown("page-unasked"));
         assert!(pane.asked().is_empty());
+    });
+}
+
+/// A service of an earlier version tells its forwards apart by their ports
+/// alone, so that each page of a program is a question.
+#[test]
+fn a_service_that_names_no_forward_has_no_word_for_later() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        let way = active(&[(5173, 5174)]).replace(r#""id":"5173 to 5174","#, "");
+        assert!(!way.contains("id"));
+        pane.click("page-open-button");
+        pane.forward(&way);
+        pane.forward(&way);
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+        pane.open_again("http://localhost:5173/admin");
+        assert!(pane.is_shown("page-unasked"));
+        pane.click("page-open-button");
+        assert_eq!(pane.loaded().len(), 2);
+        pane.forward("[]");
+        assert!(Document::all().is_empty());
+        assert!(pane.is_shown("page-stopped"));
     });
 }
 
@@ -971,6 +1081,26 @@ fn a_link_in_a_terminal_opens_in_a_pane() {
         assert!(written.is_none(), "the page need not wait for that line");
         pane.open_again("http://localhost:3000/");
         assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
+        pane.open_again("http://localhost:3000/next");
+        assert!(pane.is_shown("page-connecting"), "a program goes on there");
+
+        // That was for one pane, and it has to come soon.
+        for is_late in [false, true] {
+            pane.close();
+            if is_late {
+                pane.choose_first(middle);
+                assert_eq!(pane.opened().len(), 1);
+                pane.window.update(|_, cx| {
+                    pane.view.update(cx, |view, _| {
+                        let wish = view.page_wishes.last_mut().unwrap();
+                        wish.at = wish.at.checked_sub(WISH).unwrap();
+                    })
+                });
+            }
+            pane.open_again("http://localhost:3000/");
+            assert!(pane.is_shown("page-unasked"));
+            assert!(pane.asked().is_empty());
+        }
     });
 }
 

@@ -301,12 +301,8 @@ impl Guide {
     pub(super) fn replace(&self, site: &Site) -> Option<Retained<NSURLRequest>> {
         let address = site.address.as_str();
         self.ivars().target.replace(address.to_owned());
-        self.set_site(site);
-        request_for(address)
-    }
-
-    pub(super) fn set_site(&self, site: &Site) {
         self.ivars().site.replace(site.clone());
+        request_for(address)
     }
 
     /// The request for what has not answered, if that is what is shown.

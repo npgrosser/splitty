@@ -180,6 +180,14 @@ impl PortsView {
             .is_some_and(|value| value.outcome == ForwardOutcome::Pending)
     }
 
+    /// Whether the list of forwards shows what the last action for a port has
+    /// done.
+    pub(super) fn has_settled(&self, key: &MappingKey) -> bool {
+        let is_new =
+            |list: &Arc<ForwardSnapshot>| !list.is_loading() && list.active_error().is_none();
+        !self.feedback.contains_key(key) && self.snapshot.as_ref().is_some_and(is_new)
+    }
+
     /// Why the last action for a port has not succeeded.
     pub(super) fn failure(&self, key: &MappingKey) -> Option<String> {
         let feedback = self.feedback.get(key)?;

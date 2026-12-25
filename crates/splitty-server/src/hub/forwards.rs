@@ -2,6 +2,7 @@
 //! Only explicit POST and successful host readiness may open a tunnel. Short
 //! map/storage locks never span SSH waits; a lane includes write-failure cleanup.
 
+use splitty_core::ids::ForwardId;
 use splitty_core::native_api::forwards::ForwardOptions;
 use splitty_core::native_api::forwards::{browser_host, default_bind, valid_bind};
 use std::collections::{HashMap, HashSet};
@@ -759,6 +760,7 @@ impl Shared {
             stopped,
         ));
         Ok(Supervised {
+            id: ForwardId::new(),
             local,
             bind,
             up,
@@ -824,6 +826,7 @@ impl Drop for Pending {
 
 /// An open forward and the task that keeps it. Dropping it ends both.
 struct Supervised {
+    id: ForwardId,
     bind: IpAddr,
     local: u16,
     up: Arc<AtomicBool>,
@@ -834,6 +837,7 @@ struct Supervised {
 impl Supervised {
     fn info(&self, key: &Key) -> ForwardInfo {
         ForwardInfo {
+            id: Some(self.id.clone()),
             target: key.target.clone(),
             remote: key.remote,
             local: self.local,
@@ -1087,6 +1091,7 @@ mod tests {
         lock(&manager.shared.state).slots.insert(
             key,
             Slot::Open(Supervised {
+                id: ForwardId::new(),
                 bind: default_bind(),
                 local: 5173,
                 up: Arc::new(AtomicBool::new(true)),
@@ -1403,6 +1408,8 @@ mod tests {
             .open("vm1", 5173, None, false)
             .await
             .expect("retry exact");
+        let id = manager.list()[0].id.clone();
+        assert!(id.is_some());
         let busy6 = TcpListener::bind(("::1", local)).expect("occupy after establishment");
         host.end_forward(5173);
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1424,6 +1431,13 @@ mod tests {
         .await
         .expect("same-port recovery");
         assert_eq!(manager.list()[0].local, local);
+        assert_eq!(manager.list()[0].id, id, "it is the same one");
+        // The next one can get the same port, and is another one.
+        manager.stop("vm1", 5173).await.expect("stop");
+        let next = manager.open("vm1", 5173, None, false).await.expect("open");
+        assert_eq!(next.local, local);
+        assert!(next.id.is_some());
+        assert_ne!(next.id, id);
     }
     #[tokio::test]
     async fn cancelled_stop_keeps_cleanup_ordered_before_an_acknowledged_second_stop() {

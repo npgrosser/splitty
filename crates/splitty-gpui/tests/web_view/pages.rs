@@ -306,13 +306,14 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
     // Another port of a host's `localhost` is one of the host, and whatever
     // listens there on this computer hears nothing of it. That the app has the
     // page load is no click of the user on where it leads.
-    let mut ways = Ways::from_iter([Way::new(5173, Ipv4Addr::LOCALHOST.into(), late.port)]);
+    let mut ways = Ways::default();
+    ways.take(Way::new(5173, Ipv4Addr::LOCALHOST.into(), late.port, None));
     let own = Server::start(0);
     let leads = || PageEvent::Leads {
         address: own.address("/docs"),
         by_click: false,
     };
-    let home = Home::Host(ways.clone());
+    let home = Home::Host(ways);
     let redirect = late.address(&format!("/to/{}", own.port));
     let page = Page::open(redirect, home, "test two", cx).await?;
     wrong.extend(page.hears(cx, leads()).await.err());
@@ -330,28 +331,10 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
         own.address("/docs").as_str()
     ));
     wrong.extend(page.hears(cx, leads()).await.err());
-
-    // Its way has ended, so what listens there now is not its server.
-    ways.note_ended(|_| false);
-    let home = Home::Host(ways);
-    let _ = page.window.update(cx, |view, _, _| view.set_home(home));
-    let asked = late.asked.lock().unwrap().len();
-    page.go(cx, Go::Again);
-    let gone = |_: &WebView, events: &[PageEvent]| {
-        let shop = WebUrl::parse("http://localhost:5173/").unwrap();
-        events
-            .iter()
-            .any(|event| matches!(event, PageEvent::Leads { address, .. } if *address == shop))
-    };
-    wrong.extend(page.until(cx, "without its way", gone).await.err());
     // The engine may ask before it tells.
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
-    let since = late.asked.lock().unwrap().split_off(asked);
-    if !since.is_empty() {
-        wrong.push(format!("asked through a forward that has ended: {since:?}"));
-    }
     let asked = own.asked.lock().unwrap().clone();
     if !asked.is_empty() {
         wrong.push(format!("a page of a host asked this computer: {asked:?}"));

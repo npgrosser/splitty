@@ -9,6 +9,7 @@ use crate::{
     workspace::{SourceToken, TerminalToken, WindowWorkspace},
 };
 pub(crate) use runtime::{PortsClient, PortsEvent};
+pub use splitty_core::ids::ForwardId;
 // The local hub's replies (`native_api::forwards`), as this module reads them.
 use splitty_core::native_api::forwards::{
     ForwardInfo as ActiveForward, ForwardPreferences as Preferences, ForwardState as ActiveState,
@@ -312,7 +313,8 @@ pub struct ForwardSnapshot {
     saved_error: Option<String>,
 }
 fn way_of(active: &ActiveForward) -> Way {
-    Way::new(active.remote, active.bind, active.local)
+    let forward = active.id.clone();
+    Way::new(active.remote, active.bind, active.local, forward)
 }
 impl ForwardSnapshot {
     pub(crate) fn new(owner: SourceToken, available: bool) -> Self {
@@ -343,13 +345,13 @@ impl ForwardSnapshot {
         let mut active = self.active.iter().flat_map(|active| active.iter());
         active.find(|active| active.target == key.target && active.remote == key.remote)
     }
-    /// Whether the service has told of its forwards.
-    pub fn is_known(&self) -> bool {
-        self.active.is_some()
-    }
     /// Whether a port of a host is forwarded, though it may be down at present.
     pub fn has(&self, key: &MappingKey) -> bool {
         self.forward(key).is_some()
+    }
+    /// The name of that forward.
+    pub fn id(&self, key: &MappingKey) -> Option<&ForwardId> {
+        self.forward(key)?.id.as_ref()
     }
     /// The way to a port of a host, while its forward is up.
     pub fn way(&self, key: &MappingKey) -> Option<Way> {
@@ -357,9 +359,9 @@ impl ForwardSnapshot {
             .filter(|active| active.state == ActiveState::Up)
             .map(way_of)
     }
-    /// Whether a way that a page has come through is still that to `host`. Its
-    /// forward keeps the local port while it is built anew. As long as the
-    /// service has not told of its forwards, each of them counts as there.
+    /// Whether the forward of a way to `host` is still there, also while it is
+    /// built anew. As long as the service has not told of its forwards, each of
+    /// them counts as there.
     pub fn keeps(&self, host: &str, way: &Way) -> bool {
         let is_way = |active: &ActiveForward| active.target == host && way_of(active) == *way;
         let active = self.active.as_ref();

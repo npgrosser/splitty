@@ -30,7 +30,7 @@ Without `newPaneId`, an op whose address a page pane of the screen already names
 ### Requirement: The Address Belongs To The Pane's Machine
 In a page pane, an address whose host is `localhost` or a name below it, a loopback address or the unspecified address SHALL mean the machine of the pane's server, in the record, in the pane's address field and in every message. For a pane of a host the window SHALL load such a page through the host's forward of that port, from the address and port where the forward listens on the window's computer, with protocol, path, query and fragment unchanged, and also a name below `localhost` where the forward listens on `localhost`. Without a forward it SHALL open one first.
 
-While that forward is built anew on its local port, the page SHALL stay as it is. When the forward has ended, anything can listen at its local port. The window SHALL then end each page that has come through it, also one out of view or one whose address does not show where it is from, and SHALL request nothing more from there for the pane. If the host's port has another forward by then, the window SHALL load the page through that one. Otherwise the pane SHALL say that the port is no longer forwarded, and SHALL load the page again only at the user's word.
+While that forward is built anew on its local port, the page SHALL stay as it is. When the forward has ended, anything can listen at its local port, and another forward can have the same port by then. The window SHALL tell forwards apart by their `id` (see `remote-screens`, Port Forwards Through The Hub). It SHALL then end each page that may have come through the ended one, also one out of view, one that is only on its way there and one that has gone elsewhere since, and SHALL request nothing more from there. The pane SHALL say that the forward has ended, and SHALL load its page again only at the user's word (see Pages That Programs Open).
 
 When a page of a host navigates to another port of `localhost`, the window SHALL NOT request it from its own machine, and SHALL treat it as a page of that port of the host.
 
@@ -60,7 +60,7 @@ The user can enter another `http` or `https` address in the pane. The record kee
 - **THEN** the page becomes the active tab of `p1`'s slot and is loaded at once
 
 ### Requirement: Pages That Programs Open
-A page that a program of a host has opened SHALL NOT be loaded, and no forward opened for it, before the user has asked for it in the pane. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead. The answer SHALL hold for the same port of the same host until the app ends or the forward of that port has ended, also when no page is left of it, as SHALL the user's own opening of a page there.
+A page that a program of a host has opened SHALL NOT be loaded, and no forward opened for it, before the user has asked for it in the pane. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead. The answer SHALL hold for the forward that the page is then loaded through, and so for every page of that port until the app or the forward ends, also when no page is left of it. The same SHALL hold for the user's own opening of a page there. Another forward of the port is another question, as is a page that has been closed before its port was forwarded. For a server elsewhere the answer SHALL hold until the app ends. Where the local service does not name its forwards, each page that a program opens SHALL wait for the user.
 
 A page that has been loaded MAY go to addresses elsewhere as in a browser, and come back. A page that a program on the window's own computer opens SHALL be loaded at once.
 
@@ -71,6 +71,10 @@ A page that has been loaded MAY go to addresses elsewhere as in a browser, and c
 #### Scenario: The second time
 - **WHEN** the user has opened that page and the agent opens `http://localhost:5173/admin`
 - **THEN** the page is loaded without a question
+
+#### Scenario: Stopped and forwarded again
+- **WHEN** the user stops the forward of port 5173 and opens another one of it, and the agent opens the page again
+- **THEN** the pane asks as for the first time
 
 #### Scenario: A page goes on by itself
 - **WHEN** the page of port 5173 redirects to `http://localhost:9000/login`, which the user has never opened

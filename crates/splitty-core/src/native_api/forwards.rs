@@ -4,6 +4,7 @@
 //! types describe the replies, which a client reads ignoring fields it does
 //! not know.
 
+use crate::ids::ForwardId;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,6 +42,11 @@ pub fn browser_host(bind: IpAddr) -> String {
 /// host.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ForwardInfo {
+    /// Names this forward alone: it stays while the forward is built anew, and
+    /// the next one of the same port has another. Services up to 0.7.8 do not
+    /// tell it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ForwardId>,
     pub target: String,
     pub remote: u16,
     pub local: u16,
@@ -114,12 +120,14 @@ mod tests {
     fn replies_decode_with_fields_this_build_does_not_know() {
         let active: Vec<ForwardInfo> = serde_json::from_value(json!([
             {"target":"vm1","remote":3000,"local":4173,"url":"http://localhost:4173/",
-             "state":"up","since":1},
+             "id":"a1","state":"up","since":1},
             {"target":"vm1","remote":3001,"local":3001,"state":"down"}
         ]))
         .unwrap();
         assert_eq!(active[0].state, ForwardState::Up);
+        assert_eq!(active[0].id, Some("a1".into()));
         assert_eq!(active[1].state, ForwardState::Down);
+        assert_eq!(active[1].id, None);
         assert_eq!(active[1].url, "");
         assert!(serde_json::from_value::<ForwardInfo>(
             json!({"target":"vm1","remote":1,"local":1,"state":"rebuilding"})

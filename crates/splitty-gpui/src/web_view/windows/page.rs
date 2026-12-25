@@ -71,10 +71,6 @@ impl Visit {
 
     pub(super) fn replace(&self, site: &Site) {
         self.target.replace(site.address.as_str().to_owned());
-        self.set_site(site);
-    }
-
-    pub(super) fn set_site(&self, site: &Site) {
         self.site.replace(site.clone());
     }
 

@@ -37,11 +37,14 @@ A page of a host that navigates to another port of `localhost` means the host ag
 
 ### A page lives as long as its forward
 
-Once a forward has ended, any program can listen at its local port, and a page or a reload would hand it the cookies of the host. So a pane remembers the forwards that its pages have come through (`Ways`), and compares them with those of the service on each change, also while nobody looks. Where one has ended, the page ends with it unless its address is clearly one elsewhere, and the engine may not go back to an address of that forward either. A page can make its address unreadable, so an unclear one ends too. A forward that is only built anew keeps its local port reserved, and the page does not notice. Another forward of the same port in its place carries the page on.
+Once a forward has ended, any program can listen at its local port, and a page or a reload would hand it the cookies of the host. A window learns of that from the service's list, and it does not see every list: a forward can end and another one take its port in between. So the service gives each forward a name of its own (`ForwardInfo::id`), which stays while the forward is built anew, and everything that depends on a forward names it. Nothing has to be taken back then, and it does not matter how many lists a window has missed.
 
-The user stops a forward on purpose, so that also takes back the word for its port. The word belongs to the forward and not to a pane, since the last page of the port can be closed by then: each window compares the list of forwards with the one before it (`note_ended_forwards`). A forward that is still to come is in neither list, so the word that has just been given stays.
+- **The page.** A pane keeps the forwards that its engine may have gone through (`Ways`), from the moment that it sends the engine there. When one of them is gone from the list, the page ends, also while nobody looks. Where the engine says that it is does not count: it tells late, and a page can hide it. That ends a page as well that has long gone elsewhere, which is rare and costs one load.
+- **The user's word.** It counts in the pane until there is a forward (`is_wanted`), and only such a pane may have one opened. From then on it belongs to that forward (`Opened`), and with it to every pane of the port. Who stops the forward thereby takes the word back. A page that is closed before that leaves nothing behind.
 
-The alternative was to keep the page and to look for its way only when it needs the server. But the scripts of a page ask at any time, and the window does not hear of it.
+A service of an earlier version gives no names. Its forwards are told apart by their ports, and its programs have to ask for each page.
+
+The alternatives were to keep the page and to look for its way only when it needs the server, but the scripts of a page ask at any time, and the window does not hear of it; and to compare each list of forwards with the one before it, which misses what happens in between.
 
 A page also ends with its pane. After a new connection to its host the window knows no pane until the picture of its Screen is there, so a page remembers its Screen. It stays until that Screen comes back without it or is gone, and no other Screen can hold it up.
 
@@ -65,7 +68,7 @@ Cookies do not know ports, and everything a window shows of its hosts lives on `
 
 ### What a program opens on a host waits for a click
 
-A page of a host runs on the user's computer, in an engine that can reach what a browser there can reach. In the system browser a click stands before that. A program on a host could otherwise start one at any time with `splitty open`. The pane therefore names the address and loads it after a click. The answer holds for this host and port until their forward ends. A page that the user opens needs no further question. Neither does one that a program on this computer opens, since that program could start the browser itself.
+A page of a host runs on the user's computer, in an engine that can reach what a browser there can reach. In the system browser a click stands before that. A program on a host could otherwise start one at any time with `splitty open`. The pane therefore names the address and loads it after a click. The answer holds for the port as long as its forward lives. A page that the user opens needs no further question. Neither does one that a program on this computer opens, since that program could start the browser itself.
 
 A page can lead to another port of its host by itself. That opens a forward, and the port may be of somebody else on that host, so it asks as well. A click of the user on a link is an answer. WebView2 tells a click from a script. It also counts whatever the app has it load as the user's own, so a redirect is none. WKWebView names a click that a script has made like a real one, so on macOS each new port asks. Elsewhere in the web a page goes as in a browser, or no login through another site would work.
 
@@ -88,7 +91,7 @@ On Linux the pane shows the address and "Open in browser". Opening stays the use
 ## Provisional decisions
 
 - **PAGE-1** (provisional, tbd): the address field takes any `http` and `https` address, `splitty open` only those of `localhost`. Alternatives: only `localhost` everywhere, which breaks logins that lead elsewhere and back; or any address for programs too.
-- **PAGE-2** (provisional, tbd): what a program on a host opens is loaded after a click, once for each port while the app runs and nobody stops its forward. A page that goes to another port by itself needs one as well. Alternatives: at each opening, or never.
+- **PAGE-2** (provisional, tbd): what a program on a host opens is loaded after a click, which holds for the port as long as its forward lives and the app runs. A page that goes to another port by itself needs one as well. Alternatives: at each opening, or never.
 - **PAGE-3** (provisional, tbd): each host has a lasting store of cookies and logins of its own. Alternative: a store that is empty at each start.
 - **PAGE-4** (provisional, tbd): links that ask for a new window open in the system browser. Alternative: another tab in the pane's group.
 - **PAGE-5** (provisional, tbd): the engine does not ask a service whether an address is known to be harmful. Alternative: the engine's own check, which sends addresses to its maker.

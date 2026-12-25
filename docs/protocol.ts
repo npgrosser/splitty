@@ -2445,6 +2445,11 @@ interface OpenRemoteForward extends RemoteForwardKey {
 }
 
 interface RemoteForward {
+  /**
+   * Names this forward alone. It stays while the forward is rebuilt, and the
+   * next one of the same port has another. Absent from servers up to 0.7.8.
+   */
+  id?: string;
   /** Omitted means 127.0.0.1. */
   bind?: string;
   target: string;

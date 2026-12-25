@@ -2,7 +2,7 @@
 //!
 //! Each ID wraps a `String` (UUID-based by default) and is serialized transparently.
 //! The `define_id!` macro generates `PaneId`, `ScreenId`, `SessionId`, `NodeId`,
-//! `ClientId`, `FloatingId`, `JobId`, and `AgentId` with serde support.
+//! `ClientId`, `FloatingId`, `JobId`, `AgentId` and `ForwardId` with serde support.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -80,6 +80,7 @@ define_id!(ClientId);
 define_id!(FloatingId);
 define_id!(JobId);
 define_id!(AgentId);
+define_id!(ForwardId);
 
 #[cfg(test)]
 mod tests {

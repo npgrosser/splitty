@@ -13,7 +13,7 @@ The desktop app already shows HTML documents in the system's web engine on Windo
 - **`localhost` is the pane's machine**: in a pane of a host it means a port of that host. The window shows it through a forward, opens the forward when there is none, and follows it when it is built anew.
 - **Waiting for the server**: a page whose server does not answer yet, or no longer, says so and appears by itself once it does.
 - **Controls**: back, forward, reload, the address, "Open in browser" and the engine's developer tools.
-- **Consent**: what a program on a host opens is loaded after a click, once for each port while the app runs. What the user opens is loaded at once, and so is a page of this computer, where the program could open the browser itself.
+- **Consent**: what a program on a host opens is loaded after a click, which holds for the port as long as its forward lives. What the user opens is loaded at once, and so is a page of this computer, where the program could open the browser itself.
 - **Isolation**: a page gets nothing of Splitty and of the documents, has no access to devices or files, opens no windows in the app, and each host has a store of cookies and logins of its own.
 - On Linux, where the app has no engine, the pane names the address and offers "Open in browser".
 
@@ -34,11 +34,12 @@ Out of scope:
 
 - `access-control`: what a page can reach and what it never gets.
 - `cli`: `splitty open <url>`.
+- `remote-screens`: each forward has a name of its own, by which a window tells it from the next one of the same port.
 
 ## Impact
 
-- `crates/splitty-core`: the page's address in the viewer record, its check, the capability `viewer-pages-v1`.
-- `crates/splitty-server`: `splitty open <url>`.
+- `crates/splitty-core`: the page's address in the viewer record, its check, the capability `viewer-pages-v1`, the `id` of a forward.
+- `crates/splitty-server`: `splitty open <url>`, the `id` of a forward.
 - `crates/splitty-client-core`: a forward for a page.
 - `crates/splitty-gpui`: `web_view` with a second set of rules, `workspace/viewer/page.rs` for the pane, "Open in Pane" in menus and lists.
 - `packaging/macos`: pages over `http` in the app's web views.

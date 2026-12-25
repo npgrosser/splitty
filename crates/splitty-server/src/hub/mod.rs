@@ -1018,6 +1018,7 @@ mod tests {
         };
         assert_eq!(
             value(&vec![ForwardInfo {
+                id: Some("a1".into()),
                 target: "vm1".into(),
                 remote: 3000,
                 local: 4173,
@@ -1025,7 +1026,7 @@ mod tests {
                 url: "http://localhost:4173/".into(),
                 state: ForwardState::Up,
             }]),
-            json!([{"target":"vm1","remote":3000,"local":4173,
+            json!([{"id":"a1","target":"vm1","remote":3000,"local":4173,
                     "url":"http://localhost:4173/","state":"up"}])
         );
         assert_eq!(
