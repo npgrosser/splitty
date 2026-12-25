@@ -64,10 +64,13 @@ interval at which Claude Code reads its policy) and within a minute after the pr
   ended leaves nothing behind.
 - The time is that of the boot, which goes on during sleep (`CLOCK_BOOTTIME`, on macOS `CLOCK_MONOTONIC`), with
   the ID of the boot. No change of the clock revives an offer or puts off a question.
-- The offer is for the program that said yes. Where Splitty starts `claude` itself, from the launcher or as a
-  managed job, the variable is named only if it is that program. Two installations can answer differently.
+- The offer is for the program that said yes. Two installations can answer differently. Where Splitty starts a
+  program in place of a shell, from the launcher or as a managed job, the variable is named only if that is an
+  absolute path to this very program. Every other job gets none, whatever its name, so one that starts `claude`
+  indirectly shows its answers block by block.
 - Hosts ask one after the other, each with a file lock for the whole question. An answer is therefore never
-  older than the one before it, and a late yes cannot undo a newer no. Without the lock nothing is offered.
+  older than the one before it, and a late yes cannot undo a newer no. Without the lock nothing is offered. A
+  link in its place is not followed.
 - The folder is named only while it holds exactly the two files of the plugin and no link leads out of it.
   A withdrawal removes these files and then empty folders, never anything else.
 
@@ -92,7 +95,9 @@ Three rules decide, and none of them compares the times of a record and of a pie
    The hooks of Claude Code can arrive in any order, and nothing in their input orders two messages of a turn.
    Claude Code starts them in the order in which it writes, so `splitty agent-text` sends the start time of its
    hook's process along, as the system recorded it. A message keeps this place whenever it arrives and whichever
-   host reports it. The streams of Codex and OpenCode are in order.
+   host reports it. The streams of Codex and OpenCode are in order. Linux gives the start time in steps of 10 ms.
+   That suffices: between two messages of one session lies a request to the model, so their hooks never start
+   within one step. The hooks of one message can, but its pieces have a position.
 2. A message belongs to a turn. The hook of Claude Code names it in `prompt_id`, which is the `promptId` of the
    history, and Codex in `turnId`. As soon as the history has gone on to another turn, the message is over: the
    history has it or never will. If the turn itself is no longer on the page, a later record shows the same.
@@ -111,8 +116,7 @@ second.
 *Alternative:* compare the time of a record with that of the pieces, within tolerances. An earlier version did.
 Two prompts within one second and equal words in two turns broke it.
 
-The third rule is one function (`splitty_agent::settle`), which the desktop also uses for SAT-7. So both agree on
-which records have taken the place of a text.
+The third rule is one function (`splitty_agent::settle`), which the desktop also uses for SAT-7.
 
 ### SAT-4 Codex threads are rejoined only while a chat shows them
 
@@ -141,7 +145,8 @@ Codex and OpenCode need this only partly: Codex repeats the text for a late clie
 
 The growing text is a message at the end of the history, without a time. It is never folded. Block by block, its
 recorded successors take over the parsed text and stay unfolded, so selection, scroll position and height
-survive the change. Whoever reads the end follows it, and whoever reads further up stays there.
+survive the change. The desktop finds these successors by the text it shows, and always takes the beginning as
+possibly missing, because the host can have left it out. A wrong match only leaves a message unfolded. Whoever reads the end follows it, and whoever reads further up stays there.
 
 ## Compatibility
 

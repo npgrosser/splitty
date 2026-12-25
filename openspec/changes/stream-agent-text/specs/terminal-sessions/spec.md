@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Plugin For Claude Code In New Terminals
-The server SHALL add the folder of its plugin for Claude Code, `claude-plugin` in the run directory, to `CLAUDE_CODE_PLUGIN_DIRS` of a new session while that plugin is offered and `agents.enabled` is on. It SHALL keep the folders that the variable already names, in their order and in front of its own, and SHALL name its own folder once. The plugin SHALL be offered only while the Claude Code that is installed now has run successfully with it within the last 65 minutes. It SHALL be withdrawn when Claude Code refuses it, gives no answer or is not found, and an answer SHALL not undo that of a later question. A change of the system clock SHALL not prolong an offer. A session that starts `claude` directly in place of a shell SHALL name the folder only if that program is the one that has run successfully with it. The folder SHALL be named only while it holds nothing but the plugin, and a withdrawal SHALL remove nothing else. Without an offer, a new session SHALL not name the folder. Splitty SHALL not write to the settings of Claude Code.
+The server SHALL add the folder of its plugin for Claude Code, `claude-plugin` in the run directory, to `CLAUDE_CODE_PLUGIN_DIRS` of a new session while that plugin is offered and `agents.enabled` is on. It SHALL keep the folders that the variable already names, in their order and in front of its own, and SHALL name its own folder once. The plugin SHALL be offered only while the Claude Code that is installed now has run successfully with it within the last 65 minutes. It SHALL be withdrawn when Claude Code refuses it, gives no answer or is not found, and an answer SHALL not undo that of a later question. A change of the system clock SHALL not prolong an offer. A session that starts a program in place of a shell SHALL name the folder only if that is an absolute path to the program that has run successfully with it. The folder SHALL be named only while it holds nothing but the plugin, and a withdrawal SHALL remove nothing else. Without an offer, a new session SHALL not name the folder. Splitty SHALL not write to the settings of Claude Code.
 
 #### Scenario: The user has folders of their own
 - **WHEN** the server starts a session with `CLAUDE_CODE_PLUGIN_DIRS=/home/me/plugin` in its environment while the plugin is offered
@@ -22,6 +22,10 @@ The server SHALL add the folder of its plugin for Claude Code, `claude-plugin` i
 #### Scenario: Two installations of Claude Code
 - **WHEN** one installation accepts the plugin and Splitty's launcher starts another one
 - **THEN** the session of the launcher does not name the folder
+
+#### Scenario: A managed job starts Claude Code
+- **WHEN** a managed job starts a script, a bare name or a relative path
+- **THEN** its session does not name the folder
 
 #### Scenario: Nobody renews the offer
 - **WHEN** no part of Splitty has asked Claude Code for longer than 65 minutes

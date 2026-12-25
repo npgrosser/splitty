@@ -67,5 +67,16 @@ Private homes, a local model that answers slowly, Linux.
 
   - The limit of 64 sessions does not count those that a chat reads. That stays, and the code says so.
   - A trial after these corrections showed one more fault: an answer in front of a tool disappeared for about 0.1 s when the answer after the tool began, because Claude Code records the first one only after the tool. SAT-3 now lets it stay until the history has something of the later one. Test: `an_answer_stays_until_its_record_although_the_next_one_has_begun`.
-  - The second recheck is open.
+  - Recheck 2 (2026-12-25): GPT-6.3 Astra, scope `ff44b032..73ee74e0`, again with probes of its own. Verdict: failed, three findings. The cases of the first recheck are confirmed as fixed, the findings are variations of them. Not covered: sockets, real CLIs, sleep, a restart, macOS and WSL.
+  - Decision of the lead:
+
+  | Finding | Decision |
+  | --- | --- |
+  | 1. Hooks with the same start time arrive in the wrong order and hide the current message | Rejected. Between two messages of one session lies a request to the model, so their hooks never start within the 10 ms of one step (SAT-3). The probe started stand-ins back to back. |
+  | 2. A managed job starts another Claude Code by a relative path or another name | Fixed, SAT-2: only an absolute path to the very program counts. Test: `the_launcher_names_the_plugin_to_the_program_that_accepted_it` |
+  | 3. An answer that begins like an earlier one folds when it is recorded | Fixed, SAT-7: the desktop always takes the beginning as possibly missing. Tests: `a_recorded_message_follows_the_text_it_stands_for`, `an_answer_grows_and_its_record_takes_the_same_place` |
+  | The lock follows a link and empties its target | Fixed, SAT-2. Test: `the_plugin_is_offered_while_the_installed_claude_code_accepts_it` |
+  | Two writers of one private file publish the text of the other | Older than this change, in the [backlog](../../../docs/issues/openspec-baseline-findings.md) |
+
+  - No further review of this change alone. The integrated state is reviewed once after the rebase, and this task stays open until then.
 - [ ] 6.2 Full check before merge as listed in AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

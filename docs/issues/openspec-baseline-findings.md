@@ -535,6 +535,13 @@ Hardening candidates, not open holes.
   Desktop App Command Search Path, went with that shell; moving the adoption into the native app is a change of
   its own.
 
+- **Two writers of one private file at the same time can publish each other's text.** `write_private_file`
+  (`crates/splitty-core/src/config/mod.rs`) gives every writer of a file the same temporary name. One can rename
+  what the other has written, so a save that reports an error can still leave its text, and one that reports
+  success can lose it. Seen with two `KeybindingsFile` on one file, saved at the same moment. The daemon writes
+  its state under a lock. A name of its own for each writer would do. Found on 2026-12-25 during
+  `stream-agent-text`, older than that change.
+
 ## Stale documentation
 
 - **`README.md` has no screenshots** (2026-11-15, `remove-browser-access`): the earlier ones showed the
