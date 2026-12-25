@@ -29,6 +29,7 @@ Private homes, a local model that answers slowly, Linux.
 - [x] 4.5 After the review, again with Claude Code 2.1.358, Codex 0.179.0 and OpenCode 2.0.29: two answers that begin alike within a second, two blocks with a tool between them, an interrupted answer followed by another prompt, a prompt that waits for its turn.
 - [x] 4.6 Claude Code on a host behind a real SSH server in the lab of `tests/remote_connect.rs`: the connection was killed in the middle of an answer. The next one had the text from its first line, with what was written meanwhile, and the record took its place.
 - [x] 4.7 After the recheck, with Claude Code 2.1.358 in the desktop window: two installations, of which the launcher's refuses and the shell's accepts (the launcher starts without the plugin, the shell names it), and a chat that joins an answer of two blocks after the first lines (the recorded first block stays unfolded). Through `splitty desktop-agents` again: the cases of 4.5 for Claude Code.
+- [x] 4.8 On the state with chats that rest, with Claude Code 2.1.358 in the desktop window: a chat leaves and returns while an answer grows, and it returns after the answer has ended (all lines are there, and the answer stays unfolded). A message that waits stays below the growing text. The mark of a tab appears when the agent is done, not with the text. Tests: `a_growing_answer_goes_on_after_a_rest`, `a_message_that_waits_stays_below_a_growing_answer`, and the first frame of another state in `an_adapter_follows_the_text_of_the_session_in_sight`.
 
 ## 5. Documents and model
 
