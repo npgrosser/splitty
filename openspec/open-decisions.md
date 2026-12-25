@@ -670,3 +670,11 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-24, slow-viewer-catches-up SVC-1 (provisional, tbd). A viewer that does not keep pace with a terminal misses output and gets the current state, and the program does not wait. The alternative is a program that waits for a limited time, so that more of its output reaches the scrollback.
 
 - 2026-12-24, slow-viewer-catches-up SVC-2 (provisional, tbd). A terminal in which the user reads back takes the current state only when they are done. The alternative is to show it at once, which loses the position.
+
+- 2026-12-25, stream-agent-text SAT-2 (provisional, tbd). Splitty asks the installed Claude Code before it offers its plugin to new terminals, and again every 30 minutes, because a managed policy makes Claude Code exit while `CLAUDE_CODE_PLUGIN_DIRS` has a value. The alternatives are reading the policy files and offering the plugin only after a setting is turned on.
+
+- 2026-12-25, stream-agent-text SAT-4 (provisional, tbd). A chat rejoins the loaded Codex thread it shows as a further, silent client. The alternative is to leave Codex at whole blocks.
+
+- 2026-12-25, stream-agent-text SAT-6 (provisional, tbd). The daemon keeps recent text of answers in memory, so that a renewed SSH connection has the beginning. The alternative is an answer that starts with "…" after a reconnect.
+
+- 2026-12-25, stream-agent-text SAT-7 (provisional, tbd). A long answer that was read while it was written stays unfolded when it is recorded. The alternative is to fold it like any other long message.
