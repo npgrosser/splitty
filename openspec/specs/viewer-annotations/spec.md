@@ -171,7 +171,7 @@ The server SHALL turn the annotations of a pane into one Markdown text, the revi
 - a heading with the file's name or the text document's title, and for a file its absolute path;
 - for the answer to a waiting process, a line with its verdict, `Verdict: approved` or `Verdict: changes requested`, and, when the window saw the document change during the wait, a note that the review's lines and quotes refer to the version shown when it was answered;
 - the general comments of the review, before the annotations with a passage, each under its number;
-- each annotation of the review with a passage in the order of the pane's list, under its number, with its current lines, or its recorded lines and the note `(passage changed in the current version)` or `(passage not found in the current version)`, and no lines for a passage of a rendered HTML page;
+- each annotation of the review with a passage in the order of the pane's list, under its number, with its current lines, or its recorded lines and the note `(passage changed in the current version)` or `(passage not found in the current version)`, and no lines for one that a window has named as having none;
 - for each, its kind, its quote as a block quote, its remark, and for a `change` its replacement in a fenced block that its text cannot close, or the request to delete the passage when the replacement is empty;
 - for each annotation, its replies in their order, each with its author and its further lines indented under it;
 - when the review holds an annotation, a last line naming the command with which an agent replies in a thread of this pane, by the viewer pane's ID, in single quotes unless it consists of letters, digits and `-_./:` only, and with the text in single quotes (see `cli`, Comments Command).
@@ -351,3 +351,26 @@ While a process waits for the user's verdict on a viewer pane's document (see `c
 #### Scenario: Two windows answer
 - **WHEN** two windows answer the same wait
 - **THEN** only the first answer reaches the command, and the other window marks nothing
+
+### Requirement: Passages Of A Rendered HTML File
+A passage that the user selects in the rendered view of an HTML file SHALL become the target of an annotation as the source text it stands for, from its first to its last character, found by the words between the tags and without regard to white space. The annotation then counts as taken from the source, so its lines are marked there and not in the rendered view. There SHALL be a passage only where the client is certain of its place: the source, read as the client reads it, has the same text as the rendered view throughout, and the words are in it once. A file SHALL have no passages when the rendered view may show text that the client does not read as text of the source, such as a script or a style inside of another element, or when it holds a table with a caption, which the view leaves out. Otherwise, and in a file of more than 256 KiB, the window SHALL take no passage and SHALL say so where the comment is written.
+
+#### Scenario: A sentence with bold words
+- **WHEN** the user selects "The slowest one is editor" in the rendered view of a file whose line 5 holds `The slowest one is <b>editor</b>`, and comments on it
+- **THEN** the annotation names line 5 and quotes that source
+
+#### Scenario: Words that occur twice
+- **WHEN** the user selects a word that the document shows in two places
+- **THEN** the window says that the words are there more than once, and a comment is a general one until the user selects more
+
+#### Scenario: The same word as an entity
+- **WHEN** a file shows `Café` twice, once written as `Caf&eacute;`, and the user selects the first one
+- **THEN** no passage is taken, and none of the two is named in its place
+
+#### Scenario: A caption and a script in a cell
+- **WHEN** a table has the caption `Sales`, which the rendered view leaves out, and a script with the text `Sales` in one of its cells, which the view shows, and the user selects that word
+- **THEN** no passage is taken
+
+#### Scenario: Words in a script
+- **WHEN** the words that the user selects are also in a script of the file
+- **THEN** no annotation ever names a line of the script

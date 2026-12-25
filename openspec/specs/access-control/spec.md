@@ -481,7 +481,7 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 - **THEN** it answers 404 and no pane appears
 
 ### Requirement: Rendered Documents Are Inert
-A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs. Only a document that the user has run is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
+A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs. Only an HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
 
 #### Scenario: A script in an HTML report
 - **WHEN** a viewer pane renders an HTML file holding `<script>`, an `onerror` attribute and a `javascript:` link
@@ -564,7 +564,7 @@ A terminal of the desktop app SHALL copy the text of a program's OSC 52 clipboar
 - **THEN** the clipboard is not changed
 
 ### Requirement: Running Documents Are Isolated
-A client SHALL run the scripts of a document only after the user has asked for it, for that document in that pane. A running document SHALL reach nothing but itself:
+A client MAY run the scripts of an HTML file without being asked, as the setting `viewer.runHtml` says (see `viewer-panes`, Running A Document). Any program that can write an HTML file and have it shown, on the client's computer or on a connected host, can therefore run scripts in the engine, so the isolation SHALL NOT rely on a decision of the user. The scripts of any other document SHALL NOT run. A running document SHALL reach nothing but itself:
 
 - It SHALL reach no address, on the network, on the client's machine or of Splitty's service, by any means: a load, a request, a socket, a peer connection, a form, a navigation, a connection or name lookup made ahead of time. What it is made of SHALL come from the document itself, inline or as `data:` and `blob:` URLs.
 - The client SHALL hand it nothing besides the document, the preferred color scheme and the zoom, and SHALL act on nothing that it says.
@@ -584,7 +584,7 @@ Each running document SHALL have an origin of its own, SHALL run in processes ap
 - **THEN** all of them work
 
 #### Scenario: A document that wants the keyboard
-- **WHEN** the user types into a terminal while a running document focuses itself again and again
+- **WHEN** the user types into a terminal while a running document focuses itself again and again, also while it starts by itself
 - **THEN** every key reaches the terminal
 
 #### Scenario: Arranging panes around a document
