@@ -53,7 +53,8 @@ path of the stored file.
 When the agent asks for approval, has a question or shows a picker, the live
 terminal appears inside the chat. Answer there. The composer returns
 afterwards. If you were writing when the question appeared, your words stay in
-the composer and never answer it.
+the composer and never answer it. What you enter just after a question has ended
+goes into the composer too, and nothing is sent.
 
 **Sessions** opens the agent's own list: the session list of Claude Code and
 Codex, or `/resume` elsewhere. Pick or start a session there and the chat
@@ -70,11 +71,13 @@ are told apart this way.
 If Splitty cannot tell, the chat says so and lists recent conversations. **Show
 history** only picks what you read. Messages go to the terminal either way.
 
-A message appears in the history when the agent records it. If that has not
-happened after a minute, for example because Splitty cannot tell which
+A message appears in the history when the agent records it. While the agent
+works, a message can wait for its turn. If it has no record after a minute and
+the agent has finished, for example because Splitty cannot tell which
 conversation this is, the message says that the history has not confirmed it. The
-terminal shows whether it has arrived. Answers appear with their record too: use
-the terminal to watch the text while it is written.
+terminal shows whether it has arrived. The chat keeps up to 32 messages without
+a record. Answers appear with their record too: use the terminal to watch the
+text while it is written.
 
 ## Reading
 
@@ -102,7 +105,9 @@ what the agent wrote meanwhile follows a moment later. You can write at once:
 Enter sends as soon as Splitty has checked that the terminal still shows this
 conversation. If it shows another one, if the agent asks something, if you go to
 the terminal first or if the check takes longer than a minute, the message is
-not sent. The chat says so, and your text is in the composer again.
+not sent. The chat says so, and your text is in the composer again. If the
+composer already holds a draft for another conversation by then, the message is a
+draft in its own conversation, and the chat says that too.
 
 When you move a Screen to another window, its chats keep what you have written,
 with the images. A message that was still waiting is in the composer there: press

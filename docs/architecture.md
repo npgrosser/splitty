@@ -176,7 +176,11 @@ the conversation again under the matching resume sequence. It knows nothing
 about the screen of its terminal any more. Until the host has answered and the
 screen was read again, from a terminal that has all its output, the composer has
 the keyboard. A question gets it only after a look at the screen in the same
-step, and every change of the terminal is looked at while it has it.
+step, and every change of the terminal is looked at while it has it. The same
+look decides about everything that the user enters there (`terminal::Entered`):
+what is not for a question on the screen goes into the composer.
+`Terminal::screen` gives nothing while output is missing, so nobody decides by
+an old screen.
 
 **Messages on their way.** Enter takes the words and images out of the composer
 at once (`workspace/agent/outgoing.rs`). The message stands in the chat with a
@@ -186,10 +190,12 @@ typing asks it again in the same step as each key until the text has begun. So
 Enter counts while an agent starts and while a chat is checked. A new
 conversation has no name, so frames carry the `process` of the CLI and the `age`
 of the conversation compared with it. Only a conversation without a record in
-the same process is the new one with its name. Everything else, a question, a
-minute and the switch to the terminal give the message back to the composer with
-a notice, also when that is over a moment later. A message that the terminal has
-received stays in the chat until the history shows it.
+the same process is the new one, and only under the first name that shows up.
+Everything else, a question, a minute and the switch to the terminal give the
+message back to the composer with a notice, also when that is over a moment
+later. If the composer holds a draft of another conversation, the message goes
+to the draft of its own. A message that the terminal has received stays in the
+chat until the history shows it, up to 32 of them.
 
 **Another window.** A terminal view goes to another window as it is
 (`windows.rs`). The panel of a chat is bound to its window by its input fields
