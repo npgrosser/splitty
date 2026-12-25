@@ -1,15 +1,19 @@
 //! Running documents in a window, in an engine that only notes what it is told.
 use super::super::{Shown, RENDER_LIMIT, REREAD};
-use crate::web_view::fake::{hold_next, is_reserved, Document};
+use super::{Stage, LIMIT, LONG_SETTLED, SETTLED};
+use crate::web_view::{
+    fake::{hold_next, is_reserved, Document},
+    FIRST_PAINT,
+};
 use crate::workspace::{
     chrome::view_tests::{click, with_view},
     command_tests::{inputs, modded, model, no_floats, press, setup, side_by_side},
     Command, WorkerCommand, Workspace,
 };
 use gpui_kit::{Entity, VisualTestContext};
-use splitty_client_core::appearance::ColorScheme;
+use splitty_client_core::appearance::{test_support::settings_snapshot_for_html, ColorScheme};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 use tokio::sync::mpsc;
 
 /// The viewer pane `p1`, to the right of the terminal `p0`.
@@ -17,6 +21,8 @@ struct Viewer<'a> {
     window: &'a mut VisualTestContext,
     view: Entity<Workspace>,
     sent: mpsc::Receiver<WorkerCommand>,
+    /// The settings that the service has told of.
+    settings: u64,
 }
 
 fn screen(revision: u64, path: &str) -> serde_json::Value {
@@ -45,20 +51,52 @@ fn with_viewer(path: &str, run: impl FnOnce(&mut Viewer)) {
             .apply_snapshot(source.connection_id(), &screen(3, path))
             .unwrap();
         let sent = setup(window, &view, model);
-        run(&mut Viewer { window, view, sent });
+        let mut viewer = Viewer {
+            window,
+            view,
+            sent,
+            settings: 0,
+        };
+        run(&mut viewer);
+        // The next pane of the same test finds no engine of this one.
+        let Viewer { window, view, .. } = viewer;
+        window.update(|_, cx| view.update(cx, |view, _| view.viewers.clear()));
     });
 }
 
 impl Viewer<'_> {
     fn draw(&mut self) {
         for _ in 0..3 {
-            self.window.update(|window, cx| window.draw(cx).clear(cx));
+            self.window.update(|window, cx| {
+                self.view
+                    .update(cx, |view, cx| view.sync_running(window, cx));
+                window.draw(cx).clear(cx)
+            });
             self.window.run_until_parked();
         }
     }
 
+    /// The service tells whether HTML files run by themselves.
+    fn runs_html(&mut self, runs: bool) {
+        self.settings += 1;
+        let settings = self.settings;
+        self.window.update(|window, cx| {
+            self.view.update(cx, |view, cx| {
+                let owner = view.local_model().unwrap().connection_id();
+                let told = settings_snapshot_for_html(owner, settings, runs);
+                view.settings
+                    .update(cx, |view, cx| view.set_snapshot(told, window, cx));
+            })
+        });
+        self.draw();
+    }
+
     /// Has the pane show another file.
     fn change_source(&mut self, revision: u64, path: &str) {
+        self.change_screen(screen(revision, path));
+    }
+
+    fn change_screen(&mut self, screen: serde_json::Value) {
         self.window.update(|_, cx| {
             self.view.update(cx, |view, cx| {
                 let source = view.selected_model().unwrap().source_token();
@@ -66,7 +104,7 @@ impl Viewer<'_> {
                 model
                     .source_mut(source.source_id())
                     .unwrap()
-                    .apply_snapshot(source.connection_id(), &screen(revision, path))
+                    .apply_snapshot(source.connection_id(), &screen)
                     .unwrap();
                 cx.notify();
             })
@@ -81,8 +119,38 @@ impl Viewer<'_> {
         });
     }
 
+    /// A new version arrives, and the next read finds the file as it is.
+    fn changes(&mut self, version: &str, text: &str) {
+        self.arrive(version, text);
+        self.rests(SETTLED);
+    }
+
+    /// As if nobody had written on the file for this long, as a read finds that
+    /// is sent now.
+    fn rests(&mut self, time: std::time::Duration) {
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, _| {
+                let entry = view.viewers.values_mut().next().unwrap();
+                let now = Instant::now();
+                entry.last_read = Some(now);
+                if let Some(running) = &mut entry.running {
+                    let since = now.checked_sub(time);
+                    running.unshown = running.unshown.and(since);
+                    if let Some(next) = &mut running.next {
+                        next.since = since.unwrap();
+                    }
+                }
+            })
+        });
+        self.read(ViewerContent::Unchanged);
+    }
+
     /// The service answers a read of the pane's file.
     fn read(&mut self, content: ViewerContent) {
+        self.read_of("p1", content);
+    }
+
+    fn read_of(&mut self, pane: &str, content: ViewerContent) {
         self.window.update(|_, cx| {
             self.view.update(cx, |view, cx| {
                 view.sync_viewers(cx);
@@ -90,7 +158,7 @@ impl Viewer<'_> {
                 view.viewer_update(
                     ViewerUpdate {
                         source,
-                        pane: "p1".into(),
+                        pane: pane.into(),
                         content,
                     },
                     cx,
@@ -177,14 +245,519 @@ impl Viewer<'_> {
         was_there && !self.types_into_terminal()
     }
 
-    /// Runs the document until it shows something.
-    fn run(&mut self) -> Rc<Document> {
-        self.click("viewer-run");
+    /// Whether the pane reads its file again sooner than usual.
+    fn reads_soon(&mut self) -> bool {
+        self.window.update(|_, cx| {
+            let entry = self.view.read(cx).viewers.values().next().unwrap();
+            entry.rereads_at() != entry.last_read.map(|at| at + REREAD)
+        })
+    }
+
+    /// Whether the rendering, or the source, is what the user sees.
+    fn is_rendered(&mut self) -> bool {
+        self.window.update(|_, cx| {
+            let view = self.view.read(cx);
+            let entry = view.viewers.values().next().expect("a viewer pane");
+            !matches!(entry.stage(cx), Stage::Shown(_))
+        })
+    }
+
+    /// The document that runs, once it shows something.
+    fn shown(&mut self) -> Rc<Document> {
         let document = Document::all().pop().expect("a document runs");
         document.show();
         self.draw();
         document
     }
+
+    /// Runs the document until it shows something.
+    fn run(&mut self) -> Rc<Document> {
+        self.click("viewer-run");
+        self.shown()
+    }
+}
+
+/// The Screen with this in the record of the viewer pane.
+fn screen_with(revision: u64, path: &str, more: serde_json::Value) -> serde_json::Value {
+    let mut screen = screen(revision, path);
+    let viewer = &mut screen["screen"]["panes"]["p1"]["viewer"];
+    let viewer = viewer.as_object_mut().unwrap();
+    viewer.extend(more.as_object().unwrap().clone());
+    screen
+}
+
+fn review(id: &str) -> serde_json::Value {
+    serde_json::json!({"reviewWait": {"id": id, "title": "claude"}})
+}
+
+/// viewer-panes, Running A Document (A report of an agent, Switched off);
+/// settings, Before a window knows the setting.
+#[test]
+fn a_document_runs_by_itself_behind_its_rendering() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.arrive("1", "<p>one");
+        assert!(Document::all().is_empty(), "the setting is not known yet");
+        viewer.runs_html(true);
+        assert_eq!(*Document::all()[0].versions.borrow(), ["<p>one"]);
+        // No sign and nothing empty in between.
+        assert!(viewer.is_rendered() && !viewer.is_shown("web-view-wait"));
+        assert!(viewer.types_into_terminal());
+        // Loaded is not painted yet.
+        Document::all()[0].load();
+        viewer.draw();
+        assert!(viewer.is_rendered());
+        viewer.shown();
+        assert!(!viewer.is_rendered());
+        assert!(viewer.types_into_terminal() && !viewer.types_into_document());
+        viewer.press_modded("shift-right");
+        assert!(viewer.types_into_document());
+
+        // The user ends it, and it stays so.
+        viewer.click("viewer-run");
+        viewer.changes("2", "<p>two");
+        assert!(Document::all().is_empty() && viewer.is_rendered());
+        viewer.run();
+
+        // One that the user has run outlasts the setting, the others do not.
+        viewer.runs_html(false);
+        assert_eq!(Document::all().len(), 1);
+        viewer.change_source(4, "/srv/other.html");
+        viewer.arrive("1", "<p>other");
+        assert!(Document::all().is_empty());
+        viewer.runs_html(true);
+        assert_eq!(Document::all().len(), 1);
+        viewer.shown();
+        viewer.runs_html(false);
+        assert!(Document::all().is_empty() && viewer.is_rendered());
+        assert!(viewer.goes_to_terminal_and_back());
+        viewer.runs_html(true);
+        assert_eq!(Document::all().len(), 1);
+    });
+}
+
+#[test]
+fn a_document_without_anything_to_see_is_shown_in_the_end() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<script></script>");
+        Document::all()[0].load();
+        viewer.draw();
+        assert!(viewer.is_rendered());
+        viewer.window.executor().advance_clock(FIRST_PAINT);
+        viewer.draw();
+        assert!(!viewer.is_rendered());
+    });
+}
+
+/// The pane that gets the keyboard hands it on once there is something to have
+/// it.
+#[test]
+fn a_document_that_starts_by_itself_gets_the_keyboard_of_its_pane_only() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.press_modded("shift-right");
+        let start = hold_next();
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        assert!(!viewer.types_into_terminal() && !viewer.types_into_document());
+        drop(start);
+        viewer.draw();
+        assert!(!viewer.types_into_document());
+        viewer.shown();
+        assert!(viewer.types_into_document());
+    });
+}
+
+/// viewer-panes, Running A Document: a document that nobody has asked for fails
+/// unseen, and one that has been shown says that it has ended.
+#[test]
+fn a_document_that_cannot_start_by_itself_stays_rendered() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        Document::all()[0].stop("There is no engine.");
+        viewer.draw();
+        assert!(viewer.is_rendered() && !viewer.is_shown("viewer-run-again"));
+        assert!(Document::all().is_empty() && viewer.is_shown("viewer-run"));
+        // The user hears why.
+        viewer.click("viewer-run");
+        Document::all()[0].stop("There is no engine.");
+        viewer.draw();
+        assert!(viewer.is_shown("viewer-run-again"));
+    });
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        viewer.shown().stop("It has ended.");
+        viewer.draw();
+        assert!(viewer.is_shown("viewer-run-again"));
+    });
+}
+
+/// viewer-panes, Running A Document (Comments and back).
+#[test]
+fn comments_show_the_rendering_and_the_document_waits_behind_it() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        viewer.shown();
+        viewer.press_modded("shift-right");
+        for way_back in ["viewer-run", "viewer-notes-toggle"] {
+            viewer.click("viewer-notes-toggle");
+            assert!(viewer.is_rendered() && !viewer.types_into_document());
+            assert!(viewer.goes_to_terminal_and_back());
+            assert_eq!(Document::all().len(), 1, "it keeps its state");
+            viewer.click(way_back);
+            assert!(!viewer.is_rendered(), "{way_back}");
+            assert!(viewer.types_into_document(), "{way_back}");
+        }
+        // Whoever types in the terminal goes on with that.
+        viewer.press_modded("shift-left");
+        for _ in 0..2 {
+            viewer.click("viewer-notes-toggle");
+            assert!(viewer.types_into_terminal());
+        }
+        viewer.press_modded("shift-right");
+        // Whoever opens the comments before it is there has it wait as well.
+        viewer.click("viewer-run");
+        viewer.click("viewer-run");
+        viewer.click("viewer-notes-toggle");
+        viewer.shown();
+        assert!(viewer.is_rendered());
+    });
+}
+
+/// viewer-panes, Running A Document (A review, A document with open
+/// annotations).
+#[test]
+fn a_document_that_is_to_be_commented_on_starts_rendered() {
+    let note = |status: &str| {
+        serde_json::json!({"annotations": [{
+            "id": "ann-0123456789abcdef", "number": 1, "kind": "comment",
+            "body": "Why?", "status": status,
+        }]})
+    };
+    for (more, runs) in [
+        (review("wait-1"), false),
+        (note("open"), false),
+        (note("resolved"), true),
+    ] {
+        with_viewer("/srv/page.html", |viewer| {
+            viewer.runs_html(true);
+            viewer.change_screen(screen_with(4, "/srv/page.html", more));
+            viewer.arrive("1", "<p>one");
+            assert_eq!(Document::all().len(), usize::from(runs));
+            // Nothing changes under the reader once the reason is gone.
+            viewer.change_source(5, "/srv/page.html");
+            assert_eq!(Document::all().len(), usize::from(runs));
+            if !runs {
+                viewer.run();
+                assert!(!viewer.is_rendered());
+            }
+        });
+    }
+    // Nor does it start under somebody who writes a comment or reads its
+    // source, and only the source gives way to it later.
+    for (reads, runs) in [("viewer-notes-toggle", false), ("viewer-mode", true)] {
+        with_viewer("/srv/page.html", |viewer| {
+            viewer.runs_html(false);
+            viewer.arrive("1", "<p>one");
+            viewer.click(reads);
+            viewer.runs_html(true);
+            assert!(Document::all().is_empty(), "{reads}");
+            viewer.click(reads);
+            assert_eq!(Document::all().len(), usize::from(runs), "{reads}");
+        });
+    }
+    // A review that begins while the comments are open keeps its cover.
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        viewer.shown();
+        viewer.click("viewer-notes-toggle");
+        viewer.change_screen(screen_with(4, "/srv/page.html", review("wait-1")));
+        viewer.click("viewer-notes-toggle");
+        assert!(viewer.is_rendered());
+        viewer.click("viewer-run");
+        assert!(!viewer.is_rendered());
+    });
+    // One that runs already makes room for each review once.
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        viewer.shown();
+        for (revision, id) in [(4, "wait-1"), (6, "wait-2")] {
+            viewer.change_screen(screen_with(revision, "/srv/page.html", review(id)));
+            assert!(viewer.is_rendered() && Document::all().len() == 1);
+            // The comments do not lead away from it.
+            viewer.click("viewer-notes-toggle");
+            viewer.click("viewer-notes-toggle");
+            assert!(viewer.is_rendered());
+            viewer.click("viewer-run");
+            let again = screen_with(revision + 1, "/srv/page.html", review(id));
+            viewer.change_screen(again);
+            assert!(!viewer.is_rendered(), "{id}");
+        }
+    });
+}
+
+/// viewer-panes, Running A Document (A file that is written in steps).
+#[test]
+fn a_document_shows_whole_versions_only() {
+    let whole = |text: &str| format!("<html>{text}</html>\n");
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.arrive("1", &whole("one"));
+        let document = viewer.run();
+        let versions = || document.versions.borrow().len();
+        assert!(!viewer.reads_soon(), "nothing is written");
+
+        // Its end is missing, so it takes a while even if nothing happens.
+        viewer.arrive("2", "<html>tw");
+        viewer.rests(SETTLED);
+        assert!(!viewer.reads_soon());
+        // A write that cuts a read short leaves everything as it is.
+        viewer.read(ViewerContent::Failed {
+            code: "changed".into(),
+            error: String::new(),
+        });
+        assert!(!viewer.is_rendered() && versions() == 1);
+        viewer.arrive("3", &whole("two"));
+        assert!(versions() == 1 && viewer.reads_soon());
+        // A read that began too early tells nothing, however late its answer.
+        viewer.rests(SETTLED / 2);
+        assert_eq!(versions(), 1);
+        viewer.rests(SETTLED);
+        assert_eq!(document.versions.borrow().last(), Some(&whole("two")));
+
+        // One that never gets its end shows as it is in the end.
+        let let_pass = |viewer: &mut Viewer| {
+            viewer.window.update(|_, cx| {
+                viewer.view.update(cx, |view, _| {
+                    let entry = view.viewers.values_mut().next().unwrap();
+                    let next = entry.running.as_mut().unwrap().next.as_mut().unwrap();
+                    let before = Instant::now().checked_sub(LONG_SETTLED).unwrap();
+                    (next.first, next.since) = (before, before);
+                })
+            })
+        };
+        viewer.arrive("4", "<html>three");
+        let_pass(viewer);
+        viewer.arrive("5", "<html>three and");
+        assert_eq!(versions(), 2, "it is still written");
+        viewer.rests(LONG_SETTLED);
+        assert_eq!(versions(), 3);
+
+        // Whole ones that follow each other show from time to time.
+        viewer.arrive("6", &whole("four"));
+        viewer.arrive("7", &whole("five"));
+        assert_eq!(versions(), 3);
+        let_pass(viewer);
+        viewer.arrive("8", &whole("six"));
+        assert_eq!(document.versions.borrow().last(), Some(&whole("six")));
+
+        // What it was before is no new version.
+        viewer.arrive("9", &whole("seven"));
+        viewer.changes("10", &whole("six"));
+        assert_eq!(versions(), 4);
+    });
+}
+
+/// viewer-panes, Running A Document (A file that is filled later): what nobody
+/// can show is neither shown nor the end of the document.
+#[test]
+fn a_file_that_is_filled_later_runs_by_itself() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        let document = viewer.shown();
+        viewer.arrive("2", "\0\0\0");
+        assert!(viewer.reads_soon() && !viewer.is_rendered());
+        viewer.changes("3", "<p>three");
+        assert_eq!(*document.versions.borrow(), ["<p>one", "<p>three"]);
+        // It ends when that has come to rest, and the next one starts.
+        viewer.arrive("4", "\0\0\0");
+        viewer.rests(SETTLED);
+        assert!(Document::all().is_empty());
+        viewer.arrive("5", "<p>five");
+        assert_eq!(*viewer.shown().versions.borrow(), ["<p>five"]);
+    });
+}
+
+/// viewer-panes, Running A Document (Another file in the pane): bytes run only
+/// under the name that they were read for.
+#[test]
+fn a_document_never_runs_under_the_name_of_another_file() {
+    with_viewer("/srv/page.html", |viewer| {
+        viewer.runs_html(true);
+        viewer.arrive("1", "<p>one");
+        viewer.shown();
+        viewer.click("viewer-run");
+        viewer.change_source(4, "/srv/next.html");
+        assert!(Document::all().is_empty());
+        viewer.arrive("2", "<p>next");
+        assert_eq!(*viewer.shown().versions.borrow(), ["<p>next"]);
+
+        // Nor does an answer that comes after its record has gone on.
+        viewer.window.update(|_, cx| {
+            viewer.view.update(cx, |view, cx| {
+                view.viewers.values_mut().next().unwrap().last_read = None;
+                view.sync_viewers(cx);
+            })
+        });
+        viewer.change_source(5, "/srv/last.html");
+        assert!(Document::all().is_empty());
+        viewer.window.update(|_, cx| {
+            viewer.view.update(cx, |view, cx| {
+                let source = view.selected_model().unwrap().source_token();
+                let content = ViewerContent::Document {
+                    version: "3".into(),
+                    bytes: b"<p>late".to_vec().into(),
+                };
+                let update = ViewerUpdate {
+                    source,
+                    pane: "p1".into(),
+                    content,
+                };
+                view.viewer_update(update, cx)
+            })
+        });
+        viewer.draw();
+        assert!(Document::all().is_empty());
+        viewer.arrive("4", "<p>last");
+        assert_eq!(*viewer.shown().versions.borrow(), ["<p>last"]);
+    });
+}
+
+/// settings, HTML Files That Run By Themselves (Confirmed and not read yet, The
+/// confirmation is lost).
+#[test]
+fn a_document_stays_off_from_the_click_on() {
+    with_viewer("/srv/page.html", |viewer| {
+        for is_saved in [true, false] {
+            viewer.runs_html(true);
+            viewer.arrive("1", "<p>one");
+            viewer.shown();
+            viewer.window.update(|window, cx| {
+                let settings = viewer.view.read(cx).settings.clone();
+                settings.update(cx, |view, cx| view.ui_test_stops_html(is_saved, window, cx));
+            });
+            viewer.draw();
+            assert!(Document::all().is_empty(), "{is_saved}");
+            if !is_saved {
+                viewer.window.update(|_, cx| {
+                    let settings = viewer.view.read(cx).settings.clone();
+                    settings.update(cx, |view, cx| view.ui_test_reconciled(cx));
+                });
+                viewer.draw();
+                assert!(Document::all().is_empty(), "its answer is still to come");
+            }
+            viewer.runs_html(false);
+            assert!(Document::all().is_empty(), "{is_saved}");
+        }
+    });
+}
+
+/// viewer-panes, Running A Document (Out of sight, One document too many).
+#[test]
+fn only_documents_in_sight_start_and_the_longest_hidden_makes_room() {
+    let panes: Vec<_> = (0..=LIMIT + 1).map(|index| format!("v{index}")).collect();
+    let show = |viewer: &mut Viewer, pane: &str| {
+        viewer.window.update(|window, cx| {
+            viewer
+                .view
+                .update(cx, |view, cx| view.select(pane, window, cx))
+        });
+        viewer.draw();
+    };
+    let runs = |viewer: &mut Viewer, pane: &str| {
+        viewer.window.update(|_, cx| {
+            let view = viewer.view.read(cx);
+            let mut viewers = view.viewers.iter();
+            viewers.any(|(key, entry)| key.pane_id() == pane && entry.running.is_some())
+        })
+    };
+    with_viewer("/srv/page.html", |viewer| {
+        let mut records = serde_json::json!({"p0":{"id":"p0","sessionId":"s0"}});
+        for pane in &panes {
+            records[pane] = serde_json::json!({"id":pane,"role":"viewer","viewer":{
+                "source":{"kind":"file","path":format!("/srv/{pane}.html")},
+                "originPaneId":"p0","revision":1
+            }});
+        }
+        viewer.change_screen(serde_json::json!({"type":"mux.screen_snapshot","screen":{
+            "id":"work","revision":4,"floating":no_floats(),"panes":records,
+            "root":{"type":"split","id":"root","axis":"horizontal","sizes":[1,1],
+                "children":[
+                    {"type":"slot","id":"left","paneIds":["p0"]},
+                    {"type":"slot","id":"right","paneIds":panes,"activePaneId":"v0"},
+                ]},
+            "sessions":{"s0":{"id":"s0","status":"running"}}
+        }}));
+        viewer.runs_html(true);
+        for (index, pane) in panes.iter().enumerate().take(LIMIT) {
+            show(viewer, pane);
+            viewer.read_of(
+                pane,
+                ViewerContent::Document {
+                    version: "1".into(),
+                    bytes: b"<p>one".to_vec().into(),
+                },
+            );
+            assert_eq!(Document::all().len(), index + 1);
+        }
+        // Nobody but the user ends one that the user has run.
+        show(viewer, "v0");
+        viewer.click("viewer-run");
+        viewer.click("viewer-run");
+        assert_eq!(Document::all().len(), LIMIT);
+        let next = |viewer: &mut Viewer, pane: &str| {
+            show(viewer, pane);
+            viewer.read_of(
+                pane,
+                ViewerContent::Document {
+                    version: "1".into(),
+                    bytes: b"<p>one".to_vec().into(),
+                },
+            );
+            assert!(runs(viewer, pane) && runs(viewer, "v0"));
+        };
+        next(viewer, &panes[LIMIT]);
+        assert_eq!(
+            Document::all().len(),
+            LIMIT + 1,
+            "the user's does not count"
+        );
+        // The first one has started before the others, and is seen after them.
+        show(viewer, "v1");
+        next(viewer, &panes[LIMIT + 1]);
+        assert_eq!(Document::all().len(), LIMIT + 1);
+        assert!(runs(viewer, "v1") && !runs(viewer, "v2") && runs(viewer, "v3"));
+        // It starts again when it is in sight again, but not behind comments.
+        show(viewer, "v4");
+        viewer.click("viewer-notes-toggle");
+        for pane in ["v5", "v6", "v7", &panes[LIMIT], "v1", &panes[LIMIT + 1]] {
+            show(viewer, pane);
+        }
+        show(viewer, "v2");
+        assert!(runs(viewer, "v2") && !runs(viewer, "v3") && runs(viewer, "v4"));
+        show(viewer, "v3");
+        assert!(runs(viewer, "v3") && !runs(viewer, "v4"));
+        show(viewer, "v4");
+        viewer.click("viewer-notes-toggle");
+        assert!(!runs(viewer, "v4"));
+
+        // Nothing starts while the window shows something else.
+        viewer.window.update(|_, cx| {
+            viewer.view.update(cx, |view, _| {
+                view.destination = crate::workspace::Destination::Settings;
+                view.viewers.values_mut().for_each(|entry| {
+                    entry.running = None;
+                    entry.choice.decided = None;
+                });
+            })
+        });
+        viewer.draw();
+        assert!(Document::all().is_empty());
+    });
 }
 
 #[test]
@@ -223,7 +796,7 @@ fn an_html_document_runs_when_asked_and_follows_its_file() {
         assert!(Document::all().is_empty(), "a document starts inert");
 
         let document = viewer.run();
-        viewer.arrive("2", "<p>two");
+        viewer.changes("2", "<p>two");
         assert_eq!(*document.versions.borrow(), ["<p>one", "<p>two"]);
 
         // The source in its place leaves it running.
@@ -401,7 +974,7 @@ fn a_file_that_is_built_again_runs_again_by_itself() {
         assert!(viewer.reads_again());
         viewer.read_missing();
         assert!(viewer.reads_again());
-        viewer.arrive("2", "<p>two");
+        viewer.changes("2", "<p>two");
         assert_eq!(*document.versions.borrow(), ["<p>one", "<p>two"]);
 
         // A hidden window asks for nothing, not even for a newer record.
@@ -428,13 +1001,13 @@ fn a_file_that_is_built_again_runs_again_by_itself() {
 #[test]
 fn a_document_that_ended_runs_again_when_asked() {
     with_viewer("/srv/page.html", |viewer| {
-        viewer.arrive("1", "<p>one");
+        viewer.arrive("1", "<html>one</html>");
         viewer.run().stop("It has ended.");
         viewer.draw();
         assert!(Document::all().is_empty());
         assert!(!viewer.types_into_terminal() && !viewer.types_into_document());
 
-        // Its file has changed meanwhile.
+        // Its file has changed meanwhile, and there is nothing to wait for.
         viewer.arrive("2", "<p>two");
         viewer.click("viewer-run-again");
         let [document] = Document::all().try_into().ok().expect("one document");

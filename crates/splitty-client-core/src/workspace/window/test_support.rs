@@ -636,7 +636,7 @@ impl WindowWorkspace {
         source.show_arrivals(written);
     }
 
-    /// The remote terminal fixture with a viewer pane `v1` of `/srv/plan.md`
+    /// The remote terminal fixture with a viewer pane `v1` of `/srv/plan.html`
     /// beside its terminal pane, opened from it.
     #[doc(hidden)]
     pub fn ui_test_remote_viewer_fixture(
@@ -667,7 +667,7 @@ impl WindowWorkspace {
             "panes":{
                 "p0":{"id":"p0","sessionId":"s-p0"},
                 "v1":{"id":"v1","role":"viewer","viewer":{
-                    "source":{"kind":"file","path":"/srv/plan.md"},
+                    "source":{"kind":"file","path":"/srv/plan.html"},
                     "originPaneId":"p0","revision":1
                 }}
             },

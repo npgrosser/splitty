@@ -54,6 +54,8 @@ pub(super) struct Served {
     document: RefCell<Arc<str>>,
     environment: ICoreWebView2Environment10,
     pub(super) reports: Reports,
+    has_loaded: Cell<bool>,
+    is_painted: Cell<bool>,
 }
 
 impl Served {
@@ -67,7 +69,19 @@ impl Served {
             document: RefCell::new(document),
             environment,
             reports,
+            has_loaded: Cell::new(false),
+            is_painted: Cell::new(false),
         }
+    }
+
+    /// Tells what there is of the document by now.
+    fn report(&self) {
+        let report = match (self.has_loaded.get(), self.is_painted.get()) {
+            (true, true) => Report::Ready,
+            (true, false) => Report::Loaded,
+            (false, _) => return,
+        };
+        let _ = self.reports.send(report);
     }
 
     /// Takes over another version, and returns whether it is one.
@@ -110,7 +124,45 @@ impl Shown {
     /// Leaves the document nothing but itself.
     pub(super) fn confine_document(&self, served: &Rc<Served>) -> WinResult<()> {
         self.close_settings()?;
-        self.refuse_requests(served)
+        self.refuse_requests(served)?;
+        self.follow_paint(served)
+    }
+
+    /// Hears when the document is painted for the first time, which is after it
+    /// has loaded. No event of the engine's own interface says so. That one of
+    /// its frames can be meant makes no difference to what is seen.
+    fn follow_paint(&self, served: &Rc<Served>) -> WinResult<()> {
+        let mut token = 0;
+        let engine = &self.surface.engine;
+        // SAFETY: called on the engine's thread, like all of it.
+        unsafe {
+            let known = served.clone();
+            engine
+                .GetDevToolsProtocolEventReceiver(::windows::core::w!("Page.lifecycleEvent"))?
+                .add_DevToolsProtocolEventReceived(
+                    &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let event = text(|value| args.ParameterObjectAsJson(value))?;
+                        if !known.is_painted.get() && event.contains(r#""firstPaint""#) {
+                            known.is_painted.set(true);
+                            known.report();
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            for (method, parameters) in [
+                ("Page.enable", "{}"),
+                ("Page.setLifecycleEventsEnabled", r#"{"enabled":true}"#),
+            ] {
+                engine.CallDevToolsProtocolMethod(
+                    &HSTRING::from(method),
+                    &HSTRING::from(parameters),
+                    None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Turns off what a document has no use for, and what the engine offers
@@ -241,10 +293,11 @@ impl Shown {
                     })),
                     &mut token,
                 )?;
-            let reports = served.reports.clone();
+            let known = served.clone();
             engine.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                    let _ = reports.send(Report::Ready);
+                    known.has_loaded.set(true);
+                    known.report();
                     Ok(())
                 })),
                 &mut token,

@@ -5631,6 +5631,7 @@ impl Workspace {
             self.follow_hosts(cx);
         }
         self.sync_viewers(cx);
+        self.sync_running(window, cx);
         self.sync_pages(window, cx);
         self.sync_web_looks(cx);
         self.flush_visible(cx);

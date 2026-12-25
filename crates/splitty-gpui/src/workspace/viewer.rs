@@ -1,7 +1,7 @@
 //! Viewer panes: a file of the pane's host or a text the service keeps, shown
 //! in place of a terminal. The document is read while its pane is shown and
-//! read again when it changes. Nothing in it is run, loaded or followed, unless
-//! the user has the scripts of an HTML document run ([`running`]).
+//! read again when it changes. Nothing in it is run, loaded or followed, except
+//! in an HTML document, which runs apart from the window ([`running`]).
 mod notes;
 mod page;
 mod running;
@@ -91,10 +91,14 @@ pub(super) struct ViewerPane {
     /// The wait for a review seen first, with the document version shown then.
     wait_seen: Option<(String, Option<String>)>,
     answering: Option<notes::Answering>,
+    /// The document that the pane has read last. Its record can name another
+    /// one already.
+    name: Option<String>,
     /// It is HTML, which may have scripts, whether or not it is rendered.
     html: bool,
-    /// The document with its scripts running, while the user wants that.
+    /// The document with its scripts running.
     running: Option<running::Running>,
+    choice: running::Choice,
 }
 impl ViewerPane {
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -150,8 +154,10 @@ impl ViewerPane {
             sending: false,
             wait_seen: None,
             answering: None,
+            name: None,
             html: false,
             running: None,
+            choice: Default::default(),
         }
     }
 }
@@ -441,7 +447,10 @@ impl Workspace {
             let wanted = match waited {
                 None => true,
                 Some(waited) if entry.reading => waited >= ANSWER_TIMEOUT,
-                Some(waited) => revision > entry.revision || (file && waited >= REREAD),
+                Some(_) => {
+                    let is_due = entry.rereads_at().is_some_and(|at| now >= at);
+                    revision > entry.revision || (file && is_due)
+                }
             };
             if !visible || !wanted {
                 continue;
@@ -476,7 +485,7 @@ impl Workspace {
             return;
         }
         let key = model.pane_key(&update.pane);
-        let described = model
+        let viewer = model
             .screen_for(&update.pane)
             .and_then(|screen| model.screen(screen))
             .and_then(|screen| screen.snapshot())
@@ -486,8 +495,9 @@ impl Workspace {
                     .values()
                     .find(|entry| entry.id.as_str() == update.pane)
             })
-            .and_then(|entry| entry.viewer.as_ref())
-            .map(|viewer| describe(&viewer.source));
+            .and_then(|entry| entry.viewer.as_ref());
+        let revision = viewer.map(|viewer| viewer.revision);
+        let described = viewer.map(|viewer| describe(&viewer.source));
         let wait = self.viewer_wait(&key).map(|(id, _)| id);
         let Some(entry) = self
             .viewers
@@ -497,11 +507,21 @@ impl Workspace {
             return;
         };
         entry.reading = false;
+        if revision.is_some_and(|revision| revision > entry.revision) {
+            // The record has moved on since the question, maybe to another
+            // file. It is read next.
+            return cx.notify();
+        }
+        entry.name = described.as_ref().map(|it| it.name.clone());
         match update.content {
-            ViewerContent::Unchanged => {}
+            ViewerContent::Unchanged => entry.is_unchanged(cx),
             ViewerContent::Failed { code, error } => {
                 if code == "changed" {
                     entry.changed_while_read(wait);
+                    if entry.outlasts_write() {
+                        // The next read tells what has become of it.
+                        return;
+                    }
                 }
                 entry.shown = None;
                 entry.version = None;
@@ -799,10 +819,13 @@ impl Workspace {
             .unwrap_or_default();
         let entry = self.viewers.get(&key);
         // Whether there is something to see besides the source.
-        let rendered = entry.is_some_and(|entry| {
-            let runs = entry.running.is_some() && entry.failure.is_none();
-            runs || matches!(entry.shown, Some(Shown::Markdown { .. }))
+        let runs = entry.is_some_and(|entry| {
+            let is_front = entry.running.is_some() && !entry.covers_running();
+            is_front && entry.failure.is_none()
         });
+        let has_rendering =
+            entry.is_some_and(|entry| matches!(entry.shown, Some(Shown::Markdown { .. })));
+        let rendered = runs || has_rendering;
         let show_source = entry.is_some_and(|entry| entry.show_source);
         let mut header = div()
             .flex()
@@ -837,7 +860,11 @@ impl Workspace {
                     .cursor_pointer()
                     .text_color(rgb(colors.secondary))
                     .hover(|style| style.bg(rgba(colors.hover_overlay)))
-                    .child(if show_source { "Rendered" } else { "Source" })
+                    .child(match (show_source, runs) {
+                        (false, _) => "Source",
+                        (true, true) => "Page",
+                        (true, false) => "Rendered",
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.viewer_toggle_source(&toggle_key, window, cx)
                     })),
@@ -888,9 +915,12 @@ impl Workspace {
             let place = div().relative().size_full();
             place.child(wait).into_any_element()
         };
+        let stage = entry.map_or(running::Stage::Away, |entry| entry.stage(cx));
         let body: AnyElement = match entry {
             None => reading(),
-            Some(entry) if entry.shown_running().is_some() => self.render_running(&key, cx),
+            Some(_) if let running::Stage::Shown(view) = stage => {
+                self.render_running(&key, view, cx)
+            }
             Some(entry) => match (&entry.shown, &entry.failure) {
                 (_, Some(failure)) => {
                     let again = key.clone();
@@ -1008,6 +1038,10 @@ impl Workspace {
                     ))
                     .into_any_element(),
             },
+        };
+        let body = match stage {
+            running::Stage::Loading(view) => self.render_behind(view, body),
+            _ => body,
         };
         div()
             .size_full()

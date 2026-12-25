@@ -168,6 +168,9 @@ pub(crate) struct Look {
     expect(dead_code, reason = "this build has no engine to report")
 )]
 enum Report {
+    /// The document has loaded, but there is nothing to see of it yet.
+    #[cfg(any(target_os = "windows", all(test, feature = "ui-test-support")))]
+    Loaded,
     /// It can be shown.
     Ready,
     /// It no longer runs.
@@ -188,6 +191,12 @@ pub(crate) const DISMISSIBLE: &str = "Dismissible";
 /// How long the first page stays covered at most once its content arrives. The
 /// styles of a dev server come with its scripts, and until then a page is white.
 pub(crate) const FIRST_LOOK: Duration = Duration::from_millis(400);
+
+/// The same for a document that has loaded and that the engine has not painted.
+/// The first one after its start takes some tenths of a second. One without
+/// anything to see is never painted.
+#[cfg(any(target_os = "windows", all(test, feature = "ui-test-support")))]
+pub(crate) const FIRST_PAINT: Duration = Duration::from_secs(1);
 
 enum State {
     Starting,
@@ -277,6 +286,8 @@ impl WebView {
             while let Some(report) = reported.recv().await {
                 let heard = this.update_in(cx, |this, window, cx| {
                     match report {
+                        #[cfg(any(target_os = "windows", all(test, feature = "ui-test-support")))]
+                        Report::Loaded => this.uncover_in(FIRST_PAINT, window, cx),
                         Report::Ready => this.arrives(window, cx),
                         Report::Stopped(why) => this.end(State::Failed(why.into()), window, cx),
                         Report::Page(page) => {
@@ -305,18 +316,25 @@ impl WebView {
     /// or soon.
     fn arrives(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_loading = matches!(self.content, Content::Page(_)) && self.page.is_loading;
-        match &mut self.state {
-            State::Running {
-                ready: false, soon, ..
-            } if is_loading => {
-                soon.get_or_insert_with(|| {
-                    cx.spawn_in(window, async move |this, cx| {
-                        cx.background_executor().timer(FIRST_LOOK).await;
-                        let _ = this.update_in(cx, |this, window, cx| this.uncover(window, cx));
-                    })
-                });
-            }
-            _ => self.uncover(window, cx),
+        if is_loading && self.is_starting() {
+            self.uncover_in(FIRST_LOOK, window, cx);
+        } else {
+            self.uncover(window, cx);
+        }
+    }
+
+    /// Shows what there is after this time, if nothing else has it shown before.
+    fn uncover_in(&mut self, time: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        if let State::Running {
+            ready: false, soon, ..
+        } = &mut self.state
+        {
+            soon.get_or_insert_with(|| {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(time).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.uncover(window, cx));
+                })
+            });
         }
     }
 

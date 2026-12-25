@@ -34,6 +34,10 @@ impl Document {
         OPEN.with_borrow(Clone::clone)
     }
 
+    pub(crate) fn load(&self) {
+        let _ = self.reports.send(Report::Loaded);
+    }
+
     pub(crate) fn show(&self) {
         let _ = self.reports.send(Report::Ready);
     }

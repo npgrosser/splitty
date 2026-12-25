@@ -1,8 +1,9 @@
 //! An HTML document with its scripts running, in place of its inert rendering.
 //!
-//! Running is the user's choice for one document in one pane. Another document
-//! in the pane, a pane opened anew and a new start of the app begin with the
-//! inert rendering again.
+//! A document runs by itself when its pane is first in sight, unless somebody
+//! is to comment on it or the user has turned that off (`viewer.runHtml`). The
+//! rendering stays in place until the engine has something to show, and comes
+//! back for comments, with the document waiting behind it.
 #[cfg(all(test, feature = "ui-test-support"))]
 mod tests;
 
@@ -10,11 +11,122 @@ use super::*;
 use crate::web_view::{Content, Focused, Look, WebView};
 use crate::workspace::working::Wait;
 
+/// How many documents run by themselves in a window. Each has a process of its
+/// own in the engine: some 20 MB for a small report, 50 MB for one with 4 MB of
+/// data.
+const LIMIT: usize = 8;
+/// A new version is taken for whole once a read this much later finds the file
+/// unchanged.
+const SETTLED: Duration = Duration::from_millis(500);
+/// How long one has to stay unchanged that lacks the end which the version
+/// before had. Whole versions that follow each other are not held up longer.
+const LONG_SETTLED: Duration = Duration::from_secs(5);
+
+/// What a pane remembers of how its documents are shown.
+#[derive(Default)]
+pub(super) struct Choice {
+    /// The document for which it is decided whether it runs.
+    decided: Option<String>,
+    /// The wait for a review that has been given the rendered view.
+    review: Option<String>,
+}
+
 pub(super) struct Running {
-    /// The document that the user chose to run.
+    /// The document that runs.
     name: String,
     view: Entity<WebView>,
+    /// The user has run it, not the setting.
+    was_asked: bool,
+    /// It has shown something.
+    has_shown: bool,
+    /// The rendering is in front of it, and why.
+    covered: Option<Cover>,
+    /// The version that it shows, and one that may still be written on.
+    text: Arc<str>,
+    next: Option<Version>,
+    /// Since when the file has something that nobody can show, as while it is
+    /// written.
+    unshown: Option<Instant>,
+    last_seen: Instant,
     _events: [Subscription; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cover {
+    Comments,
+    Review,
+}
+
+/// A version of a file that the document does not show yet.
+struct Version {
+    text: Arc<str>,
+    /// Since when the document waits for a version, and since when for this.
+    first: Instant,
+    since: Instant,
+}
+
+/// What a pane shows of its running document.
+pub(super) enum Stage<'a> {
+    /// Nothing: it shows the document otherwise.
+    Away,
+    /// Nothing yet, but it loads behind what the pane shows.
+    Loading(&'a Entity<WebView>),
+    Shown(&'a Entity<WebView>),
+}
+
+impl Running {
+    /// Notes another version of the file.
+    fn arrives(&mut self, text: Arc<str>, now: Instant) {
+        if self.next.as_ref().is_some_and(|next| next.text == text) {
+            return;
+        }
+        let first = self.next.as_ref().map_or(now, |next| next.first);
+        self.next = (self.text != text).then_some(Version {
+            text,
+            first,
+            since: now,
+        });
+    }
+
+    /// Whether the version to come ends like the one before, as far as that
+    /// says something.
+    fn is_whole(&self, next: &Version) -> bool {
+        let ends = |text: &str| {
+            let end = text.trim_end().as_bytes();
+            let end = &end[end.len().saturating_sub(b"</html>".len())..];
+            end.eq_ignore_ascii_case(b"</html>")
+        };
+        ends(&next.text) || !ends(&self.text)
+    }
+
+    /// Shows the version to come if nobody writes on it any more. `unchanged_at`
+    /// is when a read began that has found the file as it was.
+    fn settle(&mut self, unchanged_at: Option<Instant>, now: Instant, cx: &mut App) {
+        let Some(next) = &self.next else {
+            return;
+        };
+        let rests = |time| has_rested(next.since, unchanged_at, time);
+        let has_settled = match self.is_whole(next) {
+            true => rests(SETTLED) || now.saturating_duration_since(next.first) >= LONG_SETTLED,
+            false => rests(LONG_SETTLED),
+        };
+        if has_settled {
+            let text = next.text.clone();
+            self.show(text, cx);
+        }
+    }
+
+    fn show(&mut self, text: Arc<str>, cx: &mut App) {
+        self.text = text.clone();
+        self.next = None;
+        self.view.update(cx, |view, cx| view.load(text, cx));
+    }
+}
+
+/// Whether a file has rested for `time` since it was read at `since`: a read
+/// that began that much later has found it the same.
+fn has_rested(since: Instant, unchanged_at: Option<Instant>, time: Duration) -> bool {
+    unchanged_at.is_some_and(|at| at.saturating_duration_since(since) >= time)
 }
 
 /// Has the window follow what a pane shows of the engine. A click in it gives
@@ -46,28 +158,106 @@ pub(super) fn started(view: &Entity<WebView>, what: &'static str, cx: &App) -> A
 }
 
 impl ViewerPane {
-    /// The running document, while it is what the pane shows.
-    pub(super) fn shown_running(&self) -> Option<&Running> {
-        self.running
-            .as_ref()
-            .filter(|_| !self.show_source && self.failure.is_none())
-    }
-
-    /// Hands the running document its new version, and ends it when the pane
-    /// shows something else. It waits for a file that cannot be read.
-    pub(super) fn keep_running(&mut self, name: &str, cx: &mut App) {
-        match (&self.running, self.runnable()) {
-            (Some(running), Some(text)) if running.name == name => {
-                running.view.update(cx, |view, cx| view.load(text, cx));
-            }
-            (Some(running), None) if running.name == name && self.failure.is_some() => {}
-            _ => self.running = None,
+    /// What the pane shows of its running document. One that nobody has asked
+    /// for and that has never shown anything fails unseen.
+    pub(super) fn stage(&self, cx: &App) -> Stage<'_> {
+        let is_away = self.show_source || self.failure.is_some();
+        let running = self.running.as_ref().filter(|_| !is_away);
+        let Some(running) = running.filter(|running| running.covered.is_none()) else {
+            return Stage::Away;
+        };
+        let view = running.view.read(cx);
+        if view.is_starting() {
+            Stage::Loading(&running.view)
+        } else if view.failure().is_none() || running.was_asked || running.has_shown {
+            Stage::Shown(&running.view)
+        } else {
+            Stage::Away
         }
     }
 
-    /// The document, if it may have scripts to run.
-    fn runnable(&self) -> Option<Arc<str>> {
-        self.text.clone().filter(|_| self.html)
+    /// Whether the rendering is in front of the running document.
+    pub(super) fn covers_running(&self) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|running| running.covered.is_some())
+    }
+
+    /// Hands the running document its new version, and ends it when the pane
+    /// shows something else. It waits for a file that cannot be read, and for
+    /// one that cannot be shown until that has come to rest.
+    pub(super) fn keep_running(&mut self, name: &str, cx: &mut App) {
+        let (text, now) = (self.runnable(name), Instant::now());
+        let Some(running) = self.running.as_mut().filter(|it| it.name == name) else {
+            self.running = None;
+            return;
+        };
+        running.unshown = None;
+        match text {
+            // Nobody sees one that has ended, and it runs again as it is.
+            Some(text) if running.view.read(cx).failure().is_some() => running.show(text, cx),
+            Some(text) => {
+                running.arrives(text, now);
+                running.settle(None, now, cx);
+            }
+            None if self.failure.is_none() => {
+                running.next = None;
+                running.unshown = Some(now);
+            }
+            None => {}
+        }
+    }
+
+    /// The file is as it was read last.
+    pub(super) fn is_unchanged(&mut self, cx: &mut App) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let asked_at = self.last_read;
+        if running
+            .unshown
+            .is_some_and(|since| has_rested(since, asked_at, SETTLED))
+        {
+            self.running = None;
+            // What comes after it starts like the first one.
+            self.choice.decided = None;
+        } else {
+            running.settle(asked_at, Instant::now(), cx);
+        }
+    }
+
+    /// When the file is to be read again, once it has been read.
+    pub(super) fn rereads_at(&self) -> Option<Instant> {
+        let usual = self.last_read? + REREAD;
+        let running = self.running.as_ref();
+        let since = running.and_then(|running| match &running.next {
+            Some(next) => running.is_whole(next).then_some(next.since),
+            None => running.unshown,
+        });
+        Some(since.map_or(usual, |since| since + SETTLED))
+    }
+
+    /// Whether a read that a write has cut short changes nothing in the pane.
+    pub(super) fn outlasts_write(&self) -> bool {
+        self.running.is_some() && self.failure.is_none()
+    }
+
+    /// Opening the comments leads to the rendering, and closing them back.
+    pub(super) fn cover_for_comments(&mut self) {
+        let is_open = self.notes_open;
+        if let Some(running) = &mut self.running {
+            match running.covered {
+                None if is_open => running.covered = Some(Cover::Comments),
+                Some(Cover::Comments) if !is_open => running.covered = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The document of this name, if it may have scripts to run. What the pane
+    /// has read under another name is not it.
+    fn runnable(&self, name: &str) -> Option<Arc<str>> {
+        let is_it = self.html && self.name.as_deref() == Some(name);
+        self.text.clone().filter(|_| is_it)
     }
 }
 
@@ -81,32 +271,201 @@ impl Workspace {
         }
     }
 
-    fn toggle_running(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .viewer_source(key.pane_id())
-            .map(|source| describe(&source).name);
+    /// The viewer panes in sight.
+    fn viewers_in_sight(&self) -> Vec<PaneKey> {
+        let is_visible =
+            self.notification_window_visible && self.destination == Destination::Screens;
+        let Some(model) = self.selected_model().filter(|_| is_visible) else {
+            return Vec::new();
+        };
+        let panes = model.displayed_panes().into_iter();
+        panes
+            .map(|pane| model.pane_key(&pane))
+            .filter(|key| self.viewers.contains_key(key))
+            .collect()
+    }
+
+    /// Runs the documents that have come in sight, and takes back what no
+    /// longer holds.
+    pub(in crate::workspace) fn sync_running(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let runs_html = self.settings.read(cx).runs_html();
+        let keys: Vec<_> = self.viewers.keys().cloned().collect();
+        for key in &keys {
+            let review = self.viewer_wait(key).map(|(id, _)| id);
+            let name = self.document_name(key);
+            let Some(entry) = self.viewers.get_mut(key) else {
+                continue;
+            };
+            let is_new = review.is_some() && entry.choice.review != review;
+            if is_new {
+                entry.choice.review = review;
+            }
+            if name.is_some() && entry.running.as_ref().map(|it| &it.name) != name.as_ref() {
+                // The pane has gone over to another file, or nothing runs.
+                entry.running = None;
+            }
+            let Some(running) = &mut entry.running else {
+                continue;
+            };
+            if is_new && running.covered != Some(Cover::Review) {
+                running.covered = Some(Cover::Review);
+                cx.notify();
+            }
+            let view = running.view.read(cx);
+            let has_failed = view.failure().is_some();
+            running.has_shown |= !has_failed && !view.is_starting();
+            let is_unwanted = runs_html == Some(false);
+            if !running.was_asked && (is_unwanted || has_failed && !running.has_shown) {
+                entry.running = None;
+                if is_unwanted {
+                    entry.choice.decided = None;
+                }
+                cx.notify();
+            }
+        }
+        let in_sight = self.viewers_in_sight();
+        let now = Instant::now();
+        for key in &in_sight {
+            let entry = self.viewers.get_mut(key);
+            if let Some(running) = entry.and_then(|entry| entry.running.as_mut()) {
+                running.last_seen = now;
+            }
+        }
+        if runs_html == Some(true) && WebView::is_available() {
+            for key in &in_sight {
+                self.run_by_itself(key, &in_sight, window, cx);
+            }
+        }
+    }
+
+    /// Runs a document in sight that nothing has been decided about yet.
+    fn run_by_itself(
+        &mut self,
+        key: &PaneKey,
+        in_sight: &[PaneKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.document_name(key);
+        let is_reviewed = self.viewer_wait(key).is_some() || self.viewer_open_notes(key) > 0;
+        let Some(entry) = self.viewers.get_mut(key) else {
+            return;
+        };
+        let is_next = entry.running.is_none()
+            && !entry.show_source
+            && entry.failure.is_none()
+            && name
+                .as_ref()
+                .is_some_and(|name| entry.runnable(name).is_some())
+            && entry.choice.decided != name;
+        if !is_next {
+            return;
+        }
+        if is_reviewed || entry.notes_open {
+            entry.choice.decided = name;
+        } else if self.has_room(in_sight, cx) {
+            self.run(key, false, window, cx);
+        }
+    }
+
+    /// Whether another document may run by itself. The one that has been out of
+    /// sight for longest makes room for it.
+    fn has_room(&mut self, in_sight: &[PaneKey], cx: &mut Context<Self>) -> bool {
+        let by_themselves = self.viewers.iter().filter_map(|(key, entry)| {
+            let running = entry.running.as_ref()?;
+            (!running.was_asked).then_some((key, running))
+        });
+        let by_themselves: Vec<_> = by_themselves.collect();
+        if by_themselves.len() < LIMIT {
+            return true;
+        }
+        let hidden = by_themselves
+            .into_iter()
+            .filter(|(key, _)| !in_sight.contains(key));
+        let Some(key) = hidden
+            .min_by_key(|(_, running)| running.last_seen)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        if let Some(entry) = self.viewers.get_mut(&key) {
+            entry.running = None;
+            entry.choice.decided = None;
+        }
+        cx.notify();
+        true
+    }
+
+    fn document_name(&self, key: &PaneKey) -> Option<String> {
+        let (_, _, record) = self.viewer_record(key)?;
+        Some(describe(&record.source).name)
+    }
+
+    /// Runs the document of a pane from its beginning. Returns whether there is
+    /// one.
+    fn run(
+        &mut self,
+        key: &PaneKey,
+        was_asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let look = self.web_look();
+        let name = self.document_name(key);
+        let entry = self.viewers.get_mut(key);
+        let runs = entry.zip(name).and_then(|(entry, name)| {
+            let text = entry.runnable(&name)?;
+            Some((name, text))
+        });
+        let Some((name, text)) = runs else {
+            return false;
+        };
+        let view = cx.new(|cx| WebView::new(Content::Document(text.clone()), look, window, cx));
+        let running = Running {
+            name: name.clone(),
+            was_asked,
+            has_shown: false,
+            covered: None,
+            text,
+            next: None,
+            unshown: None,
+            last_seen: Instant::now(),
+            _events: follow(key, &view, window, cx),
+            view,
+        };
+        let entry = self.viewers.get_mut(key).expect("looked up above");
+        entry.choice.decided = Some(name);
+        entry.running = Some(running);
+        cx.notify();
+        true
+    }
+
+    /// Runs the document of a pane, shows it again or ends it, as its button
+    /// says.
+    fn toggle_running(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.viewers.get_mut(key) else {
             return;
         };
         cx.notify();
-        if entry.running.take().is_some() {
+        let is_covered = entry.covers_running();
+        if !is_covered && entry.running.take().is_some() {
             // The click has taken the keyboard from whoever had it.
             self.focus_current(window, cx);
             return;
         }
-        let (Some(name), Some(text)) = (name, entry.runnable()) else {
-            return;
-        };
-        let view = cx.new(|cx| WebView::new(Content::Document(text), look, window, cx));
+        if let Some(running) = &mut entry.running {
+            running.covered = None;
+        }
         entry.show_source = false;
-        entry.running = Some(Running {
-            name,
-            _events: follow(key, &view, window, cx),
-            view,
-        });
-        // Whoever has it run wants to use it.
-        self.select(key.pane_id(), window, cx);
+        entry.notes_open = false;
+        if is_covered || self.run(key, true, window, cx) {
+            // Whoever wants to see it wants to use it.
+            self.select(key.pane_id(), window, cx);
+        }
     }
 
     /// Lets running documents and pages follow the theme and the zoom.
@@ -140,12 +499,12 @@ impl Workspace {
 
     /// The running document or the page that the focused pane shows.
     fn focused_web_view(&self, cx: &App) -> Option<Entity<WebView>> {
-        let running = self.focused_viewer().and_then(ViewerPane::shown_running);
-        running
-            .map(|running| &running.view)
-            .filter(|view| view.read(cx).failure().is_none())
-            .or_else(|| self.focused_page_view(cx))
-            .cloned()
+        let running = self.focused_viewer().map(|entry| entry.stage(cx));
+        let shown = match running {
+            Some(Stage::Shown(view)) if view.read(cx).failure().is_none() => Some(view),
+            _ => self.focused_page_view(cx),
+        };
+        shown.cloned()
     }
 
     /// Gives the keyboard to the running document or the page of the focused
@@ -180,6 +539,10 @@ impl Workspace {
     /// leaves the keyboard with the window.
     pub(in crate::workspace) fn settle_web_keyboard(&self, window: &mut Window, cx: &mut App) {
         let Some(view) = self.focused_web_view(cx) else {
+            let running = self.focused_viewer().and_then(|it| it.running.as_ref());
+            if running.is_some_and(|running| running.view.read(cx).has_keyboard(window, cx)) {
+                self.focus.focus(window, cx);
+            }
             return self.take_keyboard_from_covered_page(window, cx);
         };
         if self.uses_keys(cx) {
@@ -191,8 +554,8 @@ impl Workspace {
         }
     }
 
-    /// The switch between the inert rendering and the running document, where
-    /// the pane shows HTML and the system has an engine for it.
+    /// The way to the running document and the end of it, where the pane shows
+    /// HTML and the system has an engine for it.
     pub(super) fn render_run_toggle(
         &self,
         key: &PaneKey,
@@ -200,7 +563,9 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let entry = self.viewers.get(key)?;
         let runs = entry.running.is_some();
-        if !runs && (entry.runnable().is_none() || !WebView::is_available()) {
+        let is_covered = entry.covers_running();
+        let has_document = entry.html && entry.text.is_some();
+        if !runs && !(has_document && WebView::is_available()) {
             return None;
         }
         let colors = &self.appearance;
@@ -215,8 +580,18 @@ impl Workspace {
                 .rounded(chrome_rems(colors.corner(4.)))
                 .cursor_pointer()
                 .text_color(rgb(colors.secondary))
+                // The way back has to be found.
+                .when(is_covered, |button| {
+                    button
+                        .bg(rgba(colors.hover_overlay))
+                        .text_color(rgb(colors.accent))
+                })
                 .hover(|style| style.bg(rgba(colors.hover_overlay)))
-                .child(if runs { "Stop scripts" } else { "Run scripts" })
+                .child(match (runs, is_covered) {
+                    (_, true) => "Show page",
+                    (true, false) => "Stop scripts",
+                    (false, false) => "Run scripts",
+                })
                 .on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.toggle_running(&toggle, window, cx)
@@ -226,19 +601,34 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_running(&self, key: &PaneKey, cx: &mut Context<Self>) -> AnyElement {
-        let Some(running) = self
-            .viewers
-            .get(key)
-            .and_then(|entry| entry.running.as_ref())
-        else {
-            return div().into_any_element();
-        };
-        let Some(failure) = running.view.read(cx).failure() else {
-            return started(&running.view, "Starting the document…", cx);
+    /// The document behind `body` while it loads, which it does in its place.
+    pub(super) fn render_behind(&self, view: &Entity<WebView>, body: AnyElement) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .child(div().absolute().inset_0().child(view.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(rgb(self.appearance.surface))
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_running(
+        &self,
+        key: &PaneKey,
+        view: &Entity<WebView>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(failure) = view.read(cx).failure() else {
+            return view.clone().into_any_element();
         };
         let colors = &self.appearance;
-        let view = running.view.clone();
+        let view = view.clone();
         div()
             .flex()
             .flex_col()

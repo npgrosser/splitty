@@ -156,7 +156,10 @@ impl ViewerPane {
 
 impl Workspace {
     /// The Screen and the viewer record of a pane that is still in the window.
-    fn viewer_record(&self, key: &PaneKey) -> Option<(String, SourceToken, ViewerState)> {
+    pub(super) fn viewer_record(
+        &self,
+        key: &PaneKey,
+    ) -> Option<(String, SourceToken, ViewerState)> {
         let model = self.model_for_source(key.source_id())?;
         let screen = model.screen_for(key.pane_id())?;
         let record = model
@@ -252,6 +255,10 @@ impl Workspace {
             entry.marks_dirty = true;
             cx.notify();
         }
+        if entry.html {
+            // Its rendering cannot mark a passage; the source marks the lines.
+            entry.marks_dirty = false;
+        }
         if !entry.marks_dirty {
             return;
         }
@@ -316,6 +323,7 @@ impl Workspace {
             return;
         };
         entry.notes_open = !entry.notes_open;
+        entry.cover_for_comments();
         if entry.notes_open && entry.input.is_none() {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -338,6 +346,8 @@ impl Workspace {
             entry.replacement = Some(replacement);
             entry.input = Some(input);
         }
+        // The click has taken the keyboard from whoever had it.
+        self.focus_current(window, cx);
         cx.notify();
     }
 
@@ -366,6 +376,9 @@ impl Workspace {
         let entry = self.viewers.get(key)?;
         let text = entry.text.as_ref()?;
         let range = match (&entry.shown, entry.show_source, entry.lines) {
+            (Some(Shown::Markdown { .. }), false, _) if entry.html => {
+                return entry.passage.clone();
+            }
             (Some(Shown::Markdown { view, .. }), false, _) => {
                 // A press outside the document empties or drops the view's
                 // selection; the passage chosen last stands until it is used

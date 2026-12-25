@@ -78,11 +78,12 @@ The file opens as a tab in front of your pane, or with `--split` beside it. Wher
 user keeps your files beside your pane, every further one goes there. While the user is
 typing, it waits behind your pane and its tab has a mark. No confirmation is asked; the
 command prints `Opened <path> in pane <id>` and exits 0.
-Markdown and HTML are rendered without running scripts. For an interactive HTML file,
-tell the user to choose **Run scripts** in the pane's bar (Windows and macOS). It then
-runs without network access and links, so put scripts, styles and data inline and images
-in `data:` URLs instead of loading them from a CDN. The pane reads the file again
-while it is shown, so rewrite the file to update it; running `splitty open` again for
+Markdown is rendered. An HTML file runs with its styles and scripts on Windows and
+macOS, unless the user has turned that off; on Linux, and while the user comments on it,
+it is rendered without them, so keep what matters in its text. It runs without network
+access and links, so put scripts, styles and data inline and images in `data:` URLs
+instead of loading them from a CDN. The pane reads the file again while it is shown, so
+rewrite the file to update it; running `splitty open` again for
 the same file brings its pane forward (`Showing <path> in pane <id>`) instead of adding
 one. A regular file of at most 8 MiB; a folder, `--editor` or `--with vscode|zed`
 request the user's editor instead, with a confirmation.

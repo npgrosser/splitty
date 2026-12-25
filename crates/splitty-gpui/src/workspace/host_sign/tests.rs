@@ -1,9 +1,11 @@
 //! What a window shows from the loss of a host to its return.
 use crate::terminal::Terminal;
+use crate::web_view::fake::Document;
 use crate::workspace::chrome::view_tests::{click, with_view};
 use crate::workspace::command_tests::{attached_model, inputs, press, setup};
 use crate::workspace::{Command, Update, WorkerCommand, Workspace};
 use gpui_kit::{px, size, Entity, VisualTestContext};
+use splitty_client_core::appearance::test_support::settings_snapshot_for_html;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::{SourceId, TerminalToken, WindowId, WindowWorkspace};
 use std::time::Duration;
@@ -314,9 +316,13 @@ fn a_document_outlasts_the_loss_of_its_host() {
         model.select(model.lifecycle_token(), &screen).unwrap();
         model.source_mut(id).unwrap().select_tab("v1");
         let mut commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
-        window.update(|_, cx| {
+        window.update(|window, cx| {
             view.update(cx, |workspace, cx| {
                 workspace.notification_window_visible = true;
+                let owner = workspace.local_model().unwrap().connection_id();
+                let told = settings_snapshot_for_html(owner, 1, true);
+                let settings = workspace.settings.clone();
+                settings.update(cx, |view, cx| view.set_snapshot(told, window, cx));
                 workspace.sync_viewers(cx);
             });
         });
@@ -330,7 +336,7 @@ fn a_document_outlasts_the_loss_of_its_host() {
         assert_eq!(read(&mut commands), Some(None));
         let content = ViewerContent::Document {
             version: "v".into(),
-            bytes: b"# Plan".to_vec().into(),
+            bytes: b"<p>Plan".to_vec().into(),
         };
         let source = terminal.source_token();
         let pane = "v1".to_owned();
@@ -350,16 +356,28 @@ fn a_document_outlasts_the_loss_of_its_host() {
                 viewer.fixture_text().map(str::to_owned)
             })
         };
-        assert_eq!(text(window).as_deref(), Some("# Plan"));
+        assert_eq!(text(window).as_deref(), Some("<p>Plan"));
+        // Its scripts run on as well, with what the user has done in it.
+        window.run_until_parked();
+        let [document] = Document::all().try_into().ok().expect("one document");
+        document.show();
+        let runs_on = || {
+            let is_same =
+                matches!(&Document::all()[..], [it] if std::rc::Rc::ptr_eq(it, &document));
+            assert!(is_same);
+            assert_eq!(*document.versions.borrow(), ["<p>Plan"]);
+        };
 
         model.ui_test_reconnecting(id).unwrap();
         model.ui_test_reached(id).unwrap();
         show(window, &view, &model);
-        assert_eq!(text(window).as_deref(), Some("# Plan"));
+        assert_eq!(text(window).as_deref(), Some("<p>Plan"));
+        runs_on();
         model.ui_test_viewer_returned(id).unwrap();
         show(window, &view, &model);
         poll(window, &view, Update::Status(String::new()));
-        assert_eq!(text(window).as_deref(), Some("# Plan"));
+        assert_eq!(text(window).as_deref(), Some("<p>Plan"));
+        runs_on();
         assert_eq!(read(&mut commands), Some(Some("v".into())));
     });
 }
