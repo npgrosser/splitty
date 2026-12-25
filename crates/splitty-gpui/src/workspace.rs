@@ -5216,7 +5216,7 @@ impl Workspace {
                     self.host_management_result(result, window, cx);
                 }
                 Update::Viewer(update) => self.viewer_update(update, cx),
-                Update::ReviewAnswered(answer) => self.review_answered(answer, cx),
+                Update::ReviewAnswered(answer) => self.review_answered(answer, window, cx),
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
                 Update::ViewerReview(update) => self.viewer_reviewed(update, window, cx),
                 Update::Editor(update) => self.editor_update(update, cx),
@@ -7867,8 +7867,12 @@ impl Render for Workspace {
             .text_size(chrome_rems(self.appearance.font_size))
             .capture_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(cx.listener(Self::preserve_screen_motion_focus))
-            // The user's own interaction, for the servers' PTY size policy.
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.user_acted()))
+            // The user's own interaction, for the servers' PTY size policy
+            // and for documents that arrive.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                this.user_acted();
+                this.user_writes(event);
+            }))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.user_acted()))
             .id("workspace-root")
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)

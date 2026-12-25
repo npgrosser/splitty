@@ -448,13 +448,10 @@ Hardening candidates, not open holes.
   `vendor/gpui_platform_linux/src/linux/x11/client.rs`, as upstream). In the same way a keymap change can
   come after an event that followed it. No effect today: the app handles no key releases. It matters once
   the terminal reports them.
-- **A review asked for before the viewer has read its file says the document changed** (found on 2026-11-20,
-  read in the code, not observed in isolation). `splitty review <file>` right after `splitty open <file>`
-  shows "The document changed since the review was asked for." although nothing changed:
-  `refresh_viewer_notes` (`crates/splitty-gpui/src/workspace/viewer/notes.rs`) records the version the
-  wait was seen at from `entry.version`, which is still unset before the viewer's first read, so that read
-  counts as a change. Waiting a moment between the two commands avoids it, which the stand-in agent of the
-  README's clips does (`scripts/demo/home/bin/agent`).
+- **Fixed (2026-12-25): a review asked for before the viewer had read its file said that the document
+  changed.** The window recorded the version a wait was seen at (`refresh_viewer_notes`,
+  `crates/splitty-gpui/src/workspace/viewer/notes.rs`) before its first read, so that read counted as a
+  change, for the user and in the answer to the process. Now the first version read is the one under review.
 - **Ctrl+Enter does not save a suggested change** (found on 2026-11-20 while recording the README's clips).
   In the review panel it saves a comment, but in the replacement field of Suggest change only the Add button
   does.

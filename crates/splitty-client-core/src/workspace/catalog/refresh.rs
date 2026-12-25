@@ -15,10 +15,14 @@ struct Batch {
     generation: u64,
     opening: Option<Catalog>,
     requested: HashSet<String>,
-    snapshots: HashMap<String, (Arc<ScreenState>, usize, Permit)>,
+    snapshots: HashMap<String, (Observed, usize, Permit)>,
     bytes: usize,
     closing: bool,
     repeated: bool,
+}
+struct Observed {
+    state: Arc<ScreenState>,
+    waits: ReviewWaits,
 }
 struct Catalog {
     _lease: Option<Lease>,
@@ -354,13 +358,13 @@ impl WorkspaceRefresh {
             .snapshots
             .iter()
             .filter(|(other, _)| other.as_str() != id)
-            .map(|(_, (state, _, _))| state.panes.len())
+            .map(|(_, (seen, _, _))| seen.state.panes.len())
             .sum();
         let other_sessions: usize = batch
             .snapshots
             .iter()
             .filter(|(other, _)| other.as_str() != id)
-            .map(|(_, (state, _, _))| state.sessions.len())
+            .map(|(_, (seen, _, _))| seen.state.sessions.len())
             .sum();
         let pending: HashSet<&str> = model
             .models
@@ -381,7 +385,7 @@ impl WorkspaceRefresh {
                     && !batch
                         .snapshots
                         .values()
-                        .any(|(s, _, _)| s.panes.contains_key(&PaneId::from(**pane)))
+                        .any(|(s, _, _)| s.state.panes.contains_key(&PaneId::from(**pane)))
             })
             .count();
         if panes.len() + other_panes + unresolved > model.limits.panes
@@ -416,9 +420,11 @@ impl WorkspaceRefresh {
             return Err(invalid("older Screen snapshot cannot verify workspace"));
         }
         batch.bytes = batch.bytes - old + bytes;
-        batch
-            .snapshots
-            .insert(id.into(), (Arc::new(state), bytes, permit));
+        let seen = Observed {
+            state: Arc::new(state),
+            waits: review_waits(screen),
+        };
+        batch.snapshots.insert(id.into(), (seen, bytes, permit));
         Ok(())
     }
 }
@@ -519,10 +525,12 @@ fn commit(
     for (id, screen) in &mut next.models {
         // A newer local creation may be retained beyond this collection fence.
         // Only members of the collected generation have an observation to apply.
-        let Some((state, _, _)) = batch.snapshots.get(id) else {
+        let Some((seen, _, _)) = batch.snapshots.get(id) else {
             continue;
         };
-        screen.apply_screen(state.clone())?;
+        if screen.apply_screen(seen.state.clone())?.snapshot_changed {
+            screen.review_waits.clone_from(&seen.waits);
+        }
         // apply_screen confirms a still-applicable local move. An unmatched
         // old move cannot remain a permanent admission lock after this fence.
         screen.pending_move = None;

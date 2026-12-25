@@ -4,6 +4,8 @@
 //! to a waiting process. The pane's service anchors the annotations and
 //! writes the review (`viewer.anchor`, `viewer.review`); the window maps the
 //! anchors into its views and hands the review over.
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests;
 use super::*;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use splitty_client_core::annotations::{
@@ -173,14 +175,13 @@ impl Workspace {
         let Some(entry) = self.viewers.get_mut(key) else {
             return;
         };
-        // A review is answered about the version shown when it was asked for.
-        match wait {
-            Some(id) if entry.wait_seen.as_ref().is_none_or(|(seen, _)| *seen != id) => {
-                entry.wait_seen = Some((id, entry.version.clone()));
-            }
-            Some(_) => {}
-            None => entry.wait_seen = None,
-        }
+        // A review is answered about the version shown when it was asked for,
+        // or the first one that is read after that.
+        let known = entry.wait_seen.as_ref();
+        entry.wait_seen = wait.map(|id| match known {
+            Some((seen, Some(version))) if *seen == id => (id, Some(version.clone())),
+            _ => (id, entry.version.clone()),
+        });
         // The service anchors this version's annotations once for their
         // targets; an edit of a remark or a reply asks for nothing.
         let ask = match (&entry.version, &entry.text) {
@@ -1081,10 +1082,12 @@ impl Workspace {
     }
 
     /// The service took or refused a verdict: an accepted review's entries
-    /// are handed over.
+    /// are handed over, and a document that covers the terminal which asked
+    /// gives way to it.
     pub(in crate::workspace) fn review_answered(
         &mut self,
         answer: ReviewAnswered,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self
@@ -1102,11 +1105,22 @@ impl Workspace {
         else {
             return;
         };
-        if !answer.accepted {
+        if answer.accepted {
+            if !answering.entries.is_empty() {
+                self.viewer_annotate(&key, AnnotationOp::MarkSent(answering.entries), cx);
+            }
+            let shown = self.selected_model();
+            let shown = shown.filter(|model| model.source_token() == answer.source);
+            let terminal = shown
+                .and_then(|model| model.screen(model.shown_screen_id()?))
+                .and_then(|screen| screen.covered_terminal(&answer.pane))
+                .map(str::to_owned);
+            if let Some(terminal) = terminal {
+                self.select(&terminal, window, cx);
+            }
+        } else {
             self.status =
                 "The review was not accepted; the process may have stopped waiting".into();
-        } else if !answering.entries.is_empty() {
-            self.viewer_annotate(&key, AnnotationOp::MarkSent(answering.entries), cx);
         }
         cx.notify();
     }

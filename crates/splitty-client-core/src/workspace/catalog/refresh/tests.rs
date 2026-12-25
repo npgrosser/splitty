@@ -530,6 +530,54 @@ fn remote_external_move_to_unopened_screen_never_adopts_destination_or_late_rout
 }
 
 /// `snap`, with each session showing `title`, at `revision`.
+/// A host's Screens are read together whenever a pane is added. A document
+/// comes to the front from there too, and with it who waits for its review.
+#[test]
+fn a_document_and_the_wait_for_its_review_arrive_with_a_collected_state() {
+    let (mut refresh, mut model) = settled_remote();
+    let shown = model.shown().unwrap().snapshot().unwrap().clone();
+    let (id, terminal) = (shown.id.to_string(), shown.panes_in_layout_order().next());
+    let terminal = terminal.unwrap().to_string();
+    let mut screen = serde_json::to_value(&shown).unwrap();
+    screen["revision"] = json!(shown.revision + 1);
+    let slot = shown
+        .root
+        .find_slot(&terminal.as_str().into())
+        .unwrap()
+        .id();
+    screen["root"] =
+        json!({"type": "slot", "id": slot, "paneIds": [terminal, "v1"], "activePaneId": "v1"});
+    screen["panes"]["v1"] = json!({"id": "v1", "role": "viewer", "viewer": {
+        "source": {"kind": "file", "path": "/plan.md"}, "originPaneId": terminal, "revision": 1,
+        "reviewWait": {"id": "wait-1", "title": "claude"},
+    }});
+    let event = json!({"type": "mux.screen_snapshot", "screen": screen});
+    let ids: Vec<_> = model
+        .catalog
+        .iter()
+        .map(|info| info.id.to_string())
+        .collect();
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    opening(&mut refresh, &mut model, &ids);
+    for id in ids.iter().filter(|other| **other != id) {
+        let state = model.screen(id).unwrap().snapshot().unwrap();
+        let state = json!({"type": "mux.screen_snapshot", "screen": state});
+        let connection = model.connection_id;
+        refresh
+            .apply_snapshot(&mut model, connection, &state)
+            .unwrap();
+    }
+    let connection = model.connection_id;
+    refresh
+        .apply_snapshot(&mut model, connection, &event)
+        .unwrap();
+    assert!(ending(&mut refresh, &mut model, &ids).coherent_refresh);
+    model.show_arrivals(&[]);
+    assert_eq!(model.displayed_panes(), ["v1"]);
+    let wait = model.screen(&id).unwrap().review_wait("v1");
+    assert_eq!(wait, Some(("wait-1", "claude")));
+}
+
 fn titled(id: &str, panes: &[&str], title: &str, revision: u64) -> Value {
     let mut event = snap(id, panes);
     event["screen"]["revision"] = json!(revision);

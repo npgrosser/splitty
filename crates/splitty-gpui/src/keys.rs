@@ -123,6 +123,16 @@ pub(crate) fn types_with_alt_gr(event: &KeyDownEvent) -> bool {
         && key.key_char.is_some()
 }
 
+/// Whether a key types or deletes a character, as opposed to a command.
+pub(crate) fn edits_text(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let command = key.modifiers.control || key.modifiers.platform;
+    let typed = key.key_char.as_deref();
+    key.key == "backspace"
+        || typed.is_some_and(|text| !text.contains(char::is_control))
+            && (!command || types_with_alt_gr(event))
+}
+
 /// Chords the system acts on once no view has taken them: closing the window
 /// and its menu on Windows, the character palette and the function keys' own
 /// uses with Command on macOS. The terminal leaves them alone.

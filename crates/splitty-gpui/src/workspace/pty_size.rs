@@ -2,7 +2,8 @@
 //! Client Activity Reports, Client Display of the PTY Size): it reports its
 //! user's interaction and its visibility and focus to the worker, which
 //! decides what each connection hears, and hands each session's PTY size to
-//! the terminal that shows it.
+//! the terminal that shows it. The worker also learns which pane is written in
+//! (viewer-panes, A Document Comes To The Front).
 #[cfg(all(test, feature = "ui-test-support"))]
 mod tests;
 use super::*;
@@ -31,6 +32,21 @@ impl Workspace {
     /// resizing it. The server of the shown Screen counts the window as in use.
     pub(super) fn user_acted(&self) {
         self.presence.acted();
+    }
+
+    /// The pane with the keyboard is written in until Enter, or until nothing
+    /// is typed for a while: a document that arrives does not cover it.
+    pub(super) fn user_writes(&self, event: &KeyDownEvent) {
+        let key = &event.keystroke;
+        if key.key == "enter" && !key.modifiers.modified() {
+            self.presence.wrote();
+        } else if crate::keys::edits_text(event) {
+            let model = self.selected_model();
+            let pane = model.and_then(|model| Some(model.pane_key(model.focused_pane()?)));
+            if let Some(pane) = pane {
+                self.presence.writes(pane);
+            }
+        }
     }
 
     /// A session's PTY size changed on its connection.

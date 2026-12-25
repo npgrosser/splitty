@@ -188,6 +188,10 @@ impl Workspace {
         icon: Option<char>,
         cx: &App,
     ) -> Option<AnyElement> {
+        if self.document_waits(pane) {
+            let id = format!("tab-waiting-{}", pane.pane_id());
+            return Some(render_dot(id, Severity::Info, NEW_DOCUMENT, cx));
+        }
         let agent = self.pane_agent(pane, cx);
         let mark = self
             .pane_title_mark(pane.source_id(), pane.pane_id(), icon)
@@ -223,21 +227,36 @@ impl Workspace {
 
     /// The Drawer's mark for a Screen or a host group with a waiting pane.
     pub(super) fn render_blocked_mark(&self, id: String, cx: &App) -> AnyElement {
-        div()
-            .id(SharedString::from(id.clone()))
-            .when(cfg!(all(test, feature = "ui-test-support")), |mark| {
-                mark.debug_selector(move || id.clone())
-            })
-            .flex_none()
-            .size(chrome_rems(TAB_STATUS_DOT))
-            .rounded_full()
-            .bg(super::unread::severity_color(Severity::Warning, cx))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("A program is waiting for you")
-                    .build(window, cx)
-            })
-            .into_any_element()
+        render_dot(id, Severity::Warning, "A program is waiting for you", cx)
     }
+
+    /// Whether a document has arrived behind the tab that its group shows.
+    pub(super) fn document_waits(&self, pane: &PaneKey) -> bool {
+        let source = self
+            .model
+            .as_ref()
+            .and_then(|model| model.source(pane.source_id()));
+        source.is_some_and(|source| source.document_waits(pane.pane_id()))
+    }
+}
+
+/// What the mark of a document says that was not in front yet.
+pub(super) const NEW_DOCUMENT: &str = "New document";
+
+fn render_dot(id: String, severity: Severity, says: &'static str, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(id.clone()))
+        .when(cfg!(all(test, feature = "ui-test-support")), |mark| {
+            mark.debug_selector(move || id.clone())
+        })
+        .flex_none()
+        .size(chrome_rems(TAB_STATUS_DOT))
+        .rounded_full()
+        .bg(super::unread::severity_color(severity, cx))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(says).build(window, cx)
+        })
+        .into_any_element()
 }
 
 #[cfg(test)]

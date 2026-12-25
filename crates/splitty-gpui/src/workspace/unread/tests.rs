@@ -4,7 +4,7 @@ use crate::workspace::{Command, Destination, Update, WorkerCommand, Workspace};
 use gpui_kit::{Entity, Modifiers, VisualTestContext, WindowVisibility};
 use serde_json::json;
 use splitty_client_core::workspace::{ScreenKey, SourceId, SourceToken, WindowWorkspace};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -702,6 +702,62 @@ fn has(window: &mut VisualTestContext, selector: String) -> bool {
     window
         .debug_bounds(Box::leak(selector.into_boxed_str()))
         .is_some()
+}
+
+/// viewer-panes, A Document Comes To The Front (While a line is written): the
+/// window tells where somebody writes, and marks the document that waits.
+#[test]
+fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
+    with_view(|window, view| {
+        let owner = Uuid::new_v4();
+        let mut model = model(owner);
+        let _commands = setup(window, &view, model.clone());
+        let screen = model.local_source().screen_key("work");
+        let terminal = model.local_source().pane_key("p0");
+        window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |workspace, cx| workspace.focus_current(window, cx));
+        });
+        let written = |window: &mut VisualTestContext, keys: &str| {
+            window.simulate_keystrokes(keys);
+            window.update(|_, cx| view.read(cx).presence.written(Instant::now()))
+        };
+        assert_eq!(written(window, "ctrl-a"), None, "a command");
+        assert_eq!(written(window, "l s enter"), None, "the line is done");
+        assert_eq!(written(window, "a"), Some(terminal.clone()));
+
+        let local = model.local_source();
+        let mut now = serde_json::to_value(local.snapshot().unwrap()).unwrap();
+        now["revision"] = json!(3);
+        now["root"]["children"][0]["paneIds"] = json!(["p0", "v1"]);
+        now["root"]["children"][0]["activePaneId"] = json!("v1");
+        now["panes"]["v1"] = json!({"id":"v1","role":"viewer","title":"plan.md","viewer":{
+            "source":{"kind":"file","path":"/plan.md"},"originPaneId":"p0","revision":1
+        }});
+        let event = json!({"type":"mux.screen_snapshot","screen":now});
+        let source = model.lifecycle_token().source_id();
+        let mut local = model.source_mut(source).unwrap();
+        local.apply_snapshot(owner, &event).unwrap();
+        drop(local);
+        model.ui_test_show_arrivals(source, &[terminal]);
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| workspace.reconcile(model, window, cx));
+        });
+        redraw(window);
+        let marks = |window: &mut VisualTestContext| {
+            let drawer = format!("drawer-pane-unread-{screen}-v1-info");
+            [has(window, "tab-waiting-v1".into()), has(window, drawer)]
+        };
+        assert_eq!(marks(window), [true, true]);
+        let tab = window.debug_bounds("tab-title-v1-plan.md").unwrap();
+        window.simulate_click(tab.center(), Modifiers::default());
+        redraw(window);
+        assert_eq!(marks(window), [false, false]);
+        window.update(|_, cx| {
+            let shown = view.read(cx).selected_model().unwrap().displayed_panes();
+            assert_eq!(shown, ["v1", "p1"]);
+        });
+    });
 }
 
 #[test]

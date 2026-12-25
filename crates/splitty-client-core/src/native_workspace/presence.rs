@@ -9,6 +9,7 @@
 //! anything is attached, so a window nobody touched (opened, reconnected)
 //! never takes the size from a client in use. Servers without
 //! [`capability::PTY_SIZE`] get none of these messages.
+use crate::workspace::PaneKey;
 use serde_json::Value;
 use splitty_core::protocol::capability;
 pub use splitty_core::protocol::sizing::SizePolicy;
@@ -16,7 +17,7 @@ use std::{
     io,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -24,6 +25,11 @@ use std::{
 /// At most one `activity` per connection in this time; servers wait minutes
 /// (`terminal.size_idle_seconds`, at least 10 s) before a client is idle.
 pub const ACTIVITY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Somebody counts as writing for this long after the last character, so that
+/// a document that arrives does not cover the line (`viewer-panes`, A Document
+/// Comes To The Front).
+const WRITING: Duration = Duration::from_secs(5);
 
 /// Whether the platform presents the window's frames, and whether it is the
 /// active window.
@@ -63,6 +69,7 @@ pub struct WindowPresenceCell(Arc<PresenceState>);
 struct PresenceState {
     presence: AtomicU8,
     acted: AtomicBool,
+    writing: Mutex<Option<(PaneKey, Instant)>>,
 }
 
 impl WindowPresenceCell {
@@ -81,6 +88,31 @@ impl WindowPresenceCell {
         self.0.acted.store(true, Ordering::Release);
     }
 
+    /// The user typed or deleted a character in a pane: in its terminal, its
+    /// chat or the notes of its document.
+    pub fn writes(&self, pane: PaneKey) {
+        *self.writing() = Some((pane, Instant::now()));
+    }
+
+    /// The line or the message is finished.
+    pub fn wrote(&self) {
+        *self.writing() = None;
+    }
+
+    /// The pane that is written in at `now`.
+    pub fn written(&self, now: Instant) -> Option<PaneKey> {
+        let writing = self.writing();
+        let (pane, at) = writing.as_ref()?;
+        (now.saturating_duration_since(*at) < WRITING).then(|| pane.clone())
+    }
+
+    fn writing(&self) -> MutexGuard<'_, Option<(PaneKey, Instant)>> {
+        self.0
+            .writing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the user acted since the last call; the worker's to ask.
     pub fn take_acted(&self) -> bool {
         self.0.acted.swap(false, Ordering::AcqRel)
@@ -91,9 +123,7 @@ impl WindowPresenceCell {
 /// connection is in use while a visible, focused window shows one of its
 /// Screens, and idle once no window is visible any more.
 #[derive(Clone, Debug, Default)]
-pub struct WindowPresences(
-    Arc<std::sync::Mutex<Vec<(crate::workspace::WindowId, WindowPresenceCell)>>>,
-);
+pub struct WindowPresences(Arc<Mutex<Vec<(crate::workspace::WindowId, WindowPresenceCell)>>>);
 
 impl From<WindowPresenceCell> for WindowPresences {
     fn from(cell: WindowPresenceCell) -> Self {
@@ -104,12 +134,8 @@ impl From<WindowPresenceCell> for WindowPresences {
 }
 
 impl WindowPresences {
-    fn cells(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Vec<(crate::workspace::WindowId, WindowPresenceCell)>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn cells(&self) -> MutexGuard<'_, Vec<(crate::workspace::WindowId, WindowPresenceCell)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub fn insert(&self, window: crate::workspace::WindowId, cell: WindowPresenceCell) {
         let mut cells = self.cells();
@@ -135,6 +161,13 @@ impl WindowPresences {
         self.cells()
             .iter()
             .any(|(id, cell)| windows.contains(id) && cell.get().in_use())
+    }
+    /// The panes that somebody writes in at `now`.
+    pub(super) fn written(&self, now: Instant) -> Vec<PaneKey> {
+        self.cells()
+            .iter()
+            .filter_map(|(_, cell)| cell.written(now))
+            .collect()
     }
     /// The windows the user acted in since the last call.
     pub fn take_acted(&self) -> Vec<crate::workspace::WindowId> {
@@ -526,6 +559,22 @@ mod tests {
         presences.remove(SECOND);
         assert!(!presences.any_visible());
         assert!(!presences.in_use(&[SECOND]));
+    }
+
+    #[test]
+    fn a_pane_is_written_in_until_its_line_is_done_or_nothing_is_typed() {
+        let model = crate::workspace::SourceWorkspace::new(uuid::Uuid::new_v4());
+        let (cell, now) = (WindowPresenceCell::default(), Instant::now());
+        let presences = WindowPresences::from(cell.clone());
+        assert!(presences.written(now).is_empty());
+        cell.writes(model.pane_key("p1"));
+        cell.writes(model.pane_key("p2"));
+        assert_eq!(presences.written(now), [model.pane_key("p2")]);
+        let typed = cell.writing().as_ref().unwrap().1;
+        assert_eq!(presences.written(typed + WRITING / 2).len(), 1);
+        assert!(presences.written(typed + WRITING).is_empty());
+        cell.wrote();
+        assert!(presences.written(typed).is_empty());
     }
 
     #[test]

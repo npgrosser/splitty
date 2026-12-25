@@ -8,6 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     Disableable, Icon, Sizable,
 };
+use splitty_client_core::notifications::Severity;
 use splitty_client_core::ports::ForwardState;
 use splitty_client_core::workspace::ScreenState;
 
@@ -3958,6 +3959,9 @@ impl Workspace {
                                 window_model.source(key.source_id()).and_then(|source| {
                                     self.notifications.severity(&source.pane_key(pane_id))
                                 });
+                            let new_document = window_model
+                                .source(key.source_id())
+                                .is_some_and(|source| source.document_waits(pane_id));
                             let is_viewer = pane.viewer.is_some();
                             // "Running" as the web Drawer has it: the
                             // foreground process is not the session's own
@@ -4052,6 +4056,7 @@ impl Workspace {
                                 })
                                 .tooltip(match unread_severity {
                                     Some(severity) => format!("{title}\nUnread {} notification", super::unread::severity_label(severity)),
+                                    None if new_document => format!("{title}\n{}", program_status::NEW_DOCUMENT),
                                     None => title.clone(),
                                 })
                                 .when(cfg!(all(test, feature = "ui-test-support")), |button| {
@@ -4142,7 +4147,7 @@ impl Workspace {
                                                 .text_ellipsis()
                                                 .child(pane_label.to_owned()),
                                         )
-                                        .when_some(unread_severity, |view, severity| view.child(
+                                        .when_some(unread_severity.or(new_document.then_some(Severity::Info)), |view, severity| view.child(
                                             div()
                                                 .id(SharedString::from(format!("drawer-pane-unread-{key}-{pane_id}")))
                                                 .when(cfg!(all(test, feature = "ui-test-support")), |badge| {

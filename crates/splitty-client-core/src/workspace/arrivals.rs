@@ -1,0 +1,271 @@
+//! A document that a program shows comes to the front of its group in the
+//! window that holds its Screen (`viewer-panes`, A Document Comes To The
+//! Front). Where it would cover something in use it waits behind, with a mark.
+use super::*;
+
+impl ScreenModel {
+    /// Note the documents that `next` shows for the first time or again. What
+    /// the first state of a Screen has was there before.
+    pub(super) fn note_arrivals(&mut self, next: &ScreenState) {
+        let Some(last) = self.server_snapshot() else {
+            return;
+        };
+        let revision = |screen: &ScreenState, pane: &PaneId| {
+            let viewer = screen.panes.get(pane)?.viewer.as_ref()?;
+            Some(viewer.revision)
+        };
+        let is_active = |pane: &&PaneId| {
+            matches!(find_slot(next, pane.as_str()), Some(LayoutNode::Slot { active_pane_id, .. })
+                if active_pane_id.as_ref() == Some(*pane))
+        };
+        let arrived: Vec<_> = next
+            .panes
+            .keys()
+            // A pane that was not there has no revision, which is the least.
+            .filter(|pane| revision(next, pane) > revision(last, pane))
+            .filter(is_active)
+            .map(ToString::to_string)
+            .collect();
+        self.arrived.extend(arrived);
+    }
+
+    /// Bring what has arrived to the front of its group. The keyboard goes
+    /// along where it was in the pane that the document covers. `written` are
+    /// the panes that somebody writes in.
+    pub(super) fn show_arrivals(&mut self, written: &[&str]) {
+        let arrived = std::mem::take(&mut self.arrived);
+        let Some(screen) = self.snapshot.clone() else {
+            return;
+        };
+        for document in arrived {
+            let Some(slot) = find_slot(&screen, &document) else {
+                continue;
+            };
+            let Some(front) = self.selected_pane(slot).map(str::to_owned) else {
+                continue;
+            };
+            if front == document {
+                continue;
+            }
+            if written.contains(&front.as_str()) || self.stays_in_front(&screen, &front, &document)
+            {
+                self.waiting.insert(document);
+                continue;
+            }
+            if self.focused_pane.as_ref() == Some(&front) {
+                self.focused_pane = Some(document.clone());
+            }
+            self.waiting.remove(&document);
+            self.selected_tabs.insert(slot.id().to_string(), document);
+        }
+    }
+
+    /// A document covers the terminal that it was opened from and other
+    /// documents, except one that a process waits for the review of.
+    fn stays_in_front(&self, screen: &ScreenState, front: &str, document: &str) -> bool {
+        let viewer = |pane: &str| screen.panes.get(&PaneId::from(pane))?.viewer.as_ref();
+        if viewer(front).is_some() {
+            return self.review_waits.contains_key(front);
+        }
+        let origin = viewer(document).and_then(|viewer| viewer.origin_pane_id.as_ref());
+        origin.is_none_or(|origin| origin.as_str() != front)
+    }
+
+    /// The terminal behind a document that covers it: the one that it was
+    /// opened from, as a tab of the same group.
+    pub fn covered_terminal(&self, document: &str) -> Option<&str> {
+        let screen = self.snapshot()?;
+        let slot = find_slot(screen, document)?;
+        let LayoutNode::Slot { pane_ids, .. } = slot else {
+            return None;
+        };
+        let shown = self.selected_pane(slot) == Some(document);
+        let viewer = screen.panes.get(&PaneId::from(document))?.viewer.as_ref()?;
+        let origin = viewer.origin_pane_id.as_ref().filter(|_| shown)?;
+        pane_ids.contains(origin).then(|| origin.as_str())
+    }
+
+    /// Whether a document waits behind the tab that its group shows.
+    pub(super) fn document_waits(&self, pane: &str) -> bool {
+        self.waiting.contains(pane)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A window whose Screen has the terminals `a` and `b` as the tabs of one
+    /// group, with `a` in front and focused, and `c` beside it.
+    fn window() -> ScreenModel {
+        let ids = ScreenIds {
+            screen_id: "screen".into(),
+            pane_id: "a".into(),
+        };
+        let mut model = ScreenModel::new(ids, Uuid::new_v4());
+        let terminal = |id: &str| {
+            (
+                id.to_owned(),
+                json!({"id": id, "sessionId": format!("s{id}")}),
+            )
+        };
+        let session = |id: &str| {
+            (
+                format!("s{id}"),
+                json!({"id": format!("s{id}"), "status": "running"}),
+            )
+        };
+        let of = |entry: &dyn Fn(&str) -> (String, Value)| {
+            Value::Object(["a", "b", "c"].map(entry).into_iter().collect())
+        };
+        let screen = json!({
+            "id": "screen", "revision": 1,
+            "root": {"type": "split", "id": "root", "axis": "horizontal", "sizes": [0.5, 0.5], "children": [
+                {"type": "slot", "id": "group", "paneIds": ["a", "b"], "activePaneId": "a"},
+                {"type": "slot", "id": "beside", "paneIds": ["c"]}]},
+            "panes": of(&terminal), "sessions": of(&session),
+        });
+        arrive(&mut model, screen, &[]);
+        model
+    }
+
+    /// The window takes over a state of the Screen while `written` are in use.
+    fn arrive(model: &mut ScreenModel, screen: Value, written: &[&str]) {
+        let event = json!({"type": "mux.screen_snapshot", "screen": screen});
+        let connection = model.connection_id;
+        assert!(
+            model
+                .apply_snapshot(connection, &event)
+                .unwrap()
+                .snapshot_changed
+        );
+        model.show_arrivals(written);
+    }
+
+    /// The service's next state, in which `terminal` has opened `path`.
+    fn opened(model: &ScreenModel, terminal: &str, path: &str) -> (Value, String) {
+        let op = json!({
+            "type": "open_viewer", "paneId": terminal, "placement": "tab",
+            "source": {"kind": "file", "path": path},
+        });
+        let op = serde_json::from_value(op).unwrap();
+        let last = model.server_snapshot().unwrap().clone();
+        let (mut next, _) = mux::reduce_screen(last, op).unwrap();
+        next.revision += 1;
+        let document = next.panes.values().find(|pane| {
+            matches!(pane.viewer.as_ref().map(|viewer| &viewer.source),
+                Some(splitty_core::mux::ViewerSource::File { path: shown }) if shown == path)
+        });
+        let document = document.unwrap().id.to_string();
+        (serde_json::to_value(next).unwrap(), document)
+    }
+
+    fn open(model: &mut ScreenModel, terminal: &str, path: &str, written: &[&str]) -> String {
+        let (screen, document) = opened(model, terminal, path);
+        arrive(model, screen, written);
+        document
+    }
+
+    #[test]
+    fn a_document_covers_its_terminal_and_takes_the_keyboard_from_there_only() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &[]);
+        assert_eq!(model.displayed_panes(), [plan.as_str(), "c"]);
+        assert_eq!(model.focused_pane(), Some(plan.as_str()));
+
+        // Shown again, after the user went back to the terminal.
+        model.select_tab("a");
+        assert_eq!(open(&mut model, "a", "/plan.md", &[]), plan);
+        assert_eq!(model.displayed_panes(), [plan.as_str(), "c"]);
+
+        // Another state without a new document moves nothing.
+        model.select_tab("a");
+        let mut same = model.server_snapshot().unwrap().clone();
+        same.revision += 1;
+        arrive(&mut model, serde_json::to_value(same).unwrap(), &[]);
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+
+        // The keyboard is elsewhere and stays there.
+        model.focus_pane("c");
+        let notes = open(&mut model, "a", "/notes.md", &[]);
+        assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
+        assert_eq!(model.focused_pane(), Some("c"));
+    }
+
+    #[test]
+    fn a_document_names_the_terminal_that_it_covers() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &[]);
+        assert_eq!(model.covered_terminal(&plan), Some("a"));
+        assert_eq!(model.covered_terminal("a"), None);
+        model.select_tab("b");
+        assert_eq!(model.covered_terminal(&plan), None, "it is not in front");
+        let beside = open(&mut model, "c", "/notes.md", &[]);
+        let mut screen = model.server_snapshot().unwrap().clone();
+        screen.revision += 1;
+        let document = screen.panes.get_mut(&PaneId::from(beside.as_str()));
+        document.unwrap().viewer.as_mut().unwrap().origin_pane_id = Some("a".into());
+        arrive(&mut model, serde_json::to_value(screen).unwrap(), &[]);
+        assert_eq!(model.covered_terminal(&beside), None, "in another group");
+    }
+
+    #[test]
+    fn a_document_waits_behind_what_is_in_use_until_it_was_in_front() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &["a"]);
+        assert_eq!(model.displayed_panes(), ["a", "c"], "somebody writes");
+        assert_eq!(model.focused_pane(), Some("a"));
+        assert!(model.document_waits(&plan));
+        model.select_tab(&plan);
+        assert!(!model.document_waits(&plan));
+        model.select_tab("a");
+        assert!(!model.document_waits(&plan), "it was in front");
+
+        // Another terminal than the one that shows the document.
+        model.select_tab("b");
+        let notes = open(&mut model, "a", "/notes.md", &[]);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+        assert!(model.document_waits(&notes));
+
+        // It comes to the front with its terminal in view, or without a tab
+        // before it.
+        model.select_tab("a");
+        open(&mut model, "a", "/notes.md", &[]);
+        assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
+        assert!(!model.document_waits(&notes));
+    }
+
+    #[test]
+    fn a_document_covers_another_one_unless_its_review_is_asked_for() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &[]);
+        let (mut screen, notes) = opened(&model, "a", "/notes.md");
+        screen["panes"][&plan]["viewer"]["reviewWait"] = json!({"id": "wait-1", "title": "claude"});
+        let mut asked = model.clone();
+        arrive(&mut asked, screen, &[]);
+        assert_eq!(asked.displayed_panes(), [plan.as_str(), "c"]);
+        assert!(asked.document_waits(&notes));
+
+        let notes = open(&mut model, "a", "/notes.md", &[]);
+        assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
+    }
+
+    /// A window that opens a Screen, or whose host is back, shows what it
+    /// chose before, or what the service has in front.
+    #[test]
+    fn the_first_state_of_a_screen_brings_no_document_forward() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &[]);
+        let screen = serde_json::to_value(model.server_snapshot().unwrap()).unwrap();
+        model.select_tab("a");
+        model.reset_connection(Uuid::new_v4());
+        arrive(&mut model, screen.clone(), &[]);
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+
+        let mut other = ScreenModel::new(model.ids.clone(), Uuid::new_v4());
+        arrive(&mut other, screen, &[]);
+        assert_eq!(other.displayed_panes(), [plan.as_str(), "c"]);
+        assert!(!other.document_waits(&plan));
+    }
+}

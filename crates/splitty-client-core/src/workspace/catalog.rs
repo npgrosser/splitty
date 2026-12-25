@@ -717,6 +717,23 @@ impl SourceWorkspace {
     pub fn snapshot(&self) -> Option<&ScreenState> {
         self.shown().and_then(ScreenModel::snapshot)
     }
+    /// Give the documents that have arrived their place in their groups.
+    /// `written` are the panes that somebody writes in.
+    pub(crate) fn show_arrivals(&mut self, written: &[PaneKey]) {
+        let written: Vec<_> = written
+            .iter()
+            .filter(|key| key.source_id() == self.source_id)
+            .map(PaneKey::pane_id)
+            .collect();
+        for screen in self.models.values_mut() {
+            screen.show_arrivals(&written);
+        }
+    }
+    /// Whether a document waits behind the tab that its group shows.
+    pub fn document_waits(&self, pane: &str) -> bool {
+        let screen = self.screen_for(pane).and_then(|id| self.models.get(id));
+        screen.is_some_and(|screen| screen.document_waits(pane))
+    }
     pub fn presentation_root(&self) -> Option<&LayoutNode> {
         self.shown().and_then(ScreenModel::presentation_root)
     }

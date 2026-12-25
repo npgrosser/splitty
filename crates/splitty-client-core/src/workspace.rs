@@ -1,4 +1,5 @@
 //! Service-owned local screens, projected without a second layout tree.
+mod arrivals;
 mod catalog;
 mod group_move;
 pub use group_move::GroupDrag;
@@ -355,10 +356,39 @@ pub struct ScreenModel {
     /// directory or foreground process) changed on a host: one read of this
     /// Screen settles it unless that read shows more (see `catalog/refresh`).
     metadata_pending: bool,
-    /// Per viewer pane, the process that waits for its review: the wait's
-    /// ID and the waiting pane's title. A snapshot carries it; the typed
-    /// record never reads it back.
-    review_waits: HashMap<String, (String, String)>,
+    review_waits: ReviewWaits,
+    /// Documents that the last state has brought (see `arrivals`).
+    arrived: Vec<String>,
+    /// Documents behind the tab that this window shows, until they were in
+    /// front.
+    waiting: HashSet<String>,
+}
+
+/// Per viewer pane, the process that waits for its review: the wait's ID and
+/// the waiting pane's title. A snapshot carries it; the typed record never
+/// reads it back.
+type ReviewWaits = HashMap<String, (String, String)>;
+
+fn review_waits(screen: &Value) -> ReviewWaits {
+    screen["panes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(pane, value)| {
+            let wait = &value["viewer"]["reviewWait"];
+            let id = wait["id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 256)?;
+            let title: String = wait["title"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect();
+            Some((pane.clone(), (id.to_owned(), title)))
+        })
+        .collect()
 }
 
 impl ScreenModel {
@@ -386,6 +416,8 @@ impl ScreenModel {
             resync_pending: false,
             metadata_pending: false,
             review_waits: HashMap::new(),
+            arrived: Vec::new(),
+            waiting: HashSet::new(),
         }
     }
 
@@ -690,6 +722,7 @@ impl ScreenModel {
         self.selected_tabs
             .insert(id.as_str().to_owned(), pane_id.to_owned());
         self.focused_pane = Some(pane_id.to_owned());
+        self.waiting.remove(pane_id);
         changed
     }
 
@@ -780,28 +813,9 @@ impl ScreenModel {
             return Err(invalid("expected screen snapshot"));
         }
         let screen = ScreenState::deserialize(&event["screen"]).map_err(io::Error::other)?;
-        let waits: HashMap<String, (String, String)> = event["screen"]["panes"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(pane, value)| {
-                let wait = &value["viewer"]["reviewWait"];
-                let id = wait["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty() && id.len() <= 256)?;
-                let title: String = wait["title"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(256)
-                    .collect();
-                Some((pane.clone(), (id.to_owned(), title)))
-            })
-            .collect();
         let delta = self.apply_screen(Arc::new(screen))?;
         if delta.snapshot_changed {
-            self.review_waits = waits;
+            self.review_waits = review_waits(&event["screen"]);
         }
         Ok(delta)
     }
@@ -825,6 +839,7 @@ impl ScreenModel {
             self.pending_recreation = None;
         }
         self.reconcile_sent_tab_selections(&screen);
+        self.note_arrivals(&screen);
         let server = screen.clone();
         let screen = self.rebase_preview(screen);
         let old = std::mem::take(&mut self.pane_sessions);
@@ -1418,6 +1433,10 @@ impl ScreenModel {
         }
         self.selected_tabs
             .retain(|slot_id, _| valid_slots.contains(slot_id));
+        self.waiting.retain(|pane| {
+            screen.panes.contains_key(&PaneId::from(pane.as_str()))
+                && !self.selected_tabs.values().any(|shown| shown == pane)
+        });
         if self.maximized_slot.as_ref().is_some_and(|slot| {
             !matches!(
                 find_node(screen,slot),

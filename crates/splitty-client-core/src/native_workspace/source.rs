@@ -1767,6 +1767,10 @@ impl SourceRuntime {
                 }
             }
         }
+        if let Some(model) = model.as_mut().filter(|_| delta.snapshot_changed) {
+            let now = std::time::Instant::now();
+            model.show_arrivals(&self.window_presence.written(now));
+        }
         // Attachment changes are reconciled below. Queue pressure
         // must not discard a route or close the owned connection.
         if delta.snapshot_changed
@@ -3747,6 +3751,66 @@ mod tests {
         assert_eq!(shown.source.reported.get(&session), Some(&(50, 15)));
 
         drop(other);
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// The whole way of a document that a program shows on a host: the
+    /// service's op, the host's Screens read together, and the window's place
+    /// for it, beside a line that is being written and after it.
+    #[tokio::test]
+    async fn a_document_waits_for_the_line_that_is_written_and_then_covers_its_terminal() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let screen = client.create_screen("Screen 1").unwrap().screen_id;
+        let mut shown = ShownWindow::open(client, &screen, in_use(), (50, 30)).await;
+        let program = service.connect().await.unwrap();
+        let (id, terminal) = (shown.id, shown.pane.clone());
+        let open = serde_json::json!({
+            "type": "open_viewer", "paneId": terminal, "placement": "tab",
+            "source": {"kind": "file", "path": "/plan.md"},
+        });
+        let open: splitty_core::mux::ScreenOp = serde_json::from_value(open).unwrap();
+        let revision = |window: &WindowWorkspace| {
+            let screen = window.source(id).unwrap().snapshot().unwrap();
+            let mut documents = screen
+                .panes
+                .values()
+                .filter_map(|pane| pane.viewer.as_ref());
+            documents.next().map(|viewer| viewer.revision)
+        };
+
+        let model = shown.window.source(id).unwrap();
+        shown.presence.writes(model.pane_key(&terminal));
+        program.submit_screen_op(&screen, &open).unwrap();
+        shown
+            .pump("the document", |this| revision(&this.window) == Some(1))
+            .await;
+        let model = shown.window.source(id).unwrap();
+        assert_eq!(model.displayed_panes(), [terminal.as_str()]);
+        let document = model.snapshot().unwrap().panes.values();
+        let document = document.filter(|pane| pane.viewer.is_some());
+        let document: Vec<_> = document.map(|pane| pane.id.to_string()).collect();
+        assert!(model.document_waits(&document[0]));
+
+        shown.presence.wrote();
+        program.submit_screen_op(&screen, &open).unwrap();
+        shown
+            .pump("the document again", |this| {
+                revision(&this.window) == Some(2)
+            })
+            .await;
+        let model = shown.window.source(id).unwrap();
+        assert_eq!(model.displayed_panes(), document);
+        assert_eq!(model.focused_pane(), Some(document[0].as_str()));
+        assert!(!model.document_waits(&document[0]));
+
+        drop(program);
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);
