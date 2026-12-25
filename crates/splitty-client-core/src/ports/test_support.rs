@@ -50,6 +50,13 @@ impl ForwardSnapshot {
                 .then(|| "Saved forwards unavailable".into()),
         })
     }
+
+    /// The list from before while the service is asked for a new one.
+    #[doc(hidden)]
+    pub fn ui_test_loading(mut self) -> Self {
+        self.loading = true;
+        self
+    }
 }
 impl ForwardResult {
     #[doc(hidden)]

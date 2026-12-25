@@ -33,6 +33,8 @@ struct Pane<'a> {
     open: Vec<WorkerCommand>,
     revision: u64,
     generation: u64,
+    /// The forwards that the service has told of last.
+    list: Option<String>,
 }
 
 fn record(model: &mut WindowWorkspace, revision: u64, address: &str) {
@@ -88,6 +90,7 @@ fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
             open: Vec::new(),
             revision: 3,
             generation: 0,
+            list: None,
         };
         pane.forward("[]");
         run(&mut pane);
@@ -125,18 +128,27 @@ impl Pane<'_> {
         for command in std::mem::take(&mut self.open) {
             self.answer(&command, None);
         }
+        // It takes a moment until the window has asked for the list as well.
+        let was_connecting = self.is_shown("page-connecting");
+        let before = self.list.clone();
+        self.takes(before.as_deref(), ForwardSnapshot::ui_test_loading);
+        assert_eq!(self.is_shown("page-connecting"), was_connecting);
         self.lists(active);
     }
 
     /// The service tells of its forwards, whatever it still has to do.
     fn lists(&mut self, active: Option<&str>) {
+        self.list = active.map(str::to_owned);
+        self.takes(active, |list| list);
+    }
+
+    fn takes(&mut self, active: Option<&str>, how: fn(ForwardSnapshot) -> ForwardSnapshot) {
         self.generation += 1;
         self.window.update(|_, cx| {
             self.view.update(cx, |view, _| {
                 let owner = view.lifecycle_token().unwrap();
-                let snapshot =
-                    ForwardSnapshot::ui_test_fixture(owner, self.generation, active, None);
-                assert!(view.ports.accept(Arc::new(snapshot.unwrap())));
+                let list = ForwardSnapshot::ui_test_fixture(owner, self.generation, active, None);
+                assert!(view.ports.accept(Arc::new(how(list.unwrap()))));
             })
         });
         self.draw();
@@ -822,6 +834,18 @@ fn a_link_to_another_port_of_the_host_gets_a_forward_of_its_own() {
         ] {
             assert_eq!(site.home.address(address), WebUrl::parse(back));
         }
+
+        // Where both end, the pane names the one of its address.
+        pane.engine()
+            .change(state("http://localhost:8081/docs", ""));
+        pane.draw();
+        pane.forward("[]");
+        assert!(pane.is_shown("page-stopped"));
+        let stopped = pane.window.update(|_, cx| {
+            let view = pane.view.read(cx);
+            view.pages.values().next().unwrap().stopped
+        });
+        assert_eq!(stopped, Some(8080));
     });
 }
 
@@ -1084,19 +1108,25 @@ fn a_link_in_a_terminal_opens_in_a_pane() {
         pane.open_again("http://localhost:3000/next");
         assert!(pane.is_shown("page-connecting"), "a program goes on there");
 
-        // That was for one pane, and it has to come soon.
+        // That was for one pane. It has to come soon, and at this host.
+        pane.close();
+        pane.open_again("http://localhost:3000/");
+        assert!(pane.is_shown("page-unasked"));
+        assert!(pane.asked().is_empty());
         for is_late in [false, true] {
             pane.close();
-            if is_late {
-                pane.choose_first(middle);
-                assert_eq!(pane.opened().len(), 1);
-                pane.window.update(|_, cx| {
-                    pane.view.update(cx, |view, _| {
-                        let wish = view.page_wishes.last_mut().unwrap();
-                        wish.at = wish.at.checked_sub(WISH).unwrap();
-                    })
-                });
-            }
+            pane.choose_first(middle);
+            assert_eq!(pane.opened().len(), 1);
+            pane.window.update(|_, cx| {
+                pane.view.update(cx, |view, _| {
+                    let elsewhere = view.lifecycle_token().unwrap().source_id();
+                    let wish = view.page_wishes.last_mut().unwrap();
+                    match is_late {
+                        true => wish.at = wish.at.checked_sub(WISH).unwrap(),
+                        false => wish.host = elsewhere,
+                    }
+                })
+            });
             pane.open_again("http://localhost:3000/");
             assert!(pane.is_shown("page-unasked"));
             assert!(pane.asked().is_empty());

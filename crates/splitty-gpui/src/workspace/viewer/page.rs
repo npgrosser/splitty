@@ -58,7 +58,7 @@ pub(in crate::workspace) struct PagePane {
     is_due: bool,
     /// The user has asked for that. Only then may a forward be opened for it.
     is_wanted: bool,
-    /// The host's forwards that its engine may have gone through.
+    /// The host's forwards that its pages may have come through.
     ways: Ways,
     /// The host's port whose forward has ended, and with it the page.
     stopped: Option<u16>,
@@ -453,11 +453,6 @@ impl Workspace {
         }) else {
             return;
         };
-        let running = page.view.clone();
-        let running = running.filter(|view| view.read(cx).failure().is_none());
-        if running.is_none() {
-            page.ways = Ways::default();
-        }
         page.note_opened(way.as_ref(), cx);
         if let Some(way) = way {
             page.ways.take(way);
@@ -475,7 +470,8 @@ impl Workspace {
                 .into(),
         };
         cx.notify();
-        if let Some(view) = running {
+        let running = page.view.as_ref();
+        if let Some(view) = running.filter(|view| view.read(cx).failure().is_none()) {
             return view.update(cx, |view, cx| view.open(site, cx));
         }
         let view = cx.new(|cx| WebView::new(Content::Page(site), look, window, cx));
