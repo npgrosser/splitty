@@ -1317,7 +1317,8 @@ impl SourceRuntime {
             for update in &out.updates {
                 if let Update::ReviewAnswered(answer) = update {
                     if answer.accepted {
-                        model.review_accepted(&answer.pane);
+                        out.changed |=
+                            model.review_accepted(&self.client, &answer.pane, &answer.wait_id);
                     }
                 }
             }
@@ -1780,13 +1781,6 @@ impl SourceRuntime {
         if let Some(model) = model.as_mut().filter(|_| delta.snapshot_changed) {
             let now = std::time::Instant::now();
             model.show_arrivals(&self.window_presence.written(now));
-        }
-        if let Some(model) = &mut model {
-            out.changed |= model.uncover_terminals(|screen| {
-                // The window shows it in any case. A connection without room
-                // must not end because the service has not heard of it.
-                let _ = screen.sync_selected_tabs(&self.client);
-            });
         }
         // Attachment changes are reconciled below. Queue pressure
         // must not discard a route or close the owned connection.

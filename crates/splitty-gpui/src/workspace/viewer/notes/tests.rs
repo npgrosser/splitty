@@ -125,12 +125,16 @@ fn a_document_that_changes_under_its_first_read_is_not_the_one_to_review() {
                     show(view.model.as_mut().unwrap(), side_by_side(), 4, "wait-2");
                 })
             });
-            assert!(!changed(window, &view));
+            if !is_early {
+                assert!(!changed(window, &view));
+            }
             arrive(window, failed("changed"));
             arrive(window, document("2"));
             assert!(!changed(window, &view), "it is that version again");
-            arrive(window, document("3"));
-            assert!(changed(window, &view));
+            for content in [document("3"), failed("changed"), document("3")] {
+                arrive(window, content);
+            }
+            assert!(changed(window, &view), "it is still not that version");
         });
     }
 }

@@ -25,7 +25,7 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Independent review by a non-builder from a different model family, with the lead's decisions and one recheck of confirmed blockers.
+- [x] 4.1 Independent review by a non-builder from a different model family, with the lead's decisions and one recheck of confirmed blockers.
   - Review (2026-12-25): GPT-6.3 Astra, effort high, of another model family than the builder. Revision 552875ce. It read the change against `main` and wrote its own probes for the reducer, the client model and the view. Verdict: changes required, eight findings, six of them reproduced. No change of a message or of stored data, and no document that comes forward only because its Screen has a new revision. Not covered: mixed versions as real processes.
   - Decision of the lead: all eight are corrected in this change, each with a test that failed before.
 
@@ -41,12 +41,15 @@
   | 8. A test of the control router expected the old default | medium | adapted |
 
   - Not as proposed for 3: a click on the document itself leaves the keyboard with the terminal, because a click on the bar above it has to.
-  - Recheck (2026-12-25): the same reviewer, revision 958d98aa. Seven of eight are solved, 4 only in part, and the corrections had caused three new problems, all reproduced. Their common cause was that the worker acted in the middle of an event, before the state it brings.
+  - Recheck (2026-12-25): the same reviewer, revision 958d98aa. Seven of eight are solved, 4 only in part, and the corrections had caused three new problems, all reproduced.
 
   | Finding | Severity | Correction |
   | --- | --- | --- |
   | 4. The failed read arrives before the window has looked at the review | high | the failure notes the review itself |
-  | 9. An answer that arrives while the Screens of a host are read anew does not bring the terminal back | high | it is kept until they are read |
-  | 10. The connection ends when the service cannot be told which tab is in front | high | the window shows the tab, the service hears of it later |
+  | 9. An answer that arrives while the Screens of a host are read anew does not bring the terminal back | high | it does |
+  | 10. The connection ends when the service cannot be told which tab is in front | high | it goes on |
   | 11. A mark that was cleared comes back on another Screen | medium | marks are noted before each event, not after the last one |
+  - Recheck of these four (2026-12-25): the same reviewer, revision 1d21c722. 11 is solved, and what 4, 9 and 10 describe too. Two sequences beside them were wrong, both reproduced: an answer that was kept during a refresh acted later on a document that had been chosen or put under review again (high), and a new review whose first look came together with a failed read lost the version on display (medium).
+  - Decision of the lead: an answer is no longer kept. It acts at once, as a tab that the user chooses does, and only for the review it belongs to. That takes away the list and with it both ways to act too late. The version on display counts for a review that was asked for meanwhile. The sequences of the reviewer are tests now, so no further recheck.
+  - Accepted: where a connection has no room at the moment of the answer, the window shows the terminal and the service hears of it with the next choice of a tab. The same holds for a tab that the user chooses.
 - [ ] 4.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

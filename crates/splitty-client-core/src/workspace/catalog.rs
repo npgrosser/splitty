@@ -99,9 +99,6 @@ pub struct SourceWorkspace {
     scratchpad_versions_supported: bool,
     template_failures: HashMap<String, (String, String)>,
     marks: arrivals::Marks,
-    /// Documents whose review was accepted, until the terminals that they cover
-    /// are back.
-    answered: Vec<String>,
     reconciling: bool,
     route_generation: u64,
     catalog_initialized: bool,
@@ -522,7 +519,6 @@ impl SourceWorkspace {
             scratchpad_versions_supported: false,
             template_failures: HashMap::new(),
             marks: arrivals::Marks::default(),
-            answered: Vec::new(),
             reconciling: false,
             route_generation: 0,
             catalog_initialized: false,
@@ -741,31 +737,25 @@ impl SourceWorkspace {
     pub(crate) fn note_marks(&mut self) {
         self.marks.note(&self.models);
     }
-    /// The service has accepted the answer to the review of a document.
-    pub(crate) fn review_accepted(&mut self, document: &str) {
-        if !self.answered.iter().any(|known| known == document) {
-            self.answered.push(document.to_owned());
-        }
-    }
-    /// Have the documents whose review was accepted give way to the terminals
-    /// that they cover, whatever Screen the window shows, and `tell` the service
-    /// of each Screen's new tabs. While the Screens are read anew they stay for
-    /// later. Returns whether one gave way.
-    pub(crate) fn uncover_terminals(&mut self, mut tell: impl FnMut(&mut ScreenModel)) -> bool {
-        if self.reconciling {
+    /// The service has accepted the answer to a document's review `wait`: the
+    /// terminal that the document covers is shown again, whatever Screen the
+    /// window shows. As with a tab that the user chooses, that holds at once,
+    /// also while the Screens are read anew. Returns whether it changed.
+    pub(crate) fn review_accepted(&mut self, client: &Client, document: &str, wait: &str) -> bool {
+        let id = self.screen_for(document).map(str::to_owned);
+        let Some(screen) = id.and_then(|id| self.models.get_mut(&id)) else {
+            return false;
+        };
+        let is_asked_again = screen
+            .review_wait(document)
+            .is_some_and(|(asked, _)| asked != wait);
+        if is_asked_again || !screen.uncover_terminal(document) {
             return false;
         }
-        let mut is_changed = false;
-        for document in std::mem::take(&mut self.answered) {
-            let id = self.screen_for(&document).map(str::to_owned);
-            if let Some(screen) = id.and_then(|id| self.models.get_mut(&id)) {
-                if screen.uncover_terminal(&document) {
-                    is_changed = true;
-                    tell(screen);
-                }
-            }
-        }
-        is_changed
+        // A connection without room must not end because the service has not
+        // heard of it.
+        let _ = screen.sync_selected_tabs(client);
+        true
     }
     /// Whether a document waits behind the tab that its group shows.
     pub fn document_waits(&self, pane: &str) -> bool {

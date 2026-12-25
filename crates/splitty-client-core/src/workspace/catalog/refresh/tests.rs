@@ -772,29 +772,44 @@ fn a_waiting_document_takes_its_mark_to_another_screen() {
 }
 
 /// viewer-panes, A Document Comes To The Front: an answer that arrives while the
-/// Screens are read anew brings the terminal back afterwards.
-#[test]
-fn an_answered_document_gives_way_after_a_refresh() {
-    let mut model = with_arrival(&[]);
-    let shown = |model: &SourceWorkspace| {
-        let screen = model.screen("a").unwrap();
-        screen.displayed_panes().join(" ")
-    };
-    assert_eq!(shown(&model), "v");
-    let connection = model.connection_id;
-    let mut refresh = WorkspaceRefresh::default();
-    opening(&mut refresh, &mut model, &["a", "b"]);
-    model.review_accepted("v");
-    let mut told = 0;
-    assert!(!model.uncover_terminals(|_| told += 1));
-    for state in [with_document("a", &["p", "q", "v"], 4), snap("b", &["r"])] {
-        refresh
-            .apply_snapshot(&mut model, connection, &state)
-            .unwrap();
+/// Screens are read anew brings the terminal back at once. It counts neither for
+/// a review that was asked for since nor for a tab that is chosen later.
+#[tokio::test]
+async fn an_answer_counts_also_while_the_screens_are_read_anew() {
+    let (runtime, path) = crate::appearance::local::tests::fixture();
+    let service = crate::EmbeddedService::from_runtime(runtime);
+    let client = service.connect().await.unwrap();
+    for (asked, chooses, shown) in [
+        ("wait-1", false, "p"),
+        ("wait-2", false, "v"),
+        ("wait-1", true, "v"),
+    ] {
+        let mut model = with_arrival(&[]);
+        let connection = model.connection_id;
+        let mut there = with_document("a", &["p", "q", "v"], 4);
+        there["screen"]["panes"]["v"]["viewer"]["reviewWait"] =
+            json!({"id": asked, "title": "claude"});
+        model.apply_snapshot(connection, &there).unwrap();
+        let mut refresh = WorkspaceRefresh::default();
+        opening(&mut refresh, &mut model, &["a", "b"]);
+        assert_eq!(
+            model.review_accepted(&client, "v", "wait-1"),
+            asked == "wait-1"
+        );
+        if chooses {
+            model.models.get_mut("a").unwrap().select_tab("v");
+        }
+        there["screen"]["revision"] = json!(5);
+        for state in [there, snap("b", &["r"])] {
+            refresh
+                .apply_snapshot(&mut model, connection, &state)
+                .unwrap();
+        }
+        ending(&mut refresh, &mut model, &["a", "b"]);
+        model.show_arrivals(&[]);
+        assert_eq!(model.screen("a").unwrap().displayed_panes(), [shown]);
     }
-    ending(&mut refresh, &mut model, &["a", "b"]);
-    assert_eq!(shown(&model), "v");
-    assert!(model.uncover_terminals(|_| told += 1));
-    assert_eq!((shown(&model).as_str(), told), ("p", 1));
-    assert!(!model.uncover_terminals(|_| told += 1), "once");
+    client.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
 }
