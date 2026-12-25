@@ -3252,10 +3252,9 @@ impl Workspace {
                         }),
                     splitty_client_core::workspace::OpenedScreenState::Loading => Some("Loading"),
                     splitty_client_core::workspace::OpenedScreenState::Missing => Some("Missing"),
-                    splitty_client_core::workspace::OpenedScreenState::Reconnecting => {
-                        (!self.is_quietly_away(key.source_id())).then_some("Reconnecting…")
-                    }
-                    splitty_client_core::workspace::OpenedScreenState::Offline => Some("Offline"),
+                    // The caption of its host says so for all of its Screens.
+                    splitty_client_core::workspace::OpenedScreenState::Reconnecting
+                    | splitty_client_core::workspace::OpenedScreenState::Offline => None,
                 };
                 let screen_snapshot = window_model
                     .source(key.source_id())

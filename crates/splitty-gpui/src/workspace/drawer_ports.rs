@@ -187,20 +187,15 @@ impl Workspace {
                     .text_size(chrome_rems(HOST_NAME_TEXT))
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.host_dot(indicator))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(title),
-                    )
+                    // The name matters most: the note takes what is left.
+                    .child(div().flex_shrink_0().max_w_full().truncate().child(title))
                     .children(blocked)
                     .when_some(indicator.note(), |caption, note| {
                         caption.child(
                             div()
-                                .flex_none()
-                                .whitespace_nowrap()
+                                .debug_selector(move || format!("drawer-host-{source}-{note}"))
+                                .min_w_0()
+                                .truncate()
                                 .text_size(chrome_rems(super::drawer::NOTE_TEXT))
                                 .child(note),
                         )

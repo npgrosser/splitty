@@ -221,6 +221,45 @@ fn a_sign_appears_after_a_moment_and_leaves_the_content_in_place() {
     });
 }
 
+/// What the user does with the picture of a host that is away: another tab is
+/// the window's own matter, and a new terminal has to wait for the host.
+#[test]
+fn a_tab_can_be_chosen_while_its_host_is_away_and_a_new_one_brings_the_sign() {
+    with_view(|window, view| {
+        let (mut model, id) = host();
+        let mut commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+        let tabs = window.update(|_, cx| {
+            let model = view.read(cx).selected_model().unwrap();
+            model.displayed_panes()
+        });
+        assert_eq!(tabs, ["p0"]);
+        let plus = window.debug_bounds("group-new-tab-slot-work");
+        model.ui_test_reconnecting(id).unwrap();
+        show(window, &view, &model);
+        assert_eq!(window.debug_bounds("group-new-tab-slot-work"), plus);
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| workspace.select("p1", window, cx));
+        });
+        let sent_now = sent(&mut commands);
+        assert!(matches!(
+            sent_now.as_slice(),
+            [command] if matches!(command.kind(), Command::Select { pane, .. } if pane == "p1")
+        ));
+        assert!(!shows(window, "host-sign"));
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| {
+                let shown = workspace.selected_model().unwrap().displayed_panes();
+                assert_eq!(shown, ["p1"]);
+                workspace.tab(cx);
+                assert!(workspace.status.is_empty());
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(sent(&mut commands).is_empty());
+        assert!(shows(window, "host-sign"));
+    });
+}
+
 /// The connection is there, so what is typed arrives once the host goes on.
 #[test]
 fn a_host_that_does_not_answer_has_a_sign_and_gets_what_is_typed() {

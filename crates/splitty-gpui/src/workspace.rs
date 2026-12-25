@@ -2724,10 +2724,10 @@ impl Workspace {
         let Some(source) = self.selected_model().map(SourceWorkspace::source_token) else {
             return;
         };
-        if self.execution_token(source.source_id()) != Some(source) {
-            self.status =
-                "Host is offline. Retry the connection before changing this Screen.".into();
-            cx.notify();
+        // Looking at another tab needs no host.
+        let away = self.execution_token(source.source_id()) != Some(source);
+        if away && !matches!(command, Command::Select { .. }) {
+            self.tell_away(source.source_id(), cx);
             return;
         }
         self.send_captured(source, command, cx);
@@ -5159,10 +5159,9 @@ impl Workspace {
         }
     }
     fn tab(&mut self, cx: &mut Context<Self>) {
-        if self
-            .current_screen_key()
-            .is_some_and(|key| self.execution_token(key.source_id()).is_none())
-        {
+        let shown = self.current_screen_key().map(|key| key.source_id());
+        if let Some(id) = shown.filter(|id| self.execution_token(*id).is_none()) {
+            self.tell_away(id, cx);
             return;
         }
         if self
@@ -6887,8 +6886,7 @@ impl Workspace {
                 let weak = cx.entity().downgrade();
                 let slot_for_width = slot_key.clone();
                 let identity = self.selected_model().map(SourceWorkspace::source_token);
-                let ready = identity
-                    .is_some_and(|source| self.execution_token(source.source_id()) == Some(source));
+                let ready = identity.is_some_and(|source| self.looks_ready(source));
                 let focused = self
                     .selected_model()
                     .and_then(SourceWorkspace::focused_pane)

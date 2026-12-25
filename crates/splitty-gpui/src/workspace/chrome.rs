@@ -220,10 +220,7 @@ impl Workspace {
         let target = self
             .selected_model()
             .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| {
-                self.execution_token(target.pane.source_token().source_id())
-                    == Some(target.pane.source_token())
-            });
+            .filter(|target| self.looks_ready(target.pane.source_token()));
         let weak = cx.entity().downgrade();
         let mut actions = div()
             .id(SharedString::from(format!("group-new-tab-actions-{slot}")))
@@ -247,7 +244,7 @@ impl Workspace {
         if !remote
             || self
                 .selected_model()
-                .is_some_and(|m| !m.remote_agent_launchers().is_empty())
+                .is_some_and(SourceWorkspace::offers_agents)
         {
             let trigger_selector = format!("shell-profile-trigger-{slot}");
             let trigger_focus = window
@@ -340,10 +337,7 @@ impl Workspace {
         let target = self
             .selected_model()
             .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| {
-                self.execution_token(target.pane.source_token().source_id())
-                    == Some(target.pane.source_token())
-            });
+            .filter(|target| self.looks_ready(target.pane.source_token()));
         let can_float = target.as_ref().is_some_and(|target| {
             self.selected_model()
                 .is_some_and(|model| model.can_float_pane(&target.pane))

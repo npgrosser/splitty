@@ -79,6 +79,12 @@ impl Workspace {
         self.away.get(&id).is_some_and(|away| !away.told)
     }
 
+    /// Whether the controls of a source look as they do while it is there.
+    pub(super) fn looks_ready(&self, source: SourceToken) -> bool {
+        let id = source.source_id();
+        self.execution_token(id) == Some(source) || self.is_quietly_away(id)
+    }
+
     /// The connection of a host as the drawer shows it.
     pub(super) fn host_indicator(&self, model: &WindowWorkspace, id: SourceId) -> HostIndicator {
         match drawer_ports::host_indicator(model.host(id)) {

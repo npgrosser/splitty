@@ -538,7 +538,7 @@ fn settings_departure_cancels_follow_but_keeps_later_missing_outcome_visible() {
 }
 
 #[test]
-fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
+fn a_host_says_that_it_reconnects_or_is_offline() {
     with_view(|window, view| {
         let (group, _receiver) = setup(window, &view);
         let screen = window.update(|_, cx| {
@@ -553,11 +553,12 @@ fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
                 .unwrap()
         });
         let state = |window: &mut VisualTestContext, state: &str| {
+            let host = screen.source_id();
             let selector: &'static str =
-                Box::leak(format!("drawer-state-{screen}-{state}").into_boxed_str());
+                Box::leak(format!("drawer-host-{host}-{state}").into_boxed_str());
             window.debug_bounds(selector).is_some()
         };
-        assert!(!state(window, "Reconnecting…") && !state(window, "Offline"));
+        assert!(!state(window, "reconnecting…") && !state(window, "offline"));
 
         window.update(|window, cx| {
             view.update(cx, |workspace, cx| {
@@ -568,7 +569,7 @@ fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
         });
         draw(window);
         assert!(
-            !state(window, "Reconnecting…"),
+            !state(window, "reconnecting…"),
             "most losses end within a moment"
         );
         window
@@ -576,8 +577,8 @@ fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
             .advance_clock(std::time::Duration::from_millis(600));
         window.run_until_parked();
         draw(window);
-        assert!(state(window, "Reconnecting…"));
-        assert!(!state(window, "Offline"));
+        assert!(state(window, "reconnecting…"));
+        assert!(!state(window, "offline"));
 
         window.update(|window, cx| {
             view.update(cx, |workspace, cx| {
@@ -587,8 +588,8 @@ fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
             })
         });
         draw(window);
-        assert!(state(window, "Offline"));
-        assert!(!state(window, "Reconnecting…"));
+        assert!(state(window, "offline"));
+        assert!(!state(window, "reconnecting…"));
     });
 }
 

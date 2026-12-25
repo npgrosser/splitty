@@ -4327,6 +4327,7 @@ mod presentation_tests {
                     };
                     terminal.rejoin(commands, cx);
                     assert!(!terminal.up_to_date());
+                    assert!(!terminal.type_text("typed by a chat", false));
                 });
                 window.draw(cx).clear(cx);
             });

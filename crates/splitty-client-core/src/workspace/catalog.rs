@@ -586,7 +586,6 @@ impl SourceWorkspace {
     /// The Screens that a window has open, and which one it shows, are its own
     /// choice, also while it shows the last picture of a lost connection.
     pub(super) fn follow_references(&mut self, now: &Self) {
-        self.remote_agents = None;
         self.ready = false;
         self.catalog.clone_from(&now.catalog);
         self.shown.clone_from(&now.shown);
@@ -986,6 +985,12 @@ impl SourceWorkspace {
             hub.clone(),
             self.attached_pid(route).filter(|pid| *pid != 0)?,
         ))
+    }
+
+    /// Whether the host can start agents, also while it is away.
+    pub fn offers_agents(&self) -> bool {
+        let agents = self.remote_agents.as_ref();
+        agents.is_some_and(|(_, launchers)| !launchers.is_empty())
     }
 
     pub fn remote_agent_launchers(&self) -> &[crate::shell_profiles::AgentCli] {
