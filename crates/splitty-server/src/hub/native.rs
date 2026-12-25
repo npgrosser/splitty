@@ -216,6 +216,8 @@ impl Hub {
         self.reverses.restore(target.as_str());
         let mut ports = self.auto_forwards.watch(target.as_str());
         let window = client.sender.context();
+        let link = bridge.sender().context();
+        let mut silence = link.silence();
         loop {
             tokio::select! { biased;
                 _ = &mut shutdown => break Ok(()),
@@ -223,6 +225,10 @@ impl Hub {
                     let Some(message) = incoming else { break Ok(()); };
                     if let Err(error) = crate::native::relay::validate_input(&message.frame, &client.sender.context().budget, agents.agent_bridge.is_some())
                         .and_then(|_| crate::native::relay::forward(&bridge.sender(), &message.frame)) { break Err(error); }
+                }
+                Ok(()) = silence.changed() => {
+                    let silent = *silence.borrow_and_update();
+                    if let Err(error) = client.sender.json(Kind::Text, &HubMessage::Silent { silent }) { break Err(error); }
                 }
                 // A window that is busy leaves the rest with the host, which then
                 // leaves out output instead of losing the connection.
@@ -1009,6 +1015,44 @@ mod tests {
         for _ in 0..count {
             assert_eq!(json_message(&mut window).await, resync);
         }
+        window.shutdown().await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// remote-screens, Remote Screen Reconnect: a host that stands still keeps
+    /// its stream. The window learns it within seconds, and when it goes on.
+    #[tokio::test]
+    async fn a_window_learns_that_its_host_does_not_answer() {
+        use nix::sys::signal::{kill, Signal};
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path());
+        let hub = Arc::new(Hub::new(
+            Box::new(host.clone()),
+            dir.path().join("config"),
+            None,
+        ));
+        let (mut window, phases, task) = open(hub, "vm").await;
+        prelude(&mut window, &phases, "vm").await;
+        let bridge = nix::unistd::Pid::from_raw(host.bridge_pid().unwrap() as i32);
+        let report = async |window: &mut Peer| {
+            tokio::time::timeout(Duration::from_secs(20), window.recv())
+                .await
+                .expect("the window is told")
+                .map(|m| serde_json::from_slice::<Value>(m.frame.application().unwrap().1).unwrap())
+                .unwrap()
+        };
+        kill(bridge, Signal::SIGSTOP).unwrap();
+        let silent = report(&mut window).await;
+        kill(bridge, Signal::SIGCONT).unwrap();
+        assert_eq!(silent, json!({"type":"remote.silent","silent":true}));
+        assert_eq!(
+            report(&mut window).await,
+            json!({"type":"remote.silent","silent":false})
+        );
+        // The stream has lasted.
+        let resync = json!({"type":"mux.resync"});
+        window.sender.json(Kind::Text, &resync).unwrap();
+        assert_eq!(json_message(&mut window).await, resync);
         window.shutdown().await;
         task.await.unwrap().unwrap();
     }

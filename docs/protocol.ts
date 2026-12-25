@@ -2078,6 +2078,14 @@ interface RemoteReady {
   screens: { id: string; name?: string; panes: number }[];
 }
 
+/** From the hub, at any time after the host daemon's first message: whether the
+ * host has sent nothing for some seconds although the hub asked it. The stream
+ * stays open. A window that does not know the message ignores it. */
+interface RemoteSilent {
+  type: "remote.silent";
+  silent: boolean;
+}
+
 /** Native host Text messages for agentBridge=1. The input/output variants
  * use splitty-agent/src/bridge.rs serde encoding. Routes are monotonically
  * allocated per connection and never reused. Open and Index accept shell PIDs
@@ -2229,7 +2237,7 @@ interface LegacyMigrationOffer {
   sessions: number;
 }
 
-type RemoteHubMessage = RemoteReady | RemoteError;
+type RemoteHubMessage = RemoteReady | RemoteError | RemoteSilent;
 
 /**
  * PUT /api/remote/host-preferences

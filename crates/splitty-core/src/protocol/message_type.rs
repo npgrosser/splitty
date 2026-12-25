@@ -110,6 +110,9 @@ pub enum MessageType {
     RemoteReady,
     #[serde(rename = "remote.error")]
     RemoteError,
+    /// The only one that comes during the relay.
+    #[serde(rename = "remote.silent")]
+    RemoteSilent,
 
     /// A type this build does not know.
     #[serde(other)]
@@ -233,6 +236,7 @@ mod tests {
             RemoteReady => json!({"type":"remote.ready","target":"vm1"}),
             RemoteError => json!({"type":"remote.error","code":"auth","message":"x",
                 "retryable":true}),
+            RemoteSilent => json!({"type":"remote.silent","silent":true}),
             Unknown => json!({"type":"future.message"}),
         }
     }
@@ -286,6 +290,7 @@ mod tests {
             RemoteProgress,
             RemoteReady,
             RemoteError,
+            RemoteSilent,
             Unknown,
         ];
         for kind in all {

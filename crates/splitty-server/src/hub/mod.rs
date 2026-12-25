@@ -222,7 +222,7 @@ struct Progress {
     message: String,
 }
 
-/// The hub's own messages, before the relay.
+/// The hub's own messages. All but the last one come before the relay.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 enum HubMessage<'a> {
@@ -237,6 +237,9 @@ enum HubMessage<'a> {
     },
     #[serde(rename = "remote.error")]
     Error(&'a Failure),
+    /// The host sends nothing although it was asked, or it does so again.
+    #[serde(rename = "remote.silent")]
+    Silent { silent: bool },
 }
 
 #[derive(Debug, Serialize)]
