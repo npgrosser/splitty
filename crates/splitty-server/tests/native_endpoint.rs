@@ -117,7 +117,9 @@ s.connect(sys.argv[1])
 try:
  s.sendall(b'SPLITTY\x01')
  data = s.recv(1)
-except (ConnectionResetError, BrokenPipeError): data = b''
+except socket.timeout: sys.exit(18)
+# macOS has several errors for a socket whose other side is just closing.
+except OSError as error: print(error, file=sys.stderr); data = b''
 sys.exit(0 if data == b'' else 19)
 "#,
         &path,
@@ -133,9 +135,13 @@ sys.exit(0 if data == b'' else 19)
     .await
     .unwrap();
     assert!(rejected, "peer credentials accepted another OS user");
+    // 19 is the script's word for bytes, and 18 for a connection left open.
+    let child = child.unwrap();
     assert!(
-        child.unwrap().status.success(),
-        "other user received application bytes"
+        child.status.success(),
+        "other user was not cut off: {:?}, {}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
