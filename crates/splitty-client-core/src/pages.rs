@@ -69,17 +69,15 @@ impl Ways {
         self.0.push((way, true));
     }
 
-    /// Notes which forwards are still there, and returns the host's ports of
-    /// those that have ended. Anything can listen at their local ports now.
-    pub fn note_ended(&mut self, is_there: impl Fn(&Way) -> bool) -> Vec<u16> {
-        let ways = self.0.iter_mut();
-        let ended = ways.filter(|(way, is_open)| *is_open && !is_there(way));
-        ended
-            .map(|(way, is_open)| {
-                *is_open = false;
-                way.port
-            })
-            .collect()
+    /// Notes which forwards are still there, and tells whether another one has
+    /// ended. Anything can listen at its local port now.
+    pub fn note_ended(&mut self, is_there: impl Fn(&Way) -> bool) -> bool {
+        let mut has_ended = false;
+        for (way, is_open) in &mut self.0 {
+            has_ended |= *is_open && !is_there(way);
+            *is_open &= is_there(way);
+        }
+        has_ended
     }
 
     /// Whether the forward that the pane has used last for the host's `port`
@@ -140,13 +138,8 @@ pub fn server(address: &WebUrl) -> String {
     let url = Url::parse(address.as_str()).ok();
     match url.as_ref().and_then(Url::host_str) {
         Some(host) if own_port(address).is_none() => format!("{host}:{port}"),
-        _ => own_server(port),
+        _ => format!("localhost:{port}"),
     }
-}
-
-/// The name that [`server`] has for a port of the pane's own machine.
-pub fn own_server(port: u16) -> String {
-    format!("localhost:{port}")
 }
 
 /// The machine whose `localhost` the page of a pane means.
@@ -377,9 +370,9 @@ mod tests {
         let shop = way(5173, "127.0.0.1", 5174);
         let docs = way(8080, "192.168.0.7", 8080);
         let mut ways = Ways::from_iter([shop.clone(), docs.clone()]);
-        assert!(ways.note_ended(|_| true).is_empty());
-        assert_eq!(ways.note_ended(|way| *way == docs), [5173]);
-        assert!(ways.note_ended(|way| *way == docs).is_empty(), "known");
+        assert!(!ways.note_ended(|_| true));
+        assert!(ways.note_ended(|way| *way == docs));
+        assert!(!ways.note_ended(|way| *way == docs), "known");
         assert_eq!((ways.has_ended(5173), ways.has_ended(8080)), (true, false));
         let host = Home::Host(ways.clone());
         for (here, there) in [
@@ -390,7 +383,7 @@ mod tests {
             assert_eq!(host.address(here), Some(url(there)), "the pane names it");
         }
         assert_eq!(host.next("http://192.168.0.7:8080/"), Next::Load);
-        assert_eq!(ways.note_ended(|_| false), [8080]);
+        assert!(ways.note_ended(|_| false));
         assert_eq!(
             Home::Host(ways.clone()).next("http://192.168.0.7:8080/"),
             Next::Host(url("http://localhost:8080/"))

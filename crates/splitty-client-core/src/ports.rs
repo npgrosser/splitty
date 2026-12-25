@@ -343,6 +343,10 @@ impl ForwardSnapshot {
         let mut active = self.active.iter().flat_map(|active| active.iter());
         active.find(|active| active.target == key.target && active.remote == key.remote)
     }
+    /// Whether the service has told of its forwards.
+    pub fn is_known(&self) -> bool {
+        self.active.is_some()
+    }
     /// Whether a port of a host is forwarded, though it may be down at present.
     pub fn has(&self, key: &MappingKey) -> bool {
         self.forward(key).is_some()

@@ -465,34 +465,7 @@ impl WindowWorkspace {
             .ok_or_else(|| invalid("remote fixture source missing"))?
             .source_token();
         self.confirm_ready(owner)?;
-        {
-            let mut source = self
-                .source_mut(id)
-                .ok_or_else(|| invalid("remote fixture source missing"))?;
-            source.set_catalog_supported(true);
-            source.mark_catalog_dirty();
-            source.flush_catalog_request(|| Ok(()))?;
-            source.apply_catalog(
-                owner.connection_id(),
-                &json!({
-                    "type":"mux.workspace_snapshot", "screens":[{"id":"work","name":"work"}],
-                    "activeScreenId":"work"
-                }),
-            )?;
-        }
-        let action = self
-            .host(id)
-            .ok_or_else(|| invalid("remote fixture host missing"))?
-            .action_target()
-            .clone();
-        self.host_mut(&action)
-            .ok_or_else(|| invalid("remote fixture host missing"))?
-            .catalog = CatalogState::Ready;
-        let key = self
-            .source(id)
-            .ok_or_else(|| invalid("remote fixture source missing"))?
-            .screen_key("work");
-        self.open_existing(owner, &key)?;
+        let key = self.ui_test_host_screens(id, &["work"])?.remove(0);
         let event = json!({"type":"mux.screen_snapshot","screen":{
             "id":"work","revision":1,
             "root":{"type":"slot","id":"slot","paneIds":["p0"],"activePaneId":"p0"},
@@ -511,6 +484,40 @@ impl WindowWorkspace {
             terminal
         };
         Ok((key, terminal))
+    }
+
+    /// The host names its Screens, and the window opens each of them.
+    #[doc(hidden)]
+    pub fn ui_test_host_screens(
+        &mut self,
+        id: SourceId,
+        screens: &[&str],
+    ) -> io::Result<Vec<ScreenKey>> {
+        let missing = || invalid("remote fixture host missing");
+        let mut source = self.source_mut(id).ok_or_else(missing)?;
+        let owner = source.source_token();
+        source.set_catalog_supported(true);
+        source.mark_catalog_dirty();
+        source.flush_catalog_request(|| Ok(()))?;
+        let names: Vec<_> = screens
+            .iter()
+            .map(|id| json!({"id": id, "name": id}))
+            .collect();
+        source.apply_catalog(
+            owner.connection_id(),
+            &json!({
+                "type":"mux.workspace_snapshot", "screens":names,
+                "activeScreenId":screens.first()
+            }),
+        )?;
+        let keys: Vec<_> = screens.iter().map(|id| source.screen_key(id)).collect();
+        drop(source);
+        let action = self.host(id).ok_or_else(missing)?.action_target().clone();
+        self.host_mut(&action).ok_or_else(missing)?.catalog = CatalogState::Ready;
+        for key in &keys {
+            self.open_existing(owner, key)?;
+        }
+        Ok(keys)
     }
 
     /// The source's service takes remarks and writes reviews.

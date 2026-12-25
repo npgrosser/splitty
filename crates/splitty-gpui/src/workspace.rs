@@ -1390,6 +1390,8 @@ pub struct Workspace {
     /// The documents of the viewer panes that were shown, by pane.
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
     pages: HashMap<PaneKey, viewer::PagePane>,
+    /// The forwards that the user's word for pages was last compared with.
+    known_forwards: Option<Arc<splitty_client_core::ports::ForwardSnapshot>>,
     /// The picture of a viewer pane over the whole window.
     picture: Option<viewer::OpenPicture>,
     /// The local ports shared with hosts, as the local service has them.
@@ -2037,6 +2039,7 @@ impl Workspace {
             activity_serial: 0,
             viewers: HashMap::new(),
             pages: HashMap::new(),
+            known_forwards: None,
             picture: None,
             shares: None,
             ssh_prompts: Default::default(),

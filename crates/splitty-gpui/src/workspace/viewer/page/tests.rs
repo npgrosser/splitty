@@ -133,13 +133,38 @@ impl Pane<'_> {
     /// The pane is opened again at `address`.
     fn open_again(&mut self, address: &str) {
         self.revision += 1;
+        let revision = self.revision;
+        self.step(|model, _| record(model, revision, address));
+    }
+
+    /// Has `step` happen in the window's model.
+    fn step(&mut self, step: impl FnOnce(&mut WindowWorkspace, SourceId)) {
         self.window.update(|_, cx| {
             self.view.update(cx, |view, cx| {
-                record(view.model.as_mut().unwrap(), self.revision, address);
+                let model = view.model.as_mut().unwrap();
+                let source = model.shown_key().unwrap().source_id();
+                step(model, source);
                 cx.notify();
             })
         });
         self.draw();
+    }
+
+    /// The pane is closed.
+    fn close(&mut self) {
+        self.revision += 1;
+        let revision = self.revision;
+        self.step(|model, source| {
+            let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                "id":"work","revision":revision,"floating":no_floats(),
+                "root":{"type":"slot","id":"left","paneIds":["p0"]},
+                "panes":{"p0":{"id":"p0","sessionId":"s-p0"}},
+                "sessions":{"s-p0":{"id":"s-p0","status":"running"}}
+            }});
+            let mut source = model.source_mut(source).unwrap();
+            let connection = source.source_token().connection_id();
+            source.apply_snapshot(connection, &event).unwrap();
+        });
     }
 
     fn engine(&mut self) -> Rc<Document> {
@@ -450,15 +475,7 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
         pane.forward(&active(&[(5173, 5173)]));
         let engine = pane.engine();
         let step = |pane: &mut Pane, step: &dyn Fn(&mut WindowWorkspace, SourceId)| {
-            pane.window.update(|_, cx| {
-                pane.view.update(cx, |view, cx| {
-                    let model = view.model.as_mut().unwrap();
-                    let host = model.shown_key().unwrap().source_id();
-                    step(model, host);
-                    cx.notify();
-                })
-            });
-            pane.draw();
+            pane.step(step);
             assert!(Rc::ptr_eq(&pane.engine(), &engine));
             assert_eq!(pane.loaded(), [SHOP]);
             assert!(pane.asked().is_empty());
@@ -471,45 +488,98 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
         });
         step(pane, &|model, _| record(model, 3, SHOP));
 
-        // The pane was closed, and another one has got its name.
-        pane.window.update(|_, cx| {
-            pane.view.update(cx, |view, cx| {
-                let model = view.model.as_mut().unwrap();
-                let host = model.shown_key().unwrap().source_id();
-                model.ui_test_reconnecting(host).unwrap();
-                model.ui_test_reached(host).unwrap();
-                record(model, 1, "http://localhost:9000/");
-                cx.notify();
-            })
+        // The pane was closed, and another one has got its name. That counts
+        // also while nobody looks.
+        let shows = |pane: &mut Pane, destination: Destination| {
+            pane.window.update(|_, cx| {
+                pane.view
+                    .update(cx, |view, _| view.destination = destination)
+            });
+        };
+        shows(pane, Destination::Settings);
+        pane.step(|model, host| {
+            model.ui_test_reconnecting(host).unwrap();
+            model.ui_test_reached(host).unwrap();
+            record(model, 1, "http://localhost:9000/");
         });
-        pane.draw();
         assert!(Document::all().is_empty());
+        shows(pane, Destination::Screens);
+        pane.draw();
         assert!(pane.is_shown("page-unasked"));
         assert_eq!(pane.field(), "http://localhost:9000/");
     });
     with_page(None, SHOP, |pane| {
-        pane.window.update(|_, cx| {
-            pane.view.update(cx, |view, cx| {
-                let model = view.model.as_mut().unwrap();
-                let source = model.local_source().source_token();
-                let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
-                    "id":"work","revision":4,"floating":no_floats(),
-                    "root":{"type":"slot","id":"left","paneIds":["p0"]},
-                    "panes":{"p0":{"id":"p0","sessionId":"s-p0"}},
-                    "sessions":{"s-p0":{"id":"s-p0","status":"running"}}
-                }});
-                let mut local = model.source_mut(source.source_id()).unwrap();
-                local
-                    .apply_snapshot(source.connection_id(), &event)
-                    .unwrap();
-                cx.notify();
-            })
-        });
-        pane.draw();
-        assert!(pane
-            .window
-            .update(|_, cx| pane.view.read(cx).pages.is_empty()));
+        pane.close();
+        assert!(Document::all().is_empty());
     });
+}
+
+/// page-panes, Page Controls (The host comes back): a page waits for its own
+/// Screen and for no other one.
+#[test]
+fn a_page_ends_with_its_screen_while_others_are_still_to_come() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        assert_eq!(pane.loaded(), [SHOP]);
+        let comes_back = |screens: &'static [&'static str]| {
+            move |model: &mut WindowWorkspace, host| {
+                model.ui_test_reconnecting(host).unwrap();
+                model.ui_test_reached(host).unwrap();
+                model.ui_test_host_screens(host, screens).unwrap();
+            }
+        };
+        pane.step(comes_back(&["work", "other"]));
+        assert_eq!(pane.loaded(), [SHOP], "neither has told of its panes");
+        pane.step(comes_back(&["other"]));
+        assert!(Document::all().is_empty());
+    });
+}
+
+/// access-control, Hub Port Forwards (A page asks for another port), and
+/// page-panes, Pages That Programs Open: the word for a port ends with its
+/// forward, whether or not a page is left of it.
+#[test]
+fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward("[]");
+        assert!(pane.is_shown("page-connecting"), "it is still to come");
+        pane.forward(&active(&[(5173, 5174)]));
+        pane.asked();
+        pane.close();
+        assert!(Document::all().is_empty());
+
+        // As long as it is there, the word holds.
+        pane.open_again(SHOP);
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+        pane.close();
+        pane.tells(None);
+        pane.forward("[]");
+        pane.open_again(SHOP);
+        assert!(pane.is_shown("page-unasked"));
+        assert!(pane.asked().is_empty());
+    });
+}
+
+/// page-panes, The Address Belongs To The Pane's Machine (The forward is
+/// stopped): whatever a page has made of its address.
+#[test]
+fn a_page_whose_address_nobody_can_read_ends_with_its_forward() {
+    for address in ["http://localhost:5174/#LONG", "about:blank"] {
+        with_page(Some("vm1"), SHOP, |pane| {
+            pane.click("page-open-button");
+            pane.forward(&active(&[(5173, 5174)]));
+            let address = address.replace("LONG", &"a".repeat(20_000));
+            pane.engine().change(state(&address, ""));
+            pane.engine().show();
+            pane.draw();
+            assert_eq!(Document::all().len(), 1);
+            pane.forward("[]");
+            assert!(Document::all().is_empty());
+            assert!(pane.is_shown("page-stopped"));
+        });
+    }
 }
 
 /// page-panes, Page Panes: an address that no client could open.

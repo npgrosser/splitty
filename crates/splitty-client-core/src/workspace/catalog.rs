@@ -893,12 +893,6 @@ impl SourceWorkspace {
             })
             .map(ScreenModel::screen_id)
     }
-    /// Whether it is known which panes there are. After a new connection the
-    /// open Screens arrive one after another.
-    pub fn knows_its_panes(&self) -> bool {
-        let mut open = self.models.values();
-        open.all(|screen| screen.snapshot().is_some())
-    }
     pub fn routes(&self) -> Vec<SessionRoute> {
         self.models
             .values()

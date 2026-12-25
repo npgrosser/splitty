@@ -12,9 +12,9 @@
 - [x] 2.2 `web_view.rs`: `Content::Page` beside `Content::Document`, and what an engine reports of a page: address, title, loading, ways back and forward, not reachable, an address for the system browser.
 - [x] 2.3 `workspace/viewer/page.rs`: the pane with its bar, the question before a page of a host, the wait for a server, the forward, the keyboard. View tests with the engine that only notes what it is told: opened by the user and by a program, on this computer and on a host, a server that comes later, a new forward after a reconnect, an address entered, a window without an engine.
 - [x] 2.4 "Open in Pane" for a link in a terminal, the addresses that a chat's message names, and a port of the host in view. Unit in `external_links.rs` for the addresses in a message; view tests beside those of the pane.
-- [x] 2.5 A page lives as long as its forward, also out of view, and who stops the forward takes back the word for its port (`Ways`, `ForwardSnapshot::keeps`). Unit: `a_way_that_has_ended_leads_nowhere_until_it_is_taken_again`. View: `a_page_lives_as_long_as_its_forward`, `a_page_does_not_go_back_through_a_forward_that_has_ended`.
+- [x] 2.5 A page lives as long as its forward, also out of view, and who stops the forward takes back the word for its port (`Ways`, `ForwardSnapshot::keeps`). Unit: `a_way_that_has_ended_leads_nowhere_until_it_is_taken_again`. View: `a_page_lives_as_long_as_its_forward`, `a_page_does_not_go_back_through_a_forward_that_has_ended`, `a_page_whose_address_nobody_can_read_ends_with_its_forward`, `a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended`.
 - [x] 2.6 A page that goes to another port of its host by itself asks first, and elsewhere it goes as in a browser. View: `a_page_that_goes_to_another_port_by_itself_waits_for_the_user`, `a_page_of_a_host_leads_elsewhere_and_back`.
-- [x] 2.7 A page outlasts the connection to its host, another pane under its name starts anew, and an address that cannot be read is named. View: `a_page_outlasts_the_connection_to_its_host_but_not_its_pane`, `a_record_without_an_address_shows_what_it_names`.
+- [x] 2.7 A page outlasts the connection to its host, another pane under its name starts anew, and an address that cannot be read is named. View: `a_page_outlasts_the_connection_to_its_host_but_not_its_pane`, `a_page_ends_with_its_screen_while_others_are_still_to_come`, `a_record_without_an_address_shows_what_it_names`.
 - [x] 2.8 "Try again" asks once, a server that has been asked is left alone, an address can follow a page that has failed, and a covered page has no keyboard. View: `a_page_asks_a_server_that_does_not_answer_again`, `another_page_follows_one_that_has_failed`, `a_page_has_the_keyboard_only_in_the_focused_pane`.
 - [x] 2.9 The window's common sign (`workspace/working.rs`) while a page connects and until it or a running document has something to show, and a small one in the bar while a page after the first one loads. View: a case in `a_page_of_a_host_waits_for_the_user_and_then_for_its_forward`, `the_first_page_appears_once_it_has_loaded`, `a_first_page_that_loads_for_long_appears_before`.
 
@@ -53,4 +53,13 @@
   | The engine test counts silence as a refusal, ends at a missing interface and looks for no bridge | remark | fixed: 3.3 |
 
   - Found while correcting: a page lost its state with each new connection to its host, since its pane is unknown for a moment (2.7). WebView2 requests an address while the app still decides about it, so that a refused one on the user's computer got a request with cookies (3.3).
+  - Recheck (2026-12-25): the same reviewer, on the corrections after a rebase onto `main` (765646f9..6f9569c8). 32 targeted tests passed, and it reproduced its findings in a copy. Refused requests, the click that counts as a word and the control API are fixed. Verdict: hold the change.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. A word outlives a stopped forward when the last page of its port was closed before | high | fixed by a change of the design: the word belongs to the forward and not to a pane (2.5) |
+  | 2. A page that makes its address longer than 16 KB outlives its forward | high | fixed: only an address that is clearly elsewhere lets a page stay (2.5) |
+  | 3. A page whose Screen is gone stays as long as another Screen is still to come, and one whose name another pane has got runs on while nobody looks | medium | fixed: a page remembers its Screen, and hidden ones are compared as well (2.7) |
+  | 4. The service takes a few addresses that no client reads, such as `http://xn--a.localhost/` | low | accepted: the pane names the address and says that it is none |
+
 - [ ] 5.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.
