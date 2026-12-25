@@ -233,6 +233,8 @@ impl Peer {
         let read_ledger = ledger.clone();
         let closed_reason = Arc::new(Mutex::new(None));
         let read_reason = closed_reason.clone();
+        let sent = Sent::new();
+        let read_sent = sent.clone();
         let (read_ended, mut ended) = tokio::sync::watch::channel(false);
         let read = tokio::spawn(async move {
             let result = read_loop(
@@ -242,6 +244,7 @@ impl Peer {
                 incoming,
                 cancel,
                 &read_reason,
+                read_sent,
             )
             .await;
             // A frame can become ready in the same poll that owner cancellation
@@ -268,7 +271,7 @@ impl Peer {
         let write = tokio::spawn(async move {
             let result = tokio::select! { biased;
                 _ = ended.wait_for(|done| *done) => Ok(()),
-                result = write_loop(writer, out_rx, ctl_rx, receipt_rx, ledger, &write_context) => result,
+                result = write_loop(writer, out_rx, ctl_rx, receipt_rx, ledger, &write_context, sent) => result,
             };
             if result.is_err() || !*ended.borrow() {
                 write_context.close();
@@ -357,23 +360,82 @@ fn wall() -> Duration {
     now
 }
 
-/// Notes when something has last arrived, also a part of a long frame.
-struct Heard<R> {
-    reader: R,
+/// Notes when bytes have last moved, also those of a part of a long frame.
+struct Noted<T> {
+    io: T,
     at: Arc<Mutex<Instant>>,
 }
-impl<R: AsyncRead + Unpin> AsyncRead for Heard<R> {
+impl<T> Noted<T> {
+    fn note(&self) {
+        *self.at.lock().expect("time of the last bytes") = Instant::now();
+    }
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Noted<R> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buffer: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
-        let read = Pin::new(&mut self.reader).poll_read(cx, buffer);
+        let read = Pin::new(&mut self.io).poll_read(cx, buffer);
         if buffer.filled().len() > before {
-            *self.at.lock().expect("time of the last bytes") = Instant::now();
+            self.note();
         }
         read
+    }
+}
+impl<W: AsyncWrite + Unpin> AsyncWrite for Noted<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.io).poll_write(cx, bytes);
+        if matches!(written, Poll::Ready(Ok(count)) if count > 0) {
+            self.note();
+        }
+        written
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// What the writer has got rid of.
+#[derive(Clone)]
+struct Sent {
+    /// When bytes have last left.
+    at: Arc<Mutex<Instant>>,
+    /// When the last ping has.
+    ping: Arc<Mutex<Option<Instant>>>,
+}
+impl Sent {
+    fn new() -> Self {
+        Self {
+            at: Arc::new(Mutex::new(Instant::now())),
+            ping: Arc::default(),
+        }
+    }
+
+    /// Since when the other end has a ping that was `asked` at this time. A
+    /// long frame can go before it, and as long as that moves on, the other end
+    /// takes it.
+    fn since(&self, asked: Instant) -> Instant {
+        let ping = *self.ping.lock().expect("time of the last ping");
+        let moved = || *self.at.lock().expect("time of the last bytes");
+        ping.filter(|ping| *ping >= asked)
+            .unwrap_or_else(|| moved().max(asked))
     }
 }
 
@@ -384,20 +446,21 @@ async fn read_loop<R: AsyncRead + Unpin>(
     incoming: queue::Sender<Incoming>,
     cancel: queue::Sender<Incoming>,
     closed_reason: &Mutex<Option<Arc<Charged<wire::Closed>>>>,
+    sent: Sent,
 ) -> io::Result<()> {
     let mut closing = sender.context.closing();
     let heard = Arc::new(Mutex::new(Instant::now()));
     let at = heard.clone();
-    let mut reader = Heard { reader, at };
+    let mut reader = Noted { io: reader, at };
     let mut ping = time::interval_at(Instant::now() + wire::PING_INTERVAL, wire::PING_INTERVAL);
     ping.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-    // The nonce of the ping that waits for its pong, and when it was sent.
+    // The nonce of the ping that waits for its pong, and when it was asked for.
     let mut outstanding: Option<(u32, Instant)> = None;
     let ask = || {
-        let nonce = rand::random();
+        let (nonce, now) = (rand::random(), Instant::now());
         sender
             .control(Kind::Ping, &wire::Ping { nonce })
-            .map(|()| Some((nonce, Instant::now())))
+            .map(|()| Some((nonce, now)))
     };
     // Liveness is time since the last matched pong (or connection start),
     // checked at 15-second ticks, not a fresh 30-second grace for every ping.
@@ -440,7 +503,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     if sender.context.is_watched() {
                         let quiet = heard.lock().expect("time of the last bytes").elapsed();
                         if quiet >= wire::QUIET && outstanding.is_none() { outstanding = ask()?; }
-                        let asked = outstanding.is_some_and(|(_, at)| at.elapsed() >= wire::ANSWER_TIME);
+                        let asked = outstanding.is_some_and(|(_, at)| sent.since(at).elapsed() >= wire::ANSWER_TIME);
                         sender.context.set_silent(quiet >= wire::SILENCE && asked);
                     }
                 }
@@ -520,13 +583,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
 }
 
 async fn write_loop<W: AsyncWrite + Unpin>(
-    mut writer: W,
+    writer: W,
     mut data: queue::Receiver<Outbound>,
     mut control: queue::Receiver<Outbound>,
     mut receipts: queue::Receiver<Delivery>,
     ledger: Arc<Mutex<flow::Credits>>,
     context: &queue::Context,
+    sent: Sent,
 ) -> io::Result<()> {
+    let at = sent.at.clone();
+    let mut writer = Noted { io: writer, at };
     let mut closing = context.closing();
     loop {
         enum Next {
@@ -599,6 +665,9 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             result = time::timeout(context.patience(wire::LIVENESS_TIMEOUT), write) => {
                 result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "native write stalled"))??;
             }
+        }
+        if frame.kind == Kind::Ping {
+            *sent.ping.lock().expect("time of the last ping") = Some(Instant::now());
         }
     }
 }
@@ -1342,6 +1411,55 @@ mod tests {
         }
         assert!(peer.recv().await.is_some());
         assert!(!context.is_closed());
+        peer.shutdown().await;
+    }
+
+    /// The question can wait behind a long frame. As long as that moves on, the
+    /// other end is there.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_frame_that_leaves_slowly_is_no_silence() {
+        use tokio::io::AsyncReadExt;
+        for (reads, silent) in [(20, false), (3, true)] {
+            let (server, mut raw) = tokio::io::duplex(128);
+            let (read, write) = tokio::io::split(server);
+            let context = queue::Context::default().watched();
+            let peer = Peer::start(read, write, &ready(), context.clone());
+            // An earlier question was answered.
+            let budget = ConnectionBudget::default();
+            let asked = codec::read(&mut raw, &budget).await.unwrap().unwrap();
+            let ping: wire::Ping = asked.value.decode().unwrap();
+            let answer = Frame::json(Kind::Pong, &ping).unwrap();
+            codec::write(&mut raw, &answer).await.unwrap();
+            peer.sender.data(Kind::Binary, &[0; 4096]).unwrap();
+            let mut part = [0; 128];
+            for _ in 0..reads {
+                raw.read_exact(&mut part).await.unwrap();
+                time::sleep(Duration::from_secs(1)).await;
+                assert!(!context.is_silent(), "it is taken");
+            }
+            // The rest of it stays where it is, or it has the time to leave.
+            let rest = if silent { 0 } else { 4096 - 20 * 128 };
+            raw.read_exact(&mut vec![0; rest]).await.unwrap();
+            time::sleep(Duration::from_secs(2)).await;
+            assert!(!context.is_silent(), "it had no time to answer");
+            time::sleep(Duration::from_secs(6)).await;
+            assert!(context.is_silent());
+            peer.shutdown().await;
+        }
+    }
+
+    /// What somebody types leaves this end also when nobody takes it any more.
+    #[tokio::test(start_paused = true)]
+    async fn short_frames_that_leave_hide_no_silence() {
+        let (server, _raw) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(server);
+        let context = queue::Context::default().watched();
+        let peer = Peer::start(read, write, &ready(), context.clone());
+        for _ in 0..9 {
+            peer.sender.data(Kind::Text, b"a").unwrap();
+            time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(context.is_silent());
         peer.shutdown().await;
     }
 
