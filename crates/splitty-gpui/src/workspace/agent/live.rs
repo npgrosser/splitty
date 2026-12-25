@@ -97,7 +97,8 @@ pub(super) struct Live {
     pub failing: bool,
     /// The composer has kept the keyboard in this dialog.
     kept: bool,
-    /// The chat has rested and not looked at the screen since.
+    /// Nobody has looked at the screen since the chat has rested, or since the
+    /// terminal has lacked output.
     unread: bool,
     /// Rows of the dialog, where the CLI marks its beginning.
     dialog: Option<usize>,
@@ -119,7 +120,7 @@ impl Live {
         self.line.is_none()
     }
 
-    /// The screen changes while nobody looks. What was on it says nothing
+    /// The screen has changed while nobody looked. What was on it says nothing
     /// about a question any more.
     pub fn forget(&mut self) {
         (self.line, self.dialog, self.tall) = (None, None, None);
@@ -136,7 +137,13 @@ impl Live {
         (title, status): Reported,
         cx: &mut Context<Panel>,
     ) -> Self {
-        let watch = cx.observe(&terminal, |panel, _, cx| panel.scan_soon(cx));
+        let watch = cx.observe(&terminal, |panel, _, cx| {
+            // A question that is over must not take another key.
+            match panel.live.focused.get() {
+                true => panel.scan(cx),
+                false => panel.scan_soon(cx),
+            }
+        });
         // The host learns at once that this desktop reports, and what a quiet
         // terminal does not say again.
         facts.send_replace(Some(facts_of(title.as_deref(), status.as_ref())));
@@ -234,7 +241,7 @@ impl Panel {
             };
         }
         let title = self.live.title.as_deref().unwrap_or_default();
-        if self.live.unread && self.starting.is_none() {
+        if self.checks() && self.starting.is_none() {
             // Until then the keyboard belongs to the composer.
             Stage::Chat
         } else if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
@@ -347,6 +354,16 @@ impl Panel {
         }
     }
 
+    /// The keyboard is for the terminal. A line that takes a message has no
+    /// question, whatever was reported about one before.
+    pub(super) fn asks(&self) -> bool {
+        match self.stage() {
+            Stage::List => true,
+            Stage::Dialog => self.live.no_line(),
+            _ => false,
+        }
+    }
+
     /// The terminal is part of the chat while it needs the user.
     pub(super) fn shows_terminal(&self) -> bool {
         matches!(self.stage(), Stage::List | Stage::Dialog)
@@ -443,10 +460,24 @@ impl Panel {
     }
 
     pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
-        // After a rest only the screen of now counts, and the CLI that is
-        // there. The host and the terminal tell when they are as far.
-        let current = self.live.terminal.read(cx).up_to_date();
-        if self.live.unread && (self.checking() || !current) {
+        let before = (self.stage(), self.asks());
+        self.read_screen(cx);
+        if (self.stage(), self.asks()) != before {
+            // Focus needs the window. The next render has it, and no key comes
+            // before that.
+            self.refocus = true;
+            self.review();
+            cx.notify();
+        }
+    }
+
+    fn read_screen(&mut self, cx: &mut Context<Self>) {
+        // Only the screen of now counts, and the CLI that is there. The host
+        // and the terminal tell when they are as far.
+        if !self.live.terminal.read(cx).up_to_date() {
+            return self.live.forget();
+        }
+        if self.live.unread && self.checking() {
             return;
         }
         let Some(cli) = self.cli().map(str::to_owned) else {
@@ -502,10 +533,9 @@ impl Panel {
             self.live.missing = Some(cx.spawn(async move |panel, cx| {
                 cx.background_executor().timer(LOST).await;
                 let _ = panel.update(cx, |panel, cx| {
-                    panel.live.missing = None;
-                    let current = panel.live.terminal.read(cx).up_to_date();
-                    let counts = current || !panel.live.unread;
-                    if counts && panel.live.line.is_none() {
+                    // It can be back since the last look.
+                    panel.scan(cx);
+                    if panel.live.missing.take().is_some() {
                         panel.lose(true, cx);
                     }
                 });

@@ -3379,20 +3379,38 @@ fn the_minute_of_a_message_stands_still_while_pictures_before_it_travel() {
     }
 }
 
-/// The input line can be there just when the chat gives up waiting for it.
+/// The input line can be there just when the chat gives up waiting for it, or
+/// the terminal can lack the output that shows it.
 #[test]
 fn a_message_goes_out_although_its_agent_was_slow() {
-    with_view(|window, view| {
-        let mut chat = Chat::open(window, &view);
-        chat.starts(window);
-        window.simulate_keystrokes("h i enter");
-        pass(window, 3_980);
-        chat.cli.paint(window, &chat.terminal);
-        pass(window, 20);
-        chat.answer(window, nameless);
-        chat.run(window);
-        assert_eq!(chat.cli.sent, ["hi"]);
-    });
+    for lacks in [false, true] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.starts(window);
+            window.simulate_keystrokes("h i enter");
+            pass(window, 3_980);
+            if lacks {
+                window.update(|_, cx| {
+                    let terminal = &chat.terminal;
+                    terminal.update(cx, |t, _| t.begin_snapshot(80, 24, false, true));
+                });
+            } else {
+                chat.cli.paint(window, &chat.terminal);
+            }
+            pass(window, 20);
+            chat.answer(window, nameless);
+            if lacks {
+                window.update(|window, cx| {
+                    chat.terminal.update(cx, |t, cx| {
+                        t.snapshot_chunk(chat.cli.screen().as_bytes());
+                        t.finish_snapshot(window, cx);
+                    })
+                });
+            }
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["hi"]);
+        });
+    }
 }
 
 /// Enter is not enough to send it again, also when its conversation has got a
@@ -3415,6 +3433,37 @@ fn a_message_that_may_have_arrived_needs_a_click() {
         pass(window, 1_000);
         let typed: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
         assert_eq!(inputs(&typed), [b"hi"]);
+    });
+}
+
+/// The input line is gone for a moment when the CLI draws its screen again.
+/// That is no question.
+#[test]
+fn a_redraw_of_the_terminal_stops_no_message() {
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut chat = Chat::open(window, &view);
+        copy_picture(window);
+        window.simulate_keystrokes("secondary-v");
+        pass(window, 0);
+        window.simulate_keystrokes("h i enter");
+        pass(window, 0);
+        let upload = chat.uploads().expect("the picture goes to the host");
+        // Meanwhile nothing else uses the line.
+        super::chrome::view_tests::click(window, "agent-sessions");
+        chat.run(window);
+        assert!(chat.cli.keys.is_empty());
+        window.update(|_, cx| {
+            let terminal = &chat.terminal;
+            terminal.update(cx, |t, cx| t.feed(b"\x1b[2J\x1b[H", false, cx));
+        });
+        // The line is back just before the chat takes it for lost.
+        pass(window, 380);
+        chat.cli.paint(window, &chat.terminal);
+        pass(window, 40);
+        chat.stored(window, &view, upload);
+        chat.run(window);
+        assert_eq!(chat.cli.sent.len(), 1);
     });
 }
 
@@ -3667,11 +3716,13 @@ fn a_question_from_before_a_rest_gets_no_key() {
         "in the session list",
         "on an old screen",
         "behind what somebody reads",
+        "before the terminal was attached again",
     ];
     for case in cases {
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
-            let old = matches!(case, "on an old screen" | "behind what somebody reads");
+            let again = case == "before the terminal was attached again";
+            let old = !matches!(case, "on the screen" | "in the session list");
             if case == "in the session list" {
                 chat.answer(window, |frame| status(frame, Status::Waiting));
             } else {
@@ -3691,7 +3742,7 @@ fn a_question_from_before_a_rest_gets_no_key() {
                             t.feed(&b"line\r\n".repeat(60), false, cx);
                             t.local_action(LocalAction::Scroll(ScrollStep::PageUp), window, cx);
                         }
-                        t.begin_snapshot(80, 24, false, true);
+                        t.begin_snapshot(80, 24, again, !again);
                     })
                 });
             } else {
@@ -3722,8 +3773,78 @@ fn a_question_from_before_a_rest_gets_no_key() {
     }
 }
 
-/// One that is still open gets the keyboard once the chat has looked, unless
-/// somebody writes already.
+/// A question can be over since the last look, however short ago that was, and
+/// before its host has heard of it.
+#[test]
+fn a_question_that_has_just_been_answered_gets_no_key() {
+    use agentctl_protocol::Status;
+    let ways = [
+        "on a return",
+        "in a chat that stayed awake",
+        "asked and answered out of sight",
+        "in sight",
+        "still reported",
+    ];
+    for way in ways {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            let reports = |window: &mut VisualTestContext, chat: &Chat, status| {
+                chat.answer(window, |frame| frame.sessions[0].state.status = status);
+            };
+            let away = way == "asked and answered out of sight";
+            if away || way == "in a chat that stayed awake" {
+                // Nothing has confirmed this one yet.
+                window.simulate_keystrokes("h i enter");
+                chat.run(window);
+                assert_eq!(std::mem::take(&mut chat.cli.sent), ["hi"]);
+                chat.cli.keys.clear();
+            }
+            if away {
+                chat.leave(window, &view);
+            }
+            chat.cli.dialog = Some("Do you want to proceed?");
+            chat.cli.paint(window, &chat.terminal);
+            if way == "still reported" {
+                reports(window, &chat, Status::Waiting);
+                pass(window, 100);
+            } else {
+                pass(window, 500);
+            }
+            pass(window, 0);
+            let shown = window.debug_bounds("agent-terminal").is_some();
+            assert!(away || shown, "{way}");
+            if matches!(way, "on a return" | "in a chat that stayed awake") {
+                chat.leave(window, &view);
+            }
+            if way == "on a return" {
+                chat.come_back(window, &view);
+                pass(window, 330);
+            }
+            // Somebody has answered it elsewhere.
+            chat.cli.dialog = None;
+            chat.cli.paint(window, &chat.terminal);
+            match way {
+                "on a return" => pass(window, 25),
+                "in sight" | "still reported" => {}
+                _ => chat.look(window, &view),
+            }
+            window.simulate_keystrokes("n o");
+            assert_eq!(chat.text(window), "no", "{way}");
+            if way == "still reported" {
+                reports(window, &chat, Status::Idle);
+            }
+            window.simulate_keystrokes("enter");
+            if way == "on a return" {
+                chat.answer(window, |_| {});
+            }
+            chat.run(window);
+            assert_eq!(chat.cli.keys, [&b"no"[..], b"\r"], "{way}");
+        });
+    }
+}
+
+/// One that is still open gets the keyboard once the host has answered and the
+/// chat has looked, unless somebody writes already.
 #[test]
 fn an_open_question_has_the_keyboard_again_after_a_look() {
     for writes in [false, true] {
@@ -3734,6 +3855,9 @@ fn an_open_question_has_the_keyboard_again_after_a_look() {
             chat.run(window);
             chat.leave(window, &view);
             chat.come_back(window, &view);
+            pass(window, 1000);
+            pass(window, 0);
+            assert!(window.debug_bounds("agent-terminal").is_none());
             if writes {
                 window.simulate_keystrokes("n o enter");
             }

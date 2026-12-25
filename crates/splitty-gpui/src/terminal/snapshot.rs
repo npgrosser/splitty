@@ -38,10 +38,11 @@ impl Terminal {
     }
 
     /// Whether `current` has everything that the program has drawn. The shown
-    /// terminal follows live output unless it had to leave some out.
+    /// terminal follows live output unless it had to leave some out, or has
+    /// just been attached.
     pub(crate) fn up_to_date(&self) -> bool {
-        let lacks = self.snapshot.as_ref().is_some_and(|stage| stage.skipped);
-        self.current().is_some() && !lacks
+        let stage = self.snapshot.as_ref();
+        self.current().is_some() && !stage.is_some_and(|s| s.skipped || s.initial)
     }
 
     pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool, skipped: bool) {

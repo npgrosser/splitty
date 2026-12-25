@@ -921,7 +921,8 @@ impl Panel {
         if expected.is_some_and(|expected| seq.is_some_and(|seq| seq != expected)) {
             return false;
         }
-        self.restoring = None;
+        // Questions count from now on.
+        self.refocus |= self.restoring.take().is_some();
         self.awaited = None;
         true
     }
@@ -1041,7 +1042,7 @@ impl Panel {
         self.follow_shown(cx);
         self.follow_limits();
         self.report(cx);
-        self.scan_soon(cx);
+        self.scan(cx);
         self.review();
         self.moved(before, window, cx);
         self.refocus |= self.focus.is_focused(window);
@@ -1079,7 +1080,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let own = self.focus.is_focused(window)
             || self.draft.read(cx).focus_handle(cx).is_focused(window)
             || self.live.terminal.read(cx).has_focus(window);
@@ -1090,10 +1091,15 @@ impl Panel {
     }
 
     /// Whatever had the keyboard may be gone in this stage.
-    fn place_focus(&self, window: &mut Window, cx: &mut App) {
+    fn place_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A question can be over since the last look.
+        if self.asks() {
+            self.scan(cx);
+        }
+        self.live.focused.set(self.asks());
         // What is typed while the CLI starts is for its first message.
-        let chat = matches!(self.stage(), Stage::Chat | Stage::Starting);
-        if self.shows_terminal() && !chat {
+        let chat = !matches!(self.stage(), Stage::Looking | Stage::Nothing);
+        if self.asks() {
             self.live
                 .terminal
                 .update(cx, |terminal, cx| terminal.focus(window, cx));
