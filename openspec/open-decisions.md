@@ -687,3 +687,10 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, viewer-webview PAGE-4 (provisional, tbd). A link that asks for a new window opens in the system browser. The alternative is another tab in the pane's group.
 
 - 2026-12-25, viewer-webview PAGE-5 (provisional, tbd). The engine does not ask a service whether an address is known to be harmful. The alternative is the engine's own check, which sends addresses to its maker.
+- 2026-12-25, calm-remote-reconnect CRR-1 (provisional, tbd). A host that is reached again keeps its last picture until all of its open Screens have arrived, and then changes once. The alternative is that each Screen changes on its own, which shows some of them earlier.
+
+- 2026-12-25, calm-remote-reconnect CRR-2 (provisional, tbd). Enter in a chat counts while the host is away and sends for up to 60 seconds after it. The alternative is a locked composer.
+
+- 2026-12-25, calm-remote-reconnect CRR-3 (provisional, tbd). Input for a terminal is dropped while its host is away, and the window says so. The alternative is to keep it for some seconds.
+
+- 2026-12-25, calm-remote-reconnect CRR-4 (provisional, tbd). A connected host counts as silent after 6 to 8 seconds. The alternatives are an earlier sign, with false alarms on bad links, and a later one.
