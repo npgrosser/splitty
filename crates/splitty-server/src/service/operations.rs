@@ -408,12 +408,32 @@ pub(crate) fn get_home_metadata() -> Payload<Value> {
 }
 
 pub(crate) async fn patch_home_settings(state: &ServiceState, partial: Value) -> Reply {
+    change_home_settings(state, |path, detection| {
+        splitty_core::config::update_at_with(path, partial, detection)
+    })
+}
+
+/// Makes one change of the stored settings after the other, from reading them
+/// to telling the clients. Otherwise two at once would each save what they had
+/// read, and one of them would be undone.
+fn change_home_settings(
+    state: &ServiceState,
+    change: impl FnOnce(
+        &std::path::Path,
+        &splitty_core::shell_profiles::DetectionResult,
+    )
+        -> Result<splitty_core::config::HomeConfig, splitty_core::config::ConfigError>,
+) -> Reply {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // One detection serves the whole update: each one searches `PATH`, which
     // in WSL holds the Windows directories and takes a noticeable time.
     let detection = splitty_core::shell_profiles::detect_shell_profiles(
         &splitty_core::shell_profiles::DetectionEnvironment::current(),
     );
-    match splitty_core::config::update_at_with(&state.config_path, partial, &detection) {
+    let _changing = CHANGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match change(&state.config_path, &detection) {
         Ok(updated) => {
             apply_home_settings(state, updated.clone(), &detection);
             state.client_state.broadcast_events(

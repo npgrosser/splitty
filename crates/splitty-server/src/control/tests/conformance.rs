@@ -1030,6 +1030,42 @@ async fn settings_metadata_and_rejection_match_http_and_native() {
     assert_eq!(*state.config.read().unwrap(), before);
 }
 
+/// Clients that change different settings at the same time undo nothing of each
+/// other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_of_the_settings_at_the_same_time_are_all_kept() {
+    let dir = tempfile::tempdir().expect("dir");
+    let state = Arc::new(state(ADDR, dir.path()));
+    for round in 0..10 {
+        let (is_on, size) = (round % 2 == 0, 10 + round);
+        let changes = [
+            json!({"viewer":{"runHtml":is_on}}),
+            json!({"agents":{"showLimits":is_on}}),
+            json!({"remote":{"autoForwardPorts":is_on}}),
+            json!({"terminal":{"fontSize":size}}),
+        ];
+        let writes = changes.map(|body| {
+            let state = state.clone();
+            tokio::spawn(async move {
+                native(&state, Operation::HomeUpdate, json!({"body":body})).await
+            })
+        });
+        for write in writes {
+            assert_eq!(write.await.unwrap().0, StatusCode::OK);
+        }
+        let stored = splitty_core::config::load_from(&state.service.config_path);
+        for config in [&stored, &*state.config.read().unwrap()] {
+            let switches = (
+                config.viewer.run_html,
+                config.agents.show_limits,
+                config.remote.auto_forward_ports,
+            );
+            assert_eq!(switches, (is_on, is_on, is_on), "round {round}");
+            assert_eq!(config.terminal.font_size, size);
+        }
+    }
+}
+
 #[tokio::test]
 async fn queries_errors_and_service_identity_match_control_and_native() {
     let dir = tempfile::tempdir().expect("dir");

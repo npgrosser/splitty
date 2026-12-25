@@ -25,6 +25,8 @@
 - [x] 4.3 Passages only where the place in the source is certain. Unit: `a_document_with_unusual_parts_has_no_passages`, `a_passage_that_cannot_be_told_has_no_place`; view: `a_passage_of_a_rendered_html_file_is_found_in_its_source` with what the rendering really shows.
 - [x] 4.4 What a pane runs belongs to its file, content that is no text ends a document only once it rests, and a review keeps its cover. View tests in `viewer/running/tests.rs`; `a_document_outlasts_the_loss_of_its_host` with a document that runs.
 
+- [x] 4.5 The service changes its stored settings one after the other. Two changes at once could undo or fail each other, which 4.1 cannot make up for. In-process: `changes_of_the_settings_at_the_same_time_are_all_kept`.
+
 ## 5. Documents
 
 - [x] 5.1 `docs/files-and-editors.md`, `docs/guide.md`, `docs/architecture.md`, `docs/native-ui-handoff.md`, `SECURITY.md`, the agent guide, `architecture/gpui.c4`, `openspec/open-decisions.md` (HRD-1 to HRD-4 and HRD-7, VSH-1), `docs/issues/openspec-baseline-findings.md`, `roadmap/README.md`.
