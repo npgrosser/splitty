@@ -516,6 +516,10 @@ fn a_page_that_goes_to_another_port_by_itself_waits_for_the_user() {
         };
         leads(pane);
         pane.click("page-back");
+        assert!(pane.is_shown("page-unasked"), "nothing was shown before");
+        pane.engine().show();
+        pane.draw();
+        pane.click("page-back");
         assert!(!pane.is_shown("page-unasked"));
         assert_eq!(pane.field(), SHOP);
         assert!(pane.engine().steps.borrow().is_empty(), "it is still there");

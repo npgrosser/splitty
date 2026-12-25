@@ -193,6 +193,12 @@ impl Page {
             .await
     }
 
+    /// It does not say for ever that it loads what it was refused.
+    async fn rests(&self, cx: &mut AsyncApp) -> Result<(), String> {
+        self.until(cx, "at rest", |view, _| !view.page().is_loading)
+            .await
+    }
+
     fn go(&self, cx: &mut AsyncApp, to: Go) {
         let _ = self.window.update(cx, |view, _, _| view.go(to));
     }
@@ -271,6 +277,7 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
             .await;
     }
     wrong.extend(page.hears(cx, PageEvent::SavesFile).await.err());
+    wrong.extend(page.rests(cx).await.err());
     shop.tell("report.stays = true; say()");
     let stays = json!({"version": 2, "stays": true});
     wrong.extend(comes_to(&page.window, cx, &stays).await.err());
@@ -309,6 +316,7 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
     let redirect = late.address(&format!("/to/{}", own.port));
     let page = Page::open(redirect, home, "test two", cx).await?;
     wrong.extend(page.hears(cx, leads()).await.err());
+    wrong.extend(page.rests(cx).await.err());
     let site = Site {
         address: late.address("/"),
         ..page.site.clone()

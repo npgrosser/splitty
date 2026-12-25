@@ -47,7 +47,8 @@ pub(super) struct Visit {
     /// Where it wanted to go last and may not.
     refused: RefCell<Option<String>>,
     has_failed: Cell<bool>,
-    is_loading: Cell<bool>,
+    /// The engine's number of the navigation that is under way.
+    loading: Cell<Option<u64>>,
     pub(super) reports: Reports,
 }
 
@@ -58,7 +59,7 @@ impl Visit {
             site: RefCell::new(site),
             refused: RefCell::default(),
             has_failed: Cell::new(false),
-            is_loading: Cell::new(false),
+            loading: Cell::new(None),
             reports,
         }
     }
@@ -104,7 +105,7 @@ impl Visit {
             title,
             can_go_back: back.as_bool(),
             can_go_forward: forward.as_bool(),
-            is_loading: self.is_loading.get(),
+            is_loading: self.loading.get().is_some(),
         }));
         Ok(())
     }
@@ -185,7 +186,9 @@ impl Shown {
                         surface.cancel_drag();
                     }
                     known.target.replace(address);
-                    known.is_loading.set(true);
+                    let mut number = 0;
+                    args.NavigationId(&mut number)?;
+                    known.loading.set(Some(number));
                     engine.map_or(Ok(()), |engine| known.report(&engine))
                 })),
                 &mut token,
@@ -218,14 +221,16 @@ impl Shown {
             engine.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |engine, args| {
                     let Some(args) = args else { return Ok(()) };
-                    let mut status = Default::default();
+                    let (mut status, mut number) = Default::default();
                     args.WebErrorStatus(&mut status)?;
-                    // Another address, or one that was refused, has ended it.
-                    if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                        return Ok(());
+                    args.NavigationId(&mut number)?;
+                    // One that another has ended leaves that one under way.
+                    if known.loading.get() == Some(number) {
+                        known.loading.set(None);
                     }
-                    known.is_loading.set(false);
-                    if known.has_failed() && is_unanswered(status) {
+                    if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                        // It was refused, or it led to what was.
+                    } else if known.has_failed() && is_unanswered(status) {
                         known.event(PageEvent::Answers(false));
                     } else {
                         // The engine says itself what is wrong, such as a

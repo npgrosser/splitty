@@ -115,8 +115,9 @@ impl PagePane {
     }
 
     /// Whether it still has the page that it is about to leave.
-    fn can_stay(&self) -> bool {
-        self.is_due && self.view.is_some()
+    fn can_stay(&self, cx: &App) -> bool {
+        let has_shown = |view: &Entity<WebView>| !view.read(cx).is_starting();
+        self.is_due && self.view.as_ref().is_some_and(has_shown)
     }
 
     fn stay(&mut self, cx: &App) {
@@ -822,7 +823,7 @@ impl Workspace {
                 "page-back",
                 "Back",
                 IconName::ArrowLeft,
-                has_page && state.can_go_back || page.can_stay(),
+                has_page && state.can_go_back || page.can_stay(cx),
                 PageAction::Go(Go::Back),
             ))
             .child(button(
@@ -938,7 +939,7 @@ impl Workspace {
                 let address = page.address.clone();
                 self.browse(key, &address, cx);
             }
-            PageAction::Go(Go::Back) if page.can_stay() => {
+            PageAction::Go(Go::Back) if page.can_stay(cx) => {
                 page.stay(cx);
                 self.show_page_address(key, window, cx);
             }

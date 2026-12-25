@@ -22,7 +22,7 @@
 
 - [x] 3.1 Windows: an engine of its own for pages, a profile per host, the refusals. `tests/web_view.rs` with a small server of its own on `localhost`: a page with a WebSocket that reloads itself, a cookie that lasts and that another profile does not see, windows, downloads, permissions and other schemes refused, no bridge to the app, and documents still reach nothing.
 - [x] 3.2 macOS: the same with a store per host, and `http` pages in the packaged app. Written and type-checked here; the engine test runs on macOS in CI only.
-- [x] 3.3 Windows: a refused address gets no request. Engine test: a redirect, a script and a page whose forward has ended lead to a server that notes who asks. It also names what the page was refused and why.
+- [x] 3.3 Windows: a refused address gets no request. Engine test: a redirect, a script and a page whose forward has ended lead to a server that notes who asks. A page that was refused an address no longer says that it loads. It also names what the page was refused and why.
 
 ## 4. Documents
 
