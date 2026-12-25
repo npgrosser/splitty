@@ -83,6 +83,9 @@ struct RemoteSource {
     id: SourceId,
     presentation: HostPresentation,
     workspace: Option<SourceWorkspace>,
+    /// What the windows show of a host whose connection was lost, until the new
+    /// one shows its Screens again. Only `workspace` counts for a command.
+    last: Option<Box<SourceWorkspace>>,
     opening: bool,
     open_order: Option<u64>,
 }
@@ -544,6 +547,7 @@ impl WindowWorkspace {
                 daemon_version: None,
             },
             workspace: None,
+            last: None,
             opening: true,
             open_order: None,
         });
@@ -579,6 +583,10 @@ impl WindowWorkspace {
         }
         let mut workspace = match source.workspace.take() {
             Some(mut workspace) => {
+                // One that never got as far has nothing newer to show.
+                if source.last.is_none() && workspace.shows_a_screen() {
+                    source.last = Some(Box::new(workspace.clone()));
+                }
                 workspace.reset_connection(connection);
                 workspace.replace_catalog_budget(budget);
                 workspace
@@ -624,6 +632,39 @@ impl WindowWorkspace {
         source.presentation.retry_available = false;
         source.opening = false;
         Ok(())
+    }
+    /// Whether the windows still show what this host had before its connection
+    /// was lost.
+    pub(crate) fn shows_last(&self, id: SourceId) -> bool {
+        let source = self.remotes.iter().find(|source| source.id == id);
+        source.is_some_and(|source| source.last.is_some())
+    }
+    /// Every opened Screen of this host is there again. The windows show the new
+    /// connection from now on.
+    pub(crate) fn show_current(&mut self, id: SourceId) -> bool {
+        let source = self.remotes.iter_mut().find(|source| source.id == id);
+        source.is_some_and(|source| source.last.take().is_some())
+    }
+    /// The model as windows show it. A host that is reached again keeps its
+    /// last picture, which accepts no command, until the new one is complete.
+    pub(crate) fn presented(&self) -> Self {
+        let mut shown = self.clone();
+        for source in &mut shown.remotes {
+            let Some(mut last) = source.last.take() else {
+                continue;
+            };
+            if let Some(workspace) = &source.workspace {
+                last.follow_references(workspace);
+            }
+            source.workspace = Some(*last);
+            // Where the Screens cannot be read, the host says why and offers
+            // to read them again.
+            let state = &mut source.presentation;
+            if state.status == SourceStatus::Ready && state.catalog != CatalogState::Failed {
+                state.status = SourceStatus::Reconnecting;
+            }
+        }
+        shown
     }
     /// Release failed setup admission only after its retained future and owned
     /// cleanup have finished. A Closing entry remains reserved until finish_close.

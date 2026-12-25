@@ -471,7 +471,7 @@ impl WindowWorkspace {
         if !self.has_window(id) {
             return None;
         }
-        let mut projection = self.clone();
+        let mut projection = self.presented();
         if projection.single_window() {
             return Some(projection);
         }

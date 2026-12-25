@@ -2062,7 +2062,8 @@ impl SourceRuntime {
             }) {
                 pending_error.get_or_insert_with(|| format!("Activity pending: {error}"));
             }
-            let attach_ready = self.presence.attach_ready();
+            // A window drops the output of a connection that it does not show.
+            let attach_ready = self.presence.attach_ready() && !window.shows_last(self.id());
             for session in missing {
                 if attach_ready && !self.closed_sessions.contains(&session) {
                     match self

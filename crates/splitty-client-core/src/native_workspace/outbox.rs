@@ -203,7 +203,7 @@ pub(super) async fn publish_model(
         return publish_to(
             updates,
             window,
-            Update::Workspace(Box::new(model.clone())),
+            Update::Workspace(Box::new(model.presented())),
             stop,
         )
         .await;

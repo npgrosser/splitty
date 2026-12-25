@@ -1699,6 +1699,202 @@ async fn opened_host_screen<'a>(
     (remotes, id, token)
 }
 
+/// Whether the host has sent this Screen.
+#[cfg(not(target_os = "windows"))]
+fn brings(step: &Step, screen: &str) -> bool {
+    let Step::Event(_, Ok(Some(event))) = step else {
+        return false;
+    };
+    let json = event.json();
+    json.is_some_and(|v| v["type"] == "mux.screen_snapshot" && v["screen"]["id"] == screen)
+}
+
+/// remote-screens, Remote Screen Reconnect: what a window sees between the loss
+/// of a host and its return. One of the two Screens takes longer to arrive.
+#[cfg(not(target_os = "windows"))]
+#[tokio::test]
+async fn a_lost_host_keeps_its_picture_until_every_screen_is_there_again() {
+    /// Long enough for everything that is under way to arrive.
+    const QUIET: Duration = Duration::from_millis(400);
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let first = client.create_screen("First").unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let (mut remotes, id, old) =
+        opened_host_screen(&service, &mut window, client, &first.screen_id).await;
+    let host = remotes.hosts[0].source.as_mut().unwrap();
+    let second = host.client.create_screen("Second").unwrap();
+    host.begin_observation(&mut window).unwrap();
+    let opened = [first.screen_id.as_str(), second.screen_id.as_str()];
+    pump_first_host(&mut remotes, &mut window, |window, source| {
+        let catalog = window.source(id).unwrap().live_catalog();
+        catalog.is_some_and(|catalog| catalog.len() == 2) && !source.observation_pending(window)
+    })
+    .await;
+    let key = window.source(id).unwrap().screen_key(opened[1]);
+    window.open_existing(old, &key).unwrap();
+    let running = |window: &WindowWorkspace| {
+        let model = window.source(id).unwrap();
+        model.routes().len() == 2
+            && model
+                .routes()
+                .iter()
+                .all(|r| model.session_ready(&r.session_id))
+    };
+    pump_first_host(&mut remotes, &mut window, |window, _| running(window)).await;
+    let terminals = |window: &WindowWorkspace| {
+        let mut all: Vec<_> = window
+            .routes()
+            .iter()
+            .map(|route| {
+                (
+                    route.terminal().pane_key(),
+                    route.terminal().session_id().to_owned(),
+                )
+            })
+            .collect();
+        all.sort_by_key(|(_, session)| session.clone());
+        all
+    };
+    let before = terminals(&window.presented());
+    assert_eq!(before.len(), 2);
+
+    let next = service.connect().await.unwrap();
+    let host = &mut remotes.hosts[0];
+    (host.was_ready, host.ready_at) = (true, Some(Instant::now() - LASTED));
+    host.source.as_ref().unwrap().client.sender().close();
+    let mut coming = Some(next);
+    let mut new = None;
+    let mut late = Some(Vec::new());
+    let mut connected = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !(new.is_some_and(|new| window.presented().execution_token(id) == Some(new))
+            && running(&window))
+        {
+            // What the worker publishes after every step.
+            let look = |window: &WindowWorkspace, updates: &[Update], when: &str| {
+                let shown = window.presented();
+                assert_eq!(
+                    terminals(&shown),
+                    before,
+                    "{when}: every terminal stays in sight"
+                );
+                for screen in opened {
+                    let model = shown.source(id).unwrap().screen(screen);
+                    assert!(
+                        model.is_some_and(|m| m.snapshot().is_some()),
+                        "{when}: {screen}"
+                    );
+                }
+                // A window drops the output of a connection that it does not know.
+                for update in updates {
+                    let source = match update {
+                        Update::Attached { source, .. } => source,
+                        Update::Event { source, event } if event.terminal_output().is_some() => {
+                            source
+                        }
+                        _ => continue,
+                    };
+                    let known = shown.execution_token(id) == Some(*source);
+                    assert!(known, "{when}: output is lost");
+                }
+            };
+            let effects = remotes.reconcile(&mut window).unwrap();
+            look(&window, &effects.updates, "reconciled");
+            let host = &mut remotes.hosts[0];
+            if host.setup.is_some() {
+                // A connection of the test in place of one over SSH.
+                host.setup = None;
+                let client = coming.take().expect("one connection is enough");
+                window.test_bind_remote_client(id, &client);
+                let owner = window.source(id).unwrap().source_token();
+                host.source = Some(SourceRuntime::new(client, owner));
+                host.remote_ready = true;
+                new = Some(owner);
+            }
+            // What a host sends arrives in order, so the rest waits as well.
+            let steps = match tokio::time::timeout(QUIET, remotes.next()).await {
+                Ok(step)
+                    if late.as_ref().is_some_and(|late| {
+                        !late.is_empty() || new.is_some() && brings(&step, opened[1])
+                    }) =>
+                {
+                    late.as_mut().unwrap().push(step);
+                    continue;
+                }
+                Ok(step) => vec![step],
+                Err(_) => {
+                    connected.push(window.presented().source_status(id).unwrap());
+                    // The title of an agent changes, for example. So the Screens
+                    // are read again before they count as complete.
+                    window.source_mut(id).unwrap().mark_catalog_dirty();
+                    late.take().unwrap_or_default()
+                }
+            };
+            for step in steps {
+                let effects = remotes.handle(&mut window, step);
+                look(&window, &effects.updates, "handled");
+            }
+        }
+    })
+    .await
+    .expect("the host is back");
+    assert_eq!(connected, [SourceStatus::Reconnecting], "one is missing");
+    assert_ne!(new, Some(old));
+
+    remotes.hosts[0].setup = Some(Box::pin(async { Err(io::Error::other("test ended")) }));
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// The first attempt after a loss comes at once. A host that does not stay is
+/// not asked again and again without a pause.
+#[tokio::test]
+async fn a_connection_that_has_lasted_is_opened_again_at_once() {
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    for (lasted, delays) in [(LASTED, [0, 1, 2]), (LASTED / 2, [1, 2, 4])] {
+        let mut window = WindowWorkspace::new(local.connection_id());
+        let mut host = admitted(&service, &mut window, "lasted.test");
+        let id = host.action.source_id();
+        host.setup = None;
+        (host.was_ready, host.ready_at) = (true, Some(Instant::now() - lasted));
+        host.failure = Some(io::Error::new(io::ErrorKind::ConnectionReset, "lost"));
+        host.close_source();
+        window.disconnect(id).unwrap();
+        host.closed_due = true;
+        let mut remotes = Remotes::new(&service);
+        remotes.hosts.push(host);
+        for delay in delays.map(Duration::from_secs) {
+            let before = Instant::now();
+            let step = next(&mut remotes).await;
+            remotes.handle(&mut window, step);
+            let wait = remotes.hosts[0].retry_at.unwrap() - before;
+            let expected = delay..delay + Duration::from_millis(900);
+            assert!(expected.contains(&wait), "{lasted:?}, {delay:?}: {wait:?}");
+            remotes.hosts[0].retry_at = Some(Instant::now());
+            remotes.reconcile(&mut window).unwrap();
+            remotes.hosts[0].setup = Some(Box::pin(async {
+                Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not yet"))
+            }));
+            let step = next(&mut remotes).await;
+            remotes.handle(&mut window, step);
+        }
+        remotes.finish(&mut window).await.unwrap();
+    }
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// The IDs of the Screens the service lists now.
 #[cfg(not(target_os = "windows"))]
 async fn listed_screens(client: &mut Client) -> Vec<String> {

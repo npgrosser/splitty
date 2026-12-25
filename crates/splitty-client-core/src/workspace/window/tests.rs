@@ -1078,3 +1078,187 @@ fn a_window_lists_the_screens_it_holds_in_their_sources_order() {
     assert_eq!(window.shown_key(), Some(work));
     assert!(!window.cycle(owner, TabStep::Next).unwrap());
 }
+
+/// A Screen of this host shows its terminal `p-<screen>`.
+fn show(window: &mut WindowWorkspace, id: SourceId, screen: &str) {
+    let (pane, session) = (format!("p-{screen}"), format!("s-{screen}"));
+    let event = json!({"type":"mux.screen_snapshot","screen":{"id":screen,"revision":1,
+        "root":{"type":"slot","id":"slot","paneIds":[pane],"activePaneId":pane},
+        "panes":{pane.clone():{"id":pane,"sessionId":session}},
+        "sessions":{session.clone():{"id":session,"status":"running"}}}});
+    let mut source = window.source_mut(id).unwrap();
+    let connection = source.connection_id();
+    source.apply_snapshot(connection, &event).unwrap();
+}
+
+/// A connected host with these Screens, all opened. The first one is shown.
+fn host_with(window: &mut WindowWorkspace, screens: &[&str]) -> (SourceId, Vec<ScreenKey>) {
+    let id = remote(window, "vm1");
+    catalog(window, id, screens);
+    let keys: Vec<_> = screens.iter().map(|s| open(window, id, s)).collect();
+    for screen in screens {
+        show(window, id, screen);
+    }
+    window.select(window.lifecycle_token(), &keys[0]).unwrap();
+    (id, keys)
+}
+
+/// The connection is lost, and the next one is under way.
+fn lose(window: &mut WindowWorkspace, id: SourceId) {
+    window.disconnect(id).unwrap();
+    window.wait_recovery(id).unwrap();
+    window.recover(id).unwrap();
+}
+
+/// The next connection is there and says what the host has.
+fn reach(window: &mut WindowWorkspace, id: SourceId) -> SourceToken {
+    window
+        .bind_remote_parts(id, Uuid::new_v4(), ConnectionBudget::default())
+        .unwrap();
+    let owner = window.source(id).unwrap().source_token();
+    window.confirm_ready(owner).unwrap();
+    owner
+}
+
+/// The Screens of a window with the state of each one, and the terminal of the
+/// shown one.
+fn picture(window: &WindowWorkspace) -> (Vec<(String, OpenedScreenState)>, Option<TerminalToken>) {
+    let opened = window.opened().into_iter();
+    let states = opened
+        .map(|entry| (entry.key().screen_id().to_owned(), entry.state()))
+        .collect();
+    let shown = window.shown_key().and_then(|key| {
+        let pane = format!("p-{}", key.screen_id());
+        window.source(key.source_id())?.terminal_token(&pane)
+    });
+    (states, shown)
+}
+
+#[test]
+fn a_host_that_is_reached_again_keeps_its_last_picture_until_the_new_one_is_complete() {
+    use OpenedScreenState::{Ready, Reconnecting};
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let (id, _) = host_with(&mut window, &["a", "b"]);
+    let all = |state| vec![("a".to_owned(), state), ("b".to_owned(), state)];
+    let before = picture(&window.presented());
+    assert_eq!(before.0, all(Ready));
+    let old = before.1.expect("a terminal is shown");
+
+    lose(&mut window, id);
+    let last = |window: &WindowWorkspace, when: &str| {
+        let shown = window.presented();
+        assert_eq!(
+            picture(&shown),
+            (all(Reconnecting), Some(old.clone())),
+            "{when}"
+        );
+        assert_eq!(shown.source_status(id), Some(SourceStatus::Reconnecting));
+        // It is a picture. No command and no input gets through.
+        assert!(shown.contains_terminal_binding(&old));
+        assert!(!shown.accepts_terminal(&old), "{when}");
+        assert_eq!(shown.execution_token(id), None, "{when}");
+    };
+    last(&window, "while the next connection is under way");
+    let owner = reach(&mut window, id);
+    last(&window, "connected");
+    catalog(&mut window, id, &["a", "b"]);
+    last(&window, "with the list of Screens");
+    show(&mut window, id, "a");
+    last(&window, "with one of two Screens");
+    show(&mut window, id, "b");
+    last(&window, "until the worker has seen it");
+    assert_eq!(window.execution_token(id), Some(owner));
+
+    assert!(window.show_current(id));
+    let (states, terminal) = picture(&window.presented());
+    assert_eq!(states, all(Ready));
+    let terminal = terminal.expect("the same terminal on the new connection");
+    assert_eq!(terminal.source_token(), owner);
+    assert_eq!(terminal.pane_key(), old.pane_key());
+    assert_eq!(terminal.session_id(), old.session_id());
+    assert!(!window.show_current(id), "there is nothing left to replace");
+}
+
+#[test]
+fn the_last_picture_of_a_host_follows_what_its_user_opens_closes_and_shows() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let (id, keys) = host_with(&mut window, &["a", "b", "c"]);
+    lose(&mut window, id);
+    reach(&mut window, id);
+    catalog(&mut window, id, &["a", "b", "c"]);
+    let owner = window.lifecycle_token();
+    window.select(owner, &keys[2]).unwrap();
+    window.detach(owner, &keys[0]).unwrap();
+    let shown = window.presented();
+    assert_eq!(listed(&shown), ["b", "c"]);
+    assert_eq!(shown.shown_key().as_ref(), Some(&keys[2]));
+    assert!(shown.shown().unwrap().snapshot().is_some());
+    assert!(shown.source(id).unwrap().screen("a").is_none());
+
+    // Each of several windows keeps the picture of what it holds.
+    window.open_window(SECOND).unwrap();
+    window.move_screen_to_window(&keys[1], SECOND).unwrap();
+    window.settle();
+    for (view, screen) in [(WindowId::FIRST, "c"), (SECOND, "b")] {
+        let shown = window.projection(view).unwrap();
+        assert_eq!(listed(&shown), [screen]);
+        let screen = shown.source(id).unwrap().screen(screen).unwrap();
+        assert!(screen.snapshot().is_some());
+        assert_eq!(shown.execution_token(id), None);
+    }
+}
+
+#[test]
+fn a_host_that_is_lost_again_keeps_the_picture_of_its_last_complete_connection() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let (id, _) = host_with(&mut window, &["a", "b"]);
+    let old = picture(&window.presented()).1;
+    for round in 0..2 {
+        lose(&mut window, id);
+        reach(&mut window, id);
+        catalog(&mut window, id, &["a", "b"]);
+        show(&mut window, id, "b");
+        assert_eq!(picture(&window.presented()).1, old, "round {round}");
+    }
+    // It stays where the host cannot be reached any more.
+    window.disconnect(id).unwrap();
+    window.finish_attempt(id).unwrap();
+    let shown = window.presented();
+    assert_eq!(picture(&shown).1, old);
+    assert_eq!(shown.source_status(id), Some(SourceStatus::Offline));
+    assert_eq!(shown.opened()[0].state(), OpenedScreenState::Offline);
+
+    window.begin_close(id).unwrap();
+    window.finish_close(id).unwrap();
+    assert!(window.presented().opened().is_empty());
+}
+
+#[test]
+fn a_host_whose_screens_cannot_be_read_keeps_the_picture_and_offers_to_try_again() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let (id, _) = host_with(&mut window, &["a"]);
+    let old = picture(&window.presented()).1;
+    lose(&mut window, id);
+    let owner = reach(&mut window, id);
+    let action = window.host(id).unwrap().action_target().clone();
+    window.host_mut(&action).unwrap().catalog = CatalogState::Failed;
+    let shown = window.presented();
+    assert_eq!(picture(&shown).1, old);
+    assert!(shown.host(id).unwrap().can_retry_catalog());
+    assert_eq!(shown.execution_token(id), None);
+    assert_eq!(window.execution_token(id), Some(owner));
+}
+
+#[test]
+fn a_host_without_a_picture_says_that_it_loads() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let id = remote(&mut window, "vm1");
+    catalog(&mut window, id, &["a"]);
+    open(&mut window, id, "a");
+    lose(&mut window, id);
+    let owner = reach(&mut window, id);
+    assert!(!window.shows_last(id));
+    let shown = window.presented();
+    assert_eq!(shown.execution_token(id), Some(owner));
+    assert_eq!(shown.opened()[0].state(), OpenedScreenState::Loading);
+}

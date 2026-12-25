@@ -575,6 +575,25 @@ impl SourceWorkspace {
             CatalogPolicy::Remote { live, .. } => live.as_ref().map(|live| live.value.as_slice()),
         }
     }
+    /// Whether at least one opened Screen has something to show.
+    pub(super) fn shows_a_screen(&self) -> bool {
+        let shows = |info: &ScreenInfo| {
+            let screen = self.models.get(info.id.as_str());
+            screen.is_some_and(|screen| screen.snapshot().is_some())
+        };
+        self.catalog.iter().any(shows)
+    }
+    /// The Screens that a window has open, and which one it shows, are its own
+    /// choice, also while it shows the last picture of a lost connection.
+    pub(super) fn follow_references(&mut self, now: &Self) {
+        self.remote_agents = None;
+        self.ready = false;
+        self.catalog.clone_from(&now.catalog);
+        self.shown.clone_from(&now.shown);
+        let catalog = &self.catalog;
+        self.models
+            .retain(|id, _| catalog.iter().any(|info| info.id.as_str() == id));
+    }
     pub fn is_missing(&self, id: &str) -> bool {
         matches!(&self.policy, CatalogPolicy::Remote { missing, .. } if missing.contains(id))
     }

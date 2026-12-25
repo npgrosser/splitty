@@ -28,6 +28,10 @@ use std::{
 };
 use tokio::time::Instant;
 
+/// A connection that has lasted this long is opened again at once when it is
+/// lost. One that keeps failing waits longer every time.
+const LASTED: Duration = Duration::from_secs(10);
+
 type Setup<'a> = Pin<Box<dyn Future<Output = io::Result<Client>> + Send + 'a>>;
 type Closing = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
 
@@ -60,6 +64,7 @@ struct Host<'a> {
     agent_launchers: Option<Vec<crate::shell_profiles::AgentCli>>,
     agents: Option<splitty_agent::Remote>,
     was_ready: bool,
+    ready_at: Option<Instant>,
     recovery_deadline: Option<Instant>,
     retry_at: Option<Instant>,
     retry_delay: Duration,
@@ -111,6 +116,7 @@ impl<'a> Host<'a> {
             agent_launchers: None,
             agents: None,
             was_ready: false,
+            ready_at: None,
             recovery_deadline: None,
             retry_at: None,
             retry_delay: Duration::from_secs(1),
@@ -182,6 +188,13 @@ impl<'a> Host<'a> {
             && self.recovery_deadline.is_none()
         {
             self.recovery_deadline = Some(Instant::now() + Duration::from_secs(120));
+        }
+        if self
+            .ready_at
+            .take()
+            .is_some_and(|at| at.elapsed() >= LASTED)
+        {
+            self.retry_delay = Duration::ZERO;
         }
         if self
             .failure
@@ -1066,7 +1079,8 @@ impl<'a> Remotes<'a> {
                     {
                         window.wait_recovery(id)?;
                         host.retry_at = Some(now + host.retry_delay);
-                        host.retry_delay = (host.retry_delay * 2).min(Duration::from_secs(10));
+                        host.retry_delay = (host.retry_delay * 2)
+                            .clamp(Duration::from_secs(1), Duration::from_secs(10));
                     } else {
                         host.recovery_deadline = None;
                         host.retry_at = None;
@@ -1208,6 +1222,11 @@ impl<'a> Remotes<'a> {
                 out.changed = true;
                 continue;
             }
+            let complete = window.host(id).is_some_and(|state| {
+                state.status() == SourceStatus::Ready
+                    && state.catalog_state() == CatalogState::Ready
+            });
+            out.changed |= complete && window.show_current(id);
             if window.execution_token(id).is_some() {
                 if let Some(source) = &mut host.source {
                     let failed = window
@@ -1345,7 +1364,7 @@ fn host_event(
             .update_state = HostUpdateState::Idle;
         host.recovery_deadline = None;
         host.retry_at = None;
-        host.retry_delay = Duration::from_secs(1);
+        host.ready_at = Some(Instant::now());
         host.prelude_deadline = None;
         host.observation_deadline = Some(Instant::now() + Duration::from_secs(15));
         window.host_mut(&host.action).expect("ready host").catalog = CatalogState::Loading;
