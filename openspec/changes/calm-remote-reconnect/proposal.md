@@ -7,7 +7,7 @@ When the connection to a host is lost for a few seconds, a window goes through f
 ## What Changes
 
 - A host that is reached again keeps its last picture, in every Screen, until all of its Screens have arrived on the new connection. Then the window changes once. The picture accepts no command and no input.
-- A terminal that is still there keeps its view, with its scroll position and its selection. The new content replaces the old one when it is complete.
+- A terminal that is still there keeps its view, with its scroll position and its selection. The new content replaces the old one when it is complete. A document keeps what it shows, also a page with running scripts.
 - A chat keeps its page, its drafts, its messages without a record and its scroll position. It checks the conversation after the reconnect as after a rest. Enter counts meanwhile and sends after the check, within the limits that a waiting message has already.
 - One sign per host says what is going on, over the content and without moving it: that the host is being reached again, that it does not answer, or that it is offline, with a way to try again. It appears after half a second, and at once when somebody types. Terminals are dimmed with it.
 - The window says within about 8 s that a host, or the service of its own machine, does not answer. Nothing ends because of it.

@@ -16,22 +16,22 @@
 
 ## 3. Terminals (`crates/splitty-gpui`)
 
-- [ ] 3.1 A view whose pane and session are the same goes over to the new connection: commands, subscriptions, a new report of its size, the panel of its chat. Any other view starts over.
-- [ ] 3.2 A terminal whose host is away: no input, not up to date, dimmed with the sign. The first state after the return is built beside the shown one and counts as one for a terminal that lacks output. History as plain output starts with an empty terminal.
-- [ ] 3.3 A command that a window sends by itself leaves no message when its connection has just ended.
-- [ ] 3.4 In-process (view tests, first the ones that fail today): a loss and the return keep the same terminal with its picture, its selection and the keyboard, on a Screen in sight and on another one. A terminal that has ended meanwhile goes, another session in the same pane starts over. The old picture stays until the new state is complete. Keys typed meanwhile reach nobody.
+- [x] 3.1 A view whose pane and session are the same goes over to the new connection: commands, subscriptions, a new report of its size (`workspace.rs`). Any other view starts over. A document goes over the same way and is read again with the version that it has (`workspace/viewer.rs`).
+- [x] 3.2 A terminal whose host is away (`terminal/connection.rs`): no input, not up to date, dimmed with the sign. The first state after the return is built beside the shown one and counts as one for a terminal that lacks output. History as plain output starts with an empty terminal.
+- [x] 3.3 A command that a window sends by itself leaves no message when its connection has just ended. Input that met such a connection brings the sign (`Update::InputRefused`).
+- [x] 3.4 In-process (view tests): `a_terminal_keeps_its_picture_and_takes_no_input_until_its_host_is_back`, `the_state_after_a_reconnect_waits_for_a_reader` and `a_history_sent_as_output_replaces_the_picture_of_the_lost_connection` in `terminal.rs`, `a_terminal_outlasts_the_loss_of_its_host` (in sight and on another Screen, with the keyboard), `a_terminal_that_is_gone_goes_and_another_session_starts_over` and `a_document_outlasts_the_loss_of_its_host` in `workspace/host_sign/tests.rs`. Unit (`workspace/window/tests.rs`): `a_lost_host_is_offline_only_once_it_is_given_up`, `a_tab_that_is_chosen_while_the_host_is_away_stays_chosen`.
 
 ## 4. Chats (`crates/splitty-gpui/src/workspace/agent`)
 
-- [ ] 4.1 A panel gives up its subscription with its host and gets a new one with its terminal: the page, drafts, images, unconfirmed messages, the picked conversation, the scroll position and open details stay. The header says that it is reconnecting.
+- [ ] 4.1 A panel gives up its subscription with its host and gets a new one with its terminal: the page, drafts, images, unconfirmed messages, the picked conversation, the scroll position and open details stay. The first frame of the new connection replaces what the old one had sent of an answer. The header says that it is reconnecting.
 - [ ] 4.2 Enter meanwhile and after the return follows the ticket of `chat-ready-when-shown`. A message under way comes back as a draft that needs a click. A setting is not repeated.
 - [ ] 4.3 The helper of this machine and the one of a host are started again after 1 to 10 s. After five failures the chats offer to try again.
 - [ ] 4.4 In-process (view tests): Enter while the host is away goes out once after the check, or comes back with a notice (another conversation, another process, a question, a minute). The loss while a message is typed. The page and the drafts through two losses. The helper ends and is there again.
 
 ## 5. The sign
 
-- [ ] 5.1 One sign for a Screen (reached again, silent, offline, own service), over the content, after 0.5 s or at once with a key, with Reconnect where the host is offline. The strip above the tabs goes.
-- [ ] 5.2 In-process (view tests): nothing before 0.5 s, the content keeps its place, the button reaches the host again.
+- [x] 5.1 One sign for a Screen (`workspace/host_sign.rs`: reached again, silent, offline, Screens that cannot be read, own service), over the content, after 0.5 s or at once with a key, with a button to try again. The marks in the drawer wait as long. The strip above the tabs goes.
+- [x] 5.2 In-process (view tests, `workspace/host_sign/tests.rs`): `a_sign_appears_after_a_moment_and_leaves_the_content_in_place`, `a_host_that_does_not_answer_has_a_sign_and_gets_what_is_typed`.
 
 ## 6. Documents and trial
 
