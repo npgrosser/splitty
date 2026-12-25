@@ -486,6 +486,13 @@ async fn the_plugin_is_offered_while_the_installed_claude_code_accepts_it() {
     assert!(!claude::ask(Some(&claude), &plugin).await);
     assert!(!plugin.exists());
     std::fs::remove_dir(plugin.with_extension("lock")).unwrap();
+    let other = dir.path().join("other");
+    std::fs::write(&other, "mine").unwrap();
+    std::os::unix::fs::symlink(&other, plugin.with_extension("lock")).unwrap();
+    assert!(!claude::ask(Some(&claude), &plugin).await);
+    assert!(!plugin.exists());
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+    std::fs::remove_file(plugin.with_extension("lock")).unwrap();
     accepted().await;
     // It cannot be asked, so nobody knows.
     let broken = dir.path().join("broken");

@@ -554,6 +554,7 @@ mod tests {
                 .env(HOME, dir.path())
                 .env("SPLITTY_CONFIG_DIR", dir.path())
                 .env("PATH", std::env::join_paths(folders).unwrap())
+                .current_dir(dir.path())
                 .env_remove("CLAUDE_CODE_PLUGIN_DIRS")
                 .status();
             return assert!(status.unwrap().success());
@@ -625,7 +626,15 @@ mod tests {
         accepts(&newer);
         assert!(named(session(None)).await, "a shell finds the newer one");
         assert!(!named(session(launch(AgentCli::Claude))).await);
+        // A job has another folder and other variables than this process, so
+        // a relative path can mean another program there.
         assert!(named(job(&newer)).await && !named(job(&started)).await);
+        let renamed = home.join("claude-old");
+        std::os::unix::fs::symlink(&started, &renamed).unwrap();
+        let renamed = renamed.to_str().unwrap();
+        for other in [renamed, "first/claude", "claude", "/bin/sh"] {
+            assert!(!named(job(Path::new(other))).await, "{other}");
+        }
         accepts(&started);
         assert!(named(session(launch(AgentCli::Claude))).await);
     }

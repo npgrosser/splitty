@@ -158,8 +158,9 @@ fn holds_only(folder: &Path, expected: &[&str]) -> bool {
 }
 
 /// Whether the installed Claude Code has accepted the plugin a short time ago,
-/// and nothing else is in its folder. `starts` is the Claude Code that the
-/// terminal runs, if that is known. A shell finds its own.
+/// and nothing else is in its folder. `starts` is what the terminal starts in
+/// place of a shell. The folder and the variables of the terminal decide what
+/// a relative path means, so only an absolute one can be that Claude Code.
 fn offered(plugin: &Path, now: &Moment, starts: Option<&Path>) -> bool {
     let offer = fs::read(stamp(plugin)).ok();
     let Some(offer) = offer.and_then(|offer| serde_json::from_slice::<Offer>(&offer).ok()) else {
@@ -168,7 +169,7 @@ fn offered(plugin: &Path, now: &Moment, starts: Option<&Path>) -> bool {
     let accepted = |program: &Path| identity(program).as_ref() == Some(&offer.identity);
     now.since(&offer.asked).is_some_and(|age| age <= VALID)
         && accepted(&offer.program)
-        && starts.is_none_or(accepted)
+        && starts.is_none_or(|program| program.is_absolute() && accepted(program))
         && real_folders(plugin)
         && holds_only(plugin, &FILES.map(|(folder, ..)| folder))
         && FILES.iter().all(|(folder, file, content)| {
@@ -183,8 +184,7 @@ fn offered(plugin: &Path, now: &Moment, starts: Option<&Path>) -> bool {
 pub(super) fn variable(agents: bool, program: Option<&Path>) -> Option<String> {
     let inherited = std::env::var_os(VARIABLE);
     let plugin = folder();
-    let claude = program.filter(|program| program.file_name() == Some("claude".as_ref()));
-    let offered = agents && Moment::now().is_some_and(|now| offered(&plugin, &now, claude));
+    let offered = agents && Moment::now().is_some_and(|now| offered(&plugin, &now, program));
     let value = value(inherited.as_deref(), &plugin, offered)?;
     Some(format!("{VARIABLE}={value}"))
 }

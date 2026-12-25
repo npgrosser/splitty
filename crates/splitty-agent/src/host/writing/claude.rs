@@ -6,7 +6,11 @@ use super::*;
 use splitty_core::keeper::dir;
 use splitty_core::mux::effect_runner::claude_plugin::{self, Moment};
 use splitty_core::mux::effect_runner::{agent_path, find_agent};
-use std::{io, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// One batch of lines, with the other fields of a hook.
@@ -281,7 +285,12 @@ async fn turn(plugin: &Path) -> Option<std::fs::File> {
     let path = plugin.with_extension("lock");
     let lock = tokio::task::spawn_blocking(move || {
         splitty_core::config::ensure_private_dir(path.parent()?).ok()?;
-        let file = std::fs::File::create(path).ok()?;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false).mode(0o600);
+        let file = options.custom_flags(flags.bits().try_into().ok()?);
+        let file = file.open(path).ok()?;
+        file.metadata().ok()?.is_file().then_some(())?;
         file.lock().ok()?;
         Some(file)
     });

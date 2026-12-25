@@ -25,7 +25,9 @@ fn successors<'a>(writing: &Writing, before: &Frame, next: &'a Frame) -> Vec<&'a
         return vec![entry];
     }
     let texts = new.iter().map(|entry| &*entry.text).collect::<Vec<_>>();
-    let (_, parts) = worker::settle(&writing.text, &texts, writing.cut);
+    // The host can have left out a beginning that equals an earlier message,
+    // but the record has it. A wrong match only leaves a message unfolded.
+    let (_, parts) = worker::settle(&writing.text, &texts, true);
     parts.into_iter().map(|index| new[index]).collect()
 }
 
@@ -86,7 +88,9 @@ mod tests {
         };
         let none: [&str; 0] = [];
         assert_eq!(follow(&writing("w", "One.\nTwo.\n", false), &next), ["new"]);
-        assert_eq!(follow(&writing("w", "Three.", false), &next), none);
+        assert_eq!(follow(&writing("w", "Other.", false), &next), none);
+        // The host has found the first words in an earlier message.
+        assert_eq!(follow(&writing("w", "\nThree.", false), &next), ["new"]);
         assert_eq!(follow(&writing("w", "Three.", true), &next), ["new"]);
         assert_eq!(follow(&writing("new", "Unlike", false), &next), ["new"]);
         assert_eq!(follow(&writing("w", "One.\n", false), &before), none);
@@ -261,6 +265,18 @@ mod view_tests {
             assert!(window.debug_bounds("agent-ellipsis-b3").is_none());
             let first = body(window, "agent-body-b3");
             assert!(first.size.height > both.size.height - px(90.));
+
+            // Or where the host has found the first line in an earlier message.
+            writes(window, &panel, &format!("\n{block}"));
+            host(window, &panel, |frame| {
+                let mut record = entry(&frame.writing.remove(0), &frame.sessions[0]);
+                record.id = "b4".into();
+                record.text = format!("Checking\n{}", block.trim_end());
+                record.at = Some("2099-01-01T12:00:05Z".into());
+                frame.entries.push(record);
+            });
+            assert!(window.debug_bounds("agent-ellipsis-b4").is_none());
+            assert!(body(window, "agent-body-b4").size.height > first.size.height - px(60.));
 
             // The next conversation begins with an answer of the agent.
             host(window, &panel, |frame| frame.entries.clear());

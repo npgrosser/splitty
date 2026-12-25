@@ -95,6 +95,8 @@ hands it over through a small plugin that comes with Splitty:
   value: `export CLAUDE_CODE_PLUGIN_DIRS="$CLAUDE_CODE_PLUGIN_DIRS:/home/me/plugin"`.
 - It passes the displayed text to Splitty on the same machine, over a socket that
   only your user can open. Splitty keeps it in memory until the history has it.
+- A managed job has it only if the job names Claude Code itself by its full path. A
+  job that starts `claude` through a script shows its answers block by block.
 - Terminals that were open before an update of Splitty do not have it. Open a new
   one.
 - An organization can forbid such plugins (`disableSideloadFlags`). Splitty asks
