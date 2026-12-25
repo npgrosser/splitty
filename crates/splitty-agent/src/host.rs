@@ -22,6 +22,7 @@ mod limits;
 mod linux;
 mod receipts;
 mod skills;
+pub(crate) mod writing;
 
 #[cfg(target_os = "macos")]
 use darwin as platform;
@@ -44,6 +45,7 @@ struct Host {
     store: receipts::Store,
     status: tokio::sync::Mutex<Option<watch::Sender<Catalog>>>,
     limits: limits::Store,
+    writing: Arc<writing::Store>,
     carrier: bool,
 }
 impl Host {
@@ -59,6 +61,7 @@ impl Host {
             carrier: false,
             status: Default::default(),
             limits: Default::default(),
+            writing: Default::default(),
         })
     }
     async fn subscribe(&self) -> watch::Receiver<Catalog> {
@@ -137,6 +140,8 @@ impl Hub {
             };
             host.carrier = carrier;
             let host = Arc::new(host);
+            writing::claude::listen(host.writing.clone()).await;
+            tokio::spawn(writing::claude::offer());
             while let Some(client) = rx.recv().await {
                 match client {
                     Subscriber::Panel(client) => {
@@ -682,6 +687,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
     let mut last_inspection = None;
     let mut sampler = activity::Sampler::default();
     let mut hints = None;
+    let mut feed = None;
     let mut resume_sequence = 0u64;
     let mut force_inspect = true;
     loop {
@@ -779,6 +785,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                 force_inspect = true;
             }
             hints::Hints::project(&mut hints, &host, &mut frame);
+            writing::Feed::update(&mut feed, &host, &frame, facts.writing);
             limits::project(&host, &mut frame);
             if !sure {
                 // A setting must not reach another thread on a guess, and the
@@ -819,6 +826,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         early.age = last.age;
                         early.context.clone_from(&last.context);
                         early.entries.clone_from(&last.entries);
+                        early.writing.clone_from(&last.writing);
                         early.thumbnails.clone_from(&last.thumbnails);
                         early.tools.clone_from(&last.tools);
                         early.tool_inputs.clone_from(&last.tool_inputs);
@@ -861,6 +869,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     .await;
                     frame.delivery.clone_from(&last.delivery);
                 }
+                frame.writing = writing::Feed::unrecorded(&feed, &frame);
             }
             frame.history_read = Some(frame.ready);
         }
@@ -999,6 +1008,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     let _=answer.send(result);
                 }
             },
+            _=writing::Feed::relay(&mut feed, &mut last, &client.frames)=>{}
             _=super::reported(&mut client.facts)=>{}
             result=events.changed()=>{if result.is_err(){break}
                 tokio::time::sleep(Duration::from_millis(100)).await;

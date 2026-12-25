@@ -127,6 +127,20 @@ impl Sandbox {
         self.isolate(&mut cmd).output().expect("run splitty")
     }
 
+    /// The program that the hook of the plugin for Claude Code runs.
+    #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
+    fn hand_over(&self, index: u32, text: &str) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_splitty"));
+        cmd.arg("agent-text");
+        let cmd = self.isolate(&mut cmd).stdin(Stdio::piped());
+        let mut child = cmd.spawn().expect("run splitty");
+        let piece = serde_json::json!({"session_id":"a08d586d-bfda-57f4-b650-d812b66cf95f",
+            "hook_event_name":"MessageDisplay","message_id":"m","index":index,"final":false,"delta":text});
+        let input = child.stdin.take().expect("its input");
+        serde_json::to_writer(input, &piece).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
     /// `dirs::config_dir()` honours `XDG_CONFIG_HOME` on Linux only.
     fn config_dir(&self) -> PathBuf {
         if cfg!(target_os = "macos") {
@@ -2594,7 +2608,7 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
                     ask_remote_agent(&mut bridge, &session, pid).await;
                     sandbox.wait_for("asked");
                 } else {
-                    probe_remote_agent(&mut bridge, &session, pid).await;
+                    probe_remote_agent(&sandbox, &mut bridge, &session, pid).await;
                 }
             }
 
@@ -2632,6 +2646,16 @@ fn remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions()
     {
         let asked = sandbox.wait_for("asked");
         wait_until("the asked CLI is gone", || !asked.split(' ').any(alive));
+        // The host has offered its plugin, so a new shell names it.
+        let (screen, pane, _) = sandbox.shell();
+        let name = sandbox.path("plugins");
+        let line = format!("echo $CLAUDE_CODE_PLUGIN_DIRS > '{}'", name.display());
+        sandbox.type_line(&screen, &pane, &line);
+        let plugin = sandbox.run_dir().join("claude-plugin");
+        assert!(plugin.join("hooks/hooks.json").is_file());
+        assert!(sandbox
+            .wait_for("plugins")
+            .ends_with(plugin.to_str().unwrap()));
     }
     for mode in [
         "eof",
@@ -2780,15 +2804,33 @@ async fn ask_remote_agent(
     send(json!({"type":"attach","id":session}));
     receive_from_agent(bridge, |v| v["type"] == "attached").await;
     control(json!({"Open":pid}));
+    // The agent host of the previous connection is gone. The daemon has kept the
+    // text of the answer for this one, which begins with all of it.
+    control(json!({"Observe":{"writing":true}}));
     control(json!({"Choose":"claude:a08d586d-bfda-57f4-b650-d812b66cf95f"}));
-    let limits = |v: &Value| v["output"]["Frame"]["limits"].clone();
-    receive_from_agent(bridge, |v| limits(v).is_object()).await;
+    let output = |v: &Value| v["output"].clone();
+    let limits = |v: &Value| output(v)["Frame"]["limits"].clone();
+    let limited = std::cell::Cell::new(false);
+    let text = receive_from_agent(bridge, |v| {
+        limited.set(limited.get() || limits(v).is_object());
+        output(v)["Frame"]["writing"].is_array() || output(v)["Writing"].is_array()
+    })
+    .await;
+    assert!(limited.get());
+    // The state can come first. Then the text follows in place of nothing.
+    let whole = json!({"id":"m","text":"One.\nTwo.\n"});
+    let frame = output(&text)["Frame"]["writing"] == json!([whole]);
+    assert!(
+        frame || output(&text)["Writing"] == json!([[0, whole]]),
+        "{text}"
+    );
     control(json!({"Limits":true}));
     receive_from_agent(bridge, |v| limits(v)["asking"] == true).await;
 }
 
 #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
 async fn probe_remote_agent(
+    sandbox: &Sandbox,
     bridge: &mut splitty_remote::bridge::NativeBridge,
     session: &str,
     pid: u32,
@@ -2826,6 +2868,29 @@ async fn probe_remote_agent(
     .await;
     // An input that is not admitted would end the stream before the next answer.
     control(3, json!({"Limits":false}));
+    control(3, json!({"Observe":{"writing":true}}));
+    control(
+        3,
+        json!({"Choose":"claude:a08d586d-bfda-57f4-b650-d812b66cf95f"}),
+    );
+    receive(bridge, |v| {
+        v["route"] == 3 && v["output"]["Frame"]["target"].is_object()
+    })
+    .await;
+    sandbox.hand_over(0, "One.\n");
+    receive(bridge, |v| {
+        let output = &v["output"];
+        output["Frame"]["writing"][0]["text"] == "One.\n" || output["Writing"][0][0] == 0
+    })
+    .await;
+    // Only what is new, unless something else changes in the same moment.
+    sandbox.hand_over(1, "Two.\n");
+    receive(bridge, |v| {
+        let output = &v["output"];
+        output["Frame"]["writing"][0]["text"] == "One.\nTwo.\n"
+            || output["Writing"] == json!([[5, {"id":"m","text":"Two.\n"}]])
+    })
+    .await;
     for route in [4, 5] {
         control(
             route,

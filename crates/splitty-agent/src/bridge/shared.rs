@@ -69,6 +69,57 @@ pub(super) fn fill_in(frame: &mut Arc<Frame>, last: &Frame) {
     }
 }
 
+/// What of `writing` is new, if nothing else in the frame is. Each text comes
+/// with the number of bytes that it continues, or whole with 0.
+#[cfg(target_os = "linux")]
+pub(super) fn written(last: &Frame, frame: &Frame) -> Option<Vec<(usize, Writing)>> {
+    if last.writing == frame.writing {
+        return None;
+    }
+    let mut before = last.clone();
+    before.writing.clone_from(&frame.writing);
+    if before != *frame {
+        return None;
+    }
+    let news = frame.writing.iter().map(|new| {
+        let old = last.writing.iter().find(|old| old.id == new.id);
+        let more = old.and_then(|old| new.text.strip_prefix(&old.text));
+        let text = more.unwrap_or(&new.text).to_owned();
+        (
+            new.text.len() - text.len(),
+            Writing {
+                text,
+                ..new.clone()
+            },
+        )
+    });
+    Some(news.collect())
+}
+
+/// Puts such news together with the frame before. None unless they continue
+/// exactly what is there. A repeated update changes nothing.
+pub(super) fn write_on(last: &Frame, news: Vec<(usize, Writing)>) -> Option<Arc<Frame>> {
+    // A connection starts with a frame, whatever an earlier one has shown.
+    if *last == Frame::default() {
+        return None;
+    }
+    let whole = |(known, mut new): (usize, Writing)| {
+        if known > 0 {
+            let old = last.writing.iter().find(|old| old.id == new.id)?;
+            let repeated = old.text.get(known..) == Some(&new.text);
+            if old.text.len() != known && !repeated {
+                return None;
+            }
+            new.text.insert_str(0, old.text.get(..known)?);
+        }
+        Some(new)
+    };
+    let writing = news.into_iter().map(whole).collect::<Option<_>>()?;
+    let mut frame = last.clone();
+    frame.writing = writing;
+    Some(Arc::new(frame))
+}
+
 /// What the host can leave out of the next frame.
 pub(super) fn holds(frame: &Frame) -> BTreeSet<String> {
     let thumbnails = frame.thumbnails.iter().filter(|t| t.file.is_some());

@@ -118,8 +118,8 @@ means unknown.
 The Linux and macOS desktops embed it. The Windows app runs it in the prepared
 WSL distribution through the bundled backend's hidden `desktop-agents` command
 and a versioned private pipe. Compatible Linux SSH screens use the authenticated
-host bridge, scoped to attachments on that connection. No listener is added, and
-the desktop never looks up a remote PID locally: an optional `shellPid` on
+host bridge, scoped to attachments on that connection. No network listener is added,
+and the desktop never looks up a remote PID locally: an optional `shellPid` on
 `attached` belongs to the current terminal binding and is passed to the owning
 host. A disconnect ends the subscriptions and has no effect on terminals.
 
@@ -138,6 +138,22 @@ The frame also carries bounded observations: processes of a verified worker,
 subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
 message parsing.
+
+**Text of an answer.** The history has a block of text when it is complete. Until
+then `host/writing.rs` keeps the text in memory, and a frame carries in `writing`
+what its history lacks. Codex and OpenCode are followed by their adapter while a
+chat shows the session (`Backend::live_text`): Codex as a further, silent client of
+a loaded thread, OpenCode over its event stream. Claude Code runs the hook
+`MessageDisplay` of Splitty's plugin, whose command `splitty agent-text` hands each
+piece to every socket in `run/agent-text`. The host offers the plugin only after the
+installed Claude Code has run with it, because a managed policy makes Claude Code
+exit while `CLAUDE_CODE_PLUGIN_DIRS` has a value; `mux/effect_runner/claude_plugin.rs`
+appends the folder for new terminals while it exists. The history names a message by
+the ID of its text or, for Claude Code, contains the text, and then the text leaves
+the frame that brings the record. The daemon keeps text too, so that the host of the
+next SSH connection has the beginning of an answer. While only text grows, the bridge
+sends `Writing` with what is new, at most ten times a second. Every connection starts
+with a whole frame.
 
 **Usage limits.** The desktop knows what the user sees and the host how old its
 numbers are. So a chat in sight sends `Limits`, and only `host/limits.rs` decides
@@ -210,7 +226,8 @@ conversation, accepts addressed messages at most once and keeps their receipts.
 A new desktop types on every host. With an older one the history follows that
 host's own link, or the user picks it. Requests that an older host does not know
 would end its stream, so the desktop sends `Observe`, `Picture`, `Shell` and
-`Limits` only to a host that announces them in its frames.
+`Limits` only to a host that announces them in its frames. The host sends
+`writing` only to a desktop that announces it in its reports.
 
 **Launchers.** The local profile response advertises installed interactive CLIs,
 found by the same search as the observer's. A `new_agent_tab` operation validates
@@ -1388,6 +1405,7 @@ The memory contract covers application-owned transport buffers, including retain
 | Owner control socket | `control::router`, private Unix HTTP framing and peer UID check; existing control, job and grant-administration routes | Service-owned; no TCP bind |
 | Agent grant socket | `control::jobs`, private per-grant Unix listener with job-only authority and peer UID check | Revocation ends access, not the job |
 | Keeper socket | `splitty-core::keeper`, private Unix listener with peer UID checks | Owns one daemon session across daemon replacement |
+| Text of answers | `splitty-agent`'s `host/writing/claude.rs`, private Unix listener with peer UID check; takes text and gives out recent text, no operation | Each process that hosts agents, and the daemon |
 | Forwarded development service | `tunnel::PortTunnel`, foreground owned SSH `-L 127.0.0.1:…:localhost:…` | Deliberate forward or opted-in saved rule; raw application traffic |
 | Reverse share relay | `host::relay` binds host loopback IPv4/IPv6 behind its private Unix SSH relay | Deliberate share, host UID checks and heartbeat cleanup |
 

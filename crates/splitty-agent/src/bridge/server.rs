@@ -46,6 +46,8 @@ async fn frames(
 ) -> io::Result<u64> {
     let mut left_out = Vec::new();
     let mut listens = true;
+    // None until the desktop has a frame. It starts every connection with one.
+    let mut sent: Option<Arc<Frame>> = None;
     loop {
         let news = tokio::select! {
             result = updates.changed() => match result {
@@ -63,8 +65,14 @@ async fn frames(
             continue;
         }
         let mut frame = updates.borrow_and_update().clone();
-        left_out = shared::leave_out(&mut frame, &held);
-        let output = Output::Frame(frame);
+        let last = sent.replace(frame.clone());
+        let written = last.and_then(|last| shared::written(&last, &frame));
+        let output = if let Some(news) = written {
+            Output::Writing(news)
+        } else {
+            left_out = shared::leave_out(&mut frame, &held);
+            Output::Frame(frame)
+        };
         tx.send((id, output)).await.map_err(|_| invalid())?;
     }
 }
@@ -372,6 +380,98 @@ mod tests {
         assert_eq!(task.await.unwrap().unwrap(), 1);
     }
 
+    #[tokio::test]
+    async fn only_new_text_travels_while_an_answer_grows() {
+        timeout(Duration::from_secs(3), async {
+            let address: agentctl_protocol::Address = "claude:one".parse().unwrap();
+            let entry = |text: &str| {
+                use agentctl_protocol::{Author, AuthorKind};
+                let author = Author::new(AuthorKind::Assistant, true);
+                Entry::new("e", address.clone(), author, text)
+            };
+            let writing = |id: &str, text: &str| Writing {
+                id: id.into(),
+                text: text.into(),
+                cut: false,
+            };
+            let frame = |entries: &[Entry], writing: &[Writing]| {
+                Arc::new(Frame {
+                    entries: entries.to_vec(),
+                    writing: writing.to_vec(),
+                    ..Frame::default()
+                })
+            };
+            let history = [entry(&"earlier ".repeat(500))];
+            // As it goes over the wire, then as the desktop shows it.
+            let (updates, rx) = watch::channel(Arc::new(Frame::default()));
+            let (_held, holds) = watch::channel(BTreeSet::new());
+            let (tx, mut sent) = mpsc::channel(4);
+            tokio::spawn(frames(1, rx, holds, tx));
+            let mut desktop = Arc::new(Frame::default());
+            let mut update = async |frame: Arc<Frame>| {
+                updates.send_replace(frame.clone());
+                let (_, output) = sent.recv().await.unwrap();
+                let size = serde_json::to_vec(&output).unwrap().len();
+                desktop = match output {
+                    Output::Frame(frame) => frame,
+                    Output::Writing(news) => shared::write_on(&desktop, news).unwrap(),
+                    _ => panic!("expected an update"),
+                };
+                assert!(desktop == frame);
+                size
+            };
+            assert!(update(frame(&history, &[])).await > 4000);
+            let mut text = String::new();
+            for word in ["Grüße, ", "größer ", "wächst ", "der Text."] {
+                text.push_str(word);
+                assert!(update(frame(&history, &[writing("a", &text)])).await < 100);
+            }
+            // A front that changes sends the whole text again. Another one begins.
+            let late = "Zuerst: ".to_owned() + &text;
+            assert!(update(frame(&history, &[writing("a", &late)])).await < 150);
+            // A desktop that connects now gets everything at once.
+            let (_, holds) = watch::channel(BTreeSet::new());
+            let (tx, mut first) = mpsc::channel(4);
+            let shown = frame(&history, &[writing("a", &late)]);
+            let (again, rx) = watch::channel(Arc::new(Frame::default()));
+            tokio::spawn(frames(2, rx, holds, tx));
+            again.send_replace(shown.clone());
+            let Some((2, Output::Frame(start))) = first.recv().await else {
+                panic!("expected a frame")
+            };
+            assert!(start == shown);
+            let two = [writing("a", &late), writing("b", "Und")];
+            assert!(update(frame(&history, &two)).await < 150);
+            // The history takes over in one update.
+            let history = [history[0].clone(), entry(&late)];
+            assert!(update(frame(&history, &two[1..])).await > 4000);
+            assert!(update(frame(&history, &[])).await < 100);
+            // An update that was lost shows, and a repeated one does no harm.
+            let one = frame(&[], &[writing("a", "One")]);
+            let two = frame(&[], &[writing("a", "One, two")]);
+            let three = frame(&[], &[writing("a", "One, two, three")]);
+            let ready = |frame: &Arc<Frame>| {
+                Arc::new(Frame {
+                    ready: true,
+                    ..(**frame).clone()
+                })
+            };
+            let [one, two, three] = [&one, &two, &three].map(ready);
+            let second = || shared::written(&one, &two).unwrap();
+            let third = shared::written(&two, &three).unwrap();
+            assert!(shared::write_on(&one, second()).unwrap() == two);
+            assert!(shared::write_on(&two, second()).unwrap() == two);
+            assert!(shared::write_on(&one, third).is_none());
+            // Nothing continues what another connection has shown, even if the
+            // text is the same.
+            for news in [second(), vec![(0, writing("a", "One"))]] {
+                assert!(shared::write_on(&Frame::default(), news).is_none());
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn oversized_optional_media_drops_only_from_outbound_copy() {
         let mut frame = Frame::default();
@@ -476,6 +576,19 @@ mod tests {
             facts.send_replace(Some(titled("four")));
             client.facts.changed().await.unwrap();
             assert_eq!(*client.facts.borrow(), Some(titled("four")));
+            frames.borrow_and_update();
+            for text in ["One ", "One two"] {
+                client.frames.send_modify(|frame| {
+                    let writing = Writing {
+                        id: "a".into(),
+                        text: text.into(),
+                        cut: true,
+                    };
+                    Arc::make_mut(frame).writing = vec![writing];
+                });
+                frames.changed().await.unwrap();
+                assert!(*frames.borrow_and_update() == *client.frames.borrow());
+            }
             let (resume, paused) = oneshot::channel();
             tx.send(Request::Suspend(paused)).await.unwrap();
             let Some(Request::Suspend(signal)) = client.requests.recv().await else {

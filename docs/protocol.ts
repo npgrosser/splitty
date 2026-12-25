@@ -2088,6 +2088,9 @@ interface RemoteReady {
  * start) or "earlier". It is absent while the history is read, where it cannot
  * be reached and where the host cannot tell. `fresh` on an Index row tells whether
  * that process started a few seconds ago. Older hosts omit all of these.
+ * `writing` in HostAgentFacts announces that the desktop shows the text of an
+ * answer that the history lacks. The host then sends it in `writing` of a Frame
+ * (HostAgentWriting) and, while only this text changes, in Writing.
  * `compare: true` on a Frame or row asks for the visible text. Without any
  * Observe the host takes the desktop for an older one: a likely conversation
  * is a `suggestion` and only a certain or chosen one a `target`. Current
@@ -2098,6 +2101,15 @@ interface HostAgentFacts {
   status?: { state: string; title?: string; updated_at: number };
   /** Visible text, only while the host asks. Dropped before a message is too large. */
   screen?: string;
+  /** The desktop shows `writing`. */
+  writing?: boolean;
+}
+/** A message that an agent is writing. A Frame lists them after its entries. */
+interface HostAgentWriting {
+  id: string;
+  text: string;
+  /** The beginning of the text is not known. */
+  cut?: boolean;
 }
 /** Usage limits of the account that the CLI is signed in with on the host.
  * Missing without a verified or chosen conversation and for a CLI without such
@@ -2140,7 +2152,12 @@ interface HostAgentEvent {
         /** An encoded PNG, JPEG or WebP file, or null if the host has none. */
         | { Picture: [number, { data: string } | null] }
         /** `cut`: there is more in front of the text. */
-        | { Shell: [number, { text: string; cut: boolean } | null] };
+        | { Shell: [number, { text: string; cut: boolean } | null] }
+        /** All messages in work, in place of those before. The number is the
+         * length in bytes of the text that the desktop has, and `text` follows
+         * it; zero replaces the text. The first output of a connection is a
+         * Frame. A desktop that lacks what comes before ends the subscription. */
+        | { Writing: [number, HostAgentWriting][] };
 }
 
 /**

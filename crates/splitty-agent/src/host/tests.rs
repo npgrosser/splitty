@@ -300,7 +300,7 @@ async fn a_guess_authorizes_nothing_and_a_choice_outweighs_it() {
     .unwrap();
 }
 
-fn session(backend: &str, id: &str) -> Session {
+pub(super) fn session(backend: &str, id: &str) -> Session {
     let mut s = Session::new(
         Address::new(backend, id).unwrap(),
         SessionState::new(Status::Idle),
@@ -2068,7 +2068,7 @@ async fn a_cli_without_a_known_session_has_no_usage_limits() {
 
 /// A program that does what `run` says. It is a link to a script of the
 /// repository, because a file can still be busy when it was just written.
-fn stand_in(dir: &std::path::Path, run: &str) -> std::path::PathBuf {
+pub(super) fn stand_in(dir: &std::path::Path, run: &str) -> std::path::PathBuf {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/host/tests/stand-in.sh");
     let program = dir.join("program");
     std::fs::write(dir.join("run"), run).unwrap();

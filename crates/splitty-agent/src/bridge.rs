@@ -49,6 +49,9 @@ pub enum Output {
     Closed,
     Picture(u64, Option<Picture>),
     Shell(u64, Option<ShellOutput>),
+    /// In place of a frame in which nothing but `writing` is new
+    /// (`bridge::shared`). Only for desktops that announce `Facts::writing`.
+    Writing(Vec<(usize, Writing)>),
 }
 
 fn invalid() -> io::Error {
@@ -347,6 +350,10 @@ async fn desktop_routes(
                                 *old = held;
                                 news
                             });
+                            let _ = frames.send(frame);
+                        }
+                        (Some(Route::Panel(frames,..)), Output::Writing(news)) => {
+                            let frame = shared::write_on(&frames.borrow(), news).ok_or_else(invalid)?;
                             let _ = frames.send(frame);
                         }
                         (Some(Route::Index(results)), Output::Index(index)) => { let _ = results.send(index); }

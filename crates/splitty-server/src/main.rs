@@ -109,6 +109,12 @@ enum Commands {
     #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
     #[command(hide = true)]
     DesktopAgents,
+    /// Hand the input of a hook of Claude Code to the agent hosts (internal)
+    ///
+    /// Splitty's plugin for Claude Code runs it for each batch of lines of an
+    /// answer. `main` serves it before anything else starts.
+    #[command(name = "agent-text", hide = true)]
+    AgentText,
     #[cfg(unix)]
     #[command(hide = true)]
     DesktopHandoff {
@@ -506,6 +512,14 @@ fn main() {
     }
     // Before a reinstall can move the binary away (see `cli_path`).
     splitty_core::pty::cli_path::remember_executable();
+    // Claude Code runs this about ten times a second while it writes.
+    #[cfg(all(feature = "wsl-agents", any(target_os = "linux", target_os = "macos")))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "agent-text")
+    {
+        return splitty_agent::pass_on_text();
+    }
     // A session keeper is a few blocking threads that outlive the daemon, not
     // a runtime with a worker per core: it starts before one is built.
     #[cfg(unix)]
@@ -738,6 +752,7 @@ async fn async_main() {
             // wait for that unrelated read during runtime teardown.
             std::process::exit(0);
         }
+        Commands::AgentText => {}
         Commands::SessionKeeper => {
             // Dispatched in `main` before the runtime starts.
             #[cfg(unix)]
@@ -1791,6 +1806,10 @@ async fn run_daemon(lock_fd: i32) {
         tracing::warn!(%error, "cannot point the stable CLI link at this daemon; sessions get the CLI's own directory");
     }
 
+    // The agent host of an SSH connection ends with it, an answer goes on.
+    #[cfg(all(feature = "wsl-agents", any(target_os = "linux", target_os = "macos")))]
+    tokio::spawn(splitty_agent::keep_text());
+
     // The keepers of an earlier daemon: their sessions are taken over, not
     // started again (`session-keepers`).
     let keepers_dir = splitty_core::keeper::dir::keepers_dir();
@@ -1895,7 +1914,8 @@ async fn run_daemon(lock_fd: i32) {
             let runner = splitty_core::mux::effect_runner::EffectRunner::new(Arc::clone(
                 &pty_manager,
             )
-                as Arc<dyn splitty_core::pty::Backend>);
+                as Arc<dyn splitty_core::pty::Backend>)
+            .with_settings(service.config.clone());
             let env = splitty_core::mux::effect_runner::EnvContext {
                 control_socket: control_path.to_string_lossy().into_owned(),
             };

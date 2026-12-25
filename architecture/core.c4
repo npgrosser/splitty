@@ -114,6 +114,7 @@ model {
     effect_runner -> ids 'PaneId, ScreenId, SessionId'
     effect_runner -> mux 'Effect and pure template extraction'
     effect_runner -> template 'Extracted Template payload'
+    effect_runner -> config 'Folder of the plugin for Claude Code and whether agents are followed'
     effect_runner -> pty 'Backend, SessionHandle, CreateSessionOpts, subscriptions and events'
     pty -> shell_profiles 'ShellProfilesState, ShellSettings'
     pty -> config 'Private directories for the stable CLI link and Codex thread hints'

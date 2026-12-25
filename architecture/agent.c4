@@ -4,7 +4,7 @@ model {
       metadata { module 'splitty_agent' }
     }
     agent_host = component 'Linux and macOS adapters, conversation on display and receipts' {
-      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
+      description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Keep the text of answers in memory until the history has it, and offer the plugin through which Claude Code hands it over. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
       metadata { module 'splitty_agent::host' }
     }
     agent_bridge = component 'Desktop and host transport' {
@@ -13,12 +13,15 @@ model {
 
     agent_api -> agent_bridge 'Expose the private adapter entry point'
     agent_host -> agent_api 'Produce observations and consume explicit requests'
+    agent_api -> agent_host 'Expose the command of the hook and the store of the daemon'
     agent_bridge -> agent_api 'Carry typed subscriptions over bounded WSL and host streams'
   }
   splitty.agent.agent_host -> splitty.core.effect_runner 'Share executable discovery with the launcher'
   splitty.agent.agent_host -> splitty.core.mux 'Identify the installed CLI'
+  splitty.agent.agent_host -> splitty.core.keeper 'Keep the sockets for text private and check their peers'
+  splitty.agent.agent_host -> splitty.core.config 'Place the sockets for text and the plugin in the run directory'
   splitty.client_core.client_root -> splitty.agent.agent_api 'Observe local agents and pass on what their terminals report'
-  splitty.server.main -> splitty.agent.agent_api 'Run the local WSL adapter'
+  splitty.server.main -> splitty.agent.agent_api 'Run the local WSL adapter, pass on text from a hook and keep it in the daemon'
   splitty.agent.agent_host -> splitty.core.pty 'Validate terminal process identity and Codex resume reports'
   splitty.client_core.client_workspace -> splitty.agent.agent_api 'Select the agent service for an attached host pane'
   splitty.client_core.native_workspace -> splitty.agent.agent_api 'Route observations through the current host connection'

@@ -14,11 +14,12 @@ name = "splitty"
 path = "src/main.rs"
 
 [features]
-# Linux host payloads serve both the private WSL adapter and the SSH bridge.
+# Linux host payloads serve both the private WSL adapter and the SSH bridge. On
+# macOS only the command of Claude Code's hook and the daemon's store use it.
 default = ["wsl-agents"]
 wsl-agents = ["dep:splitty-agent"]
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 splitty-agent = { path = "../splitty-agent", optional = true }
 
 [dependencies]

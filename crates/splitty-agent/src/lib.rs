@@ -20,6 +20,10 @@ mod host;
 pub use bridge::Remote;
 #[cfg(target_os = "linux")]
 pub use bridge::{serve_stdio, Input as RemoteInput, Output as RemoteOutput, RemoteBridge};
+/// For Splitty's plugin for Claude Code: the command that its hook runs, and
+/// what a daemon does for the agent hosts that come and go.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use host::writing::claude::{keep as keep_text, pass_on as pass_on_text};
 
 /// One process, also after its number is used again.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -165,6 +169,9 @@ pub struct Facts {
     /// The desktop reads `Thumbnail::file`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// The desktop shows `Frame::writing`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub writing: bool,
     /// Only on the way to another machine: what the desktop has of the last
     /// frame (`bridge::shared`).
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -285,11 +292,27 @@ pub struct Frame {
     pub tool_keys: std::collections::BTreeMap<String, String>,
     pub target: Option<Target>,
     pub entries: Vec<Entry>,
+    /// What the agent writes and `entries` do not have yet, only for desktops
+    /// that announce `Facts::writing`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writing: Vec<Writing>,
     pub tools: Vec<Activity>,
     pub usage: Option<String>,
     pub delivery: Vec<DeliveryRow>,
     pub problem: Option<String>,
     pub ready: bool,
+}
+
+/// Text of a message before the history has it.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Writing {
+    /// The same as long as this message is written.
+    pub id: String,
+    pub text: String,
+    /// The host has not seen its beginning.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// Only bounded raster pixels cross the private adapter pipe.

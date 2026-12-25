@@ -1,0 +1,5 @@
+{
+  "name": "splitty",
+  "version": "1.0.0",
+  "description": "Shows answers in the chat of Splitty while Claude Code writes them"
+}
