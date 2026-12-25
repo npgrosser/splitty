@@ -990,7 +990,7 @@ fn a_new_agent_chat_knows_what_its_terminal_reported_before() {
                 open_chat(window, &view, &mut receiver, &mut Cli::default()).0
             };
             window.update(|_, cx| {
-                let (title, state) = panel.read(cx).test_facts();
+                let (title, state, _) = panel.read(cx).test_facts();
                 assert_eq!(title.as_deref(), Some("check the exporter | shop"));
                 assert_eq!(state.as_deref(), Some("done"));
             });
@@ -2467,7 +2467,7 @@ fn a_chat_follows_the_title_of_its_terminal_on_any_screen() {
             w.reconcile(model, window, cx)
         });
         pass(window, 0);
-        let (title, _) = window.update(|_, cx| panel.read(cx).test_facts());
+        let (title, ..) = window.update(|_, cx| panel.read(cx).test_facts());
         assert_eq!(title.as_deref(), Some("check the exporter"));
     });
 }
@@ -2891,6 +2891,25 @@ impl Chat {
                 paths: vec!["/tmp/a.png".into()],
             };
             w.file_update(stored, window, cx);
+        });
+    }
+
+    /// The terminal lacks output, although a part of it is there already.
+    fn lacks_output(&self, window: &mut VisualTestContext) {
+        window.update(|_, cx| {
+            self.terminal.update(cx, |t, _| {
+                t.begin_snapshot(80, 24, false, true);
+                t.snapshot_chunk(self.cli.screen().as_bytes());
+            })
+        });
+    }
+
+    fn has_all_output(&self, window: &mut VisualTestContext) {
+        window.update(|window, cx| {
+            self.terminal.update(cx, |t, cx| {
+                t.snapshot_chunk(self.cli.screen().as_bytes());
+                t.finish_snapshot(window, cx);
+            })
         });
     }
 
@@ -3464,6 +3483,79 @@ fn a_redraw_of_the_terminal_stops_no_message() {
         chat.stored(window, &view, upload);
         chat.run(window);
         assert_eq!(chat.cli.sent.len(), 1);
+    });
+}
+
+/// A terminal can lack output for a moment, which nobody has told the chat yet.
+/// A message waits for it, and one whose text has begun is completed, unless
+/// that takes too long.
+#[test]
+fn a_message_outlasts_the_output_that_its_terminal_lacks() {
+    let ways = [
+        ("before its text", 2_000, true),
+        ("before its text, with a question", 0, false),
+        ("after its text", 2_000, true),
+        ("after its text, for long", 5_000, false),
+        ("after its Enter", 2_000, true),
+        ("after its Enter, for long", 5_000, false),
+    ];
+    for (when, long, goes) in ways {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            let takes = |chat: &mut Chat| {
+                let typed: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+                let typed = inputs(&typed);
+                typed.iter().for_each(|bytes| chat.cli.take(bytes));
+                typed
+            };
+            if when == "before its text, with a question" {
+                chat.cli.dialog = Some("Do you want to proceed?");
+            }
+            if when.starts_with("before") {
+                chat.lacks_output(window);
+            }
+            window.simulate_keystrokes("h i enter");
+            window.run_until_parked();
+            if when.starts_with("before") {
+                assert!(chat.waits(window), "{when}");
+            } else {
+                assert_eq!(takes(&mut chat), [b"hi"], "{when}");
+                if when.starts_with("after its Enter") {
+                    chat.cli.paint(window, &chat.terminal);
+                    pass(window, 20);
+                    assert_eq!(takes(&mut chat), [b"\r"], "{when}");
+                }
+                chat.lacks_output(window);
+            }
+            for _ in 0..long / 100 {
+                pass(window, 100);
+            }
+            assert!(takes(&mut chat).is_empty(), "{when}");
+            chat.has_all_output(window);
+            chat.run(window);
+            let sent = usize::from(goes || when.starts_with("after its Enter"));
+            assert_eq!(chat.cli.sent.len(), sent, "{when}");
+            assert_eq!(chat.unsent(window), !goes, "{when}");
+            assert_eq!(chat.text(window), if goes { "" } else { "hi" }, "{when}");
+        });
+    }
+}
+
+/// A host that compares terminals by their text gets all of it or nothing, and
+/// need not ask a quiet one again.
+#[test]
+fn a_host_gets_the_text_of_a_terminal_that_has_all_its_output() {
+    with_view(|window, view| {
+        let chat = Chat::open(window, &view);
+        let text = |window: &mut VisualTestContext| {
+            window.update(|_, cx| chat.panel.read(cx).test_facts().2)
+        };
+        chat.lacks_output(window);
+        chat.answer(window, |frame| frame.compare = true);
+        assert_eq!(text(window), None);
+        chat.has_all_output(window);
+        pass(window, 100);
+        assert!(text(window).is_some_and(|text| text.contains("ready")));
     });
 }
 
@@ -4294,6 +4386,28 @@ fn text_from_elsewhere_stays_in_the_terminal() {
         }
         assert_eq!(cli.draft, "typed in the terminal\none\ntwo");
         assert_eq!(draft(window), "");
+        // The same where nobody sees what the key has done.
+        cli.draft.clear();
+        cli.paint(window, &terminal);
+        cli.queue = Some(vec!["one\ntwo".into()]);
+        click(window, "agent-take-back");
+        window.update(|_, cx| terminal.update(cx, |t, _| t.begin_snapshot(80, 24, false, true)));
+        for _ in 0..90 {
+            pass(window, 50);
+        }
+        let notice = window.update(|_, cx| panel.read(cx).notice().to_owned());
+        assert_eq!(
+            notice,
+            "The messages are in the input line of the terminal."
+        );
+        window.update(|window, cx| {
+            terminal.update(cx, |t, cx| {
+                t.snapshot_chunk(cli.screen().as_bytes());
+                t.finish_snapshot(window, cx);
+            })
+        });
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.draft, "one\ntwo");
         // Somebody types there meanwhile. The message is not lost.
         cli.draft.clear();
         cli.paint(window, &terminal);

@@ -1882,8 +1882,12 @@ impl Terminal {
         self.focus.is_focused(window)
     }
 
-    /// The active screen as text, wherever the view is scrolled to.
+    /// The active screen as text, wherever the view is scrolled to. None while
+    /// it lacks output, since nobody can tell then what the program shows.
     pub(crate) fn screen(&mut self) -> Option<crate::terminal_engine::Screen> {
+        if !self.up_to_date() {
+            return None;
+        }
         self.current_mut()?.screen().ok()
     }
 
@@ -2815,8 +2819,9 @@ impl Terminal {
         // A grid taller than the pane follows its cursor's row.
         self.grid_shift = if let Some((_, rows)) = self.inset {
             let follow = self.marks_choice;
-            self.screen()
-                .map_or(0, |screen| inset_shift(&screen, rows, follow))
+            // The one that is painted, with all its output or not.
+            let screen = self.engine.as_mut().and_then(|e| e.screen().ok());
+            screen.map_or(0, |screen| inset_shift(&screen, rows, follow))
         } else if self.pty.is_some() {
             let cursor_row = self
                 .engine
@@ -4059,6 +4064,38 @@ mod presentation_tests {
         screen.cursor_visible = true;
         assert_eq!(inset_shift(&screen, 14, false), 7);
         assert_eq!(inset_shift(&screen, 40, false), 0);
+    }
+
+    #[test]
+    fn a_part_of_the_screen_stays_in_its_place_while_output_is_missing() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            let shift = |window: &mut VisualTestContext| {
+                window.update(|window, cx| {
+                    terminal.update(cx, |terminal, cx| terminal.redraw(cx));
+                    window.draw(cx).clear(cx);
+                    terminal.read(cx).grid_shift
+                })
+            };
+            window.update(|window, cx| {
+                let pane = window.viewport_size().height * 2.;
+                terminal.update(cx, |terminal, cx| terminal.set_inset(Some(pane), cx));
+            });
+            shift(window);
+            window.update(|_, cx| {
+                let rows = b"row\r\n".repeat(200);
+                terminal.update(cx, |terminal, cx| terminal.feed(&rows, false, cx));
+            });
+            let before = shift(window);
+            assert!(before > 0);
+            window.update(|_, cx| {
+                terminal.update(cx, |terminal, _| {
+                    terminal.begin_snapshot(80, 24, false, true);
+                    assert!(terminal.screen().is_none());
+                });
+            });
+            assert_eq!(shift(window), before);
+        });
     }
 
     #[test]

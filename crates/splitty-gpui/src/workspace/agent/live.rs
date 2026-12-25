@@ -173,10 +173,11 @@ impl Live {
 
 #[cfg(all(test, feature = "ui-test-support"))]
 impl Live {
-    /// Title and state as its host knows them.
-    pub fn known(&self) -> (Option<String>, Option<String>) {
+    /// Title, state and text as its host knows them.
+    pub fn known(&self) -> (Option<String>, Option<String>, Option<String>) {
         let facts = self.facts.borrow().clone().unwrap_or_default();
-        (facts.title, facts.status.map(|report| report.state))
+        let state = facts.status.map(|report| report.state);
+        (facts.title, state, facts.screen)
     }
 }
 
@@ -438,8 +439,9 @@ impl Panel {
                 return;
             }
             let screen = self.live.terminal.update(cx, |t, _| t.screen());
+            // Without one the host still waits for it.
+            self.live.compared = screen.is_some().then(Instant::now);
             facts.screen = screen.map(|s| s.rows.join("\n"));
-            self.live.compared = Some(Instant::now());
         }
         if facts != old {
             self.live.facts.send_replace(Some(facts));

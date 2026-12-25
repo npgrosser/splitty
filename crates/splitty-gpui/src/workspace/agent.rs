@@ -1399,7 +1399,7 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
-    pub(super) fn test_facts(&self) -> (Option<String>, Option<String>) {
+    pub(super) fn test_facts(&self) -> (Option<String>, Option<String>, Option<String>) {
         self.live.known()
     }
 

@@ -44,7 +44,7 @@ pub(super) enum Write {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
-    /// Nothing was typed. It was not allowed any more.
+    /// Nothing was typed. It is not allowed, or not yet.
     Early,
     /// Nothing was typed.
     NotReady,
@@ -236,9 +236,16 @@ impl<'a> Line<'a> {
         }
     }
 
+    /// None for a screen without an input line. Nobody can tell while the
+    /// terminal lacks output.
     fn read(&self, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
-        let screen = self.screen(cx)?;
-        Ok(screen.and_then(|screen| prompt::find(self.cli, &screen)))
+        let Some(screen) = self.screen(cx)? else {
+            return Err(match self.begun.get() {
+                true => Refusal::Unsent,
+                false => Refusal::Early,
+            });
+        };
+        Ok(prompt::find(self.cli, &screen))
     }
 
     async fn until(
@@ -249,8 +256,18 @@ impl<'a> Line<'a> {
     ) -> Result<Option<Option<Prompt>>, Refusal> {
         let mut waited = Duration::ZERO;
         let mut lost = Duration::ZERO;
+        let mut blind = Duration::ZERO;
         loop {
-            let line = self.read(cx)?;
+            let Some(screen) = self.screen(cx)? else {
+                // Mostly the output is there sooner.
+                if blind >= ECHO {
+                    return Ok(None);
+                }
+                cx.background_executor().timer(POLL).await;
+                blind += POLL;
+                continue;
+            };
+            let line = prompt::find(self.cli, &screen);
             if done(line.as_ref()) {
                 return Ok(Some(line));
             }
@@ -464,6 +481,8 @@ pub(super) async fn take_back(
         .collect::<Vec<_>>();
     let found = |p: Option<&Prompt>| p.and_then(|p| queues.iter().position(|q| p.shows(q)));
     line.clear(cx).await?;
+    // The messages can be in the line from here on.
+    line.begun.set(true);
     line.press("up", false, cx)?;
     let shown = line.until(ACCEPT, cx, |p| found(p).is_some()).await?;
     let shown = shown.flatten();
