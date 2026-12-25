@@ -71,6 +71,8 @@ displayed commands** only after reading the exact command list.
   can show you its plan or report. Drag the tab to a side to read it beside
   the terminal. On Windows and macOS, **Run scripts** in the pane makes an
   HTML report interactive.
+- **Web pages.** `splitty open http://localhost:5173` shows a development server's
+  page in a pane, with its hot reload, also from an SSH host (Windows and macOS).
 - **Status.** A program can report whether it works, waits for you or is
   done; tabs, screens and host groups show it.
 - **Scratchpad.** Each terminal has one (Mod+J) for drafting the next prompt

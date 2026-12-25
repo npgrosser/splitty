@@ -7,16 +7,16 @@ A page pane shows a web page in the desktop app, above all the running applicati
 ## ADDED Requirements
 
 ### Requirement: Page Panes
-A page pane SHALL be a viewer pane (see `viewer-panes`) whose record names a page: a `text` source without `format` whose `page` is the page's address and whose `text` is the same address. The address MUST be an absolute `http` or `https` URL with a host, without user name and password, at most 4,096 bytes long and free of control characters and of the invisible formatting characters that a file's path must not have. The server SHALL reject an op with another `page` atomically, SHALL set `text` to the address, and SHALL keep `page` in snapshots. It SHALL announce `viewer-pages-v1` in `mux.welcome.capabilities`. A client SHALL open a page pane only on a server that announced it.
+A page pane SHALL be a viewer pane (see `viewer-panes`) whose record names a page: a `text` source without `format` whose `page` is `true` and whose `text` is the page's address. `open_viewer` SHALL name a page with the source `{"kind": "page", "address": <address>}`, and the server SHALL title the pane with the address's host, port and path. The address MUST be an absolute `http` or `https` URL with a host, without user name and password, at most 4,096 bytes long and free of whitespace, backslashes, control characters and the invisible formatting characters that a file's path must not have. The server SHALL reject an op with another address atomically and SHALL keep the address of a page in snapshots. It SHALL announce `viewer-pages-v1` in `mux.welcome.capabilities`. A client SHALL open a page pane only on a server that announced it.
 
-Without `newPaneId`, an op whose `page` a viewer pane of the screen already names SHALL be handled as for a file that is shown already (see `viewer-panes`, Reopening A File), and the window SHALL load the page again from that address.
+Without `newPaneId`, an op whose address a page pane of the screen already names SHALL be handled as for a file that is shown already (see `viewer-panes`, Reopening A File), and the window SHALL load the page again from that address.
 
 #### Scenario: A development server
-- **WHEN** a client sends `open_viewer` with a `text` source titled `localhost:5173` whose `page` is `http://localhost:5173/`
-- **THEN** the new viewer pane's record names that page, and its `text` is `http://localhost:5173/`
+- **WHEN** a client sends `open_viewer` with the source `{"kind": "page", "address": "http://localhost:5173/"}`
+- **THEN** the new viewer pane is titled `localhost:5173`, and its record is a `text` source with that address as `text` and `page` set
 
 #### Scenario: An address of another scheme
-- **WHEN** `open_viewer` carries the `page` `file:///etc/passwd`
+- **WHEN** `open_viewer` names the page `file:///etc/passwd`
 - **THEN** the op is rejected and the workspace is unchanged
 
 #### Scenario: A window that knows no pages
@@ -24,7 +24,7 @@ Without `newPaneId`, an op whose `page` a viewer pane of the screen already name
 - **THEN** the pane shows the address as text, and the rest of the screen works
 
 ### Requirement: The Address Belongs To The Pane's Machine
-In a page pane, an address whose host is `localhost`, a loopback address or the unspecified address SHALL mean the machine of the pane's server, in the record, in the pane's address field and in every message. For a pane of a host the window SHALL load such a page as `http://localhost:<local>` or its `https` form through the host's forward of that port, with path, query and fragment unchanged. Without a forward it SHALL open one first. When that forward is gone or gets another local port, the window SHALL load the page through the new one.
+In a page pane, an address whose host is `localhost` or a name below it, a loopback address or the unspecified address SHALL mean the machine of the pane's server, in the record, in the pane's address field and in every message. For a pane of a host the window SHALL load such a page through the host's forward of that port, from the address and port where the forward listens on the window's computer, with protocol, path, query, fragment and a name below `localhost` unchanged. Without a forward it SHALL open one first. When that forward gets another local port, the window SHALL load the page through it anew. When the forward ends, the page SHALL stay as it is, and the window SHALL open another one only once the page needs its server again.
 
 When a page of a host navigates to another port of `localhost`, the window SHALL NOT load it from its own machine but as a page of that port of the host.
 
@@ -41,7 +41,7 @@ When a page of a host navigates to another port of `localhost`, the window SHALL
 - **THEN** the pane shows `/docs` of port 8080 of `vm1`, whatever listens on port 8080 of the user's computer
 
 ### Requirement: Opening A Page
-A window SHALL offer to open a web address in a pane for a link in a terminal, a link in a chat and a port of its lists, beside opening it in the system browser, where the pane's server announced `viewer-pages-v1`. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer).
+Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, an address of `localhost` or another of the machine's own that an agent names in its chat, and a port in the list of the host whose screen is in view. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back.
 
 The user can enter another `http` or `https` address in the pane. The record keeps the address that the pane was opened with.
 

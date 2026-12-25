@@ -51,6 +51,25 @@ Rendered documents run no scripts and load nothing. In the app their links open 
 
 A viewer pane splits, stacks, floats and moves like a terminal. Splitting it opens a terminal in the file's folder.
 
+## Show a web page in a pane
+
+On Windows and macOS a pane can show a web page, above all the running application of your development server:
+
+```sh
+splitty open http://localhost:5173
+splitty open localhost:5173/admin
+```
+
+Or right-click a link in a terminal and choose **Open Link in Pane**, right-click an answer of an agent that names a `localhost` address, or choose the globe beside a port of the host you are looking at. The page opens as a tab in front of its terminal; drag it to a side to have both in view.
+
+It is the page itself, loaded from its server, so its hot reload works as in a browser. When the server does not listen yet, or restarts, the pane says so and shows the page as soon as it answers. The pane's bar goes back and forward, loads the page again, takes another address and opens the page in your browser.
+
+**On an SSH host** `localhost` means that host. The pane forwards the port by itself, also when the page leads to another port of the host. A page that a program on a host opens is loaded only after you choose **Open page**, once for each port while the app runs: it runs on your computer and can reach what your browser can. One thing works only where the port has the same number on your computer, which Splitty tries first: requests that a page makes to *another* port of `localhost` by itself, for example to an API.
+
+The page gets nothing of Splitty: no files except those that you pick for it, no terminals, no camera, microphone, location or notifications. Links that ask for a window open in your browser, and files are not saved. Logins last, in a store of its own for each host, and are not those of your browser. On Windows the browser's developer tools are in the page's context menu; on macOS use those of Safari. A page's `alert`, `confirm` and `prompt` do not appear on macOS, and a file input opens no dialog there.
+
+On Linux the pane shows the address and opens it in your browser.
+
 ## Review a document
 
 **Comments** in the viewer pane's bar opens its annotation panel. Select a passage, rendered or as source, and write a remark or a question in the panel; **Suggest change** adds a replacement for the passage (empty it to suggest deleting the passage), and **Comment only** takes it away again. `Ctrl+Enter` (`Cmd+Enter` on macOS) saves. Without a selection, the comment is a general comment on the whole document.

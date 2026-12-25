@@ -25,9 +25,9 @@ An earlier version showed web applications through a proxy on Splitty's own orig
 
 ### The record is a text with an address
 
-A page is a `text` document whose record also has `page`, its address: `{"kind": "text", "title": "localhost:5173", "text": "http://localhost:5173/", "page": "http://localhost:5173/"}`. A new `kind` would be the obvious choice, but a window that does not know a `kind` refuses the whole Screen, and a service that finds an unknown one in its stored workspace starts with an empty one. As it is, an older window shows the address as text, and an older service keeps the pane as that text.
+In the record a page is a `text` document whose text is its address, marked with `page`: `{"kind": "text", "title": "localhost:5173", "text": "http://localhost:5173/", "page": true}`. A `kind` of its own would be the obvious choice, but a window that does not know a `kind` refuses the whole Screen, and a service that finds an unknown one in its stored workspace starts with an empty one. As it is, an older window shows the address as text, and an older service keeps the pane as that text.
 
-The service checks the address and sets `text` to it. `viewer-pages-v1` says that a service keeps `page`; without it neither the CLI nor a window opens one.
+`open_viewer` does use a kind of its own, `{"kind": "page", "address": "http://localhost:5173/"}`. There a refusal is what is wanted: a service that knows no pages rejects the op instead of opening a text, and the CLI can say so without asking for capabilities first. The service checks the address and makes the title from it. Windows look for `viewer-pages-v1` before they offer to open a page.
 
 ### `localhost` means the machine of the pane
 
@@ -45,13 +45,15 @@ A page may load anything from anywhere, as in a browser. The window refuses:
 
 - every bridge between page and app: host objects, messages, scripts of the app in the page;
 - new windows. A link that asks for one opens in the system browser, at a click only;
-- downloads, printing by itself, and programs of other schemes;
+- downloads, and programs of other schemes;
 - camera, microphone, location, notifications, screen content, and reading the clipboard. Writing to it is allowed at a click;
 - navigation to anything but `http` and `https`.
 
+What an engine offers by itself stays: on Windows a page's dialogs, its choice of a file, the engine's own page for an error such as a certificate, and its developer tools. WKWebView has none of these unless the app adds them. There a page's `confirm` is answered with no, an error is named by the pane, and the tools are those of Safari. That is a limit to be named, not a decision.
+
 ### Every host has a store of its own
 
-Cookies do not know ports, and everything a window shows of its hosts lives on `localhost`. With one store the page of one host could read the login of another. So each host has a profile of its own, and this computer has one. Profiles stay when the app ends, so that a login lasts.
+Cookies do not know ports, and everything a window shows of its hosts lives on `localhost`. With one store the page of one host could read the login of another. So each host has a profile of its own, and this computer has one. Profiles stay when the app ends, so that a login lasts. macOS keeps named stores since version 14; before that each lasts until the app ends.
 
 ### What a program opens on a host waits for a click
 

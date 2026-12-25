@@ -301,7 +301,7 @@ explains the design, `access-control` and `viewer-panes` the guarantees.
   update of the engine has added and `PERMISSIONS_POLICY` does not name. The window tests (`running/tests.rs`) use an engine
   that only notes what it is told.
 - Windows: an engine folder is shared by the app's processes and wants the same
-  arguments from each. Change `FOLDER` together with `ENGINE_ARGUMENTS`.
+  arguments from each. Change an `Engine`'s folder together with its arguments.
 - macOS: WebRTC is turned off by a switch that WebKit does not document. A
   version without it runs no document and says so.
 - Limits: nothing on Linux. A document cannot be annotated while it runs. A
@@ -311,6 +311,21 @@ explains the design, `access-control` and `viewer-panes` the guarantees.
   version of the document starts at its top.
 - Not verified by hand: macOS. CI runs the engine test there, which shows that a
   document stays isolated.
+
+## Web pages in panes
+
+A page pane shows a web page in the same engines, with rules of its own
+(`web_view/windows/page.rs`, `web_view/macos/page.rs`).
+[Architecture](architecture.md#viewer-panes) explains the design, `page-panes` and
+`access-control` the guarantees.
+
+- The same engine test covers it, with a small development server of its own
+  (`tests/web_view/pages.rs`): live reload over a WebSocket, a login for each host
+  apart, a server that comes late, another port of a host, and what is refused. The
+  window tests are in `workspace/viewer/page/tests.rs`.
+- Limits: nothing on Linux. On macOS a page's dialogs and its file input do not open,
+  and the store of a host lasts only from macOS 14 on. A page's own requests to another
+  port of `localhost` reach the window's computer, as in the system browser.
 
 ## Architecture boundaries and recent regression lessons
 
