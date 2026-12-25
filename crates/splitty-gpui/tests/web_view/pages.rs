@@ -317,7 +317,10 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
     let live = json!({"live": true, "done": true});
     wrong.extend(comes_to(&page.window, cx, &live).await.err());
     page.events.borrow_mut().clear();
-    late.tell(&format!("location.href = '{}'", own.address("/docs").as_str()));
+    late.tell(&format!(
+        "location.href = '{}'",
+        own.address("/docs").as_str()
+    ));
     wrong.extend(page.hears(cx, leads()).await.err());
 
     // Its way has ended, so what listens there now is not its server.

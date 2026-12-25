@@ -386,6 +386,31 @@ fn retained_failed_catalog_cannot_admit_new_reference_but_keeps_existing_navigat
     assert_eq!(window.shown_key(), Some(retained));
 }
 
+/// page-panes, Page Controls (The host comes back): nobody takes a pane for gone
+/// before each of the Screens has arrived that the host still has.
+#[test]
+fn panes_are_known_once_every_screen_of_a_host_is_back() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let id = remote(&mut window, "panes.test");
+    catalog(&mut window, id, &["a", "b", "c"]);
+    let knows = |window: &WindowWorkspace| window.source(id).unwrap().knows_its_panes();
+    for screen in ["a", "b", "c"] {
+        open(&mut window, id, screen);
+        assert!(!knows(&window));
+        snapshot(&mut window, id, screen, 0).unwrap();
+        assert!(knows(&window));
+    }
+    window.ui_test_reconnecting(id).unwrap();
+    assert!(knows(&window), "it still shows what it had");
+    window.ui_test_reached(id).unwrap();
+    catalog(&mut window, id, &["a", "b"]); // c has ended meanwhile.
+    for (screen, is_known) in [("a", false), ("b", true)] {
+        assert!(!knows(&window));
+        snapshot(&mut window, id, screen, 0).unwrap();
+        assert_eq!(knows(&window), is_known);
+    }
+}
+
 #[test]
 fn reconnect_keeps_valid_tab_and_focus_choices_but_revokes_routes_and_old_revisions() {
     fn layout(revision: u64, keep_right: bool) -> serde_json::Value {

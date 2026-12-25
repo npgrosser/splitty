@@ -353,6 +353,9 @@ fn a_page_lives_as_long_as_its_forward() {
         assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
         assert!(pane.asked().is_empty());
 
+        // The wait for its server ends with it.
+        pane.happens(PageEvent::Answers(false));
+        assert!(pane.is_shown("page-waiting"));
         pane.forward("[]");
         assert!(Document::all().is_empty());
         assert!(pane.is_shown("page-stopped"));
@@ -369,6 +372,7 @@ fn a_page_lives_as_long_as_its_forward() {
         );
         pane.forward(&way);
         assert_eq!(pane.loaded(), [SHOP]);
+        assert!(!pane.is_shown("page-waiting"));
 
         // Also where nobody looks.
         pane.window.update(|_, cx| {
