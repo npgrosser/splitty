@@ -409,6 +409,14 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
     for chat in [&mut one, &mut two] {
         assert!(!chat.writes("Now: One two").await.writing[0].cut);
     }
+    // Another state comes first with what the last frame had.
+    let mut waits = session.clone();
+    waits.state.status = agentctl_protocol::Status::Waiting;
+    fake.upsert(waits.clone());
+    let state = |frame: &Arc<Frame>| frame.selected().map(|s| s.state.status);
+    let early = one.until(|f| state(f) == Some(waits.state.status)).await;
+    assert_eq!(early.writing[0].text, "Now: One two");
+    fake.upsert(session.clone());
     // The service starts again. What was written meanwhile is unknown.
     let again = fake.write_live();
     drop(text);

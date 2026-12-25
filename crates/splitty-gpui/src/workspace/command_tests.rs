@@ -3081,6 +3081,69 @@ impl Chat {
     }
 }
 
+fn writing(id: &str, text: &str) -> splitty_client_core::agent::Writing {
+    splitty_client_core::agent::Writing {
+        id: id.into(),
+        text: text.into(),
+        cut: false,
+    }
+}
+
+/// The first frame shows what the host had before the rest, the next one what
+/// the agent has written since.
+#[test]
+fn a_growing_answer_goes_on_after_a_rest() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        let block = "One line of the answer.\n\n".repeat(80);
+        chat.answer(window, |f| f.writing = vec![writing("m", &block)]);
+        assert!(window.debug_bounds("agent-body-m").is_some());
+        chat.leave(window, &view);
+        chat.come_back(window, &view);
+        assert!(window.debug_bounds("agent-body-m").is_some(), "as it was");
+        chat.answer(window, |_| {});
+        assert!(window.debug_bounds("agent-body-m").is_some());
+        chat.answer(window, |f| {
+            let mut entry = f.entries.last().unwrap().clone();
+            (entry.id, entry.text) = ("record".into(), format!("{block}The end"));
+            entry.author.kind = agentctl_protocol::AuthorKind::Assistant;
+            entry.role = Some(agentctl_protocol::ConversationRole::Assistant);
+            f.entries.push(entry);
+            f.writing = vec![writing("n", "The next one")];
+        });
+        assert!(window.debug_bounds("agent-body-m").is_none());
+        assert!(window.debug_bounds("agent-ellipsis-record").is_none());
+        let record = window.debug_bounds("agent-body-record").unwrap();
+        let next = window.debug_bounds("agent-body-n").unwrap();
+        assert!(record.bottom() < next.top());
+        assert!(window.update(|_, cx| chat.panel.read(cx).at_end()));
+    });
+}
+
+#[test]
+fn a_message_that_waits_stays_below_a_growing_answer() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, |f| f.writing = vec![writing("m", "One")]);
+        window.simulate_keystrokes("h i enter");
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        chat.leave(window, &view);
+        assert!(
+            chat.requests.try_recv().is_err(),
+            "the message is under way"
+        );
+        for text in ["One\ntwo", "One\ntwo\nthree"] {
+            chat.answer(window, |f| f.writing = vec![writing("m", text)]);
+        }
+        chat.look(window, &view);
+        pass(window, 0);
+        let answer = window.debug_bounds("agent-body-m").unwrap();
+        let waits = window.debug_bounds("agent-pending").unwrap();
+        assert!(answer.bottom() < waits.top());
+    });
+}
+
 #[test]
 fn a_chat_that_returns_sends_only_after_the_check() {
     with_view(|window, view| {
