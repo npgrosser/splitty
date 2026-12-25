@@ -1,10 +1,9 @@
 # page-panes Specification
 
 ## Purpose
-
 A page pane shows a web page in the desktop app, above all the running application of a development server in another pane. The page is loaded from its own address by the system's web engine and gets nothing of Splitty.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Page Panes
 A page pane SHALL be a viewer pane (see `viewer-panes`) whose record names a page: a `text` source without `format` whose `page` is `true` and whose `text` is the page's address. `open_viewer` SHALL name a page with the source `{"kind": "page", "address": <address>}`, and the server SHALL title the pane with the address's host, port and path and give it the working directory of its origin, the terminal pane that it was opened from. The address MUST be an absolute `http` or `https` URL whose host is a name of ASCII letters, digits, `-`, `_` and `.` or an IP address, with a port from 1 to 65535 or none, without user name and password, at most 4,096 bytes long and free of whitespace, backslashes, control characters and the invisible formatting characters that a file's path must not have. The server SHALL reject an op with another address atomically. It SHALL keep the address of a page in the snapshots for windows, and SHALL leave it out of the control API's answers, where the title names the page (see `access-control`, Viewer Documents Stay With Their Connection). It SHALL announce `viewer-pages-v1` in `mux.welcome.capabilities`. A client SHALL open a page pane only on a server that announced it. Where a record names an address that the client cannot read, the pane SHALL say so and load nothing.
