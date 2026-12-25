@@ -26,4 +26,27 @@
 ## 4. Completion
 
 - [ ] 4.1 Independent review by a non-builder from a different model family, with the lead's decisions and one recheck of confirmed blockers.
+  - Review (2026-12-25): GPT-6.3 Astra, effort high, of another model family than the builder. Revision 552875ce. It read the change against `main` and wrote its own probes for the reducer, the client model and the view. Verdict: changes required, eight findings, six of them reproduced. No change of a message or of stored data, and no document that comes forward only because its Screen has a new revision. Not covered: mixed versions as real processes.
+  - Decision of the lead: all eight are corrected in this change, each with a test that failed before.
+
+  | Finding | Severity | Correction |
+  | --- | --- | --- |
+  | 1. A late answer to a review takes the keyboard from another terminal | high | the worker brings the terminal back, the keyboard follows only from the document |
+  | 2. Closing a document gives the keyboard to another group | high | it stays in its group |
+  | 3. A remark is written, and another pane counts as written in; the palette loses the keyboard to a document that arrives | high | the fields for remarks select their pane, the palette and panels with a field keep the keyboard |
+  | 4. A change of the file during the first read is missing in the review | high | a read that failed for that reason counts |
+  | 5. A waiting document loses its mark on another Screen | medium | the mark goes along |
+  | 6. A document that is in front only because it is first gives way to the wrong tab | medium | the first tab counts as the active one |
+  | 7. Delete does not count as writing | medium | it does |
+  | 8. A test of the control router expected the old default | medium | adapted |
+
+  - Not as proposed for 3: a click on the document itself leaves the keyboard with the terminal, because a click on the bar above it has to.
+  - Recheck (2026-12-25): the same reviewer, revision 958d98aa. Seven of eight are solved, 4 only in part, and the corrections had caused three new problems, all reproduced. Their common cause was that the worker acted in the middle of an event, before the state it brings.
+
+  | Finding | Severity | Correction |
+  | --- | --- | --- |
+  | 4. The failed read arrives before the window has looked at the review | high | the failure notes the review itself |
+  | 9. An answer that arrives while the Screens of a host are read anew does not bring the terminal back | high | it is kept until they are read |
+  | 10. The connection ends when the service cannot be told which tab is in front | high | the window shows the tab, the service hears of it later |
+  | 11. A mark that was cleared comes back on another Screen | medium | marks are noted before each event, not after the last one |
 - [ ] 4.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

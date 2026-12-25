@@ -696,40 +696,57 @@ fn local_metadata_nudge_reads_its_screen_as_before() {
     assert!(!model.screen("a").unwrap().metadata_pending);
 }
 
+/// The state `revision` of a Screen in which `v`, a document of the terminal
+/// `p`, is a tab like the others.
+fn with_document(id: &str, panes: &[&str], revision: u64) -> Value {
+    let mut event = snap(id, panes);
+    let screen = &mut event["screen"];
+    screen["revision"] = json!(revision);
+    if panes.contains(&"v") {
+        screen["panes"]["v"] = json!({"id": "v", "role": "viewer", "viewer": {
+            "source": {"kind": "file", "path": "/plan.md"},
+            "originPaneId": "p", "revision": 1}});
+        screen["sessions"].as_object_mut().unwrap().remove("s-v");
+    }
+    event
+}
+
+/// The document `v` has arrived in front of `p`, while `written` are written in.
+fn with_arrival(written: &[&str]) -> SourceWorkspace {
+    let mut model = model();
+    let mut opened = with_document("a", &["p", "q", "v"], 3);
+    opened["screen"]["root"]["activePaneId"] = json!("v");
+    model.apply_snapshot(model.connection_id, &opened).unwrap();
+    let written: Vec<_> = written.iter().map(|pane| model.pane_key(pane)).collect();
+    model.show_arrivals(&written);
+    model
+}
+
 /// viewer-panes, A Document Comes To The Front: a document that waits keeps its
 /// mark on another Screen, whether the window hears of the move in two steps or
-/// in one.
+/// in one. One that was in front or is in front there has none.
 #[test]
 fn a_waiting_document_takes_its_mark_to_another_screen() {
-    let state = |id: &str, panes: &[&str], revision: u64| {
-        let mut event = snap(id, panes);
-        let screen = &mut event["screen"];
-        screen["revision"] = json!(revision);
-        if panes.contains(&"v") {
-            screen["panes"]["v"] = json!({"id": "v", "role": "viewer", "viewer": {
-                "source": {"kind": "file", "path": "/plan.md"},
-                "originPaneId": "p", "revision": 1}});
-            screen["sessions"].as_object_mut().unwrap().remove("s-v");
-        }
-        event
-    };
-    for (at_once, is_beside) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut model = model();
+    let cases = [false, true].map(|at_once| ["behind", "beside", "seen"].map(|it| (at_once, it)));
+    for (at_once, case) in cases.into_iter().flatten() {
+        let mut model = with_arrival(&["p"]);
         let connection = model.connection_id;
-        let mut opened = state("a", &["p", "q", "v"], 3);
-        opened["screen"]["root"]["activePaneId"] = json!("v");
-        model.apply_snapshot(connection, &opened).unwrap();
-        model.show_arrivals(&[model.pane_key("p")]);
         assert!(model.document_waits("v"));
-
-        let mut there = state("b", &["r", "v"], 3);
-        if is_beside {
+        // An event that moves nothing.
+        model.note_marks();
+        if case == "seen" {
+            for front in ["v", "p"] {
+                model.models.get_mut("a").unwrap().select_tab(front);
+            }
+        }
+        let mut there = with_document("b", &["r", "v"], 3);
+        if case == "beside" {
             let slot =
                 |pane: &str| json!({"type": "slot", "id": format!("of-{pane}"), "paneIds": [pane]});
             there["screen"]["root"] = json!({"type": "split", "id": "root", "axis": "horizontal",
                 "sizes": [0.5, 0.5], "children": [slot("r"), slot("v")]});
         }
-        let moved = [state("a", &["p", "q"], 4), there];
+        let moved = [with_document("a", &["p", "q"], 4), there];
         if at_once {
             let mut refresh = WorkspaceRefresh::default();
             opening(&mut refresh, &mut model, &["a", "b"]);
@@ -738,22 +755,46 @@ fn a_waiting_document_takes_its_mark_to_another_screen() {
                     .apply_snapshot(&mut model, connection, state)
                     .unwrap();
             }
+            model.note_marks();
             ending(&mut refresh, &mut model, &["a", "b"]);
             model.show_arrivals(&[]);
         } else {
             for state in &moved {
+                model.note_marks();
                 model.apply_snapshot(connection, state).unwrap();
                 model.show_arrivals(&[]);
             }
         }
         assert_eq!(model.screen_for("v"), Some("b"));
-        assert_eq!(model.document_waits("v"), !is_beside, "at once: {at_once}");
-
-        // Once it was in front there, the mark does not come back.
-        for front in ["v", "r"] {
-            model.models.get_mut("b").unwrap().select_tab(front);
-            model.show_arrivals(&[]);
-        }
-        assert!(!model.document_waits("v"));
+        let waits = model.document_waits("v");
+        assert_eq!(waits, case == "behind", "{case}, at once: {at_once}");
     }
+}
+
+/// viewer-panes, A Document Comes To The Front: an answer that arrives while the
+/// Screens are read anew brings the terminal back afterwards.
+#[test]
+fn an_answered_document_gives_way_after_a_refresh() {
+    let mut model = with_arrival(&[]);
+    let shown = |model: &SourceWorkspace| {
+        let screen = model.screen("a").unwrap();
+        screen.displayed_panes().join(" ")
+    };
+    assert_eq!(shown(&model), "v");
+    let connection = model.connection_id;
+    let mut refresh = WorkspaceRefresh::default();
+    opening(&mut refresh, &mut model, &["a", "b"]);
+    model.review_accepted("v");
+    let mut told = 0;
+    assert!(!model.uncover_terminals(|_| told += 1));
+    for state in [with_document("a", &["p", "q", "v"], 4), snap("b", &["r"])] {
+        refresh
+            .apply_snapshot(&mut model, connection, &state)
+            .unwrap();
+    }
+    ending(&mut refresh, &mut model, &["a", "b"]);
+    assert_eq!(shown(&model), "v");
+    assert!(model.uncover_terminals(|_| told += 1));
+    assert_eq!((shown(&model).as_str(), told), ("p", 1));
+    assert!(!model.uncover_terminals(|_| told += 1), "once");
 }

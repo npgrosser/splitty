@@ -85,39 +85,54 @@ fn a_review_asked_for_before_the_first_read_is_about_what_that_read_brings() {
 
 #[test]
 fn a_document_that_changes_under_its_first_read_is_not_the_one_to_review() {
-    with_view(|window, view| {
-        let _commands = setup(window, &view, waiting(side_by_side()));
-        assert!(!changed(window, &view));
-        let failed = |code: &str| ViewerContent::Failed {
-            code: code.into(),
-            error: String::new(),
-        };
-        let document = ViewerContent::Document {
-            version: "2".into(),
-            bytes: b"# Another plan".to_vec().into(),
-        };
-        for (content, is_changed) in [
-            (failed("busy"), false),
-            (failed("changed"), true),
-            (document, true),
-        ] {
-            window.update(|_, cx| {
-                view.update(cx, |view, cx| {
-                    let source = view.selected_model().unwrap().source_token();
-                    let pane = "p1".into();
-                    view.viewer_update(
-                        ViewerUpdate {
-                            source,
-                            pane,
+    let failed = |code: &str| ViewerContent::Failed {
+        code: code.into(),
+        error: String::new(),
+    };
+    // The read can fail before the window has looked at the review.
+    for is_early in [false, true] {
+        with_view(|window, view| {
+            let _commands = setup(window, &view, waiting(side_by_side()));
+            window.update(|_, cx| view.update(cx, |view, cx| view.sync_viewers(cx)));
+            let arrive = |window: &mut VisualTestContext, content| {
+                window.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        let update = ViewerUpdate {
+                            source: view.selected_model().unwrap().source_token(),
+                            pane: "p1".into(),
                             content,
-                        },
-                        cx,
-                    );
+                        };
+                        view.viewer_update(update, cx);
+                    })
+                });
+            };
+            if !is_early {
+                assert!(!changed(window, &view));
+                arrive(window, failed("busy"));
+                assert!(!changed(window, &view));
+            }
+            let document = |version: &str| ViewerContent::Document {
+                version: version.into(),
+                bytes: b"# Another plan".to_vec().into(),
+            };
+            arrive(window, failed("changed"));
+            arrive(window, document("2"));
+            assert!(changed(window, &view), "early: {is_early}");
+
+            // What the next review is about was read before it changed.
+            window.update(|_, cx| {
+                view.update(cx, |view, _| {
+                    show(view.model.as_mut().unwrap(), side_by_side(), 4, "wait-2");
                 })
             });
-            assert_eq!(changed(window, &view), is_changed);
-        }
-    });
+            assert!(!changed(window, &view));
+            arrive(window, failed("changed"));
+            arrive(window, document("2"));
+            assert!(!changed(window, &view), "it is that version again");
+            arrive(window, document("3"));
+            assert!(changed(window, &view));
+        });
+    }
 }
 
 /// viewer-panes, A Document Comes To The Front: remarks are written in the

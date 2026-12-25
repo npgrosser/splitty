@@ -141,11 +141,14 @@ fn excerpt(text: &str, limit: usize) -> String {
 
 impl ViewerPane {
     /// The document changed under its first read. What the next one brings is
-    /// not what a waiting review was asked for.
-    pub(super) fn changed_while_read(&mut self) {
-        if let Some((_, version @ None)) = &mut self.wait_seen {
+    /// not what the review `wait` was asked for.
+    pub(super) fn changed_while_read(&mut self, wait: Option<String>) {
+        let known = self.wait_seen.as_ref();
+        let has_version =
+            known.is_some_and(|(id, version)| Some(id) == wait.as_ref() && version.is_some());
+        if !has_version {
             // The name that no version has.
-            *version = Some(String::new());
+            self.wait_seen = wait.map(|id| (id, Some(String::new())));
         }
     }
 }

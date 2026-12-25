@@ -1312,10 +1312,13 @@ impl SourceRuntime {
         let mut terminated = None;
         self.viewers
             .event(&self.client, source, &event, &mut out.updates);
-        for update in &out.updates {
-            if let (Update::ReviewAnswered(answer), Some(model)) = (update, &mut model) {
-                if answer.accepted && model.uncover_terminal(&self.client, &answer.pane)? {
-                    out.changed = true;
+        if let Some(model) = &mut model {
+            model.note_marks();
+            for update in &out.updates {
+                if let Update::ReviewAnswered(answer) = update {
+                    if answer.accepted {
+                        model.review_accepted(&answer.pane);
+                    }
                 }
             }
         }
@@ -1777,6 +1780,13 @@ impl SourceRuntime {
         if let Some(model) = model.as_mut().filter(|_| delta.snapshot_changed) {
             let now = std::time::Instant::now();
             model.show_arrivals(&self.window_presence.written(now));
+        }
+        if let Some(model) = &mut model {
+            out.changed |= model.uncover_terminals(|screen| {
+                // The window shows it in any case. A connection without room
+                // must not end because the service has not heard of it.
+                let _ = screen.sync_selected_tabs(&self.client);
+            });
         }
         // Attachment changes are reconciled below. Queue pressure
         // must not discard a route or close the owned connection.
@@ -3842,6 +3852,23 @@ mod tests {
             .await;
 
         drop(program);
+        // The same where the service cannot be told of it.
+        let connection = shown.token.connection_id();
+        let answered = serde_json::json!({
+            "type": "viewer.review_answered", "paneId": document[0],
+            "waitId": "wait-2", "accepted": true,
+        });
+        let answered = Event::ui_test_json(connection, &answered).await.unwrap();
+        let mut model = shown.window.source_mut(id).unwrap();
+        model.select_tab(&document[0]);
+        drop(model);
+        let other = service.connect().await.unwrap();
+        let client = std::mem::replace(&mut shown.source.client, other);
+        let effects = shown.source.event(&mut shown.window, Box::new(answered));
+        assert!(effects.unwrap().changed);
+        let model = shown.window.source(id).unwrap();
+        assert_eq!(model.displayed_panes(), [terminal.as_str()]);
+        client.finish().await.unwrap();
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);
@@ -4051,14 +4078,20 @@ mod tests {
         assert_eq!(shown.stty_settled("FIRST", (50, 15)).await, (50, 15));
         let session = shown.session.clone();
         let count = shown.snapshots.len();
-        shown
-            .source
-            .client
-            .input(&session, "while :; do echo splitty; done\n")
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        shown.source.client.input(&session, "\x03").unwrap();
-        assert_eq!(shown.stty("AFTER").await, (50, 15));
+        // How much a second brings depends on what else the machine does.
+        for seconds in [1, 2, 4, 8] {
+            shown
+                .source
+                .client
+                .input(&session, "while :; do echo splitty; done\n")
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+            shown.source.client.input(&session, "\x03").unwrap();
+            assert_eq!(shown.stty("AFTER").await, (50, 15));
+            if shown.snapshots.len() > count {
+                break;
+            }
+        }
         assert!(shown.snapshots.len() > count, "no state after the gap");
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();

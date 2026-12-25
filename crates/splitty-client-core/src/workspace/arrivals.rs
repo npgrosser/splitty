@@ -114,9 +114,9 @@ impl ScreenModel {
     }
 }
 
-/// The documents that wait on the Screens of a source, each with its Screen.
-/// One that moves to another Screen keeps its mark, though the two Screens
-/// report it one after the other.
+/// The documents that waited on the Screens of a source before its last event,
+/// each with its Screen. One that moves to another Screen keeps its mark, though
+/// the two Screens can report it one after the other.
 #[derive(Clone, Default)]
 pub(super) struct Marks(Vec<(String, String)>);
 
@@ -124,28 +124,33 @@ impl Marks {
     /// More of them are not remembered while no Screen has them.
     const LIMIT: usize = 64;
 
-    /// Give the marks that a Screen has lost to the Screen that has the
-    /// document now.
-    pub(super) fn follow(&mut self, screens: &mut HashMap<String, ScreenModel>) {
-        let is_on = |screens: &HashMap<String, ScreenModel>, id: &str, document: &str| {
-            let screen = screens.get(id).and_then(ScreenModel::snapshot);
-            screen.is_some_and(|screen| find_slot(screen, document).is_some())
-        };
-        let mut lost = std::mem::take(&mut self.0);
-        lost.retain(|(id, document)| {
-            !is_on(screens, id, document)
-                && !screens
-                    .values_mut()
-                    .any(|screen| screen.take_mark(document))
-        });
-        lost.truncate(Self::LIMIT);
+    /// Take in what waits, before a state of the service can move it.
+    pub(super) fn note(&mut self, screens: &HashMap<String, ScreenModel>) {
+        self.0
+            .retain(|(id, document)| !is_on(screens, id, document));
+        self.0.truncate(Self::LIMIT);
         for (id, screen) in screens {
             let waiting = screen.waiting.iter();
             self.0
                 .extend(waiting.map(|document| (id.clone(), document.clone())));
         }
-        self.0.extend(lost);
     }
+
+    /// Give the marks that a Screen has lost to the Screen that has the
+    /// document now. The others wait for it.
+    pub(super) fn follow(&mut self, screens: &mut HashMap<String, ScreenModel>) {
+        self.0.retain(|(id, document)| {
+            !is_on(screens, id, document)
+                && !screens
+                    .values_mut()
+                    .any(|screen| screen.take_mark(document))
+        });
+    }
+}
+
+fn is_on(screens: &HashMap<String, ScreenModel>, id: &str, document: &str) -> bool {
+    let screen = screens.get(id).and_then(ScreenModel::snapshot);
+    screen.is_some_and(|screen| find_slot(screen, document).is_some())
 }
 
 #[cfg(test)]

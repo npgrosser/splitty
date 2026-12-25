@@ -430,6 +430,7 @@ impl Workspace {
             })
             .and_then(|entry| entry.viewer.as_ref())
             .map(|viewer| describe(&viewer.source));
+        let wait = self.viewer_wait(&key).map(|(id, _)| id);
         let Some(entry) = self
             .viewers
             .get_mut(&key)
@@ -442,7 +443,7 @@ impl Workspace {
             ViewerContent::Unchanged => {}
             ViewerContent::Failed { code, error } => {
                 if code == "changed" {
-                    entry.changed_while_read();
+                    entry.changed_while_read(wait);
                 }
                 entry.shown = None;
                 entry.version = None;

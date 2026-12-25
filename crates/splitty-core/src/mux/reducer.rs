@@ -4934,7 +4934,7 @@ mod tests {
         assert_eq!(slot_of(&state, &p1), own, "still the terminal's own tabs");
 
         let (state, beside) = open(state, "right", "/home/me/app/log.txt");
-        assert_eq!(slot_of(&state, &beside).0, [beside.clone()]);
+        assert_eq!(slot_of(&state, &beside).0, std::slice::from_ref(&beside));
         assert_eq!(slot_of(&state, &p1), own, "the terminal's tabs stay");
         for placement in ["tab", "right", "left", "above", "below"] {
             let path = format!("/home/me/app/{placement}.md");
