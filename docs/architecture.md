@@ -216,6 +216,27 @@ later. If the composer holds a draft of another conversation, the message goes
 to the draft of its own. A message that the terminal has received stays in the
 chat until the history shows it, up to 32 of them.
 
+**A lost host.** A chat outlasts the connection to its host
+(`workspace/agent/link.rs`). At the end of the connection it gives up its
+subscription and keeps everything else. When its terminal is attached again with
+the same shell, it gets a subscription on the new connection and returns as from
+a rest. The helper there has just started, so its first answers say less than
+the page and do not count (`knows_less`). A question that was on display is the
+one exception to the rule above: it stays there with the keyboard, and what is
+entered goes nowhere until the host has confirmed it. A message is typed over one
+connection only (`Line::check` in `typing.rs`), which the terminal numbers. When
+that ends the message waits once more, and the next attempt first removes what the
+line shows of it. If Enter was pressed already, the line decides after the return
+(`has_taken`): it is empty once the CLI has taken a message. While a host does not
+answer (`Terminal::is_silent`), the time for an echo stands still.
+The strip and the marks of agents read what a host has said last
+(`note_agents` in `menu.rs`). For two seconds after its return a host adds to that
+and takes nothing away. A
+chat of the own machine loses only its helper, on Windows a process of its own:
+`workspace/agent/helper.rs` starts another one, gives up after five that ended at
+once, and starts none once the service of the machine has ended. The helper of a
+host is a part of its connection and is not started again without it.
+
 **Another window.** A terminal view goes to another window as it is
 (`windows.rs`). The panel of a chat is bound to its window by its input fields
 and tasks. So the old window leaves the drafts, their images and the messages
@@ -1477,7 +1498,7 @@ The hub's private `hub::catalog` persists `remote-catalog.json`. Windows submit 
 
 The app cannot see whether the hub's link to a host is silent, since its own link ends at the hub. So the relay (`hub::native`) sends `remote.silent` in the stream of that host, and `WindowWorkspace::silence` says who does not answer.
 
-A host that is lost and reached again changes its windows once. The worker binds the new connection to an empty workspace and keeps the one of the lost connection beside it (`RemoteSource::last`) until every Screen of the new one is there (`show_current`). Every command is checked against the current workspace. Only `WindowWorkspace::presented`, which makes the model for a window, shows the last one, as a host that is being reached again. Which Screens a window has open and which tab it shows are its own choice, also in that picture, and go along. The terminals are attached after the change. In the window, a view whose pane and session are still there goes over to the new connection (`Terminal::lose`, `rejoin`): it takes no input until its state has arrived, which is built beside the old picture as after left-out output. A document goes over the same way and is read again with the version that it has. `workspace::host_sign` says what the window waits for, over the content and only once a host has been away for half a second or something is typed.
+A host that is lost and reached again changes its windows once. The worker binds the new connection to an empty workspace and keeps the one of the lost connection beside it (`RemoteSource::last`) until every Screen of the new one is there (`show_current`). Every command is checked against the current workspace. Only `WindowWorkspace::presented`, which makes the model for a window, shows the last one, as a host that is being reached again. Which Screens a window has open and which tab it shows are its own choice, also in that picture, and go along. A document that a program has shown in the meantime differs between the two and arrives with the change (`ScreenModel::note_missed`). The terminals are attached after the change. In the window, a view whose pane and session are still there goes over to the new connection (`Terminal::lose`, `rejoin`): it takes no input until its state has arrived, which is built beside the old picture as after left-out output. A document goes over the same way and is read again with the version that it has. `workspace::host_sign` says what the window waits for, over the content and only once a host has been away for half a second or something is typed.
 
 The native client retains explicit remote Screen references, reconnects at once after a connection that has lasted and else with bounded backoff, and marks absent IDs as missing. Detach and window close preserve host sessions; deliberate Terminate sends `close_screen`. Host metadata and the window's connection demand are described below.
 

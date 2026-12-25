@@ -292,8 +292,18 @@ your messages and may ask you to pick the history. `ssh` typed into a local
 shell gives no access to the records of the other machine. Remote macOS hosts
 have no chat yet.
 
-If the helper or the host connection fails, the terminal keeps working and the
-history returns after a reconnect.
+When the connection to a host is lost, its chats keep their page and everything
+you have written. You can go on reading and writing. A message that you send
+meanwhile goes out once the host is back with the same conversation, for up to a
+minute. After that, or if anything has changed, it is in the composer again. If
+the connection ends while a message is on its way, Splitty finds out after the
+return whether it has arrived. Where that is not possible, the message comes back
+with a note: check the history before you send it again. A question of the agent
+stays on display, but takes no answer until the host is back.
+
+If only the helper fails, the terminals keep working. Splitty starts it again,
+and the chats go on with it. After five failed attempts they offer **Try again**.
+On an SSH host the history returns with the next connection.
 
 ## Limits
 

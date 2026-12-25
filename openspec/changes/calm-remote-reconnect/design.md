@@ -46,9 +46,35 @@ Until then the terminal does not count as up to date. No chat reads its screen, 
 
 ### A chat goes over as after a rest
 
-The panel stays with everything that is written in it. When its host is lost it gives up its subscription, and with the terminal it gets a new one on the new connection. What follows is the return of a chat that has rested: the last page is painted, the host is asked for the conversation, and a waiting message goes out when the ticket still fits (`chat-ready-when-shown`). A conversation that was picked by hand is picked again. A message that was being typed when the connection was lost comes back as a draft that needs a click, because it can have arrived.
+The panel stays with everything that is written in it. When its host is lost it gives up its subscription (`agent/link.rs`: `Link`), and with the terminal it gets a new one on the new connection. What follows is the return of a chat that has rested: the last page is painted, the host is asked for the conversation, and a waiting message goes out when the ticket still fits (`chat-ready-when-shown`). A conversation that was picked by hand is picked again. A chat out of sight asks its host only when somebody looks or when it has something to send. One that nobody has opened and that holds no draft is dropped and prepared anew.
 
-The same way leads back when the helper of the chats has ended. It is started again after 1 s, then after growing times up to 10 s. After five failures in a row the chats offer to try again. A change of the model or the mode that was under way is not repeated.
+There is one difference to a rest. The helper at the other end is new and needs a moment to find the conversation and to read it. Its first answers say less than the page. They do not count until the history has been read, and an answer that knows no conversation counts after 2 s only.
+
+- A question or a list that was on display stays there with the last picture of its terminal, and keeps the keyboard. What is entered there reaches nobody until the host has confirmed it: the answer to a question is no message, so it is not kept for the composer either.
+- The pictures of a message travel once the host is there and has confirmed the conversation. That time does not count for its minute, as before.
+- All of a message goes over one connection (`typing.rs`), so its rest never follows over the next one. It goes back to waiting and begins anew after the return. What stands of it in the line goes first: Claude Code would keep that as a draft of its user and bring it back after every message.
+- After its Enter the message can have arrived. The input line knows it, since it gives way to the next message as soon as the CLI has taken one. So it is read once the host has confirmed the conversation: empty, the message has gone out, and with the message in it, it has not. Only where the line shows something else, or a minute is over, the message comes back as a draft that needs a click.
+- After a sleep of the computer nobody knows for some seconds that the connection is dead, and that is when people write. The text of such a message gets no echo. It waits for one longer than it takes to notice the silence, and from then on without a limit: either the host answers, or the connection ends and the message waits for the next one.
+- Once a host is given up, waiting messages come back, and Enter leaves the words where they are with a notice.
+- A change of the model or the mode that was under way is not repeated.
+- The usage limits stay as well. The new helper has none and needs some seconds to ask the CLI, and the shares would go and come back with every loss. A window whose reset has passed goes, which is the host's task otherwise.
+- A chat whose terminal has another shell after the return has nothing to go on with and goes.
+
+The strip above a terminal, the mark in its tab and the number of agents use what the host has said last. The strip has a height, so the terminal would get another size without it. The first answers after the return can be about fewer terminals and lack their conversations, so for two seconds they add to what is known and take nothing away.
+
+*Alternative:* close the chats and keep only what is written in them, as when a Screen moves to another window. The page would go and come back with every loss, and a message that waits would have nobody to send it.
+
+### The helper of the own machine is started again
+
+On Windows a process in WSL reads the conversations (`agent/helper.rs`). When it ends another one follows after 1 s, and the chats go on with it in the same way. One that ends within 10 s counts as a failure. The pauses grow with each failure in a row up to 10 s. After five the chats offer to try again. When the service of the machine ends, its terminals are gone, and no other helper follows. It would start a WSL again that somebody has shut down.
+
+The helper of a host is a thread in the process that carries the connection, so it mostly ends with the connection. Where only the helper ends, the chats say that the history is unavailable until the next connection, as before.
+
+*Alternative:* start the helper of a host again within the connection. That takes a message of its own in the protocol, for a case that has not been seen.
+
+### What programs have shown meanwhile arrives
+
+A document that a program shows comes to the front of its group (`viewer-panes`). The first state of a Screen on a connection has no predecessor, so nothing arrives with it. After a loss there is one: the last picture. The windows compare the two when they change to the new connection, and the usual rules decide what comes to the front and what waits behind with a mark.
 
 ### Silence is noticed from what arrives
 
@@ -63,11 +89,11 @@ Two links are watched: the one from the app to its service and the one from the 
 | State | Sign | Terminals | Chats |
 | --- | --- | --- | --- |
 | reached again | "Reconnecting to vm1…" after 0.5 s, at once with a key | dimmed, no input | "Reconnecting…" in the header, Enter waits |
-| silent | "vm1 does not answer" | as before, input arrives later | as before |
+| silent | "vm1 does not answer" | as before, input arrives later | Enter waits |
 | offline | "vm1 is offline", with Reconnect | dimmed, no input | the page and the drafts |
-| own service silent | "The terminal service does not answer" | as before | as before |
+| own service silent | "The terminal service does not answer" | as before | Enter waits |
 
-The sign stands at the top in the middle of the Screen and covers the content instead of moving it. A mouse goes through it, except for its button. Every Screen of the host has it, and the drawer keeps its mark at the host.
+The sign stands at the top in the middle of the Screen, below the tabs and the bar of a chat, and covers the content instead of moving it. A mouse goes through it, except for its button. Every Screen of the host has it, and the drawer keeps its mark at the host.
 
 ### The first attempt follows at once
 
@@ -81,7 +107,9 @@ A connection that has lasted for 10 s is opened again without a delay. One that 
 | A terminal has ended meanwhile | Its tab goes with the change to the new connection |
 | Another client has changed the layout | The new layout with the change |
 | A session has another program now | The chat says so after its check, a waiting message is not sent |
-| The host is not reached within 120 s | Offline, the picture and the drafts stay |
+| The host is not reached within 120 s | Offline, the picture and the drafts stay, waiting messages come back |
+| The helper of the chats ends at the other end of a connection that lasts | The chats keep their page and say that the history is unavailable |
+| A host lets a chat in and drops it at once | The chat asks again after 1 s |
 | The host was started anew | Its sessions are others. The views start over, drafts of their chats are gone, as when a terminal ends |
 | The app is closed while the host is away | As today |
 | A host of the previous release | The picture stays. Its terminals start empty if it sends no states |
@@ -105,3 +133,4 @@ All 2026-12-25, provisional, tbd.
 - **CRR-2** Enter in a chat counts while the host is away and sends for up to 60 s after it. Alternative: the composer is locked, so that nothing goes out later than its user thinks.
 - **CRR-3** Terminal input is dropped while a host is away, as before. Alternative: keep it for some seconds.
 - **CRR-4** A host counts as silent after 6 to 8 s. Alternatives: earlier, with false alarms on bad links, or later.
+- **CRR-5** A key for a question on display is dropped until the host has confirmed the question after its return. Alternative: the composer takes it, as after a rest, where it is mostly in the way.
