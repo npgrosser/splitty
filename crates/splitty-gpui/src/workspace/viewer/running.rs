@@ -292,7 +292,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let runs_html = self.settings.read(cx).runs_html();
+        let runs_html = self.settings.read(cx).runs_html(cx);
         let keys: Vec<_> = self.viewers.keys().cloned().collect();
         for key in &keys {
             let review = self.viewer_wait(key).map(|(id, _)| id);

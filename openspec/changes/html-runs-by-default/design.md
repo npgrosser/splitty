@@ -62,7 +62,9 @@ An answer belongs to the file that the pane's record named when the read was sen
 
 ### A change of a setting counts from the click on
 
-The settings that a window has read are older than what the user has just changed. A change counts while it is on its way, and after the service has confirmed it until the settings have been read again, for every setting. Otherwise a document that was just turned off would run once more in between. If the confirmation is lost, "off" counts until the window has settings that were read afterwards. The service says first that it has been asked again and sends the settings behind that, so only the settings themselves end the doubt.
+The settings that a window has read are older than what the user has just changed. A change counts while it is on its way, and after the service has confirmed it until the settings have been read again, for every setting. Otherwise a document that was just turned off would run once more in between.
+
+"Off" goes further and belongs to the app (`workspace/html_off.rs`). Each window reads its own settings, and a window that opens starts with those of the others, which are from before the click. So "off" counts for all windows from the click on, until there are settings that were read after the service's answer and say "on". The numbers that the client gives to changes and reads tell that order. It does not matter what the answer was, since a refusal or a lost answer does not say what is stored. Only a change that was never sent ends at once. The other direction needs none of this: a window that learns late of "on" runs a file late.
 
 A window that opens later starts with what the others show. The application keeps the latest of it from every update that a window reads, also from those that come behind another one in the same batch.
 

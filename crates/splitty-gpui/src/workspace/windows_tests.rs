@@ -1141,3 +1141,223 @@ fn a_new_window_starts_with_the_latest_of_what_every_window_shows() {
         assert_eq!(forwards.map(|list| list.generation()), Some(5));
     });
 }
+
+/// The HTML file of a viewer pane in window `id`, with its content there.
+fn html_file(app: &mut TestAppContext, model: &mut WindowWorkspace, id: WindowId, screen: &str) {
+    use super::command_tests::{no_floats, side_by_side};
+    use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
+    let source = model.lifecycle_token();
+    let (terminal, viewer) = (format!("p-{screen}"), format!("v-{screen}"));
+    let mut root = side_by_side().to_string();
+    for (from, to) in [("p0", &terminal), ("p1", &viewer)] {
+        root = root.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+    }
+    let root: serde_json::Value = serde_json::from_str(&root).unwrap();
+    let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+        "id":screen,"revision":5,"root":root,"floating":no_floats(),
+        "panes":{
+            &terminal:{"id":terminal,"sessionId":format!("s-{screen}")},
+            &viewer:{"id":viewer,"role":"viewer","viewer":{
+                "source":{"kind":"file","path":format!("/srv/{screen}.html")},
+                "originPaneId":terminal,"revision":5
+            }}
+        },
+        "sessions":{format!("s-{screen}"):{"id":format!("s-{screen}"),"status":"running"}}
+    }});
+    let connection = source.connection_id();
+    let mut local = model.source_mut(source.source_id()).unwrap();
+    local.apply_snapshot(connection, &event).unwrap();
+    drop(local);
+    model_for(app, model, id);
+    let shown = view(app, id).unwrap();
+    app.update(|cx| {
+        shown.update(cx, |view, cx| {
+            view.sync_viewers(cx);
+            let content = ViewerContent::Document {
+                version: "1".into(),
+                bytes: b"<p>one".to_vec().into(),
+            };
+            let source = view.selected_model().unwrap().source_token();
+            view.viewer_update(
+                ViewerUpdate {
+                    source,
+                    pane: viewer,
+                    content,
+                },
+                cx,
+            );
+        })
+    });
+}
+
+/// How many files run in the windows.
+fn running(app: &mut TestAppContext) -> usize {
+    for _ in 0..2 {
+        for id in [WindowId::FIRST, SECOND] {
+            let window = app.update(|cx| Windows::ui_test_window(id, cx));
+            let Some((handle, view)) = window else {
+                continue;
+            };
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.sync_running(window, cx))
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+        }
+    }
+    crate::web_view::fake::Document::all().len()
+}
+
+/// Turns HTML files on or off in window `id`, as the switch in its settings
+/// does, and gives the request for it.
+fn run_html(
+    app: &mut TestAppContext,
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+    id: WindowId,
+    runs: bool,
+) -> Uuid {
+    sent(commands);
+    let view = view(app, id).unwrap();
+    app.update(|cx| {
+        let settings = view.read(cx).settings.clone();
+        settings.update(cx, |settings, cx| settings.ui_test_run_html(runs, cx));
+    });
+    let mut sent = sent(commands).into_iter();
+    let request = sent.find_map(|command| match command.kind() {
+        CommandKind::UpdateSettings { request_id, .. } => Some(*request_id),
+        _ => None,
+    });
+    request.expect("the change is on its way")
+}
+
+/// settings, HTML Files That Run By Themselves (A window that opens later, The
+/// confirmation is lost): "off" is for the app, whatever has become of it.
+#[test]
+fn html_files_that_were_turned_off_run_in_no_window() {
+    use splitty_client_core::appearance::test_support::settings_snapshot_for_html;
+    use splitty_client_core::local_service::{
+        SettingsReconciled, SettingsWriteOutcome, SettingsWriteResult,
+    };
+    use splitty_client_core::settings::{SettingsDomain, SettingsField};
+    let reason = || "no answer".to_owned();
+    let confirmed = SettingsWriteOutcome::Confirmed;
+    // What the service has said when the other window opens, and has saved.
+    for (outcome, is_saved) in [
+        (None, true),
+        (Some(confirmed.clone()), true),
+        (
+            Some(SettingsWriteOutcome::Uncertain { reason: reason() }),
+            true,
+        ),
+        (
+            Some(SettingsWriteOutcome::Uncertain { reason: reason() }),
+            false,
+        ),
+        (
+            Some(SettingsWriteOutcome::Rejected { reason: reason() }),
+            false,
+        ),
+    ] {
+        let (mut app, mut commands) = application();
+        let owner = Uuid::new_v4();
+        let mut model = WindowWorkspace::new(owner);
+        let screens = ["work", "notes"];
+        let keys = model.ui_test_local_screens_fixture(&screens).unwrap();
+        model_for(&mut app, &model, WindowId::FIRST);
+        let deliver =
+            |app: &mut TestAppContext, windows: &[WindowId], update: &dyn Fn() -> Update| {
+                for id in windows {
+                    let update = match *id {
+                        WindowId::FIRST => update(),
+                        window => Update::ForWindow {
+                            window,
+                            update: Box::new(update()),
+                        },
+                    };
+                    app.update(|cx| Windows::ui_test_deliver(update, cx));
+                }
+            };
+        let told = |app: &mut TestAppContext, windows: &[WindowId], generation, runs| {
+            let snapshot = settings_snapshot_for_html(owner, generation, runs);
+            deliver(app, windows, &|| Update::Appearance(snapshot.clone()));
+        };
+        let answered = |app: &mut TestAppContext, id, request, generation, outcome| {
+            let field = SettingsField::RunHtml;
+            let result =
+                SettingsWriteResult::ui_test_fixture(owner, request, field, generation, outcome);
+            deliver(app, &[id], &|| Update::SettingsWrite(result.clone()));
+        };
+        let both = [WindowId::FIRST, SECOND];
+        told(&mut app, &both[..1], 1, true);
+        html_file(&mut app, &mut model, WindowId::FIRST, "work");
+        assert_eq!(running(&mut app), 1);
+
+        let off = run_html(&mut app, &mut commands, WindowId::FIRST, false);
+        assert_eq!(running(&mut app), 0);
+        if let Some(outcome) = &outcome {
+            answered(&mut app, WindowId::FIRST, off, 2, outcome.clone());
+        }
+        run(&mut app, WindowId::FIRST, KeyCommand::MoveScreenToNewWindow);
+        model.ui_test_open_window(SECOND).unwrap();
+        model.ui_test_move_screen(&keys[0], SECOND).unwrap();
+        model_for(&mut app, &model, WindowId::FIRST);
+        model_for(&mut app, &model, SECOND);
+        html_file(&mut app, &mut model, SECOND, "work");
+        html_file(&mut app, &mut model, WindowId::FIRST, "notes");
+        assert_eq!(running(&mut app), 0, "{outcome:?}");
+        // Settings from before the change arrive late, and then the answer.
+        told(&mut app, &both, 1, true);
+        if outcome.is_none() {
+            answered(&mut app, WindowId::FIRST, off, 2, confirmed.clone());
+        }
+        if matches!(outcome, Some(SettingsWriteOutcome::Uncertain { .. })) {
+            let requests = vec![(SettingsField::RunHtml, off)];
+            let domain = SettingsDomain::Appearance;
+            let read = SettingsReconciled::ui_test_fixture(owner, 2, domain, requests);
+            deliver(&mut app, &both, &|| {
+                Update::SettingsReconciled(read.clone())
+            });
+        }
+        assert_eq!(running(&mut app), 0, "{outcome:?}");
+        // The next settings decide, for both.
+        told(&mut app, &both[..1], 2, !is_saved);
+        if is_saved {
+            assert_eq!(running(&mut app), 0, "the other one still has the old ones");
+        }
+        told(&mut app, &both[1..], 2, !is_saved);
+        assert_eq!(
+            running(&mut app),
+            if is_saved { 0 } else { 2 },
+            "{outcome:?}"
+        );
+        if is_saved {
+            // Either window can turn it on again.
+            let on = run_html(&mut app, &mut commands, SECOND, true);
+            answered(&mut app, SECOND, on, 3, confirmed.clone());
+            told(&mut app, &both, 3, true);
+            assert_eq!(running(&mut app), 2, "{outcome:?}");
+        }
+        // It holds no longer than that, and works once more.
+        let off = run_html(&mut app, &mut commands, SECOND, false);
+        assert_eq!(running(&mut app), 0);
+        answered(&mut app, SECOND, off, 4, confirmed.clone());
+        told(&mut app, &both, 4, false);
+        told(&mut app, &both, 5, true);
+        assert_eq!(running(&mut app), 2);
+        // Nothing takes the change any more, so there is none.
+        drop(commands);
+        let first = view(&mut app, WindowId::FIRST).unwrap();
+        app.update(|cx| {
+            let settings = first.read(cx).settings.clone();
+            settings.update(cx, |settings, cx| settings.ui_test_run_html(false, cx));
+        });
+        assert_eq!(running(&mut app), 2);
+        for id in both {
+            let view = view(&mut app, id).unwrap();
+            app.update(|cx| view.update(cx, |view, _| view.viewers.clear()));
+        }
+    }
+}

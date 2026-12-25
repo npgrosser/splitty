@@ -280,7 +280,6 @@ enum WriteState {
     },
     Uncertain {
         request_id: Uuid,
-        value: SettingsValue,
         reason: String,
         settled: Settled,
     },
@@ -560,6 +559,7 @@ impl SettingsView {
             return;
         }
         self.owner = Some(snapshot.connection_id());
+        super::html_off::learn(&snapshot, cx);
         if self.snapshot.as_ref().is_some_and(|previous| {
             previous.connection_id() == snapshot.connection_id()
                 && previous.generation() >= snapshot.generation()
@@ -692,15 +692,6 @@ impl SettingsView {
         }
     }
 
-    /// What the user has asked for and the service may have, though its answer
-    /// is lost and it has not been asked again.
-    fn uncertain_value(&self, field: SettingsField) -> Option<&SettingsValue> {
-        match self.writes.get(&field)? {
-            state @ WriteState::Uncertain { value, .. } if state.is_uncertain() => Some(value),
-            _ => None,
-        }
-    }
-
     /// The hosts to reconnect at start: what a pending change asks for, else
     /// what the service holds.
     pub(super) fn reconnect_hosts(&self) -> Vec<String> {
@@ -724,12 +715,11 @@ impl SettingsView {
         )
     }
 
-    /// Whether HTML files run by themselves, once the service has said so.
-    pub(super) fn runs_html(&self) -> Option<bool> {
-        let may_be_off = self.uncertain_value(SettingsField::RunHtml);
-        let may_be_off = may_be_off == Some(&SettingsValue::Bool(false));
+    /// Whether HTML files run by themselves, once the service has said so. Any
+    /// window may have turned that off since.
+    pub(super) fn runs_html(&self, cx: &App) -> Option<bool> {
         match self.effective_value(SettingsField::RunHtml)? {
-            SettingsValue::Bool(runs) => Some(runs && !may_be_off),
+            SettingsValue::Bool(runs) => Some(runs && !super::html_off::holds(cx)),
             _ => None,
         }
     }
@@ -773,10 +763,16 @@ impl SettingsView {
             self.owner.unwrap(),
             *request_id,
             SettingsField::RunHtml,
-            0,
+            self.snapshot.as_ref().unwrap().generation() + 1,
             SettingsWriteOutcome::Uncertain { reason },
         );
         self.apply_write_result(&result, window, cx);
+    }
+
+    /// The user turns that on or off.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_run_html(&mut self, runs: bool, cx: &mut Context<Self>) {
+        self.request(SettingsField::RunHtml, SettingsValue::Bool(runs), cx);
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -862,6 +858,7 @@ impl SettingsView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        super::html_off::answer(result, cx);
         if self.owner != Some(result.connection_id()) {
             return;
         }
@@ -894,7 +891,6 @@ impl SettingsView {
             },
             SettingsWriteOutcome::Uncertain { reason } => WriteState::Uncertain {
                 request_id: result.request_id(),
-                value,
                 reason: reason.clone(),
                 settled: Settled::No,
             },
@@ -940,6 +936,7 @@ impl SettingsView {
         reason: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
+        super::html_off::never_sent(request_id, cx);
         if let Some((field, _)) = self.writes.iter().find(|(_, state)| {
             matches!(state, WriteState::Pending { request_id: pending, .. }
                 if *pending == request_id)
@@ -1255,6 +1252,9 @@ impl SettingsView {
             SettingsField::BackgroundImage | SettingsField::WindowBackdrop
         ) {
             self.backdrop_image_error = None;
+        }
+        if field == SettingsField::RunHtml && value == SettingsValue::Bool(false) {
+            super::html_off::ask(connection_id, request_id, cx);
         }
         self.writes
             .insert(field, WriteState::Pending { request_id, value });

@@ -17,6 +17,7 @@ mod host_drag;
 mod host_sign;
 mod host_update;
 mod hosts;
+mod html_off;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod key_tests;
 mod keyboard;
