@@ -671,7 +671,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 - 2026-12-24, slow-viewer-catches-up SVC-2 (provisional, tbd). A terminal in which the user reads back takes the current state only when they are done. The alternative is to show it at once, which loses the position.
 
-- 2026-12-25, stream-agent-text SAT-2 (provisional, tbd). Splitty asks the installed Claude Code before it offers its plugin to new terminals, and again every 30 minutes, because a managed policy makes Claude Code exit while `CLAUDE_CODE_PLUGIN_DIRS` has a value. The alternatives are reading the policy files and offering the plugin only after a setting is turned on.
+- 2026-12-25, stream-agent-text SAT-2 (provisional, tbd). New terminals name Splitty's plugin only after a yes of the installed Claude Code from the last 65 minutes. Splitty asks every 30 minutes and after an update of Claude Code, because a managed policy makes Claude Code exit while `CLAUDE_CODE_PLUGIN_DIRS` has a value. The alternatives are reading the policy files and offering the plugin only after a setting is turned on.
 
 - 2026-12-25, stream-agent-text SAT-4 (provisional, tbd). A chat rejoins the loaded Codex thread it shows as a further, silent client. The alternative is to leave Codex at whole blocks.
 

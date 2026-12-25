@@ -35,8 +35,8 @@ Text reaches the chat about ten times a second, from Claude Code line by line.
 ## Impact
 
 - `vendor/agentctl`: an optional stream of live text per session, for Codex and OpenCode.
-- `crates/splitty-agent`: `host/writing.rs` and `host/writing/claude.rs` (store, match with the history, socket, plugin), the frame and the bridge.
-- `crates/splitty-core`: the variable for new terminals (`mux/effect_runner/claude_plugin.rs`).
+- `crates/splitty-agent`: `host/writing.rs` and `host/writing/claude.rs` (store, match with the history, socket, question to Claude Code), the frame and the bridge.
+- `crates/splitty-core`: the plugin, its offer and the variable for new terminals (`mux/effect_runner/claude_plugin.rs`).
 - `crates/splitty-server`: the hidden command `splitty agent-text` that the hook runs.
 - `crates/splitty-gpui`: the message that grows in the chat.
 - No new dependency. No stored data changes.

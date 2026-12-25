@@ -52,35 +52,61 @@ of the request to the model.
 
 ### SAT-2 Claude Code is asked first
 
-Because of the policy above, a host runs `claude agents --json` with the variable set, once at its start and
-then every 30 minutes, the interval at which Claude Code reads its policy. The plugin's folder exists only
-after a success, and only then new terminals name it, unless `agents.enabled` is off. A refusal removes the
-folder. No answer within 20 s changes nothing.
+Because of the policy above, a new terminal names the plugin only after a recent yes from the Claude Code that
+is installed now. A host runs `claude agents --json` with the variable set: at its start, every 30 minutes (the
+interval at which Claude Code reads its policy) and within a minute after the program has changed.
+
+- Only a yes makes or renews an offer. A refusal, no answer within 20 s, a program that does not start and a
+  missing program withdraw it.
+- The offer is the file `claude-plugin.json` beside the plugin's folder. It names the time of the question, the
+  program and its identity (resolved path, size, time of change). Whoever starts a terminal checks all of it.
+  After 65 minutes without a renewal, or once the program has changed, the offer is gone, so a host that has
+  ended leaves nothing behind.
+- Hosts ask one after the other, each with a file lock for the whole question. An answer is therefore never
+  older than the one before it, and a late yes cannot undo a newer no.
+- The folder is named only while it holds exactly the two files of the plugin and no link leads out of it.
+  A withdrawal removes these files and then empty folders, never anything else.
 
 A policy that arrives after a terminal was opened stops the next `claude` in that terminal. Its message names
-the variable. A new terminal works.
+the variable. New terminals leave the plugin out from the next question on, at most 30 minutes later. A shell
+that finds another `claude` than the host did is not covered.
 
 *Alternative:* read the policy files. Their places and the ways in which they are combined are not documented
 completely, and one missed place would leave the user without Claude Code.
 
-### SAT-3 The host keeps the text until the history has it
+### SAT-3 The host keeps the newest message until the history has it
 
-`host/writing.rs` keeps pieces by position, in memory only: at most 256 KiB for a message, 8 messages for a
-session and 64 sessions. A frame carries what its history lacks (`writing`).
+`host/writing.rs` keeps pieces by position, in memory only: at most 256 KiB and 10,000 pieces for a message, 8
+messages for a session and 64 sessions. A message ends at the first text that does not fit. Sessions without a
+chat and without text of Claude Code are let go. A frame carries in `writing` what its history lacks.
 
-Codex and OpenCode name the message in the history by the same ID. Claude Code records each block of text
-under another ID, so there the text decides: entries that are not older than the message, in order, each
-consumes its text from the front. The record can be ahead of the pieces or behind them. What is recorded
-clearly after the end of a message shows that it is over, so no text can stay for ever.
+Three rules decide, and none of them compares the times of a record and of a piece of the same turn:
+
+1. An agent writes one message at a time. Only the newest message of a session can be missing in the history.
+2. A message belongs to a turn. The hook of Claude Code names it in `prompt_id`, which is the `promptId` of the
+   history, and Codex in `turnId`. As soon as the history has gone on to another turn, the message is over: the
+   history has it or never will. If the turn itself is no longer on the page, a later record shows the same.
+3. The history has a message if an entry has its ID (Codex, OpenCode), or if the texts of its turn contain it
+   (Claude Code, which records each block of text under an ID of its own). A message can begin with any text of
+   its turn, and the place that leaves the least counts, because an earlier message of the turn can have the
+   same words. If its beginning is unknown, it begins at a line of the first text.
+
+A doubt is decided for the record: a text can disappear a moment before its record is there, and does not stay
+or appear twice. An answer of Codex that was interrupted stays until the next prompt.
 
 One exception remains visible: the pieces of two blocks of one message arrive without a mark between them, so
 the end of the first and the beginning of the second stand on one line until the record arrives, up to a
 second.
 
+*Alternative:* compare the time of a record with that of the pieces, within tolerances. An earlier version did.
+Two prompts within one second and equal words in two turns broke it.
+
 ### SAT-4 Codex threads are rejoined only while a chat shows them
 
 The adapter first makes sure that the thread is loaded, since `thread/resume` would load another one. It
-answers no request on that connection. All chats of a session share it, and it ends with the last one.
+answers no request on that connection. All chats of a session share it, and it ends with the last one that is in
+sight: a chat that rests releases it. The same holds for OpenCode, where a chat that comes back in the middle of
+an answer lacks the beginning ("…") until the record arrives.
 
 *Alternative:* the experimental raw events, which need a flag at the start of the CLI.
 
@@ -100,8 +126,8 @@ Codex and OpenCode need this only partly: Codex repeats the text for a late clie
 
 ### SAT-7 The desktop shows an ordinary message
 
-The growing text is a message at the end of the history, without a time. It is never folded, and its
-recorded successor takes over the parsed text and stays unfolded, so selection, scroll position and height
+The growing text is a message at the end of the history, without a time. It is never folded. Block by block, its
+recorded successors take over the parsed text and stay unfolded, so selection, scroll position and height
 survive the change. Whoever reads the end follows it, and whoever reads further up stays there.
 
 ## Compatibility
@@ -121,7 +147,7 @@ survive the change. Whoever reads the end follows it, and whoever reads further 
 | Failure | Result |
 | --- | --- |
 | No host runs | The hook finds no socket and ends |
-| A host hangs | The hook ends after 2 s. It is asynchronous, so the agent does not wait |
+| A host hangs | The hook ends after 2 s and has reached the others meanwhile. It is asynchronous, so the agent does not wait. The start of another host does not wait either |
 | A piece is lost | The text ends at the gap until the record arrives |
 | The host crashes | Its socket is dead, and the next host removes it |
 | Codex or OpenCode ends the stream | Asked again after 5 s |

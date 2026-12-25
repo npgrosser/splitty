@@ -18,7 +18,15 @@ While an agent writes, the conversation SHALL contain the text it has so far, wh
 
 #### Scenario: An answer is interrupted
 - **WHEN** the user interrupts an answer and sends the next message
-- **THEN** the chat shows of the interrupted answer what the history has
+- **THEN** the chat shows of the interrupted answer what the history has, as soon as the history has the next message
+
+#### Scenario: The agent repeats itself
+- **WHEN** an answer begins with the same words as an earlier one
+- **THEN** each of them is shown once
+
+#### Scenario: A message with several blocks
+- **WHEN** the agent records the first block while it goes on with the second
+- **THEN** the first block stays as the reader saw it, and only the second is still shown as text in work
 
 #### Scenario: An older desktop
 - **WHEN** a desktop does not announce that it shows text while it is written
@@ -31,6 +39,10 @@ Splitty SHALL follow the text of an answer without a change to the settings of t
 #### Scenario: Codex asks for an approval while a chat follows its thread
 - **WHEN** the agent wants to run a command that needs an approval
 - **THEN** the question stays in the terminal, also after the chat is closed
+
+#### Scenario: The chat is out of sight
+- **WHEN** the last chat of a session rests or is closed
+- **THEN** the host stops to follow that session through the service of the agent
 
 #### Scenario: The recipient is missing
 - **WHEN** an agent writes and no part of Splitty takes the text

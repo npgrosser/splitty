@@ -145,12 +145,14 @@ what its history lacks. Codex and OpenCode are followed by their adapter while a
 chat shows the session (`Backend::live_text`): Codex as a further, silent client of
 a loaded thread, OpenCode over its event stream. Claude Code runs the hook
 `MessageDisplay` of Splitty's plugin, whose command `splitty agent-text` hands each
-piece to every socket in `run/agent-text`. The host offers the plugin only after the
-installed Claude Code has run with it, because a managed policy makes Claude Code
-exit while `CLAUDE_CODE_PLUGIN_DIRS` has a value; `mux/effect_runner/claude_plugin.rs`
-appends the folder for new terminals while it exists. The history names a message by
-the ID of its text or, for Claude Code, contains the text, and then the text leaves
-the frame that brings the record. The daemon keeps text too, so that the host of the
+piece to every socket in `run/agent-text`. A managed policy makes Claude Code exit
+while `CLAUDE_CODE_PLUGIN_DIRS` has a value. So the host asks the installed Claude Code
+again and again, one host at a time, and only a yes makes or renews the offer of the
+plugin (`mux/effect_runner/claude_plugin.rs`). A new terminal names the folder while the
+offer is recent and from the program that is installed now. Only the newest message of a
+session can be missing in the history, and only until the history goes on to another
+turn. The history names a message by the ID of its text or, for Claude Code, contains
+the text in the same turn, and then the text leaves the frame that brings the record. The daemon keeps text too, so that the host of the
 next SSH connection has the beginning of an answer. While only text grows, the bridge
 sends `Writing` with what is new, at most ten times a second. Every connection starts
 with a whole frame.

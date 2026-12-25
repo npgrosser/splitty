@@ -418,6 +418,19 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **The search in a chat leaves out an answer that is still written** (found on 2026-12-25 in the review of
+  `stream-agent-text`). The words are on the screen, and the search finds them once the message is recorded.
+  Let `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` look through `Frame::writing` too.
+- **Text of a Codex answer can miss its first step** (found on 2026-12-25 in the review of
+  `stream-agent-text`, with a stand-in for the service). `WsClient::exchange` in
+  `vendor/agentctl/crates/libagentctl/src/backends/codex.rs` drops notifications that arrive before the answer
+  to `thread/resume`. A missed `item/started` makes the chat show "…" before the answer until it is recorded.
+  No trial with 0.179.0 showed this. Keep such notifications for the reader, and check with a
+  service that sends them early.
+- **An update of growing text names what it continues by its length only** (found on 2026-12-25 in the review of
+  `stream-agent-text`). If the replacement of a text by another one of the same length were lost, the next piece
+  would continue the wrong text. The pipes deliver in order and end on a loss, so this is not known to happen.
+  A checksum of the text in `Output::Writing` (`crates/splitty-agent/src/bridge/shared.rs`) would rule it out.
 - **A running document loses its reading position on macOS** (found on 2026-12-24 by the engine test on a
   real Mac). `viewer-panes`, "Running A Document", promises that a new version of the document runs at the
   same reading position. On Windows it does. WKWebView shows the new version from its top after
@@ -841,3 +854,9 @@ that area touches them.
   `pty::session::tests::managed_input_backpressure_does_not_block_revocation_or_stop` in the macOS job
   (`splitty-core`, an assertion after the write loop that must see backpressure within 1 s). Both depend on
   wall-clock limits on a loaded runner. Not yet investigated.
+- Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
+  `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
+  66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,
+  and the snapshot waits for three of the values only. Print both versions of the file when it happens again.
+  `remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions` failed at `status.success()` with
+  and without the change, as noted above.
