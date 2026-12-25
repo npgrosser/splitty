@@ -36,6 +36,10 @@ struct Pane<'a> {
 }
 
 fn record(model: &mut WindowWorkspace, revision: u64, address: &str) {
+    record_on(model, "work", revision, address);
+}
+
+fn record_on(model: &mut WindowWorkspace, screen: &str, revision: u64, address: &str) {
     let model_source = model.shown_key().unwrap().source_id();
     let connection = model
         .source(model_source)
@@ -43,7 +47,7 @@ fn record(model: &mut WindowWorkspace, revision: u64, address: &str) {
         .source_token()
         .connection_id();
     let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
-        "id":"work","revision":revision,"root":side_by_side(),"floating":no_floats(),
+        "id":screen,"revision":revision,"root":side_by_side(),"floating":no_floats(),
         "panes":{
             "p0":{"id":"p0","sessionId":"s-p0"},
             "p1":{"id":"p1","role":"viewer","title":"localhost:5173","viewer":{
@@ -515,7 +519,7 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
 }
 
 /// page-panes, Page Controls (The host comes back): a page waits for its own
-/// Screen and for no other one.
+/// Screen, wherever its pane has gone meanwhile, and for no other one.
 #[test]
 fn a_page_ends_with_its_screen_while_others_are_still_to_come() {
     with_page(Some("vm1"), SHOP, |pane| {
@@ -531,7 +535,11 @@ fn a_page_ends_with_its_screen_while_others_are_still_to_come() {
         };
         pane.step(comes_back(&["work", "other"]));
         assert_eq!(pane.loaded(), [SHOP], "neither has told of its panes");
-        pane.step(comes_back(&["other"]));
+        pane.step(|model, _| record_on(model, "other", 3, SHOP));
+        pane.step(comes_back(&["work", "other"]));
+        pane.close();
+        assert_eq!(pane.loaded(), [SHOP], "its pane has moved to the other one");
+        pane.step(comes_back(&["work"]));
         assert!(Document::all().is_empty());
     });
 }
@@ -551,12 +559,21 @@ fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
         assert!(Document::all().is_empty());
 
         // As long as it is there, the word holds.
+        pane.tells(None);
+        pane.forward(&active(&[(5173, 5174)]));
         pane.open_again(SHOP);
         assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
         pane.close();
-        pane.tells(None);
         pane.forward("[]");
         pane.open_again(SHOP);
+        assert!(pane.is_shown("page-unasked"));
+
+        // It has ended before there was a window.
+        pane.window.update(|_, cx| {
+            Welcome::add("vm1", &WebUrl::parse(SHOP).unwrap(), cx);
+            pane.view.update(cx, |view, _| view.known_forwards = None);
+        });
+        pane.forward("[]");
         assert!(pane.is_shown("page-unasked"));
         assert!(pane.asked().is_empty());
     });
