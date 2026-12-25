@@ -45,7 +45,7 @@
   - After the third review, "Run HTML files" off and straight back once more: the page in none of the 21 pictures, and it ran again after "on". Two windows were tried only in the view tests.
 - [x] 6.2 Engine test on Windows (`cargo test -p splitty-gpui --test web_view`) with the hostile document, and the type check for macOS. On macOS nothing of this change has run yet; CI runs the engine test there.
 - [x] 6.3 Break the rules of 2, 3 and 4 on purpose, one at a time: 19 rules and the keyboard after Comments. After the review: the 24 rules of the corrections, three of which were noticed by no test at first and are now. After the second review: ten changes, two of them noticed by no test at first and now. After the third one: eleven, each found by a test. Of the first ones, nine were noticed by no test at first. Eight of them have a test now, and the ninth was a condition that another rule made redundant and is gone.
-- [ ] 6.4 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 6.4 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
   First review by a reviewer of another model family who had built nothing of it. It ran 72 existing tests, which passed, and 17 view probes of its own. Verdict: fail. Second one, of the corrections: the original probes pass, and variations of them found more. Verdict: fail. Third one: the findings of the second are fixed, and it found two more. Verdict: fail. Every finding was checked against the code and is right. What they found about a lasting permission for the pages of a host is not listed here: that is no longer a part of this change.
 
   | Review | Finding | Decision |
@@ -63,4 +63,4 @@
   | 4 | A window that closed while its switch was pressed: its change was refused, nobody took the answer, and "off" held until the next connection | the answer counts also without its window (`html_files_that_were_turned_off_run_in_no_window`) |
 
   Fourth one, of the third corrections only: both hold in the original probes and 15 variations, no blocker, and the finding above. The reviewer's own probe for it passes with the correction.
-- [ ] 6.5 After the recheck (they passed on the state that goes into it): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.
+- [x] 6.5 After the recheck, all passed on the final state: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.
