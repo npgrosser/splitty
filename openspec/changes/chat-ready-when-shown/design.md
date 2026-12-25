@@ -35,6 +35,14 @@ A panel in sight or not reads its history again whenever the transcript grows, a
 
 *Alternative:* withhold the early frame. It carries questions and status, which must not wait for a long history.
 
+### A history out of reach makes no conversation new
+
+A message may follow a new conversation to its name only if that has no history, so the host needs proof of it. The adapters tell a transcript that does not exist from one that they cannot reach (`Error::is_unrecorded`). It does not exist when every project folder could be searched, or when Claude Code has not created one in a home that is there. A folder without permission, a link that leads nowhere or a file that cannot be read shows "History unavailable" and leaves the age of the conversation open. The same goes for a session that was moved from another one whose transcript is not found. A transcript of Claude Code without messages belongs to a session that was moved or reopened, so it proves nothing either. What was read counts in any case, also if the list of sessions did not know the file yet.
+
+One folder that nobody can search therefore keeps every conversation without a record open. A message written during its start comes back then.
+
+*Alternative:* count what cannot be read as empty, as before. That sent messages to conversations with a past.
+
 ### A chat that opens by itself is prepared behind the terminal
 
 The panel is created without being shown (`Start::Preparing`). It takes the place of the terminal when it is complete: `history_read`, the conversation identified or given up after 2 s, and the input line found or known to be missing. The last condition keeps a question from opening inside the chat just after the switch. A new conversation is complete without a history.
@@ -49,7 +57,7 @@ An agent whose process is younger than 5 s and that was started for its interfac
 
 ### A chat out of sight rests
 
-One function decides which chats are awake: those in sight, those in preparation, and those with something under way (a message being typed, stored or not yet recorded, a setting being applied, a CLI starting). A message that the terminal has received counts for 60 s. Some are never confirmed, because the host cannot identify the conversation or read its history, and would keep it busy for ever. After that the message says that the history has not confirmed it, until the history does. All others are suspended with the existing request, after which the host does nothing for them. It runs whenever the window is drawn, which every change of visibility causes. The switch between Terminal and Chat uses it too.
+One function decides which chats are awake: those in sight, those in preparation, and those with something under way (a message being typed, stored or not yet recorded, a setting being applied, a CLI starting). A message that the terminal has received counts for 60 s. Some are never confirmed, because the host cannot identify the conversation or read its history, and would keep it busy for ever. After that the message says that the history has not confirmed it. It stays until the history does, however long that takes. All others are suspended with the existing request, after which the host does nothing for them. It runs whenever the window is drawn, which every change of visibility causes. The switch between Terminal and Chat uses it too.
 
 Terminals out of sight get their chat in advance: those of the shown Screen first, one at a time per host, no more than twelve chats in a window. A chat that is not complete after 5 s gives way to the next one and is prepared again when its pane comes into sight. A suspended panel on the host releases the original pictures (up to 24 MiB). A click on one reads it from the history again.
 
@@ -70,31 +78,54 @@ What depended on a hidden panel that was awake:
 
 The panel paints its last page when the overview names the same conversation, or when both know a new one of the same process, and asks the host as before. The header keeps its state, and the composer says that it checks the terminal only when that takes longer than 150 ms. Nothing is typed before the host has answered.
 
-What the panel knew about the screen of its terminal ends with the rest. A question can be answered meanwhile, or another program be in front, and a key typed on the return must not reach it. So the keyboard belongs to the composer until the screen was read again, from a terminal that has received all its output. This reading starts with the return, with the host's answer and with every change of the terminal, never by polling. A question that is still open gets the keyboard then, unless somebody writes already.
+What the panel knew about the screen of its terminal ends with the rest. A question can be answered meanwhile, or another program be in front, and a key typed on the return must not reach it. So the keyboard belongs to the composer until the host has answered and the screen was read again, from a terminal that has received all its output. This reading starts with the return, with the host's answer and with every change of the terminal, never by polling.
 
-### A waiting message belongs to what its user saw
+A question gets the keyboard only after a look at the screen in the same step, on a return as well as in a chat that stayed awake, unless somebody writes already. While it has the keyboard, every change of the terminal is looked at at once. So the composer has it back with the change that ends the question, before the next key. An input line on the screen counts more than a report that the agent waits.
 
-Enter counts at once while an agent starts, while a returning chat is checked and while the host still reads the history of a conversation that has just shown up. The message goes out later, when the terminal may show something else. A new conversation has no name to know it by, and nearly every agent that starts names it during the wait: Claude Code registers 0.6 to 3.6 s after its process has started. So the host tells two more facts. `Frame::process` is the process of the CLI (PID and start time). `Frame::age` compares the conversation with it: `blank` without any record, `own` with records of which none is older than the process, otherwise an earlier one. It is left out while the history is read, and where nobody can tell because the page does not reach the beginning.
+### A message belongs to what its user saw
+
+Enter takes the words and images out of the composer at once, exactly as they are on display, into a message that stands in the chat (`workspace/agent/outgoing.rs`). Nothing that is written or comes back later can join it. It may have to wait while an agent starts, while a returning chat is checked, while the host still reads the history of a conversation that has just shown up, while its images are stored, and behind an earlier message. The terminal may show something else by then. So each message carries a ticket: the conversation on display, the process that showed it, and the time of Enter.
+
+A new conversation has no name to know it by, and nearly every agent that starts names it during the wait: Claude Code registers 0.6 to 3.6 s after its process has started. So the host tells two more facts. `Frame::process` is the process of the CLI (PID and start time). `Frame::age` compares the conversation with it: `blank` without any record, `own` with records of which none is older than the process, otherwise an earlier one. It is left out while the history is read, where it cannot be reached, and where nobody can tell because the page does not reach the beginning.
+
+One function decides about a ticket: go, wait, or stop with a reason. A loop asks it every 50 ms, for text and images alike. Typing asks it once more in the same step as each key until the text has begun, because putting aside what stands in the terminal's line takes up to a second. A message goes only when all of this holds:
+
+- The chat is the surface of its pane. It ends with the attachment of its terminal.
+- The host has answered since the agent has started or the chat has returned, and the screen was read after that. An input line on the screen alone is not enough.
+- The history was read.
+- Conversation and process are those of the ticket, or the new conversation of this process has got its name.
 
 | What the host finds during the wait | The message | A text that nobody has sent |
 | --- | --- | --- |
 | The same conversation, or still the new one of the same process | goes out | stays |
 | The new one with its name: same process, `blank` | goes out | goes along |
-| Same process, `own` | is not sent | goes along |
-| Anything else: an earlier conversation, another process, a missing fact | is not sent | stays in sight with a notice |
-| Another conversation than the known one, also after `/clear` or `/resume` | is not sent | stays a draft of its own conversation |
+| Same process, `own` | comes back | goes along |
+| Anything else: an earlier conversation, another process, a missing fact | comes back | stays in sight with a notice |
+| Another conversation than the known one, also after `/clear` or `/resume` | comes back | stays a draft of its own conversation |
 
-"Is not sent" means that the text stays in the composer and the chat says so. The wait also ends this way with a question or a list of sessions, with the switch to the terminal, when the Screen goes to another window, and after 60 s by the clock, so that a message does not go out after the sleep of the machine. Leaving the tab does not end it. A message whose images are stored by then waits for the same answer, also for 60 s. The storage itself has no such limit, since a slow connection needs its time. A text that stayed in front of another conversation goes back to its own when that returns.
+A question, a list of sessions and the switch to the terminal stop a message too, and so do 60 s by the clock, which also run while the machine sleeps. Only the storage of images does not count, since a slow connection needs its time. What has stopped a message does so for good, even if it is over a moment later: whoever sent it has not seen that. Leaving the tab does not stop it.
 
-*Alternatives:* end the wait with every name. That is simpler and breaks the first message to an agent that starts, which the chat invites to write. Or take the next conversation of the same CLI for the new one, as before: that sent messages to earlier conversations.
+A message that comes back stands in the composer in front of newer words, with the reason above. It needs a new Enter. The messages behind it come back with it, so that their order stays. **Edit** below a waiting message does the same without a reason. A text that stayed in front of another conversation goes back to its own when that returns, unless somebody has changed it.
+
+Some agents name their conversation only in the title of their terminal, a moment after the start. A message waits 2 s for that. Then the chat says that nobody can tell the conversation, and that messages reach it all the same. Only a message that was sent below these words goes out there, as long as the process is the same.
+
+*Alternatives:* keep the text in the composer until it goes out. Then other drafts can join it, and text and images need a check each. End the wait with every name: simpler, and it breaks the first message to an agent that starts, which the chat invites to write. Take the next conversation of the same CLI for the new one, as before: that sent messages to earlier conversations.
 
 ### Another window
 
 A Screen changes windows with its terminals, which are handed over as they are. A panel cannot go along: its two input fields, their subscriptions, the reader of the host and the tasks of a delivery belong to the window that created them. So the window that loses the Screen leaves the contents next to the terminal, and the other window builds a panel of its own from them: the drafts of every conversation with their images, the messages without a record, a conversation picked by hand and the notice above the composer. A chat that was on display is on display there. Text without a waiting Enter takes the same way.
 
-A waiting message ends with the notice, since its conditions are checked by the panel that is gone. A message that is being typed or stored comes back as a draft that needs a click, because nobody can tell the other window whether it has arrived. The history is read again.
+A message that has not gone out ends with the notice, since the panel that checks it is gone. One whose typing has begun comes back as a draft that needs a click, because nobody can tell the other window whether it arrives. The history is read again.
+
+The choice of a surface goes along as well, so a terminal that was chosen instead of its chat stays one. The overview of the other window can be older than the terminal there and say that no agent runs in it. The choice therefore holds until that overview has seen the agent, and from then on until the agent ends, as before.
 
 *Alternative:* one panel per terminal for all windows. Input fields are bound to a window by the toolkit.
+
+### The bar above a chat and its terminal
+
+The buttons at the right end never shrink, so the switch between chat and terminal is there at any width. They lose their words before anything beside them is shortened, first those that only a chat has. So the switch keeps its place in most panes when it is used. In the shortest form host, title and state are shortened, the host first, which the drawer names as well.
+
+The bar lays out all its forms and draws the first one that fits (`workspace/agent/fitting.rs`). The width of a text depends on the font of the system, so a limit in pixels is wrong on one of them.
 
 ### One sign
 
@@ -115,10 +146,12 @@ The slide from one Screen to the next draws the terminals of the Screen that lea
 | The conversation cannot be identified | The chat opens after 2 s with recent conversations to choose from |
 | The agent ends during the preparation | The terminal stays |
 | The agent ends while the chat rests | The pane shows its terminal again |
-| Another conversation was opened in a resting terminal | The old page is not painted. A waiting message is not sent |
-| An earlier conversation is identified late, behind a new one | The same. The text stays in sight with a notice |
-| The host does not answer a waiting message | It ends after 60 s with the notice |
+| Another conversation was opened in a resting terminal | The old page is not painted. A waiting message comes back |
+| An earlier conversation is identified late, behind a new one | The same, with a notice |
+| The host does not answer while a message waits | It comes back after 60 s |
+| A history cannot be reached | The chat says so, and the age of its conversation stays open |
 | A question was answered while the chat rested | The keyboard is in the composer until the screen was read again |
+| A question ends while it has the keyboard | The composer has it with the next key |
 | A terminal lacks output on the return of its chat | The same, until its replacement is complete |
 | A delivered message is never recorded | The chat rests after 60 s, and the message says that it is not confirmed |
 | A Screen changes windows during a delivery | The text comes back as a draft to check. It can have arrived |
@@ -139,7 +172,7 @@ The slide from one Screen to the next draws the terminals of the Screen that lea
 - **A returning chat is a moment behind.** What the agent wrote meanwhile appears after the check. Before, a hidden chat was always up to date and paid for it.
 - **Twelve chats in advance are twelve histories read once** at a start, one after the other per host. Terminals without an agent cost nothing.
 - **The terminal stays longer in sight** than before, by the time that the empty chat was shown.
-- **A first message can come back** when its new conversation already has a record, for example because somebody has typed into the terminal at the same time. The user sees the conversation then and presses Enter again.
+- **A first message can come back** when its new conversation already has a record, for example because somebody has typed into the terminal at the same time. So can the second one of two quick messages, if the agent names its conversation with the first. The user sees the conversation then and presses Enter again.
 - **A covered terminal reports its size.** Its program redraws once when the pane has changed, unseen, instead of later in sight.
 
 ## Architecture impact
@@ -161,3 +194,5 @@ All 2026-12-24, provisional, tbd.
 - **CRS-6** A waiting message follows a new conversation to its name only if the process is the same and no record is there. Everything else gives it back with a notice, on older hosts every name does. Alternative: every name gives it back.
 - **CRS-7** A chat changes windows with what is written in it, and a waiting message ends there with a notice. Alternative: the message waits on in the other window.
 - **CRS-8** A delivered message that nothing confirms keeps its chat awake for 60 s and says from then on that it is not confirmed. Alternative: it disappears after that time.
+- **CRS-9** A project folder that cannot be searched leaves the age of every conversation without a record open, so a message written during its start comes back. Alternative: such a folder counts as empty.
+- **CRS-10** Where nobody can tell the conversation, a message goes out if the chat had said so before its Enter. Alternative: such a chat takes no messages.
