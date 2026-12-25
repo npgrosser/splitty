@@ -20,13 +20,21 @@ While an agent writes, the conversation SHALL contain the text it has so far, wh
 - **WHEN** the user interrupts an answer and sends the next message
 - **THEN** the chat shows of the interrupted answer what the history has, as soon as the history has the next message
 
+#### Scenario: The next message begins before the last one is recorded
+- **WHEN** an answer in front of a tool is not recorded yet and the agent already writes the answer after it
+- **THEN** the chat shows both in their order
+
+#### Scenario: A report arrives late
+- **WHEN** the text of an earlier message reaches the host after the next message has begun
+- **THEN** the chat goes on to show the next message
+
 #### Scenario: The agent repeats itself
 - **WHEN** an answer begins with the same words as an earlier one
 - **THEN** each of them is shown once
 
 #### Scenario: A message with several blocks
 - **WHEN** the agent records the first block while it goes on with the second
-- **THEN** the first block stays as the reader saw it, and only the second is still shown as text in work
+- **THEN** the first block stays as the reader saw it, also if the chat joined after its beginning, and only the second is still shown as text in work
 
 #### Scenario: An older desktop
 - **WHEN** a desktop does not announce that it shows text while it is written

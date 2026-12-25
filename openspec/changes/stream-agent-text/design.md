@@ -62,8 +62,12 @@ interval at which Claude Code reads its policy) and within a minute after the pr
   program and its identity (resolved path, size, time of change). Whoever starts a terminal checks all of it.
   After 65 minutes without a renewal, or once the program has changed, the offer is gone, so a host that has
   ended leaves nothing behind.
+- The time is that of the boot, which goes on during sleep (`CLOCK_BOOTTIME`, on macOS `CLOCK_MONOTONIC`), with
+  the ID of the boot. No change of the clock revives an offer or puts off a question.
+- The offer is for the program that said yes. Where Splitty starts `claude` itself, from the launcher or as a
+  managed job, the variable is named only if it is that program. Two installations can answer differently.
 - Hosts ask one after the other, each with a file lock for the whole question. An answer is therefore never
-  older than the one before it, and a late yes cannot undo a newer no.
+  older than the one before it, and a late yes cannot undo a newer no. Without the lock nothing is offered.
 - The folder is named only while it holds exactly the two files of the plugin and no link leads out of it.
   A withdrawal removes these files and then empty folders, never anything else.
 
@@ -74,7 +78,7 @@ that finds another `claude` than the host did is not covered.
 *Alternative:* read the policy files. Their places and the ways in which they are combined are not documented
 completely, and one missed place would leave the user without Claude Code.
 
-### SAT-3 The host keeps the newest message until the history has it
+### SAT-3 The host keeps a message until the history has it
 
 `host/writing.rs` keeps pieces by position, in memory only: at most 256 KiB and 10,000 pieces for a message, 8
 messages for a session and 64 sessions. A message ends at the first text that does not fit. Sessions without a
@@ -82,7 +86,13 @@ chat and without text of Claude Code are let go. A frame carries in `writing` wh
 
 Three rules decide, and none of them compares the times of a record and of a piece of the same turn:
 
-1. An agent writes one message at a time. Only the newest message of a session can be missing in the history.
+1. An agent writes one message at a time, and the records come in the same order. As soon as the history has
+   something of a message, every earlier one is over. Not before: Claude Code records an answer in front of a tool
+   only after the tool, when the next message can have begun.
+   The hooks of Claude Code can arrive in any order, and nothing in their input orders two messages of a turn.
+   Claude Code starts them in the order in which it writes, so `splitty agent-text` sends the start time of its
+   hook's process along, as the system recorded it. A message keeps this place whenever it arrives and whichever
+   host reports it. The streams of Codex and OpenCode are in order.
 2. A message belongs to a turn. The hook of Claude Code names it in `prompt_id`, which is the `promptId` of the
    history, and Codex in `turnId`. As soon as the history has gone on to another turn, the message is over: the
    history has it or never will. If the turn itself is no longer on the page, a later record shows the same.
@@ -100,6 +110,9 @@ second.
 
 *Alternative:* compare the time of a record with that of the pieces, within tolerances. An earlier version did.
 Two prompts within one second and equal words in two turns broke it.
+
+The third rule is one function (`splitty_agent::settle`), which the desktop also uses for SAT-7. So both agree on
+which records have taken the place of a text.
 
 ### SAT-4 Codex threads are rejoined only while a chat shows them
 
