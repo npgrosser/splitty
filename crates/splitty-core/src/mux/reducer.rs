@@ -454,6 +454,7 @@ fn reduce_move_pane_to_screen(
         .screens
         .remove(&screen_id)
         .ok_or_else(|| MuxError::ScreenNotFound(screen_id.clone()))?;
+    show_origin(&mut source, &pane_id);
     let pane = source
         .panes
         .remove(&pane_id)
@@ -1191,10 +1192,10 @@ fn reduce_open_viewer(
         ViewerPlacement::Above => Some((Axis::Vertical, true)),
         ViewerPlacement::Tab => None,
     };
-    // A further document the CLI shows for a terminal joins the group of the
-    // first viewer opened from that terminal instead of splitting it again.
+    // Where the user has given the documents of a terminal a place of their
+    // own, a further one the CLI shows for it goes there.
     let group = match &anchor {
-        Some(anchor) if from_cli && split.is_some() => viewer_of_terminal(&state, anchor),
+        Some(anchor) if from_cli => viewer_beside_terminal(&state, anchor),
         _ => None,
     };
     match anchor {
@@ -1264,8 +1265,9 @@ fn viewer_showing(state: &ScreenState, source: &ViewerSource) -> Option<PaneId> 
 }
 
 /// The first viewer pane in layout order (the root layout depth first, then
-/// the floating entries) whose origin is the terminal pane `anchor`.
-fn viewer_of_terminal(state: &ScreenState, anchor: &PaneId) -> Option<PaneId> {
+/// the floating entries) whose origin is the terminal pane `anchor` and that
+/// is no tab of the terminal's own slot.
+fn viewer_beside_terminal(state: &ScreenState, anchor: &PaneId) -> Option<PaneId> {
     let terminal = state.panes.get(anchor)?;
     if !matches!(
         terminal.role.clone().unwrap_or_default(),
@@ -1273,16 +1275,15 @@ fn viewer_of_terminal(state: &ScreenState, anchor: &PaneId) -> Option<PaneId> {
     ) {
         return None;
     }
-    std::iter::once(&state.root)
+    let own = std::iter::once(&state.root)
         .chain(state.floating.iter().map(|entry| &entry.root))
-        .flat_map(LayoutNode::collect_pane_ids)
-        .find(|id| {
-            state
-                .panes
-                .get(id)
-                .and_then(|pane| pane.viewer.as_ref())
-                .is_some_and(|viewer| viewer.origin_pane_id.as_ref() == Some(anchor))
-        })
+        .find_map(|root| root.find_slot(anchor));
+    let own = own.map(LayoutNode::collect_pane_ids).unwrap_or_default();
+    state.panes_in_layout_order().find(|id| {
+        let viewer = state.panes.get(id).and_then(|pane| pane.viewer.as_ref());
+        viewer.is_some_and(|viewer| viewer.origin_pane_id.as_ref() == Some(anchor))
+            && !own.contains(id)
+    })
 }
 
 /// The origin of a viewer opened next to `anchor`: the anchor when it is a
@@ -1522,6 +1523,7 @@ fn reduce_close_pane(
     resulting_sizes: Option<Vec<f64>>,
 ) -> Result<(ScreenState, Vec<Effect>), MuxError> {
     let mut effects = Vec::new();
+    show_origin(&mut state, &pane_id);
 
     // Kill session if exists
     if let Some(pane) = state.panes.get(&pane_id) {
@@ -1640,6 +1642,7 @@ fn reduce_move_pane(
     source_resulting_sizes: Option<Vec<f64>>,
     resulting_sizes: Option<Vec<f64>>,
 ) -> Result<(ScreenState, Vec<Effect>), MuxError> {
+    show_origin(&mut state, &pane_id);
     // Remove pane from source slot
     let src_slot_id = state
         .root
@@ -1828,6 +1831,7 @@ fn reduce_float_pane(
     pane_id: PaneId,
     bounds: Option<FloatBounds>,
 ) -> Result<(ScreenState, Vec<Effect>), MuxError> {
+    show_origin(&mut state, &pane_id);
     let slot_id = state
         .root
         .find_slot(&pane_id)
@@ -1953,6 +1957,28 @@ fn reduce_move_float(
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/// A viewer pane that is about to leave its slot as the active pane gives way
+/// to the terminal it was opened from, when that is a tab of the same slot.
+fn show_origin(state: &mut ScreenState, pane_id: &PaneId) {
+    let viewer = state
+        .panes
+        .get(pane_id)
+        .and_then(|pane| pane.viewer.as_ref());
+    let Some(origin) = viewer.and_then(|viewer| viewer.origin_pane_id.clone()) else {
+        return;
+    };
+    if let Some(LayoutNode::Slot {
+        pane_ids,
+        active_pane_id,
+        ..
+    }) = slot_mut(state, pane_id)
+    {
+        if active_pane_id.as_ref() == Some(pane_id) && pane_ids.contains(&origin) {
+            *active_pane_id = Some(origin);
+        }
+    }
+}
 
 /// Remove a pane from a slot, updating active_pane_id if needed.
 fn remove_pane_from_slot(slot: &mut LayoutNode, pane_id: &PaneId) {
@@ -4865,6 +4891,112 @@ mod tests {
             })
         );
         assert!(wire.get("sessionId").is_none(), "{wire}");
+    }
+
+    /// viewer-panes, Opening A Viewer (A document in a group that the user has
+    /// made, Beside a terminal whose documents are its own tabs): where a
+    /// document stands beside its terminal, a further one goes there for every
+    /// placement; a tab of the terminal's own slot is no such place.
+    #[test]
+    fn a_document_goes_where_those_of_its_terminal_stand() {
+        let open = |state: ScreenState, placement: &str, path: &str| {
+            let op = open_viewer(serde_json::json!({
+                "paneId": "p1", "placement": placement, "source": file(path),
+            }));
+            let before = state.root.collect_pane_ids();
+            let (state, _) = reduce_screen(state, op).expect("opened");
+            let mut ids = state.root.collect_pane_ids();
+            ids.retain(|id| !before.contains(id));
+            let [new] = ids.try_into().expect("one new pane");
+            (state, new)
+        };
+        let slot_of = |state: &ScreenState, pane: &PaneId| {
+            let slot = state.root.find_slot(pane).expect("slot");
+            let LayoutNode::Slot {
+                pane_ids,
+                active_pane_id,
+                ..
+            } = slot
+            else {
+                unreachable!("a slot")
+            };
+            (pane_ids.clone(), active_pane_id.clone())
+        };
+        let p1 = PaneId::from("p1");
+
+        let (state, plan) = open(single_pane_screen(), "tab", PLAN);
+        let own = (vec![p1.clone(), plan.clone()], Some(plan.clone()));
+        assert_eq!(slot_of(&state, &p1), own);
+        let (state, notes) = open(state, "tab", "/home/me/app/notes.md");
+        let own = (vec![p1.clone(), plan, notes.clone()], Some(notes.clone()));
+        assert_eq!(slot_of(&state, &p1), own, "still the terminal's own tabs");
+
+        let (state, beside) = open(state, "right", "/home/me/app/log.txt");
+        assert_eq!(slot_of(&state, &beside).0, [beside.clone()]);
+        assert_eq!(slot_of(&state, &p1), own, "the terminal's tabs stay");
+        for placement in ["tab", "right", "below"] {
+            let path = format!("/home/me/app/{placement}.md");
+            let (state, next) = open(state.clone(), placement, &path);
+            let group = (vec![beside.clone(), next.clone()], Some(next));
+            assert_eq!(slot_of(&state, &beside), group, "{placement}");
+        }
+    }
+
+    /// workspace-model, Active Pane of a Stack (Close a document): however a
+    /// document in front leaves its slot, the terminal it was opened from is
+    /// shown there again; another document or tab in front stays.
+    #[test]
+    fn a_document_that_leaves_shows_its_terminal_again() {
+        let mut state = single_pane_screen();
+        for (id, title) in [("p2", "s2"), ("p3", "s3")] {
+            let op = serde_json::json!({"type": "new_tab", "paneId": "p1", "newPaneId": id});
+            let op = serde_json::from_value(op).expect(title);
+            (state, _) = reduce_screen(state, op).expect("tab");
+        }
+        let op = open_viewer(serde_json::json!({
+            "paneId": "p2", "newPaneId": "v1", "placement": "tab", "source": file(PLAN),
+        }));
+        let (state, _) = reduce_screen(state, op).expect("opened");
+        let shown = |state: &ScreenState| {
+            let slot = state.root.find_slot(&PaneId::from("p2")).expect("slot");
+            let LayoutNode::Slot { active_pane_id, .. } = slot else {
+                unreachable!("a slot")
+            };
+            active_pane_id.clone().expect("active").to_string()
+        };
+        assert_eq!(shown(&state), "v1");
+        let slot = state.root.id().clone();
+        let leaves = [
+            serde_json::json!({"type": "close_pane", "paneId": "v1"}),
+            serde_json::json!({"type": "float_pane", "paneId": "v1"}),
+            serde_json::json!({"type": "move_pane", "paneId": "v1",
+                "targetSplitId": slot, "direction": "right"}),
+        ];
+        let op = |leave: &serde_json::Value| -> ScreenOp {
+            serde_json::from_value(leave.clone()).expect("op")
+        };
+        for leave in &leaves {
+            let (next, _) = reduce_screen(state.clone(), op(leave)).expect("left");
+            assert_eq!(shown(&next), "p2", "{leave}");
+        }
+        let store = store_with(state.clone());
+        store
+            .dispatch(Op::MovePaneToScreen {
+                screen_id: state.id.clone(),
+                pane_id: "v1".into(),
+                target_screen_id: "other".into(),
+                create_screen: true,
+                screen_name: None,
+            })
+            .expect("moved");
+        assert_eq!(shown(&store.get_screen(&state.id).expect("screen")), "p2");
+
+        let select = serde_json::json!({"type": "select_tab", "paneId": "p3"});
+        let (state, _) = reduce_screen(state, op(&select)).expect("selected");
+        for leave in &leaves {
+            let (next, _) = reduce_screen(state.clone(), op(leave)).expect("left");
+            assert_eq!(shown(&next), "p3", "{leave}");
+        }
     }
 
     /// viewer-panes, Opening A Viewer (A second document of the same
