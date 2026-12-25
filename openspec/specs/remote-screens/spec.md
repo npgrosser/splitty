@@ -19,7 +19,7 @@ Before the relay the hub SHALL send only these application text messages, after 
 - exactly one `{"type": "remote.ready", "target", "daemon": {"version", "protocol", "keepsSessions", "started"}, "screens": [{"id", "name", "panes"}]}`, where `keepsSessions` is the handshake's (see `remote-hosts`, Remote Handshake);
 - or `{"type": "remote.error", "code", "message", "hint"?}`, after which it SHALL close the stream. `code` is one of `invalid_target`, `host_key`, `auth`, `unreachable`, `unsupported_host`, `install`, `daemon`, `incompatible`, `migration_unavailable`, `bridge` and `internal`.
 
-After `remote.ready`, the hub SHALL send no application message of its own; transport negotiation/liveness is outside this application stream. When the connection to the host ends, it SHALL close the host stream with the host-lost reason. When the stream closes, it SHALL end its `ssh` process. Each host stream SHALL use an SSH connection of its own. Once `remote.ready` is sent, the server SHALL record the target as a recent host (see `remote-hosts`, Known Hosts).
+After `remote.ready`, the hub SHALL send no application message of its own but `remote.silent` (see `mux-protocol`, Silent Connections); transport negotiation/liveness is outside this application stream. When the connection to the host ends, it SHALL close the host stream with the host-lost reason. When the stream closes, it SHALL end its `ssh` process. Each host stream SHALL use an SSH connection of its own. Once `remote.ready` is sent, the server SHALL record the target as a recent host (see `remote-hosts`, Known Hosts).
 
 The ready message SHALL include `update: {available, keepsSessions, toVersion?}`, the hub's update plan for the host (see Host Update); `toVersion` is the version the host's daemon gets and SHALL be present whenever `available` is true. Every hub error SHALL include `retryable`; the client SHALL use this classification when present and retain legacy classification only for older hubs. After readiness the hub SHALL validate and persist the handshake directory without interpreting relayed frames. Invalid or unwritable cache data SHALL not fail an otherwise usable connection.
 
@@ -115,11 +115,34 @@ A native window SHALL allow rearranging its opened remote Screen references with
 - **THEN** the window changes no reference order and sends no host operation
 
 ### Requirement: Remote Screen Reconnect
-When a host's connection drops after `remote.ready`, the client SHALL mark that host's screens as reconnecting, in the screen list and above the shown screen's terminals, show them dimmed with their last picture, keep them from taking input, and reconnect with a delay that grows to 10 seconds, with a freshly authorized host stream for every attempt. A failed host-stream open SHALL NOT be reported as an error of the local connection. No queued terminal input or mutation from the lost connection SHALL be replayed. After a successful reconnect, the client SHALL resync the host's screens and re-attach their sessions. When the connection fails with an error code that retrying cannot fix, the client SHALL stop retrying and show the error with its hint and a retry. When a host cannot be reached again, its screens SHALL be shown as offline with a retry.
+When a host's connection drops after `remote.ready`, the client SHALL mark that host's screens as reconnecting, in the screen list and over the shown screen, keep showing all of them with their last picture, keep them from taking input, and reconnect. The first attempt SHALL follow at once when the connection had lasted for at least 10 seconds, every other one after a delay that grows to 10 seconds, each with a freshly authorized host stream. A failed host-stream open SHALL NOT be reported as an error of the local connection. No queued terminal input or mutation from the lost connection SHALL be replayed.
+
+After a successful reconnect, the client SHALL resync the host's screens and re-attach their sessions. The last picture SHALL stay until the list of screens and the layout of every opened screen that still exists have arrived, and SHALL then be replaced as a whole. Until then no command SHALL reach the new connection from a window. A terminal whose session is still there SHALL keep its view, and its content SHALL be replaced when the new one is complete; until then it SHALL take no input. A document SHALL keep what it shows, with the state of a running page, and SHALL be read again. The signs of what programs do SHALL stay until the host is given up. Opening, closing, moving and choosing a screen of the window, and choosing one of its tabs, SHALL work meanwhile.
+
+The marks SHALL appear when the host has been away for half a second, or at once when the user types into one of its terminals. The one over a shown screen SHALL NOT move its content. When a connected host does not answer (see `mux-protocol`, Silent Connections), or the service of the client's machine does not, the client SHALL say so in the same place, SHALL NOT end the connection and SHALL keep accepting input.
+
+When the connection fails with an error code that retrying cannot fix, the client SHALL stop retrying and show the error with its hint and a retry. When a host cannot be reached again, its screens SHALL be shown as offline with a retry. When the screens of a reconnected host cannot be read, their last picture SHALL stay, with the error and a retry.
 
 #### Scenario: Network drop
 - **WHEN** the connection to `vm1` drops and the host is reachable again 20 seconds later
-- **THEN** `vm1`'s screens show "reconnecting…" and then their content again, with the output written in the meantime
+- **THEN** `vm1`'s screens keep their last picture with the mark that they are reconnecting, and then show their content again, with the output written in the meantime
+- **AND** no empty screen or terminal appears in between
+
+#### Scenario: A short loss
+- **WHEN** the connection is back within half a second
+- **THEN** nothing on the screen changes but the output written in the meantime
+
+#### Scenario: Lost again before it is complete
+- **WHEN** the new connection drops after the layout of one of two opened screens has arrived
+- **THEN** both screens keep the picture from before the first loss
+
+#### Scenario: Another client closed a terminal
+- **WHEN** a terminal of a shown screen is closed on the host while its connection to the window is lost
+- **THEN** its tab leaves the window together with the return of the other terminals
+
+#### Scenario: A host that does not answer
+- **WHEN** a connected host stops to answer without closing the connection
+- **THEN** the window says within about 8 seconds that the host does not answer, and what is typed arrives when it goes on
 
 ### Requirement: Collapse And Terminate
 Closing a remote screen SHALL detach it without a question: the screen leaves the open list, its panes are detached, and its sessions keep running on the host. Terminating a remote screen SHALL be a separate action that ends its panes and their processes on the host (`close_screen`), and the client SHALL ask for confirmation before the first terminate. Closing the last pane of a remote screen ends that screen on its host as it does for a local one (see `workspace-model`, Closing a Pane): the screen SHALL leave the open list, and where a host of an earlier version keeps it without panes, the native window SHALL end it there with `close_screen` once the close of the pane it requested is confirmed. A remote screen without panes that a window shows SHALL accept a new terminal as a local one does. Quitting the app or closing its last window SHALL only detach remote screens, and remote sessions SHALL NOT count as running processes that block quitting. Closing a window that is not the app's last SHALL detach nothing: its remote screens stay open in another window (see `desktop-windows`, Closing A Window).

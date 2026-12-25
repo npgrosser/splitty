@@ -223,7 +223,7 @@ Running SHALL be a choice for one document in one pane of one window. It SHALL N
 - **THEN** the pane says so and offers to run the document again, and the rest of the window is not affected
 
 ### Requirement: A Document Comes To The Front
-When a screen snapshot brings a viewer pane that the screen did not have, or a higher `revision` of one, and the pane is its slot's active pane, the window that holds the screen SHALL show it as the tab of that slot, also while it shows another screen. The keyboard SHALL move to the document only when it was in the pane that the document covers. The first snapshot of a screen after the window opened it or its host connected SHALL bring nothing to the front.
+When a screen snapshot brings a viewer pane that the screen did not have, or a higher `revision` of one, and the pane is its slot's active pane, the window that holds the screen SHALL show it as the tab of that slot, also while it shows another screen. The keyboard SHALL move to the document only when it was in the pane that the document covers. The first snapshot of a screen after the window opened it SHALL bring nothing to the front. When a host that was lost is connected again, the window SHALL compare the first snapshot of each of its screens with the last one before the loss.
 
 The document SHALL stay behind the pane in front when that is
 
@@ -270,3 +270,7 @@ When the server has accepted the user's answer to a waiting review, the window S
 #### Scenario: A document beside other terminals is closed
 - **WHEN** the plan covers `p2` in the right one of two groups, has the keyboard and is closed
 - **THEN** the window shows `p2` with the keyboard
+
+#### Scenario: Shown while the host is away
+- **WHEN** an agent in `p1` runs `splitty open PLAN.md` while the window has lost its host, and the host is connected again
+- **THEN** the window shows the plan in place of `p1`
