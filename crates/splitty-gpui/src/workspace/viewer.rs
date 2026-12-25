@@ -72,6 +72,8 @@ pub(super) struct ViewerPane {
     lines: Option<(usize, usize)>,
     /// The passage last selected in the rendered view.
     passage: Option<splitty_client_core::annotations::AnnotationTarget>,
+    /// Why what is selected there is no passage.
+    unplaced: Option<splitty_client_core::annotations::html::NoPassage>,
     anchors: Option<notes::AnchorCache>,
     /// The service's anchors for a version of the document, and what they
     /// were last asked for.
@@ -137,6 +139,7 @@ impl ViewerPane {
             reply_to: None,
             lines: None,
             passage: None,
+            unplaced: None,
             anchors: None,
             answered: None,
             asked: None,
@@ -523,6 +526,7 @@ impl Workspace {
                 let text = || splitty_client_core::annotations::viewer_source_text(&bytes);
                 entry.lines = None;
                 entry.passage = None;
+                entry.unplaced = None;
                 entry.text = None;
                 entry.shown = Some(
                     match classify(

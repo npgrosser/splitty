@@ -475,7 +475,7 @@ impl Workspace {
 
     pub(super) fn viewer_drop_passage(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
         if let Some(entry) = self.viewers.get_mut(key) {
-            if entry.passage.take().is_some() {
+            if entry.passage.take().is_some() | entry.unplaced.take().is_some() {
                 entry.suggesting = false;
                 cx.notify();
             }
@@ -503,19 +503,34 @@ impl Workspace {
         let Some(entry) = self.viewers.get(key) else {
             return;
         };
+        let mut unplaced = None;
         let passage = match (&entry.shown, &entry.text, entry.show_source) {
+            (Some(Shown::Markdown { view, .. }), Some(text), false) if entry.html => {
+                let view = view.read(cx);
+                let selected = view.selected_text();
+                if selected.trim().is_empty() {
+                    return;
+                }
+                let range =
+                    annotations::html::passage(text, view.rendered_text().as_str(), &selected);
+                unplaced = range.clone().err();
+                range
+                    .ok()
+                    .and_then(|range| annotations::target_for(text, range).ok())
+            }
             (Some(Shown::Markdown { view, .. }), Some(text), false) => view
                 .read(cx)
                 .selected_source_range()
                 .and_then(|range| annotations::target_for(text, range).ok()),
             _ => None,
         };
-        if passage.is_none() {
+        if passage.is_none() && unplaced.is_none() {
             return;
         }
         if let Some(entry) = self.viewers.get_mut(key) {
-            if entry.passage != passage {
+            if entry.passage != passage || entry.unplaced != unplaced {
                 entry.passage = passage;
+                entry.unplaced = unplaced;
                 cx.notify();
             }
         }
@@ -1296,7 +1311,16 @@ impl Workspace {
             (None, Some(target)) => {
                 format!("Comment on lines {}-{}", target.start_line, target.end_line)
             }
-            (None, None) => "General comment · select a passage to comment on it".to_owned(),
+            (None, None) => match entry.unplaced {
+                None => "General comment · select a passage to comment on it",
+                Some(annotations::html::NoPassage::Ambiguous) => {
+                    "General comment · the selected words are there more than once, select more"
+                }
+                Some(annotations::html::NoPassage::Unknown) => {
+                    "General comment · choose the lines of this passage in the source"
+                }
+            }
+            .to_owned(),
         };
         let mut compose = div()
             .flex()

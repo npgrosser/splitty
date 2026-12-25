@@ -181,3 +181,104 @@ fn who_writes_a_remark_writes_in_the_document() {
         assert_eq!(has_keyboard(window), (false, true));
     });
 }
+
+/// viewer-annotations, Passages Of A Rendered HTML File.
+#[test]
+fn a_passage_of_a_rendered_html_file_is_found_in_its_source() {
+    use super::super::Shown;
+    with_view(|window, view| {
+        let mut model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
+        let source = model.local_source().source_token();
+        let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+            "id":"work","revision":3,"root":side_by_side(),"floating":no_floats(),
+            "panes":{
+                "p0":{"id":"p0","sessionId":"s0"},
+                "p1":{"id":"p1","role":"viewer","viewer":{
+                    "source":{"kind":"file","path":"/srv/page.html"},
+                    "originPaneId":"p0","revision":1
+                }}
+            },
+            "sessions":{"s0":{"id":"s0","status":"running"}}
+        }});
+        let mut local = model.source_mut(source.source_id()).unwrap();
+        local
+            .apply_snapshot(source.connection_id(), &event)
+            .unwrap();
+        drop(local);
+        let _commands = setup(window, &view, model);
+        // Has all of the document selected, as the user would.
+        let mut select = |text: &str, version: &str| {
+            window.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.sync_viewers(cx);
+                    let update = ViewerUpdate {
+                        source: view.selected_model().unwrap().source_token(),
+                        pane: "p1".into(),
+                        content: ViewerContent::Document {
+                            version: version.into(),
+                            bytes: text.as_bytes().to_vec().into(),
+                        },
+                    };
+                    view.viewer_update(update, cx);
+                })
+            });
+            for _ in 0..2 {
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                window.run_until_parked();
+            }
+            window.update(|_, cx| {
+                let entry = view.read(cx).viewers.values().next().unwrap();
+                let Some(Shown::Markdown { view: shown, .. }) = &entry.shown else {
+                    panic!("it is rendered");
+                };
+                shown.clone().update(cx, |shown, cx| shown.select_all(cx));
+            });
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            window.run_until_parked();
+            window.update(|_, cx| {
+                let view = view.read(cx);
+                let key = view.selected_model().unwrap().pane_key("p1");
+                let passage = view.viewer_selection(&key, cx);
+                (passage, view.viewers[&key].unplaced)
+            })
+        };
+        let title = "<title>Sales</title>\n";
+        let (passage, unplaced) = select(&format!("{title}<p>One <b>two</b></p>\n"), "1");
+        let passage = passage.unwrap();
+        assert_eq!(
+            (passage.quote.as_str(), passage.start_line),
+            ("One <b>two", 2)
+        );
+        assert!(unplaced.is_none());
+        // The usual parts of a report, as the rendering reads them.
+        let report = format!(
+            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">{title}\
+             <style>td > b {{ color: red }}</style></head>\n<body><h1>Report &amp; more</h1>\n\
+             <!-- by hand -->\n<ul><li>first<li>second <a href=\"#x\">link</a></ul>\n\
+             <ol>\n<li><p>one</p></li>\n<li>two</li>\n</ol>\n<pre><code>let a = 1;\nlet b;</code></pre>\n\
+             <table><thead><tr><th>Suite</th></tr></thead><tr><td>core<td>7<br>1</table>\n\
+             <details><summary>Sum</summary>body</details><button>Click</button> <kbd>K</kbd>\n\
+             <svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/></svg><hr><blockquote>said</blockquote>\n\
+             <script>document.title = '<b>no</b>'</script></body></html>\n"
+        );
+        let (passage, unplaced) = select(&report, "2");
+        assert!(unplaced.is_none());
+        let passage = passage.unwrap();
+        assert!(passage.quote.starts_with("Report &amp;") && passage.quote.ends_with("said"));
+        // One of these stands for the other, and the source has it as well.
+        let entity = "<p>r&eacute;sum&eacute;</p>\n<script>'</scripture>résumé'</script>";
+        for (version, text) in [("3", entity), ("4", "<p>Caf&eacute;</p>\n<p>Café</p>")] {
+            let (passage, unplaced) = select(text, version);
+            assert!(passage.is_none() && unplaced.is_some(), "{text}");
+        }
+        // The rendering leaves out the caption, and shows the script.
+        let table = "<table><caption>Sales</caption>\n<tr><td><script>Sales</script></table>";
+        let (passage, unplaced) = select(table, "6");
+        assert!(passage.is_none() && unplaced.is_some());
+        // Words that the source has otherwise are no passage.
+        let (passage, unplaced) = select(&format!("{title}<p>One &frac12;</p>\n"), "7");
+        assert!(passage.is_none() && unplaced.is_some());
+    });
+}

@@ -4,6 +4,8 @@
 //! The server anchors the annotations and writes the review
 //! (`viewer.anchor`, `viewer.review`); a window maps the anchors into what it
 //! draws.
+pub mod html;
+
 pub use splitty_core::mux::{
     is_pending, viewer_source_text, AnchorState, AnnotationAnchor, AnnotationKind, AnnotationReply,
     AnnotationStatus, AnnotationTarget, AnnotationView, ReplyAuthor, Review, SentEntry, Verdict,
