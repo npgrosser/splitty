@@ -44,10 +44,12 @@ impl Press {
     fn holds(&self, entry: &str, now: &Frame, offset: Point<Pixels>) -> bool {
         let before = &self.frame;
         let at = before.entries.iter().position(|e| e.id == entry);
-        !self.dragged
-            && self.offset == offset
-            && at.is_some_and(|at| before.entries.get(..=at) == now.entries.get(..=at))
-            && before.tools == now.tools
+        let same = match at {
+            Some(at) => before.entries.get(..=at) == now.entries.get(..=at),
+            // A text that goes on can extend a link at its end.
+            None => before.entries == now.entries && before.writing == now.writing,
+        };
+        !self.dragged && self.offset == offset && same && before.tools == now.tools
     }
 }
 

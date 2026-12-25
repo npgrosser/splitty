@@ -1042,15 +1042,14 @@ impl Panel {
             self.problem = notice;
         }
         self.sync_images(&next);
-        self.texts
-            .borrow_mut()
-            .retain(|id, _| next.entries.iter().any(|e| e.id == *id));
+        self.record_writing(&next);
         self.reconcile_anchor(&next);
         if next.selected().is_some()
             && !self.searching
             && !self.prompts
             && at_chat_end(&self.scroll)
             && (self.frame.entries != next.entries
+                || self.frame.writing != next.writing
                 || self.frame.tools != next.tools
                 || self.frame.thumbnails.len() != next.thumbnails.len())
         {

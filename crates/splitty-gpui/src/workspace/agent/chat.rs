@@ -9,6 +9,7 @@ pub(super) use settings::Settings;
 mod text;
 pub(super) use text::Press;
 mod tools;
+mod writing;
 use super::*;
 use crate::terminal::{pasted, Pasted, PastedFile};
 use crate::workspace::shell_profiles::agent_color;
@@ -295,7 +296,9 @@ impl Panel {
         } else {
             name(s)
         };
-        let expanded = self.expanded.contains(&e.id);
+        // What is written goes on at its end, so that stays in sight.
+        let writing = self.frame.writing.iter().any(|w| w.id == e.id);
+        let expanded = writing || self.expanded.contains(&e.id);
         let (source, sent) = self.media.message(e);
         let source = match &record {
             Record::Prompt(line) => line.as_str(),
@@ -321,7 +324,7 @@ impl Panel {
             clean.as_ref()
         };
         let preview = message_preview(source, mine);
-        let long = preview.len() < source.len();
+        let long = !writing && preview.len() < source.len();
         let text = if expanded { source } else { preview };
         let id = e.id.clone();
         let entry = id.clone();
@@ -1097,6 +1100,7 @@ impl Panel {
             true => Vec::new(),
             false => self.under_way_here(s, cx),
         };
+        let empty = empty && (filtered || self.frame.writing.is_empty());
         if empty && (filtered || self.unclear() || under_way.is_empty()) {
             let text = if filtered {
                 Some("No matching messages")
@@ -1120,8 +1124,18 @@ impl Panel {
         }
         if !filtered {
             steps.extend(slots[n].iter().copied());
+            let mut item = column();
             if !steps.is_empty() || !viewed.is_empty() {
-                list = list.child(centered(self.tools(&steps, &viewed, cx)));
+                item = item.child(self.tools(&steps, &viewed, cx));
+                if self.frame.writing.is_empty() {
+                    list = list.child(centered(std::mem::replace(&mut item, column())));
+                }
+            }
+            for writing in &self.frame.writing {
+                let entry = writing::entry(writing, s);
+                let message = item.child(self.message(&entry, s, None, cx));
+                list = list.child(centered(message));
+                item = column();
             }
         }
         list = list.children(under_way);

@@ -669,6 +669,7 @@ pub(super) fn facts_of(title: Option<&str>, status: Option<&ProgramStatus>) -> F
         }),
         screen: None,
         files: true,
+        writing: true,
         ..Facts::default()
     }
 }

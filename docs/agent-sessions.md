@@ -3,8 +3,8 @@
 Start Claude Code, Codex, Antigravity or OpenCode in any terminal, the way you
 always do. A strip above the terminal then offers **Terminal** and **Chat**.
 Chat shows the same agent as a conversation. It is a second view of this
-terminal, so both always belong together. No hooks, plugins or special
-launcher are needed.
+terminal, so both always belong together. Nothing has to be set up, and your
+agents' settings stay as they are.
 
 | Action | macOS | Linux and Windows |
 | --- | --- | --- |
@@ -77,8 +77,32 @@ works, a message can wait for its turn. If it has no record after a minute and
 the agent has finished, for example because Splitty cannot tell which
 conversation this is, the message says that the history has not confirmed it. The
 terminal shows whether it has arrived. The chat keeps up to 32 messages without
-a record. Answers appear with their record too: use the terminal to watch the
-text while it is written.
+a record.
+
+## Answers while they are written
+
+The chat shows an answer of Claude Code, Codex and OpenCode while it is written.
+From Claude Code the text comes line by line. Antigravity has no interface for
+it, so its answers appear block by block, when each is complete. "…" at the top
+of a growing answer means that Splitty joined later and lacks the beginning.
+
+Codex and OpenCode offer the text themselves. Claude Code (2.1.280 or later)
+hands it over through a small plugin that comes with Splitty:
+
+- Splitty's terminals name it in `CLAUDE_CODE_PLUGIN_DIRS`, after folders that you
+  have there. Your settings are not touched, and `claude` in other terminals does
+  not load it. A shell profile that sets the variable itself should keep its
+  value: `export CLAUDE_CODE_PLUGIN_DIRS="$CLAUDE_CODE_PLUGIN_DIRS:/home/me/plugin"`.
+- It passes the displayed text to Splitty on the same machine, over a socket that
+  only your user can open. Splitty keeps it in memory until the history has it.
+- Terminals that were open before an update of Splitty do not have it. Open a new
+  one.
+- An organization can forbid such plugins (`disableSideloadFlags`). Splitty asks
+  Claude Code first and then leaves the plugin out. If the policy arrives while a
+  terminal is open, `claude` refuses to start there and names the variable. Open a
+  new terminal, or run `unset CLAUDE_CODE_PLUGIN_DIRS`.
+
+Without the plugin, answers appear block by block.
 
 ## Reading
 
@@ -226,7 +250,8 @@ offers **Chat**.
 
 **Agent integration** (`agents.enabled`) turns all of this off: Splitty then
 looks for no agents and shows no chat, no **Agents** entry and no agents in the
-menu for new tabs. Agents in your terminals go on as before.
+menu for new tabs, and new terminals do not name the plugin for Claude Code.
+Agents in your terminals go on as before.
 
 While Claude Code works, further messages wait for their turn. **Edit** below one
 of them takes all that still wait back into the composer, with their pictures.
