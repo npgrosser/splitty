@@ -200,13 +200,34 @@ impl Workspace {
             .focus_ring(focus_ring)
             .disabled(disabled)
             .on_click(move |_, window, cx| {
-                if let Some(target) = &target {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.group_command(target, action.clone(), window, cx)
-                    });
-                }
+                let _ = weak.update(cx, |this, cx| match &target {
+                    Some(target) => this.group_command(target, action.clone(), window, cx),
+                    None => {
+                        this.misses_host(cx);
+                    }
+                });
             })
             .into_any_element()
+    }
+
+    /// What the buttons of a group act on, and whether they are disabled. A loss
+    /// that nobody is told about leaves them as they are, and a click tells.
+    pub(super) fn group_target(
+        &self,
+        slot: &str,
+        selected: Option<&str>,
+    ) -> (Option<GroupTarget>, bool) {
+        let target = self
+            .selected_model()
+            .and_then(|model| GroupTarget::capture(model, slot, selected?))
+            .filter(|target| {
+                let source = target.pane.source_token();
+                self.execution_token(source.source_id()) == Some(source)
+            });
+        let shown = self.current_screen_key().map(|key| key.source_id());
+        let quiet = shown.is_some_and(|id| self.is_quietly_away(id));
+        let disabled = target.is_none() && !quiet;
+        (target, disabled)
     }
 
     pub(super) fn render_group_new_tab_actions(
@@ -217,10 +238,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let remote = self.is_remote_selected();
-        let target = self
-            .selected_model()
-            .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| self.looks_ready(target.pane.source_token()));
+        let (target, disabled) = self.group_target(slot, selected);
         let weak = cx.entity().downgrade();
         let mut actions = div()
             .id(SharedString::from(format!("group-new-tab-actions-{slot}")))
@@ -236,7 +254,7 @@ impl Workspace {
                     "New tab in this group",
                     IconName::Plus,
                 ),
-                target.is_none(),
+                disabled,
                 target.clone(),
                 GroupCommand::NewTab,
                 focus_visible(cx),
@@ -273,7 +291,7 @@ impl Workspace {
                 .ghost()
                 .compact()
                 .xsmall()
-                .disabled(target.is_none());
+                .disabled(disabled);
             if let Some(picker_target) = target {
                 let picker_slot = slot.to_owned();
                 let close_focus = trigger_focus.clone();
@@ -321,7 +339,9 @@ impl Workspace {
                         }),
                 );
             } else {
-                actions = actions.child(button);
+                actions = actions.child(button.on_click(cx.listener(|this, _, _, cx| {
+                    this.misses_host(cx);
+                })));
             }
         }
         actions.into_any_element()
@@ -334,11 +354,8 @@ impl Workspace {
         surface: Surface,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = self
-            .selected_model()
-            .and_then(|model| GroupTarget::capture(model, slot, selected?))
-            .filter(|target| self.looks_ready(target.pane.source_token()));
-        let can_float = target.as_ref().is_some_and(|target| {
+        let (target, disabled) = self.group_target(slot, selected);
+        let can_float = target.as_ref().map_or(!disabled, |target| {
             self.selected_model()
                 .is_some_and(|model| model.can_float_pane(&target.pane))
         });
@@ -386,6 +403,7 @@ impl Workspace {
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             let Some(target) = menu_target.clone() else {
+                                this.misses_host(cx);
                                 return;
                             };
                             let mut entries = Vec::new();
@@ -485,7 +503,7 @@ impl Workspace {
                     actions = actions.child(Self::group_button(
                         cx.entity().downgrade(),
                         (format!("group-{suffix}-{slot}"), label, icon),
-                        target.is_none(),
+                        disabled,
                         target.clone(),
                         action,
                         focus_visible(cx),
@@ -513,7 +531,7 @@ impl Workspace {
                             "Maximize this group",
                             IconName::Maximize,
                         ),
-                        target.is_none(),
+                        disabled,
                         target.clone(),
                         GroupCommand::Maximize,
                         focus_visible(cx),
@@ -545,18 +563,19 @@ impl Workspace {
                             .outline()
                             .compact()
                             .xsmall()
-                            .disabled(restore_target.is_none())
+                            .disabled(disabled)
                             .on_click(move |_, window, cx| {
-                                if let Some(target) = &restore_target {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.group_command(
-                                            target,
-                                            GroupCommand::Maximize,
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }
+                                let _ = weak.update(cx, |this, cx| match &restore_target {
+                                    Some(target) => this.group_command(
+                                        target,
+                                        GroupCommand::Maximize,
+                                        window,
+                                        cx,
+                                    ),
+                                    None => {
+                                        this.misses_host(cx);
+                                    }
+                                });
                             }),
                     );
             }

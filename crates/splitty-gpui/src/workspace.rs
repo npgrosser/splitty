@@ -125,6 +125,10 @@ impl Commands {
                 mpsc::error::TrySendError::Closed(_) => NotSent::Closed,
             })
     }
+    /// The worker has ended, and with it the service of this computer.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.sender.is_closed()
+    }
     /// The same queue, as another window writes to it.
     pub(crate) fn for_window(&self, window: WindowId) -> Self {
         Self {
@@ -1952,6 +1956,7 @@ impl Workspace {
                 }
             }
         });
+        Self::follow_helper(window, cx);
         // What a viewer pane shows changes with its file, also what has the
         // keyboard there.
         let focus_subscription = cx.on_focus_lost(window, |this, window, cx| {
@@ -3883,9 +3888,7 @@ impl Workspace {
                         .update(cx, |terminal, cx| terminal.rejoin(commands, cx));
                     view._subscriptions =
                         Self::subscribe_terminal(&view.terminal, &route, window, cx);
-                    view.agent_route = Uuid::new_v4().to_string();
-                    view.agent_start = agent::Start::default();
-                    view.route = route.clone();
+                    view.follow_route(&route, cx);
                 }
                 view.capture = capture;
                 view.pending_resize = pending_resize;
@@ -4199,7 +4202,7 @@ impl Workspace {
         for (pane, route, terminal, chat) in left {
             crate::windows::Windows::park(pane, route, terminal, chat, cx);
         }
-        self.invalidate_agent_views(&window_model, cx);
+        self.follow_agent_hosts(&window_model, cx);
         for route in window_model.routes() {
             let origin = if route.terminal().source_token().source_id()
                 == window_model.local_source().source_id()
@@ -4329,6 +4332,7 @@ impl Workspace {
         self.model = Some(window_model);
         self.follow_agent_terminals(window, cx);
         self.sync_agents(cx);
+        self.join_agents(window, cx);
         self.reconcile_host_open(window, cx);
         self.reconcile_terminal_menu(window, cx);
         self.host_update_reconcile(window, cx);
@@ -4459,8 +4463,10 @@ impl Workspace {
         }
         self.search_owner = next;
     }
+    // Why the service has ended stays in the status line. Nobody has asked for
+    // what the window sends by itself.
     fn flush_visible(&mut self, cx: &mut Context<Self>) {
-        if self.visible_pending {
+        if self.visible_pending && !self.commands.is_closed() {
             let Some(source) = self.visible_owner else {
                 return;
             };
@@ -4485,6 +4491,9 @@ impl Workspace {
         }
     }
     fn flush_resizes(&mut self, cx: &mut Context<Self>) {
+        if self.commands.is_closed() {
+            return;
+        }
         for pane in &self.visible {
             let Some(view) = self.panes.get(pane) else {
                 continue;
@@ -5159,9 +5168,7 @@ impl Workspace {
         }
     }
     fn tab(&mut self, cx: &mut Context<Self>) {
-        let shown = self.current_screen_key().map(|key| key.source_id());
-        if let Some(id) = shown.filter(|id| self.execution_token(*id).is_none()) {
-            self.tell_away(id, cx);
+        if self.misses_host(cx) {
             return;
         }
         if self
@@ -5425,6 +5432,7 @@ impl Workspace {
                         self.startup.failed(reason);
                     } else {
                         self.status = format!("Local service: {reason}");
+                        agent::service_ended(cx);
                     }
                     cx.notify();
                 }
@@ -7274,7 +7282,7 @@ impl Workspace {
                         let attached =
                             model.is_some_and(|m| m.session_ready(view.route.session_id()));
                         let blank = !attached && view.terminal.read(cx).bytes == 0;
-                        if ready && interactive && self.agent_current(&view.route) {
+                        if interactive && self.agent_in_sight(&view.route) {
                             if let Some(strip) = self.agent_strip(view, cx) {
                                 slot = slot.child(strip);
                             }

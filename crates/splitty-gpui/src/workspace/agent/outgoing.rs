@@ -37,6 +37,8 @@ pub(super) struct Ticket {
     /// When its minute began. The first clock stands still while the machine
     /// sleeps, the second one can be set. None while its pictures travel.
     since: Option<(Instant, SystemTime)>,
+    /// Its pictures are still here, since its host was away at Enter.
+    to_store: bool,
     /// Paths of its pictures on the agent's host.
     images: Vec<String>,
     /// Why it does not go any more.
@@ -47,6 +49,10 @@ pub(super) struct Ticket {
     written: bool,
     /// An earlier attempt may have arrived.
     pub doubtful: bool,
+    /// Its connection has ended on the way, so it waits once more.
+    again: bool,
+    /// That was after Enter, and nobody knows whether it has arrived.
+    entered: bool,
 }
 
 #[derive(PartialEq)]
@@ -75,6 +81,16 @@ fn age_beside(process: Option<&Identity>, next: &Frame) -> Option<Age> {
 }
 
 impl Pending {
+    /// Not on its way into the terminal, or not any more.
+    pub(super) fn is_here(&self) -> bool {
+        self.text.is_none() || self.ticket.again
+    }
+
+    /// Nobody knows yet whether it has arrived.
+    pub(super) fn is_in_doubt(&self) -> bool {
+        self.ticket.entered
+    }
+
     /// Its conversation, by the name that it has got.
     fn own(&self) -> &Address {
         self.ticket.name.as_ref().unwrap_or(&self.entry.session)
@@ -113,7 +129,7 @@ impl Panel {
 
     /// A message waits for the terminal, or is about to come back.
     pub(super) fn waiting(&self) -> bool {
-        self.pending.iter().any(|p| p.text.is_none())
+        self.pending.iter().any(Pending::is_here)
     }
 
     /// Enter counts now, although the message may have to wait.
@@ -121,6 +137,7 @@ impl Panel {
         matches!(self.stage(), Stage::Chat | Stage::Starting)
             && !self.checking()
             && self.subagent().is_none()
+            && self.deaf().is_none()
     }
 
     fn has_words(&self, cx: &App) -> bool {
@@ -137,9 +154,13 @@ impl Panel {
         }
         // A message that came back can have joined a newer draft.
         let large = self.too_many_images().then_some(media::TOO_LARGE);
-        let problem = large.or((!self.takes_enter()).then(|| Refusal::NotReady.message()));
+        let shut = (!self.takes_enter()).then(|| {
+            let closed = Refusal::NotReady.message().into();
+            self.deaf().unwrap_or(closed)
+        });
+        let problem = large.map(Into::into).or(shut);
         if problem.is_some() {
-            self.problem = problem.map(Into::into);
+            self.problem = problem;
             return cx.notify();
         }
         self.arrange_images(window, cx);
@@ -174,25 +195,23 @@ impl Panel {
         if written {
             photos = self.media.submitted(&place, &id);
         }
+        let to_store = !photos.is_empty() && self.loss().is_some();
+        let travels = !photos.is_empty() && !to_store;
         let ticket = Ticket {
             process: match place.id() {
                 NEW => self.new_in.clone(),
                 _ => self.frame.process.clone(),
             },
             unclear: !self.checks() && self.unclear(),
-            since: photos.is_empty().then(|| clocks(cx)),
+            since: (!travels).then(|| clocks(cx)),
+            to_store,
             command: !written || self.is_command(&text),
             written,
             doubtful: written && self.doubtful.remove(&place),
             ..Ticket::default()
         };
-        if !photos.is_empty() {
-            let (id, stored) = (id.clone(), self.store_images(&photos, cx));
-            cx.spawn(async move |this, cx| {
-                let stored = stored.await;
-                let _ = this.update(cx, |this, cx| this.stored(&id, stored, cx));
-            })
-            .detach();
+        if travels {
+            self.store(&id, &photos, cx);
         }
         let author = agentctl_protocol::Author::new(AuthorKind::Human, true);
         let mut entry = Entry::new(&id, place, author, text);
@@ -227,14 +246,14 @@ impl Panel {
             let Ok(Continue(writes)) = next else {
                 return;
             };
-            if let Some(writes) = writes {
+            if let Some((writes, again)) = writes {
                 let recorded = typing::recorded(&writes);
                 let may = |begins: bool, cx: &mut App| {
                     let text = begins.then_some(recorded.as_str());
                     let may = this.update(cx, |this, cx| this.may_type(&id, text, cx));
                     may.unwrap_or(false)
                 };
-                let result = typing::deliver(&terminal, &cli, &writes, &may, cx).await;
+                let result = typing::deliver(&terminal, &cli, &writes, again, &may, cx).await;
                 let over =
                     this.update_in(cx, |this, window, cx| this.typed(&id, result, window, cx));
                 if over.unwrap_or(true) {
@@ -242,6 +261,16 @@ impl Panel {
                 }
             }
             cx.background_executor().timer(RECHECK).await;
+        })
+        .detach();
+    }
+
+    /// The pictures of a message set out for the agent's host.
+    fn store(&self, id: &str, photos: &[media::Photo], cx: &mut Context<Self>) {
+        let (id, stored) = (id.to_owned(), self.store_images(photos, cx));
+        cx.spawn(async move |this, cx| {
+            let stored = stored.await;
+            let _ = this.update(cx, |this, cx| this.stored(&id, stored, cx));
         })
         .detach();
     }
@@ -274,15 +303,15 @@ impl Panel {
         }
     }
 
-    /// What to type for this message now, or nothing yet. Break once it is not
-    /// here any more.
+    /// What to type for this message now, and whether that was tried before, or
+    /// nothing yet. Break once it is not here any more.
     fn next(
         &mut self,
         id: &str,
         cli: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> ControlFlow<(), Option<Vec<Write>>> {
+    ) -> ControlFlow<(), Option<(Vec<Write>, bool)>> {
         if self.unsettled() {
             self.settle(window, cx);
         }
@@ -296,13 +325,43 @@ impl Panel {
         let p = &self.pending[at];
         match self.verdict(p, cx) {
             Verdict::Wait => Continue(None),
+            Verdict::Go if p.ticket.entered => {
+                let writes = typing::plan(cli, &p.entry.text, &p.ticket.images);
+                let screen = self.live.terminal.update(cx, |t, _| t.screen());
+                let line = screen.and_then(|screen| prompt::find(cli, &screen));
+                let result = match line.map(|line| typing::has_taken(&line, &writes)) {
+                    // A redraw can hide the line for a moment.
+                    None => return Continue(None),
+                    Some(Some(false)) => {
+                        let ticket = &mut self.pending[at].ticket;
+                        (ticket.entered, ticket.doubtful) = (false, false);
+                        return Continue(None);
+                    }
+                    Some(Some(true)) => Ok(()),
+                    Some(None) => Err(Refusal::Unsent),
+                };
+                self.typed(id, result, window, cx);
+                Break(())
+            }
+            Verdict::Go if p.ticket.to_store => {
+                self.store(id, &p.photos, cx);
+                let ticket = &mut self.pending[at].ticket;
+                (ticket.to_store, ticket.since) = (false, None);
+                Continue(None)
+            }
             Verdict::Go => {
                 let writes = typing::plan(cli, &p.entry.text, &p.ticket.images);
+                let again = p.ticket.again || p.ticket.doubtful;
                 self.sending = true;
                 cx.notify();
-                Continue(Some(writes))
+                Continue(Some((writes, again)))
             }
             Verdict::Stop(why) => {
+                // That it may have arrived is more important.
+                let why = match p.ticket.entered {
+                    true => Refusal::Gone.message().into(),
+                    false => why,
+                };
                 self.bring_back(at, Some(why), window, cx);
                 Break(())
             }
@@ -318,8 +377,9 @@ impl Panel {
         };
         if let Some(text) = text {
             let p = &mut self.pending[at];
-            p.text = Some(text.to_owned());
+            p.ticket.again = false;
             p.earlier = self.frame.entries.iter().map(|e| e.id.clone()).collect();
+            p.text = Some(text.to_owned());
         }
         true
     }
@@ -339,7 +399,10 @@ impl Panel {
         } else if waited >= LIMIT || at.elapsed().is_ok_and(|waited| waited >= LIMIT) {
             stop(LATE)
         } else {
-            self.shows(p)
+            match self.shows(p) {
+                Verdict::Go if self.is_silent(cx) => Verdict::Wait,
+                verdict => verdict,
+            }
         }
     }
 
@@ -381,19 +444,19 @@ impl Panel {
     }
 
     /// The terminal keeps this message waiting.
-    pub(super) fn held_up(&self, p: &Pending) -> bool {
-        p.text.is_none() && self.shows(p) == Verdict::Wait
+    pub(super) fn held_up(&self, p: &Pending, cx: &App) -> bool {
+        p.is_here() && (self.is_silent(cx) || self.shows(p) == Verdict::Wait)
     }
 
     /// Whether this conversation shows the message, also while a new one is
     /// about to get this name, or where nobody can tell whether it has.
-    pub(super) fn in_sight(&self, p: &Pending, here: &Address) -> bool {
+    pub(super) fn in_sight(&self, p: &Pending, here: &Address, cx: &App) -> bool {
         let written_for = &p.entry.session;
         let own = written_for == here || self.draft_for.as_ref() == Some(written_for);
         let open =
-            p.text.is_some() && self.frame.age.is_none() && self.frame.process == p.ticket.process;
+            !p.is_here() && self.frame.age.is_none() && self.frame.process == p.ticket.process;
         // Commands leave nothing behind, but one that has to wait does.
-        let stays = !p.ticket.command || self.held_up(p);
+        let stays = !p.ticket.command || self.held_up(p, cx);
         stays && (own || (written_for.id() == NEW && open))
     }
 
@@ -402,7 +465,7 @@ impl Panel {
         self.name_new(&self.frame.clone());
         for at in 0..self.pending.len() {
             let p = &self.pending[at];
-            if let (None, Verdict::Stop(why)) = (&p.text, self.shows(p)) {
+            if let (true, Verdict::Stop(why)) = (p.is_here(), self.shows(p)) {
                 self.pending[at].ticket.refused.get_or_insert(why);
             }
         }
@@ -411,7 +474,7 @@ impl Panel {
     /// No message that waits goes out any more.
     pub(super) fn refuse(&mut self, why: impl Into<SharedString>) {
         let why = why.into();
-        for p in self.pending.iter_mut().filter(|p| p.text.is_none()) {
+        for p in self.pending.iter_mut().filter(|p| p.is_here()) {
             p.ticket.refused.get_or_insert_with(|| why.clone());
         }
     }
@@ -443,7 +506,13 @@ impl Panel {
             return true;
         };
         match result {
-            Err(Refusal::Early) => return false,
+            Err(refusal @ (Refusal::Early | Refusal::Gone)) => {
+                let p = &mut self.pending[at];
+                p.ticket.again = p.text.is_some();
+                p.ticket.entered |= refusal == Refusal::Gone;
+                p.ticket.doubtful |= p.ticket.entered;
+                return false;
+            }
             Ok(()) if self.pending[at].ticket.command => {
                 self.pending.remove(at);
             }
@@ -456,8 +525,7 @@ impl Panel {
                 // What went wrong is on the screen.
                 self.live.failing |= !self.live.pinned;
                 self.live.pinned = true;
-                let arrived = matches!(refusal, Refusal::Unsent | Refusal::Gone);
-                self.pending[at].ticket.doubtful |= arrived;
+                self.pending[at].ticket.doubtful |= refusal == Refusal::Unsent;
                 self.bring_back(at, Some(refusal.message().into()), window, cx);
             }
         }
@@ -621,7 +689,7 @@ impl Panel {
                 p.entry.session = place.clone();
                 // One that waits is for a conversation in which nobody has said
                 // anything.
-                if age != Age::Blank && p.text.is_none() {
+                if age != Age::Blank && p.is_here() {
                     p.ticket.refused.get_or_insert(CHANGED.into());
                 }
             }

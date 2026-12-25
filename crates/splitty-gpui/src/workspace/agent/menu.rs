@@ -18,6 +18,9 @@ pub(in crate::workspace) struct Agents {
     revealed_drawer: bool,
     pending: Vec<PendingChat>,
     sources: HashMap<SourceToken, Subscription>,
+    /// The agents that the window shows, by the route of their terminal. They
+    /// outlast the connection to their host.
+    known: HashMap<String, Row>,
     /// Text of terminals whose session needs a comparison, by route.
     screens: HashMap<String, (std::time::Instant, Option<String>)>,
 }
@@ -26,7 +29,18 @@ pub(in crate::workspace) struct Agents {
 struct Subscription {
     query: Option<watch::Sender<Query>>,
     index: Arc<Index>,
+    /// The host had time to find all terminals and their conversations.
+    settled: bool,
     _reader: Option<Task<()>>,
+    _settles: Option<Task<()>>,
+}
+
+const SETTLES: Duration = Duration::from_secs(2);
+
+/// Whether a host that was just reached may still have to find the conversation
+/// of this agent. Until its sessions are listed it takes any for a new one.
+fn says_less(row: &Row, known: &Row) -> bool {
+    row.session.is_none() && known.session.is_some() && row.process == known.process
 }
 
 fn strip_state(
@@ -233,6 +247,8 @@ impl Workspace {
             self.agents = Agents::default();
             return;
         }
+        let routes: HashSet<_> = self.panes.values().map(|view| &view.agent_route).collect();
+        self.agents.known.retain(|route, _| routes.contains(route));
         // Never send another source's process IDs, links or query to a host.
         let mut queries = HashMap::<SourceToken, (Endpoint, Query)>::new();
         let keys = self.panes.keys().cloned().collect::<Vec<_>>();
@@ -281,7 +297,10 @@ impl Workspace {
                 });
                 continue;
             }
-            let (query, mut updates) = endpoint.hub(cx).index(query);
+            let Some(hub) = endpoint.hub(cx) else {
+                continue;
+            };
+            let (query, mut updates) = hub.index(query);
             let reader = cx.spawn(async move |owner, cx| loop {
                 let closed = updates.changed().await.is_err();
                 let index = if closed {
@@ -296,6 +315,7 @@ impl Workspace {
                     .update(cx, |this, cx| {
                         if let Some(sub) = this.agents.sources.get_mut(&source) {
                             sub.index = index;
+                            this.note_agents(source);
                             cx.notify();
                         }
                         // A host asks for the text of a terminal in its answer.
@@ -310,11 +330,22 @@ impl Workspace {
                     return;
                 }
             });
+            let settles = cx.spawn(async move |owner, cx| {
+                cx.background_executor().timer(SETTLES).await;
+                let _ = owner.update(cx, |this, cx| {
+                    if let Some(sub) = this.agents.sources.get_mut(&source) {
+                        sub.settled = true;
+                        this.note_agents(source);
+                        cx.notify();
+                    }
+                });
+            });
             self.agents.sources.insert(
                 source,
                 Subscription {
                     query: Some(query),
                     _reader: Some(reader),
+                    _settles: Some(settles),
                     ..Default::default()
                 },
             );
@@ -345,6 +376,9 @@ impl Workspace {
         if !open && std::mem::take(&mut self.agents.revealed_drawer) {
             self.close_drawer_overlay(cx);
         }
+        if open {
+            Helper::try_again(cx);
+        }
         self.agents.open = open;
         self.sync_agents(cx);
         cx.notify();
@@ -361,14 +395,49 @@ impl Workspace {
         if view.show_agent {
             return None;
         }
-        let (_, tab) = self.agent_tab(view, cx)?;
-        self.agents
-            .sources
-            .get(&view.route.source_token())?
-            .index
-            .rows
-            .iter()
-            .find(|r| r.tab == tab)
+        let row = self.known_agent_row(view)?;
+        let tab = self.agent_tab(view, cx);
+        tab.is_none_or(|(_, tab)| row.tab == tab).then_some(row)
+    }
+
+    /// The agent of this terminal, also while its host is away and until it
+    /// knows as much again.
+    fn known_agent_row(&self, view: &PaneView) -> Option<&Row> {
+        self.agents.known.get(&view.agent_route)
+    }
+
+    /// How many agents there are, and how many of them need somebody. A loss
+    /// that nobody is told about changes neither.
+    pub(super) fn agent_numbers(&self) -> (usize, usize) {
+        let views = self.panes.values();
+        let views = views.filter(|v| !self.is_told_away(v.route.source_token().source_id()));
+        let known = views.filter_map(|view| self.known_agent_row(view));
+        let groups: Vec<_> = known.map(group).collect();
+        (groups.len(), groups.iter().filter(|g| **g == 0).count())
+    }
+
+    /// Take over what a host says about the agents of its terminals. The first
+    /// answers on a connection can be about fewer terminals and say less.
+    fn note_agents(&mut self, source: SourceToken) {
+        let Some(sub) = self.agents.sources.get(&source) else {
+            return;
+        };
+        let index = sub.index.clone();
+        let sure = sub.settled && index.ready;
+        let views = self.panes.values();
+        for view in views.filter(|view| view.route.source_token() == source) {
+            let known = &mut self.agents.known;
+            let route = &view.agent_route;
+            match index.rows.iter().find(|row| row.tab.route == *route) {
+                Some(row) if sure || !known.get(route).is_some_and(|k| says_less(row, k)) => {
+                    known.insert(route.clone(), row.clone());
+                }
+                None if sure => {
+                    known.remove(route);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Whether an agent runs in this terminal. `None` while its host has no
@@ -402,7 +471,7 @@ impl Workspace {
         if let Some(cli) = panel.and_then(|panel| panel.cli()) {
             return Some(cli);
         }
-        let row = self.agent_row(view)?;
+        let row = self.known_agent_row(view)?;
         Some(row.backend.as_str()).filter(|cli| !cli.is_empty())
     }
 
@@ -579,8 +648,7 @@ impl Workspace {
         rows.sort_by_cached_key(|(_, r, _, _)| {
             (group(r), std::cmp::Reverse(timestamp(r.at.as_deref())))
         });
-        let count = rows.len();
-        let waits = rows.iter().filter(|(_, r, _, _)| group(r) == 0).count();
+        let (count, waits) = self.agent_numbers();
         let trigger = self
             .drawer_nav_item(
                 "drawer-agents",
@@ -848,7 +916,7 @@ impl Workspace {
                 row.session = Some(session.clone());
             }
         }
-        cx.notify();
+        self.answered(cx);
     }
 
     /// The agents in these terminals have no conversation yet.
@@ -857,6 +925,14 @@ impl Workspace {
             for row in &mut Arc::get_mut(&mut source.index).unwrap().rows {
                 (row.shown, row.session) = (Some(Shown::New), None);
             }
+        }
+        self.answered(cx);
+    }
+
+    /// The window hears about these answers as about any other.
+    fn answered(&mut self, cx: &mut Context<Self>) {
+        for source in self.agents.sources.keys().copied().collect::<Vec<_>>() {
+            self.note_agents(source);
         }
         cx.notify();
     }
@@ -871,10 +947,12 @@ impl Workspace {
                 rows,
                 ..Default::default()
             }),
+            settled: true,
             _reader: Some(cx.spawn(async move |_, _| {
                 let _asked = asked;
                 std::future::pending().await
             })),
+            _settles: None,
         }
     }
 
@@ -919,7 +997,7 @@ impl Workspace {
             let answer = Self::fixture_answer(rows, cx);
             self.agents.sources.insert(source, answer);
         }
-        cx.notify();
+        self.answered(cx);
     }
 
     /// The agent of the fixture was started for its interface.
@@ -938,7 +1016,7 @@ impl Workspace {
                 ..Default::default()
             });
         }
-        cx.notify();
+        self.answered(cx);
     }
 
     pub(in crate::workspace) fn fixture_agents_menu(
@@ -972,6 +1050,6 @@ impl Workspace {
             sources: HashMap::from([(source, Self::fixture_answer(rows, cx))]),
             ..Default::default()
         };
-        cx.notify();
+        self.answered(cx);
     }
 }

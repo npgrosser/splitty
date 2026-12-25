@@ -2,6 +2,8 @@
 //! terminal entity remain owned by PaneView in both modes.
 mod chat;
 mod fitting;
+mod helper;
+mod link;
 mod live;
 mod media;
 mod menu;
@@ -22,6 +24,9 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
+pub(super) use helper::service_ended;
+use helper::Helper;
+use link::{Gap, Link};
 use live::{Live, Stage};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use menu::fixture_process;
@@ -34,40 +39,19 @@ use time::{format_description::well_known::Rfc3339, macros::format_description, 
 pub(super) use worker::Request as TestRequest;
 use worker::{waiting, Frame, Request, Shown};
 
-struct Hub(Arc<worker::Hub>);
-impl Global for Hub {}
-
-impl Default for Hub {
-    fn default() -> Self {
-        #[cfg(test)]
-        let hub = worker::Hub::start_fake();
-        #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
-        let hub = worker::Hub::start();
-        #[cfg(all(windows, not(test)))]
-        let hub = worker::Hub::start_wsl(crate::startup::agent_command());
-        Self(Arc::new(hub))
-    }
-}
-
 enum Endpoint {
     Local(Option<u32>),
     Remote(Arc<worker::Hub>, u32),
 }
 
 impl Endpoint {
-    fn hub(&self, cx: &mut App) -> Arc<worker::Hub> {
-        match self {
-            Self::Local(_) => {
-                // This host is a part of the app and ends with it.
-                #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
-                if !cx.has_global::<Hub>() {
-                    cx.on_app_quit(|cx| cx.remove_global::<Hub>().0.gone())
-                        .detach();
-                }
-                cx.default_global::<Hub>().0.clone()
-            }
-            Self::Remote(hub, _) => hub.clone(),
-        }
+    /// None where its helper has ended.
+    fn hub(&self, cx: &mut App) -> Option<Arc<worker::Hub>> {
+        let hub = match self {
+            Self::Local(_) => Helper::hub(cx),
+            Self::Remote(hub, _) => Some(hub.clone()),
+        };
+        hub.filter(|hub| !hub.is_gone())
     }
 
     fn pid(&self) -> Option<u32> {
@@ -203,25 +187,6 @@ fn release_terminal(view: &PaneView, cx: &mut App) {
 }
 
 impl Workspace {
-    // An offline screen keeps its terminal pixels. Its chat and outstanding
-    // subscriptions must not survive the loss of their execution authority.
-    pub(super) fn invalidate_agent_views(
-        &mut self,
-        model: &WindowWorkspace,
-        cx: &mut Context<Self>,
-    ) {
-        for view in self.panes.values_mut() {
-            if let Some(panel) = &view.agent {
-                if endpoint(model, &view.route).is_none_or(|e| panel.read(cx).pid != e.pid()) {
-                    view.show_agent = false;
-                    release_terminal(view, cx);
-                    view.agent = None;
-                    view.agent_route = Uuid::new_v4().to_string();
-                }
-            }
-        }
-    }
-
     /// The integration was turned on or off. Agents go on either way.
     pub(super) fn agents_switched(&mut self, cx: &mut Context<Self>) {
         if !self.tab_prefs.agents {
@@ -244,14 +209,28 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn agent_current(&self, route: &TerminalToken) -> bool {
-        self.model
-            .as_ref()
-            .and_then(|model| endpoint(model, route))
-            .is_some()
-            && self.tab_prefs.agents
-            && self.visible.contains(&route.pane_key())
+    /// Whether the user sees this terminal or its chat, also while its host is
+    /// away. No pane counts as visible then.
+    pub(super) fn agent_in_sight(&self, route: &TerminalToken) -> bool {
+        let pane = route.pane_key();
+        let id = pane.source_id();
+        let last = || {
+            let model = self.selected_model()?;
+            let model = Some(model).filter(|m| m.source_token().source_id() == id)?;
+            let panes = model.displayed_panes();
+            Some(panes.iter().any(|shown| shown == pane.pane_id()))
+        };
+        self.tab_prefs.agents
             && self.destination == Destination::Screens
+            && (self.visible.contains(&pane)
+                || (self.execution_token(id).is_none() && last() == Some(true)))
+    }
+
+    /// The same, and its host can be asked.
+    pub(super) fn agent_current(&self, route: &TerminalToken) -> bool {
+        let model = self.model.as_ref();
+        let endpoint = model.and_then(|model| endpoint(model, route));
+        endpoint.is_some() && self.agent_in_sight(route)
     }
 
     pub(super) fn toggle_focused_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,8 +262,8 @@ impl Workspace {
                     if panel.unsettled() {
                         cx.defer_in(window, Panel::settle);
                     }
-                    // The host says nothing to a chat that rests.
-                    if panel.resume.is_some() {
+                    // The host says nothing to a chat that rests or has lost it.
+                    if panel.resume.is_some() || panel.loss().is_some() {
                         panel.leave_ended(running == Some(false), window, cx);
                     }
                 });
@@ -363,6 +342,7 @@ impl Workspace {
             }
         }
         self.take_turns(&mut prepare);
+        self.join_agents(window, cx);
         self.rest_agents(cx);
         if !open.is_empty() || !prepare.is_empty() {
             cx.defer_in(window, move |this, window, cx| {
@@ -461,10 +441,8 @@ impl Workspace {
             let Some(panel) = &view.agent else {
                 continue;
             };
-            let seen = view.show_agent && self.agent_current(&view.route);
-            let soon = matches!(view.agent_start, Start::Preparing { .. } | Start::Opening);
             let rests = panel.read(cx).resume.is_some();
-            if seen || soon {
+            if self.wants_agent(view) {
                 if rests {
                     let row = self.agent_row(view);
                     panel.update(cx, |panel, cx| panel.wake(row, cx));
@@ -498,8 +476,13 @@ impl Workspace {
     }
 
     fn switch_agent(&mut self, route: &TerminalToken, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.agent_current(route) {
+        if !self.agent_in_sight(route) {
             return;
+        }
+        let view = self.panes.get(&route.pane_key());
+        if view.is_none_or(|view| view.agent.is_none()) && !self.agent_current(route) {
+            // Only its host can open one.
+            return self.tell_away(route.source_token().source_id(), cx);
         }
         self.focus(route.pane_id(), cx);
         self.toggle_agent_surface(route, window, cx);
@@ -513,6 +496,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Panel>> {
+        let view = self.panes.get(&route.pane_key());
+        let view = view.filter(|view| view.route == *route)?;
+        if view.agent.is_some() {
+            return view.agent.clone();
+        }
         let model = self.model.as_ref()?;
         let endpoint = endpoint(model, route)?;
         let host = self
@@ -527,25 +515,22 @@ impl Workspace {
         let narrow = bounds.is_some_and(|b| narrow(b.size.width, window));
         // A quiet terminal reports nothing new.
         let reported = self.reported(route);
-        let view = self.panes.get_mut(&route.pane_key());
-        let view = view.filter(|v| v.route == *route)?;
-        if view.agent.is_none() {
-            let owner = cx.entity().downgrade();
-            let focused = view.terminal_focused.clone();
-            let terminal = (view.terminal.clone(), focused, reported);
-            let moved = std::mem::take(&mut view.moved);
-            let panel = cx.new(|cx| {
-                let route = route.clone();
-                let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
-                panel.compact = narrow;
-                panel.unpack(moved, window, cx);
-                panel
-            });
-            // Out of sight nothing draws it, so nobody would see it complete
-            // or done.
-            cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-            view.agent = Some(panel);
-        }
+        let view = self.panes.get_mut(&route.pane_key())?;
+        let owner = cx.entity().downgrade();
+        let focused = view.terminal_focused.clone();
+        let terminal = (view.terminal.clone(), focused, reported);
+        let moved = std::mem::take(&mut view.moved);
+        let panel = cx.new(|cx| {
+            let route = route.clone();
+            let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
+            panel.compact = narrow;
+            panel.unpack(moved, window, cx);
+            panel
+        });
+        // Out of sight nothing draws it, so nobody would see it complete or
+        // done.
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        view.agent = Some(panel);
         view.agent.clone()
     }
 
@@ -659,6 +644,8 @@ pub(super) struct Panel {
     frame: Arc<Frame>,
     requests: mpsc::Sender<Request>,
     _reader: Task<()>,
+    link: Link,
+    gap: Option<Gap>,
     resume: Option<tokio::sync::oneshot::Sender<()>>,
     restoring: Option<(u64, bool)>,
     /// A CLI has started since the chat woke up. Frames before this wake are
@@ -757,8 +744,8 @@ impl Panel {
         let worker::Connection {
             requests,
             facts,
-            mut frames,
-        } = endpoint.hub(cx).connect(pid);
+            frames,
+        } = link::connect(&endpoint, cx);
         cx.subscribe_in(&terminal, window, |this, _, entered, window, cx| {
             this.entered(entered, window, cx)
         })
@@ -813,30 +800,7 @@ impl Panel {
             this.leave_picture(window, cx)
         })
         .detach();
-        let reader = cx.spawn_in(window, async move |this, cx| {
-            while frames.changed().await.is_ok() {
-                let next = frames.borrow_and_update().clone();
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        if this.accepts(&next) {
-                            this.receive(next, window, cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.restoring = None;
-                this.awaited = None;
-                let lost = "Chat history is unavailable. The terminal works.";
-                this.refuse(format!("Not sent. {lost}"));
-                this.problem = Some(lost.into());
-                this.frame = Arc::default();
-                cx.notify();
-            });
-        });
+        let reader = Self::listen(frames, window, cx);
         Self {
             owner,
             launch: None,
@@ -847,6 +811,8 @@ impl Panel {
             frame: Arc::default(),
             requests,
             _reader: reader,
+            link: Link::default(),
+            gap: None,
             resume: None,
             restoring: None,
             awaited: None,
@@ -909,9 +875,10 @@ impl Panel {
 
     /// The host has nothing to do for a panel out of sight.
     fn suspend(&mut self) {
-        if self.resume.is_some() || !self.can_suspend() {
+        if self.resume.is_some() || !self.is_live() || !self.can_suspend() {
             return;
         }
+        self.gap = None;
         self.shell = None;
         let (resume, rx) = tokio::sync::oneshot::channel();
         if self.requests.try_send(Request::Suspend(rx)).is_ok() {
@@ -1577,7 +1544,8 @@ impl Panel {
     /// anybody could use them.
     fn locked(&self) -> bool {
         let typing = self.sending || self.waiting() || self.settings.applying;
-        self.checking() || typing || self.media.busy()
+        let away = !self.is_live() && !self.is_quiet();
+        away || self.checking() || typing || self.media.busy()
     }
 
     /// The CLI's own list of sessions, inside the chat like any dialog.
@@ -1608,7 +1576,7 @@ impl Panel {
     /// Bring the messages that the agent has not taken up yet back into the
     /// composer, as one draft. Those that still wait here come first.
     fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(at) = self.pending.iter().position(|p| p.text.is_none()) {
+        if let Some(at) = self.pending.iter().position(Pending::is_here) {
             self.bring_back(at, None, window, cx);
             return self.focus_draft(window, cx);
         }

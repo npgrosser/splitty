@@ -8,6 +8,9 @@ use splitty_client_core::workspace::{OpenedScreenState, Silence, SourceStatus};
 /// A loss that is over sooner goes without a word, unless somebody types.
 const PATIENCE: Duration = Duration::from_millis(500);
 
+/// The height of the bar above a chat, which has its own word for the state.
+const BAR: f32 = 37.;
+
 /// A host whose Screens show what was there before.
 pub(super) struct Away {
     told: bool,
@@ -65,18 +68,25 @@ impl Workspace {
             away.told |= offline;
         }
         for view in self.panes.values() {
-            let away = self.away.get(&view.route.source_token().source_id());
-            let told = away.is_some_and(|away| away.told);
+            let id = view.route.source_token().source_id();
+            let told = self.is_told_away(id);
             if view.terminal.read(cx).dims() != told {
                 let terminal = &view.terminal;
                 terminal.update(cx, |terminal, cx| terminal.set_dims(told, cx));
             }
+            let silent = model.silence(id).is_some();
+            view.terminal.update(cx, |t, _| t.set_silent(silent));
         }
     }
 
     /// The host was lost a moment ago, and nobody has been told yet.
     pub(super) fn is_quietly_away(&self, id: SourceId) -> bool {
         self.away.get(&id).is_some_and(|away| !away.told)
+    }
+
+    /// The window says that this host is away.
+    pub(super) fn is_told_away(&self, id: SourceId) -> bool {
+        self.away.get(&id).is_some_and(|away| away.told)
     }
 
     /// Whether the controls of a source look as they do while it is there.
@@ -106,6 +116,17 @@ impl Workspace {
         }
     }
 
+    /// Whether something has to wait for the host of the shown Screen. The
+    /// window says so.
+    pub(super) fn misses_host(&mut self, cx: &mut Context<Self>) -> bool {
+        let shown = self.current_screen_key().map(|key| key.source_id());
+        let missed = shown.filter(|id| self.execution_token(*id).is_none());
+        if let Some(id) = missed {
+            self.tell_away(id, cx);
+        }
+        missed.is_some()
+    }
+
     fn host_sign(&self) -> Option<Sign> {
         let model = self.model.as_ref()?;
         let key = self.current_screen_key()?;
@@ -129,8 +150,8 @@ impl Workspace {
         matches!(self.host_sign(), Some(Sign::Offline | Sign::Unread))
     }
 
-    /// The sign lies below the tabs and lets everything through to what is
-    /// under it, but for its button.
+    /// The sign lies below the tabs and the bar of a chat, and lets everything
+    /// through to what is under it, but for its button.
     pub(super) fn render_host_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sign = self.host_sign()?;
         let id = self.current_screen_key()?.source_id();
@@ -203,7 +224,7 @@ impl Workspace {
             }));
         let place = div()
             .absolute()
-            .top(chrome_rems(self.appearance.tab_height + 8.))
+            .top(chrome_rems(self.appearance.tab_height + BAR + 8.))
             .left_0()
             .right_0()
             .px(chrome_rems(12.))

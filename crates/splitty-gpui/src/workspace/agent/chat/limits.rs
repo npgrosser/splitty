@@ -17,9 +17,20 @@ pub(in crate::workspace::agent) struct Watch {
     provider: Option<String>,
     /// The details are on display.
     open: bool,
+    /// The last numbers of a host that was lost. They stay until there are
+    /// new ones.
+    last: Option<Limits>,
 }
 
 impl Watch {
+    /// The host with these limits is lost. The next one has to be told as well.
+    pub(in crate::workspace::agent) fn keep(&mut self, limits: Option<&Limits>) {
+        if let Some(limits) = limits.filter(|limits| !limits.windows.is_empty()) {
+            self.last = Some(limits.clone());
+        }
+        self.due = self.sight;
+    }
+
     fn see(&mut self, sight: bool) {
         self.due = sight && (self.due || !self.sight);
         self.sight = sight;
@@ -31,6 +42,7 @@ impl Watch {
         let other = provider.is_some() && self.provider.as_deref() != provider;
         if other {
             self.provider = provider.map(str::to_owned);
+            self.last = None;
         }
         self.due |= self.sight && (ended || other);
     }
@@ -52,6 +64,25 @@ impl Workspace {
             });
         }
     }
+}
+
+/// What there is to show at `now`. A host that has just been reached again has
+/// no numbers yet, so the `last` ones stay. While it is away nobody else drops
+/// a window that has reset.
+fn latest(limits: &Limits, last: Option<&Limits>, now: i64) -> Limits {
+    let none = limits.windows.is_empty() && limits.problem != Some(LimitsProblem::NoLimits);
+    let same = |last: &&Limits| limits.plan.is_none() || limits.plan == last.plan;
+    let mut latest = match last.filter(|_| none).filter(same) {
+        Some(last) => Limits {
+            asking: limits.asking,
+            problem: limits.problem,
+            ..last.clone()
+        },
+        None => limits.clone(),
+    };
+    let current = |window: &LimitWindow| window.resets.is_none_or(|at| at > now);
+    latest.windows.retain(current);
+    latest
 }
 
 fn share(window: &LimitWindow) -> f32 {
@@ -114,6 +145,10 @@ impl Panel {
         let busy = self.active() || self.blocked();
         let provider = self.frame.selected().map(|s| s.backend.as_str());
         self.limits.follow(busy, provider);
+        let numbers = self.frame.limits.as_ref();
+        if self.is_live() && numbers.is_some_and(|limits| !limits.windows.is_empty()) {
+            self.limits.last = None;
+        }
         // A host that announces no limits would end the stream.
         let awake = self.resume.is_none() && self.restoring.is_none();
         if self.limits.due && awake && self.frame.limits.is_some() {
@@ -122,14 +157,19 @@ impl Panel {
     }
 
     /// Frames from before a pause can hold windows that have reset meanwhile.
-    fn limits(&self) -> Option<&Limits> {
+    fn limits(&self) -> Option<Limits> {
+        // While the host is away they are as old as everything on display.
+        let old = self.restoring.is_some() && self.is_live();
         let limits = self.frame.limits.as_ref();
-        limits.filter(|_| self.limits.on && self.restoring.is_none())
+        let limits = limits.filter(|_| self.limits.on && !old)?;
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        Some(latest(limits, self.limits.last.as_ref(), now))
     }
 
     /// The shares next to the context size. A click opens the details.
     pub(super) fn limits_toggle(&self, cx: &mut Context<Self>) -> Option<Button> {
-        let shown = shown(self.limits()?, self.compact);
+        let limits = self.limits()?;
+        let shown = shown(&limits, self.compact);
         if shown.is_empty() {
             return None;
         }
@@ -141,9 +181,10 @@ impl Panel {
             let color = shade(share(window), [usual, theme.warning, theme.danger]);
             let text = format!("{} {}%", name(window), window.used);
             label = format!("{label}, {text}");
+            let share = caption(cx).flex_none().text_color(color);
             line = line
                 .when(index > 0, |line| line.child(caption(cx).child("·")))
-                .child(caption(cx).flex_none().text_color(color).child(text));
+                .child(share.debug_selector(|| text.clone()).child(text));
         }
         let toggle = Button::new("limits")
             .ghost()
@@ -163,7 +204,7 @@ impl Panel {
     /// of the activity.
     pub(super) fn limits_details(&self, activity: bool, cx: &mut Context<Self>) -> Option<Div> {
         let limits = self.limits()?;
-        let hidden = shown(limits, self.compact).is_empty();
+        let hidden = shown(&limits, self.compact).is_empty();
         if hidden != activity || !(activity || self.limits.open) {
             return None;
         }
@@ -176,7 +217,7 @@ impl Panel {
             .xsmall()
             .debug_selector(|| "agent-limits-refresh".into())
             .label("Refresh")
-            .disabled(limits.asking)
+            .disabled(limits.asking || !self.is_live())
             .on_click(cx.listener(|this, _, _, _| {
                 let _ = this.requests.try_send(Request::Limits(true));
             }));
@@ -232,15 +273,15 @@ impl Panel {
                 .bg(cx.theme().muted.opacity(0.4))
                 .child(head)
                 .children(lines)
-                .children(note(limits).map(|note| caption(cx).child(note))),
+                .children(note(&limits).map(|note| caption(cx).child(note))),
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{clock, moment, name, shade, share, shown, worker};
-    use super::{LimitWindow, Limits, OffsetDateTime, Watch};
+    use super::{clock, latest, moment, name, shade, share, shown, worker};
+    use super::{LimitWindow, Limits, LimitsProblem, OffsetDateTime, Watch};
 
     fn window(scope: Option<&str>, minutes: u32, used: u8) -> LimitWindow {
         LimitWindow {
@@ -290,6 +331,57 @@ mod tests {
             [0, 74, 75, 89, 90, 100].map(color),
             ["-", "-", "warning", "warning", "critical", "critical"]
         );
+    }
+
+    #[test]
+    fn the_last_numbers_stay_until_the_next_host_has_some() {
+        let used = |limits: Limits| limits.windows.iter().map(|w| w.used).collect::<Vec<_>>();
+        let limits = |windows: &[LimitWindow]| Limits {
+            plan: Some("max".into()),
+            windows: windows.to_vec(),
+            at: Some(1),
+            ..Default::default()
+        };
+        let mut short = window(None, 300, 12);
+        short.resets = Some(100);
+        let last = limits(&[short, window(None, 10_080, 6)]);
+        let asks = Limits {
+            asking: true,
+            ..Default::default()
+        };
+        let shown = latest(&asks, Some(&last), 99);
+        assert_eq!((shown.asking, shown.at), (true, Some(1)));
+        assert_eq!(used(shown), [12, 6]);
+        assert_eq!(used(latest(&asks, Some(&last), 100)), [6], "it has reset");
+        assert_eq!(used(latest(&last, None, 100)), [6]);
+        let failed = Limits {
+            problem: Some(LimitsProblem::Failed),
+            ..Default::default()
+        };
+        assert_eq!(used(latest(&failed, Some(&last), 0)), [12, 6]);
+        // New ones, no limits any more, and another plan.
+        let none = Limits {
+            problem: Some(LimitsProblem::NoLimits),
+            ..Default::default()
+        };
+        let other = Limits {
+            plan: Some("pro".into()),
+            ..Default::default()
+        };
+        let new = limits(&[window(None, 300, 1)]);
+        assert_eq!(used(latest(&new, Some(&last), 0)), [1]);
+        assert!(used(latest(&none, Some(&last), 0)).is_empty());
+        assert!(used(latest(&other, Some(&last), 0)).is_empty());
+
+        let mut chat = Watch::default();
+        chat.follow(false, Some("claude"));
+        chat.keep(Some(&last));
+        chat.keep(Some(&asks));
+        // Its session is unknown for a moment.
+        chat.follow(false, None);
+        assert!(chat.last.is_some());
+        chat.follow(false, Some("codex"));
+        assert!(chat.last.is_none(), "it has limits of its own");
     }
 
     #[test]

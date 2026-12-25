@@ -959,7 +959,7 @@ impl Panel {
             || GlobalState::is_in_deferred_context(cx)
             || self.owner.upgrade().is_none_or(|owner| {
                 let owner = owner.read(cx);
-                !owner.agent_current(&self.route) || owner.key_command(key, window, cx).is_some()
+                !owner.agent_in_sight(&self.route) || owner.key_command(key, window, cx).is_some()
             })
         {
             return;
@@ -1162,17 +1162,18 @@ impl Panel {
     /// Messages of this conversation that its history does not show yet.
     fn under_way_here(&self, s: &Session, cx: &mut Context<Self>) -> Vec<Div> {
         let pending = self.pending.iter();
-        let pending = pending.filter(|p| self.in_sight(p, &s.address));
+        let pending = pending.filter(|p| self.in_sight(p, &s.address, cx));
+        let pending: Vec<_> = pending.collect();
         let mut list = Vec::new();
         // All that wait go out together, so the last one has the button.
-        let last = pending.clone().rfind(|p| self.waits(p));
+        let last = pending.iter().rfind(|p| self.waits(p));
         let last = last.filter(|_| self.live.now).map(|p| &p.entry.id);
         for p in pending {
             list.push(centered(
                 column()
                     .debug_selector(|| "agent-pending".into())
                     .child(self.message(&p.entry, s, timestamp(p.entry.at.as_deref()), cx))
-                    .when_some(self.pending_label(p), |d, label| {
+                    .when_some(self.pending_label(p, cx), |d, label| {
                         d.child(
                             row()
                                 .justify_end()
@@ -1205,7 +1206,7 @@ impl Panel {
                                         ),
                                     )
                                 })
-                                .when(self.held_up(p) || self.can_take_back(p), |line| {
+                                .when(self.held_up(p, cx) || self.can_take_back(p), |line| {
                                     let id = format!("take-back-{}", p.entry.id);
                                     line.child(
                                         Button::new(SharedString::from(id))
@@ -1230,10 +1231,15 @@ impl Panel {
         list
     }
 
-    fn pending_label(&self, p: &Pending) -> Option<&'static str> {
+    fn pending_label(&self, p: &Pending, cx: &App) -> Option<&'static str> {
         match p.sent {
             None if self.stage() == Stage::Starting => Some("Goes out as soon as the agent is up"),
-            None if self.held_up(p) => Some("Goes out after a check of the terminal"),
+            None if self.loss().is_some() && p.is_in_doubt() => {
+                Some("Checked when the connection is back")
+            }
+            None if self.loss().is_some() => Some("Goes out when the connection is back"),
+            None if p.is_here() && self.is_silent(cx) => Some("Goes out when the terminal answers"),
+            None if self.held_up(p, cx) => Some("Goes out after a check of the terminal"),
             None => Some("Sending…"),
             Some(_) if self.waits(p) => Some("Waiting for its turn"),
             Some(_) if p.unconfirmed => Some("Sent, but the history has not confirmed it"),
@@ -1308,6 +1314,7 @@ impl Panel {
         Some(match self.stage() {
             Stage::Starting => starts().into(),
             _ if self.checking() => "Checking the terminal…".into(),
+            Stage::Looking if self.deaf().is_some() => return None,
             Stage::Looking => "Looking for the agent…".into(),
             Stage::Nothing if self.launch.is_some() && !self.seen => starts().into(),
             Stage::Chat if blank && !self.loaded() => "Loading the conversation…".into(),
@@ -1318,6 +1325,9 @@ impl Panel {
     /// None while there is nothing to say. What it waits for stands below.
     fn state(&self, session: Option<&Session>, cx: &App) -> Option<(String, Hsla)> {
         let theme = cx.theme();
+        if let Some(away) = self.away() {
+            return Some((away.into(), theme.muted_foreground));
+        }
         if self.stage() == Stage::Starting {
             return Some(("Starting…".into(), theme.muted_foreground));
         }
@@ -1545,7 +1555,10 @@ impl Panel {
             let stop = active && empty && photos.is_empty();
             let starting = self.stage() == Stage::Starting;
             let ready = starting || self.stage() == Stage::Chat;
-            let locked = if stop { self.busy() } else { self.media.busy() };
+            let locked = match stop {
+                true => self.busy() && !self.is_quiet(),
+                false => self.media.busy(),
+            };
             let disabled = !ready || locked || (!stop && photos.is_empty() && empty);
             let retry = self.requires_click();
             if retry {
@@ -1568,6 +1581,8 @@ impl Panel {
                 "Sending…"
             } else if starting {
                 ""
+            } else if let Some(hint) = self.away_hint(empty, cx) {
+                hint
             } else if self.checks() {
                 "Checking the terminal…"
             } else if native && !photos.is_empty() {
@@ -2301,12 +2316,15 @@ impl Render for Panel {
             }
             let owner = self.owner.clone();
             let route = self.route.clone();
+            let unread = self.problem.clone().filter(|_| self.deaf().is_some());
+            let reason = unread.unwrap_or("No agent is running in this terminal.".into());
             return root.child(centered(
                 column()
                     .py_4()
                     .gap_2()
                     .items_start()
-                    .child(caption(cx).child("No agent is running in this terminal."))
+                    .child(caption(cx).child(reason))
+                    .children(self.helper_retry())
                     .child(
                         Button::new("open-terminal")
                             .small()
@@ -2329,10 +2347,13 @@ impl Render for Panel {
         }
         if let Some(problem) = self.problem.as_deref().or(self.frame.problem.as_deref()) {
             root = root.child(centered(
-                div()
+                row()
                     .py_1()
+                    .gap_2()
+                    .flex_wrap()
                     .text_color(cx.theme().warning)
-                    .child(problem.to_owned()),
+                    .child(div().min_w_0().child(problem.to_owned()))
+                    .children(self.helper_retry()),
             ));
         }
         if stage != Stage::Chat {

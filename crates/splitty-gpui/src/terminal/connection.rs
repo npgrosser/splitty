@@ -23,22 +23,30 @@ impl Terminal {
     /// The connection to the host is lost.
     pub(crate) fn lose(&mut self, cx: &mut Context<Self>) {
         self.link = Link::Lost;
+        self.losses += 1;
         // The rest of it never arrives.
         self.snapshot = None;
         self.composition.clear();
         cx.notify();
     }
 
-    /// The same terminal on another connection of its host.
+    /// The same terminal on another connection of its host. The window may not
+    /// have heard of the loss before.
     pub(crate) fn rejoin(
         &mut self,
         commands: impl Fn(Command) -> std::result::Result<(), String> + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.lose(cx);
         self.link = Link::Rejoining;
         self.command_error = None;
         self.replace_commands(commands);
         self.invalidate_size_report(cx);
+    }
+
+    /// Tells its connections apart. None while there is none.
+    pub(crate) fn connection(&self) -> Option<u64> {
+        (self.link != Link::Lost).then_some(self.losses)
     }
 
     /// Whether the shown picture is the last one of a lost connection.
@@ -65,6 +73,15 @@ impl Terminal {
         if self.is_away() {
             cx.notify();
         }
+    }
+
+    /// Whether its host does not answer, although the connection is there.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.silent
+    }
+
+    pub(crate) fn set_silent(&mut self, silent: bool) {
+        self.silent = silent;
     }
 
     /// Everything that precedes live output is there. A terminal that got

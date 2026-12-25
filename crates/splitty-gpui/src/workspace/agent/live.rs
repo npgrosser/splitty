@@ -11,7 +11,7 @@ const SCAN: Duration = Duration::from_millis(60);
 /// A redraw can hide the input line for a moment.
 const LOST: Duration = Duration::from_millis(350);
 /// The host mostly knows the conversation a moment later.
-const UNCLEAR: Duration = Duration::from_secs(2);
+pub(super) const UNCLEAR: Duration = Duration::from_secs(2);
 /// The host reads several histories for one comparison.
 const COMPARE: Duration = Duration::from_millis(1500);
 
@@ -101,6 +101,9 @@ pub(super) struct Live {
     /// Nobody has looked at the screen since the chat has rested, or since the
     /// terminal has lacked output.
     unread: bool,
+    /// A question or a list that was on display when the host was lost. It
+    /// stays there until the screen can be read again.
+    held: Option<Stage>,
     /// Rows of the dialog, where the CLI marks its beginning.
     dialog: Option<usize>,
     /// The user wants to see more or less of this dialog.
@@ -124,11 +127,29 @@ impl Live {
     /// The screen has changed while nobody looked. What was on it says nothing
     /// about a question any more.
     pub fn forget(&mut self) {
+        self.held = None;
         (self.line, self.dialog, self.tall) = (None, None, None);
         (self.scan, self.missing) = (None, None);
         (self.lost, self.now, self.kept) = (false, false, false);
         self.focused.set(false);
         self.unread = true;
+    }
+
+    /// The host is away, with this on display. Its last picture stays.
+    pub fn hold(&mut self, stage: Stage) {
+        if matches!(stage, Stage::List | Stage::Dialog) {
+            self.held = Some(stage);
+        } else {
+            self.forget();
+        }
+    }
+
+    /// Whoever takes this up follows the terminal from now on.
+    pub fn report_to(&mut self, facts: tokio::sync::watch::Sender<Option<Facts>>) {
+        let known = facts_of(self.title.as_deref(), self.status.as_ref());
+        facts.send_replace(Some(known));
+        self.facts = facts;
+        self.compared = None;
     }
 
     pub fn new(
@@ -160,6 +181,7 @@ impl Live {
             failing: false,
             kept: false,
             unread: false,
+            held: None,
             dialog: None,
             tall: None,
             focused,
@@ -243,7 +265,9 @@ impl Panel {
             };
         }
         let title = self.live.title.as_deref().unwrap_or_default();
-        if self.checks() && self.starting.is_none() {
+        if let Some(held) = self.live.held {
+            held
+        } else if self.checks() && self.starting.is_none() {
             // Until then the keyboard belongs to the composer.
             Stage::Chat
         } else if self.frame.shown == Some(Shown::List) || lists_sessions(title) {
@@ -259,7 +283,7 @@ impl Panel {
 
     /// The chat is back and does not know yet what its terminal shows.
     pub(super) fn checks(&self) -> bool {
-        self.restoring.is_some() || self.live.unread
+        self.restoring.is_some() || self.live.unread || self.live.held.is_some()
     }
 
     /// The host runs this agent and does not know its conversation. A host
@@ -341,7 +365,10 @@ impl Panel {
         match &self.live.status {
             Some(status) => status.state() == ProgramState::Blocked,
             // The list from before a rest does not count.
-            None => self.restoring.is_none() && self.conversation().is_some_and(waiting),
+            None => {
+                (self.restoring.is_none() || self.live.held.is_some())
+                    && self.conversation().is_some_and(waiting)
+            }
         }
     }
 
@@ -374,7 +401,7 @@ impl Panel {
             return self.shows_terminal() && !self.refocus;
         }
         self.scan(cx);
-        self.asks()
+        self.asks() && !self.checks()
     }
 
     /// The user has entered this into the terminal inside the chat. What is not
@@ -390,6 +417,7 @@ impl Panel {
             return terminal.update(cx, |t, cx| t.enter(entered.clone(), cx));
         }
         self.place_focus(window, cx);
+        // Nor is it for a question that nobody has confirmed yet.
         if !self.draft.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
@@ -522,7 +550,10 @@ impl Panel {
         // Only the screen of now counts, and the CLI that is there. The host
         // and the terminal tell when they are as far.
         if !self.live.terminal.read(cx).up_to_date() {
-            return self.live.forget();
+            if self.live.held.is_none() {
+                self.live.forget();
+            }
+            return;
         }
         if self.live.unread && self.checking() {
             return;
@@ -570,13 +601,17 @@ impl Panel {
         }
         if found {
             self.live.missing = None;
-            if std::mem::take(&mut self.live.unread) {
+            if self.checked(true) {
                 cx.notify();
             }
             if self.live.lost {
                 self.lose(false, cx);
             }
-        } else if !self.live.lost && self.live.missing.is_none() {
+        } else if self.live.lost {
+            if self.checked(false) {
+                cx.notify();
+            }
+        } else if self.live.missing.is_none() {
             self.live.missing = Some(cx.spawn(async move |panel, cx| {
                 cx.background_executor().timer(LOST).await;
                 let _ = panel.update(cx, |panel, cx| {
@@ -590,9 +625,21 @@ impl Panel {
         }
     }
 
+    /// The chat has read its terminal, with an input line in it or without
+    /// one. The answer is whether it has waited for that.
+    fn checked(&mut self, line: bool) -> bool {
+        if self.is_live() {
+            self.gap = None;
+        }
+        // Without a line it is still up to the host what is on display.
+        let over = line || self.is_live();
+        let held = over && self.live.held.take().is_some();
+        std::mem::take(&mut self.live.unread) || held
+    }
+
     fn lose(&mut self, lost: bool, cx: &mut Context<Self>) {
+        self.checked(!lost);
         self.live.lost = lost;
-        self.live.unread = false;
         self.live.tall = None;
         self.refocus = true;
         self.review();

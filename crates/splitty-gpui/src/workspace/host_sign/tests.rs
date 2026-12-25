@@ -1,9 +1,9 @@
 //! What a window shows from the loss of a host to its return.
 use crate::terminal::Terminal;
 use crate::workspace::chrome::view_tests::{click, with_view};
-use crate::workspace::command_tests::{inputs, press, setup};
+use crate::workspace::command_tests::{attached_model, inputs, press, setup};
 use crate::workspace::{Command, Update, WorkerCommand, Workspace};
-use gpui_kit::{Entity, VisualTestContext};
+use gpui_kit::{px, size, Entity, VisualTestContext};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::{SourceId, TerminalToken, WindowId, WindowWorkspace};
 use std::time::Duration;
@@ -221,6 +221,27 @@ fn a_sign_appears_after_a_moment_and_leaves_the_content_in_place() {
     });
 }
 
+/// The size of a terminal cannot reach a service that has ended. That must not
+/// hide why it has.
+#[test]
+fn the_reason_stays_when_the_own_service_has_ended() {
+    with_view(|window, view| {
+        drop(setup(window, &view, attached_model()));
+        let poll = |window: &mut VisualTestContext, update| {
+            let (_, mut updates) = mpsc::channel(1);
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.update(cx, |w, cx| w.poll(update, &mut updates, window, cx));
+            });
+        };
+        let ended = Update::LocalServiceFailed("ended".into());
+        poll(window, Some(ended));
+        window.simulate_resize(size(px(900.), px(500.)));
+        poll(window, None);
+        window.update(|_, cx| assert_eq!(view.read(cx).status, "Local service: ended"));
+    });
+}
+
 /// What the user does with the picture of a host that is away: another tab is
 /// the window's own matter, and a new terminal has to wait for the host.
 #[test]
@@ -237,6 +258,14 @@ fn a_tab_can_be_chosen_while_its_host_is_away_and_a_new_one_brings_the_sign() {
         model.ui_test_reconnecting(id).unwrap();
         show(window, &view, &model);
         assert_eq!(window.debug_bounds("group-new-tab-slot-work"), plus);
+        let disabled = |window: &mut VisualTestContext| {
+            window.update(|_, cx| {
+                let slot = view.read(cx).group_target("slot-work", Some("p0"));
+                assert!(slot.0.is_none());
+                slot.1
+            })
+        };
+        assert!(!disabled(window), "nobody has to know yet");
         window.update(|window, cx| {
             view.update(cx, |workspace, cx| workspace.select("p1", window, cx));
         });
@@ -246,17 +275,15 @@ fn a_tab_can_be_chosen_while_its_host_is_away_and_a_new_one_brings_the_sign() {
             [command] if matches!(command.kind(), Command::Select { pane, .. } if pane == "p1")
         ));
         assert!(!shows(window, "host-sign"));
-        window.update(|window, cx| {
-            view.update(cx, |workspace, cx| {
-                let shown = workspace.selected_model().unwrap().displayed_panes();
-                assert_eq!(shown, ["p1"]);
-                workspace.tab(cx);
-                assert!(workspace.status.is_empty());
-            });
-            window.draw(cx).clear(cx);
+        window.update(|_, cx| {
+            let model = view.read(cx).selected_model().unwrap();
+            assert_eq!(model.displayed_panes(), ["p1"]);
         });
+        click(window, "group-new-tab-slot-work");
+        window.update(|_, cx| assert!(view.read(cx).status.is_empty()));
         assert!(sent(&mut commands).is_empty());
         assert!(shows(window, "host-sign"));
+        assert!(disabled(window));
     });
 }
 

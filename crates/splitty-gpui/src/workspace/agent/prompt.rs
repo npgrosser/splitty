@@ -59,6 +59,14 @@ impl Prompt {
             && (plain(&self.draft) && plain(&typed.text) || exact())
     }
 
+    /// This text, or its beginning, is all that is in sight.
+    pub fn begins(&self, typed: &Typed) -> bool {
+        let (shown, attached) = signs(&self.draft);
+        let (all, named) = signs(typed.text.trim_start());
+        let part = attached <= typed.images + named && all.starts_with(&shown);
+        self.shows(typed) || !self.cut && !self.shell && part
+    }
+
     /// What is left after some of the text was removed at its end.
     pub fn rest_of(&self, before: &Self) -> bool {
         !self.cut && solid(&before.draft).starts_with(&solid(&self.draft))

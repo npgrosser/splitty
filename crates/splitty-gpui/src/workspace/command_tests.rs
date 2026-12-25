@@ -758,11 +758,11 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
 pub(super) struct Cli {
     codex: bool,
     marker: Option<char>,
-    draft: String,
-    stash: String,
+    pub(super) draft: String,
+    pub(super) stash: String,
     pub(super) sent: Vec<String>,
-    keys: Vec<Vec<u8>>,
-    dialog: Option<&'static str>,
+    pub(super) keys: Vec<Vec<u8>>,
+    pub(super) dialog: Option<&'static str>,
     /// Opens on the next text, or after some inputs, and takes it.
     surprise: Option<&'static str>,
     calm: usize,
@@ -775,7 +775,7 @@ pub(super) struct Cli {
 }
 
 impl Cli {
-    fn screen(&self) -> String {
+    pub(super) fn screen(&self) -> String {
         let rule = "─".repeat(40);
         let line = self.draft.replace('\n', "\r\n  ");
         let home = if self.home { "\r\x1b[2C" } else { "" };
@@ -812,7 +812,7 @@ impl Cli {
         });
     }
 
-    fn take(&mut self, bytes: &[u8]) {
+    pub(super) fn take(&mut self, bytes: &[u8]) {
         self.keys.push(bytes.to_vec());
         if self.dialog.is_some() {
             self.dialog = None;
@@ -941,7 +941,7 @@ pub(super) fn attached_model() -> WindowWorkspace {
 }
 
 /// As in the app, where the overview can ask about the shell.
-fn agent_model() -> WindowWorkspace {
+pub(super) fn agent_model() -> WindowWorkspace {
     let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
     let source = model.lifecycle_token().source_id();
     model.ui_test_attach(source, "s0", 40).unwrap();
@@ -3645,7 +3645,7 @@ fn a_message_that_may_have_arrived_needs_a_click() {
         chat.answer(window, nameless);
         window.simulate_keystrokes("h i enter");
         // The CLI does not react.
-        pass(window, 5_000);
+        pass(window, 11_000);
         assert_eq!(
             (chat.text(window), chat.unsent(window)),
             ("hi".into(), true)
@@ -3699,9 +3699,9 @@ fn a_message_outlasts_the_output_that_its_terminal_lacks() {
         ("before its text", 2_000, true),
         ("before its text, with a question", 0, false),
         ("after its text", 2_000, true),
-        ("after its text, for long", 5_000, false),
+        ("after its text, for long", 11_000, false),
         ("after its Enter", 2_000, true),
-        ("after its Enter, for long", 5_000, false),
+        ("after its Enter, for long", 11_000, false),
     ];
     for (when, long, goes) in ways {
         with_view(|window, view| {
@@ -5114,7 +5114,7 @@ fn text_from_elsewhere_stays_in_the_terminal() {
         cli.queue = Some(vec!["one\ntwo".into()]);
         click(window, "agent-take-back");
         window.update(|_, cx| terminal.update(cx, |t, _| t.begin_snapshot(80, 24, false, true)));
-        for _ in 0..90 {
+        for _ in 0..220 {
             pass(window, 50);
         }
         let notice = window.update(|_, cx| panel.read(cx).notice().to_owned());
@@ -5966,9 +5966,10 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         update(window, &view, |workspace, window, cx| {
             workspace.reconcile(model.clone(), window, cx);
             let pane = &workspace.panes[&terminal.pane_key()];
-            assert!(!pane.show_agent && pane.agent.is_none());
+            assert!(pane.show_agent && pane.agent.as_ref() == Some(&panel));
         });
         // A legacy reconnect can reuse the same screen, pane and session names.
+        // Nobody can tell there whether it is the same shell.
         let (_, replacement) = model.ui_test_remote_terminal_fixture("ssh.test").unwrap();
         let mut worker = setup(window, &view, model);
         assert!(window.debug_bounds("agent-toggle").is_none());

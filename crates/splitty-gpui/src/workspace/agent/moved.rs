@@ -67,7 +67,7 @@ impl Panel {
     /// Nobody can tell the other window whether a text that has begun arrives.
     fn pack(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Words {
         if let Some(at) = self.pending.iter().position(|p| p.sent.is_none()) {
-            let begun = self.pending[at].text.is_some();
+            let begun = !self.pending[at].is_here();
             self.pending[at].ticket.doubtful |= begun;
             self.bring_back(at, (!begun).then(|| MOVED.into()), window, cx);
         }
