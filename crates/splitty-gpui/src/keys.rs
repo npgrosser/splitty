@@ -128,7 +128,7 @@ pub(crate) fn edits_text(event: &KeyDownEvent) -> bool {
     let key = &event.keystroke;
     let command = key.modifiers.control || key.modifiers.platform;
     let typed = key.key_char.as_deref();
-    key.key == "backspace"
+    matches!(key.key.as_str(), "backspace" | "delete")
         || typed.is_some_and(|text| !text.contains(char::is_control))
             && (!command || types_with_alt_gr(event))
 }
@@ -211,6 +211,7 @@ mod tests {
         for (name, typed, modifiers, alt_gr, edits) in [
             ("a", Some("a"), none, false, true),
             ("backspace", None, none, false, true),
+            ("delete", None, none, false, true),
             // Some systems name the character of a command's key too.
             ("a", Some("a"), held(true, false, false), false, false),
             ("v", Some("v"), held(false, false, true), false, false),

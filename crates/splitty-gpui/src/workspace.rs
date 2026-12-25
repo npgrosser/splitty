@@ -4475,6 +4475,8 @@ impl Workspace {
             return;
         }
         if self.rename.is_some()
+            || self.palette.is_some()
+            || self.popover_has_field()
             || self.template_dialog.is_some()
             || self.profile_picker.is_some()
             || self.tab_context_menu.is_some()
@@ -4493,7 +4495,9 @@ impl Workspace {
             self.focus.focus(window, cx);
             return;
         }
-        if self.focused_pane_scratchpad_focused(window, cx) {
+        if self.focused_pane_scratchpad_focused(window, cx)
+            || self.viewer_field_has_keyboard(window, cx)
+        {
             return;
         }
         if let Some(pane) = self
@@ -5216,7 +5220,7 @@ impl Workspace {
                     self.host_management_result(result, window, cx);
                 }
                 Update::Viewer(update) => self.viewer_update(update, cx),
-                Update::ReviewAnswered(answer) => self.review_answered(answer, window, cx),
+                Update::ReviewAnswered(answer) => self.review_answered(answer, cx),
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
                 Update::ViewerReview(update) => self.viewer_reviewed(update, window, cx),
                 Update::Editor(update) => self.editor_update(update, cx),

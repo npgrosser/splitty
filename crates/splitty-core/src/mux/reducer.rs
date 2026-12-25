@@ -1974,7 +1974,9 @@ fn show_origin(state: &mut ScreenState, pane_id: &PaneId) {
         ..
     }) = slot_mut(state, pane_id)
     {
-        if active_pane_id.as_ref() == Some(pane_id) && pane_ids.contains(&origin) {
+        // Without an active pane it is the first.
+        let active = active_pane_id.as_ref().or(pane_ids.first());
+        if active == Some(pane_id) && pane_ids.contains(&origin) {
             *active_pane_id = Some(origin);
         }
     }
@@ -4934,7 +4936,7 @@ mod tests {
         let (state, beside) = open(state, "right", "/home/me/app/log.txt");
         assert_eq!(slot_of(&state, &beside).0, [beside.clone()]);
         assert_eq!(slot_of(&state, &p1), own, "the terminal's tabs stay");
-        for placement in ["tab", "right", "below"] {
+        for placement in ["tab", "right", "left", "above", "below"] {
             let path = format!("/home/me/app/{placement}.md");
             let (state, next) = open(state.clone(), placement, &path);
             let group = (vec![beside.clone(), next.clone()], Some(next));
@@ -4990,6 +4992,22 @@ mod tests {
             })
             .expect("moved");
         assert_eq!(shown(&store.get_screen(&state.id).expect("screen")), "p2");
+
+        // A slot that names no active pane shows its first.
+        let mut first = state.clone();
+        if let LayoutNode::Slot {
+            pane_ids,
+            active_pane_id,
+            ..
+        } = &mut first.root
+        {
+            pane_ids.sort_by_key(|id| id.as_str() != "v1");
+            *active_pane_id = None;
+        }
+        for leave in &leaves {
+            let (next, _) = reduce_screen(first.clone(), op(leave)).expect("left");
+            assert_eq!(shown(&next), "p2", "{leave} of the first pane");
+        }
 
         let select = serde_json::json!({"type": "select_tab", "paneId": "p3"});
         let (state, _) = reduce_screen(state, op(&select)).expect("selected");

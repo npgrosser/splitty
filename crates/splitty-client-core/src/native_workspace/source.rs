@@ -1312,6 +1312,13 @@ impl SourceRuntime {
         let mut terminated = None;
         self.viewers
             .event(&self.client, source, &event, &mut out.updates);
+        for update in &out.updates {
+            if let (Update::ReviewAnswered(answer), Some(model)) = (update, &mut model) {
+                if answer.accepted && model.uncover_terminal(&self.client, &answer.pane)? {
+                    out.changed = true;
+                }
+            }
+        }
         self.template_extracted(&event, &mut out.updates);
         self.close_assessed(&event, &mut out.updates);
         if let Some(json) = event.json() {
@@ -3809,6 +3816,30 @@ mod tests {
         assert_eq!(model.displayed_panes(), document);
         assert_eq!(model.focused_pane(), Some(document[0].as_str()));
         assert!(!model.document_waits(&document[0]));
+
+        // The review of the document is answered.
+        for (accepted, displayed) in [(false, &document[0]), (true, &terminal)] {
+            let connection = shown.token.connection_id();
+            let answered = serde_json::json!({
+                "type": "viewer.review_answered", "paneId": document[0],
+                "waitId": "wait-1", "accepted": accepted,
+            });
+            let answered = Event::ui_test_json(connection, &answered).await.unwrap();
+            let effects = shown.source.event(&mut shown.window, Box::new(answered));
+            let effects = effects.unwrap();
+            assert_eq!(effects.changed, accepted);
+            let model = shown.window.source(id).unwrap();
+            assert_eq!(model.displayed_panes(), [displayed.as_str()]);
+            assert_eq!(model.focused_pane(), Some(displayed.as_str()));
+        }
+        shown
+            .pump("the terminal in front at the service", |this| {
+                let screen = this.window.source(id).unwrap().snapshot().unwrap();
+                let slot = screen.root.find_slot(&terminal.as_str().into()).unwrap();
+                matches!(slot, mux::LayoutNode::Slot { active_pane_id: Some(active), .. }
+                    if active.as_str() == terminal)
+            })
+            .await;
 
         drop(program);
         shown.source.client.finish().await.unwrap();

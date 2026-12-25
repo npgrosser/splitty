@@ -139,6 +139,17 @@ fn excerpt(text: &str, limit: usize) -> String {
     }
 }
 
+impl ViewerPane {
+    /// The document changed under its first read. What the next one brings is
+    /// not what a waiting review was asked for.
+    pub(super) fn changed_while_read(&mut self) {
+        if let Some((_, version @ None)) = &mut self.wait_seen {
+            // The name that no version has.
+            *version = Some(String::new());
+        }
+    }
+}
+
 impl Workspace {
     /// The Screen and the viewer record of a pane that is still in the window.
     fn viewer_record(&self, key: &PaneKey) -> Option<(String, SourceToken, ViewerState)> {
@@ -153,6 +164,18 @@ impl Workspace {
             .viewer
             .clone()?;
         Some((screen.to_owned(), model.source_token(), record))
+    }
+
+    /// Whether a field for remarks of the focused document has the keyboard.
+    pub(in crate::workspace) fn viewer_field_has_keyboard(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let entry = self.focused_viewer();
+        let fields = entry.map(|entry| [&entry.input, &entry.replacement]);
+        let mut fields = fields.into_iter().flatten().flatten();
+        fields.any(|field| field.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// The process waiting for this pane's review: the wait's ID and the
@@ -295,31 +318,50 @@ impl Workspace {
                     .auto_grow(2, 8)
                     .placeholder("Comment…")
             });
-            entry.replacement = Some(cx.new(|cx| {
+            let replacement = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(2, 8)
                     .placeholder("Replacement; leave empty to suggest deleting the passage")
-            }));
-            let submit = key.clone();
-            entry._input_events = Some(cx.subscribe_in(
-                &input,
-                window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    // Enter adds a line; with Ctrl or Cmd it sends.
-                    if matches!(
-                        event,
-                        InputEvent::PressEnter {
-                            secondary: true,
-                            ..
-                        }
-                    ) {
-                        this.submit_viewer_note(&submit, window, cx);
-                    }
-                },
-            ));
+            });
+            entry._input_events = [&input, &replacement]
+                .map(|field| {
+                    let (key, is_note) = (key.clone(), field == &input);
+                    cx.subscribe_in(field, window, move |this, _, event, window, cx| {
+                        this.viewer_field_event(&key, is_note, event, window, cx)
+                    })
+                })
+                .into();
+            entry.replacement = Some(replacement);
             entry.input = Some(input);
         }
         cx.notify();
+    }
+
+    fn viewer_field_event(
+        &mut self,
+        key: &PaneKey,
+        is_note: bool,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Who writes about a document uses its pane.
+            InputEvent::Focus => {
+                let is_unfocused = self.selected_model().is_some_and(|model| {
+                    model.pane_key(key.pane_id()) == *key
+                        && model.focused_pane() != Some(key.pane_id())
+                });
+                if is_unfocused {
+                    self.select(key.pane_id(), window, cx);
+                }
+            }
+            // Enter adds a line; with Ctrl or Cmd it sends.
+            InputEvent::PressEnter {
+                secondary: true, ..
+            } if is_note => self.submit_viewer_note(key, window, cx),
+            _ => {}
+        }
     }
 
     /// The passage the user has selected in the pane, if any: the selection of
@@ -1082,12 +1124,10 @@ impl Workspace {
     }
 
     /// The service took or refused a verdict: an accepted review's entries
-    /// are handed over, and a document that covers the terminal which asked
-    /// gives way to it.
+    /// are handed over.
     pub(in crate::workspace) fn review_answered(
         &mut self,
         answer: ReviewAnswered,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self
@@ -1105,22 +1145,11 @@ impl Workspace {
         else {
             return;
         };
-        if answer.accepted {
-            if !answering.entries.is_empty() {
-                self.viewer_annotate(&key, AnnotationOp::MarkSent(answering.entries), cx);
-            }
-            let shown = self.selected_model();
-            let shown = shown.filter(|model| model.source_token() == answer.source);
-            let terminal = shown
-                .and_then(|model| model.screen(model.shown_screen_id()?))
-                .and_then(|screen| screen.covered_terminal(&answer.pane))
-                .map(str::to_owned);
-            if let Some(terminal) = terminal {
-                self.select(&terminal, window, cx);
-            }
-        } else {
+        if !answer.accepted {
             self.status =
                 "The review was not accepted; the process may have stopped waiting".into();
+        } else if !answering.entries.is_empty() {
+            self.viewer_annotate(&key, AnnotationOp::MarkSent(answering.entries), cx);
         }
         cx.notify();
     }
@@ -1315,6 +1344,7 @@ impl Workspace {
             let send = key.clone();
             let field = |state: &Entity<TextareaState>| {
                 div()
+                    .debug_selector(|| "viewer-note-field".into())
                     .px(chrome_rems(8.))
                     .py(chrome_rems(4.))
                     .edged(colors, Relief::Sunken)

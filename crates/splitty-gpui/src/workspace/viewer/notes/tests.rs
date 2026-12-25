@@ -1,12 +1,11 @@
 //! Reviews that a process waits for.
-use super::Answering;
 use crate::workspace::{
-    chrome::view_tests::with_view,
+    chrome::view_tests::{click, with_view},
     command_tests::{model, no_floats, setup, side_by_side},
-    Workspace,
+    Command, Workspace,
 };
 use gpui_kit::{Entity, VisualTestContext};
-use splitty_client_core::native_workspace::{ReviewAnswered, ViewerContent, ViewerUpdate};
+use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::WindowWorkspace;
 
 /// The document `p1` of the terminal `p0`, whose review `wait` asks for, in
@@ -84,42 +83,82 @@ fn a_review_asked_for_before_the_first_read_is_about_what_that_read_brings() {
     });
 }
 
-/// viewer-panes, A Document Comes To The Front (The review is answered).
 #[test]
-fn an_answered_review_brings_the_terminal_behind_it_back() {
-    let tabs = serde_json::json!({
-        "type":"slot","id":"slot","paneIds":["p0","p1"],"activePaneId":"p1"
-    });
-    for (root, accepted, after) in [
-        (tabs.clone(), true, vec!["p0"]),
-        (tabs, false, vec!["p1"]),
-        (side_by_side(), true, vec!["p0", "p1"]),
-    ] {
-        with_view(|window, view| {
-            let _commands = setup(window, &view, waiting(root));
-            window.update(|window, cx| {
+fn a_document_that_changes_under_its_first_read_is_not_the_one_to_review() {
+    with_view(|window, view| {
+        let _commands = setup(window, &view, waiting(side_by_side()));
+        assert!(!changed(window, &view));
+        let failed = |code: &str| ViewerContent::Failed {
+            code: code.into(),
+            error: String::new(),
+        };
+        let document = ViewerContent::Document {
+            version: "2".into(),
+            bytes: b"# Another plan".to_vec().into(),
+        };
+        for (content, is_changed) in [
+            (failed("busy"), false),
+            (failed("changed"), true),
+            (document, true),
+        ] {
+            window.update(|_, cx| {
                 view.update(cx, |view, cx| {
-                    view.select("p1", window, cx);
-                    view.sync_viewers(cx);
-                    let model = view.selected_model().unwrap();
-                    let (source, key) = (model.source_token(), model.pane_key("p1"));
-                    view.viewers.get_mut(&key).unwrap().answering = Some(Answering {
-                        wait_id: "wait-1".into(),
-                        entries: Vec::new(),
-                    });
-                    let answer = ReviewAnswered {
-                        source,
-                        pane: "p1".into(),
-                        wait_id: "wait-1".into(),
-                        accepted,
-                    };
-                    view.review_answered(answer, window, cx);
-                    let model = view.selected_model().unwrap();
-                    assert_eq!(model.displayed_panes(), after);
-                    let focused = if after == ["p0"] { "p0" } else { "p1" };
-                    assert_eq!(model.focused_pane(), Some(focused));
-                });
+                    let source = view.selected_model().unwrap().source_token();
+                    let pane = "p1".into();
+                    view.viewer_update(
+                        ViewerUpdate {
+                            source,
+                            pane,
+                            content,
+                        },
+                        cx,
+                    );
+                })
             });
+            assert_eq!(changed(window, &view), is_changed);
+        }
+    });
+}
+
+/// viewer-panes, A Document Comes To The Front: remarks are written in the
+/// document, wherever the keyboard was before.
+#[test]
+fn who_writes_a_remark_writes_in_the_document() {
+    with_view(|window, view| {
+        let mut model = waiting(side_by_side());
+        model.ui_test_reviews(model.lifecycle_token().source_id());
+        let mut sent = setup(window, &view, model);
+        window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.sync_viewers(cx));
         });
-    }
+        window.run_until_parked();
+        let has_keyboard = |window: &mut VisualTestContext| {
+            window.update(|window, cx| {
+                let view = view.read(cx);
+                let model = view.selected_model().unwrap();
+                let terminal = &view.panes[&model.pane_key("p0")].terminal;
+                let terminal = terminal.read(cx).has_focus(window);
+                (terminal, view.viewer_field_has_keyboard(window, cx))
+            })
+        };
+        assert_eq!(has_keyboard(window), (true, false));
+        click(window, "viewer-notes-toggle");
+        click(window, "viewer-note-field");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(has_keyboard(window), (false, true));
+        let mut sent = std::iter::from_fn(|| sent.try_recv().ok());
+        assert!(sent.any(|it| matches!(it.kind(), Command::Select { pane, .. } if pane == "p1")));
+        window.simulate_keystrokes("a");
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let written = view.presence.written(std::time::Instant::now());
+                let document = view.selected_model().unwrap().pane_key("p1");
+                assert_eq!(written, Some(document));
+                // Whatever asks for the usual place leaves the field alone.
+                view.focus_current(window, cx);
+            })
+        });
+        assert_eq!(has_keyboard(window), (false, true));
+    });
 }

@@ -9,9 +9,9 @@ The document SHALL stay behind the pane in front when that is
 - a terminal pane other than the document's origin, or
 - a viewer pane whose review a process waits for (see `viewer-annotations`, Waiting For A Review),
 
-and its tab SHALL carry a mark until the document was in front. The user writes in a pane for 5 seconds after typing or deleting a character there, and no longer once Enter was pressed.
+and its tab SHALL carry a mark until the document was in front, also when it moves to another screen meanwhile. The user writes in a pane for 5 seconds after typing or deleting a character there, and no longer once Enter was pressed. A field that the window has open over its panes SHALL keep the keyboard when a document arrives.
 
-When the server has accepted the user's answer to a waiting review, the window SHALL show the terminal pane that the document was opened from again, if the document covers it as a tab of the same slot.
+When the server has accepted the user's answer to a waiting review, the window SHALL show the terminal pane that the document was opened from again, if the document covers it as a tab of the same slot. The keyboard SHALL go to that terminal only when it was in the document. When the pane with the keyboard goes, the keyboard SHALL go to the pane that its slot shows then, if the slot is still there.
 
 #### Scenario: An agent shows its plan
 - **WHEN** the window shows terminal pane `p1` with the keyboard, nobody has typed for a minute, and an agent in `p1` runs `splitty open PLAN.md`
@@ -40,6 +40,14 @@ When the server has accepted the user's answer to a waiting review, the window S
 #### Scenario: The review is answered
 - **WHEN** an agent in `p1` waits for the review of its plan, which covers `p1`, and the user approves the plan
 - **THEN** the window shows `p1` again
+
+#### Scenario: The user has gone on
+- **WHEN** the user approves the plan that covers `p1` and types into `p2` beside it before the server has answered
+- **THEN** the window shows `p1` again, and the keyboard stays in `p2`
+
+#### Scenario: A document beside other terminals is closed
+- **WHEN** the plan covers `p2` in the right one of two groups, has the keyboard and is closed
+- **THEN** the window shows `p2` with the keyboard
 
 ## MODIFIED Requirements
 

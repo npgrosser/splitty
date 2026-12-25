@@ -6,7 +6,7 @@
 use super::*;
 use base64::Engine as _;
 use splitty_core::ids::{PaneId, ScreenId};
-use splitty_core::mux::{Op, ScreenOp, ViewerSource};
+use splitty_core::mux::{Axis, LayoutNode, Op, ScreenOp, ViewerSource};
 
 const PLAN: &str = "/home/me/app/PLAN.md";
 
@@ -294,9 +294,10 @@ fn control_socket(dir: &Path, app: axum::Router) -> crate::cli::ServerInfo {
 }
 
 /// cli, Open In A Viewer Pane (A plan next to the agent, Opened again after
-/// an edit, As a tab): the command's request through the control router.
+/// an edit, Beside the terminal): the command's request through the control
+/// router.
 #[tokio::test]
-async fn splitty_open_shows_a_file_beside_its_pane_and_again_in_the_same_pane() {
+async fn splitty_open_shows_a_file_as_a_tab_again_in_the_same_pane_or_beside_its_terminal() {
     let dir = tempfile::tempdir().expect("dir");
     let state = state(ADDR, dir.path());
     with_screen(&state);
@@ -304,61 +305,58 @@ async fn splitty_open_shows_a_file_beside_its_pane_and_again_in_the_same_pane() 
         dir.path(),
         crate::control::build_control_router(state.service.clone()),
     );
-    let plan = dir.path().join("PLAN.md");
-    std::fs::write(&plan, "# Plan").expect("file");
+    let file = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "# Plan").expect("file");
+        path
+    };
+    let open = |path: std::path::PathBuf, split: bool| {
+        let request = crate::cli::viewer::prepare(&path, "s1", "p1", split).expect("request");
+        let (server, state) = (&server, &state);
+        async move {
+            crate::cli::viewer::submit(server, &request)
+                .await
+                .expect("opened");
+            let id = ScreenId::from("s1");
+            state.mux_store.get_screen(&id).expect("screen")
+        }
+    };
+    let plan = file("PLAN.md");
     let resolved = crate::cli::viewer::resolve(&plan).expect("resolved");
 
-    let request = crate::cli::viewer::prepare(&plan, "s1", "p1", false).expect("request");
-    crate::cli::viewer::submit(&server, &request)
-        .await
-        .expect("opened");
-    let screen = state
-        .mux_store
-        .get_screen(&ScreenId::from("s1"))
-        .expect("screen");
-    let splitty_core::mux::LayoutNode::Split { axis, children, .. } = &screen.root else {
-        panic!("a split: {:?}", screen.root);
+    let screen = open(plan.clone(), false).await;
+    let LayoutNode::Slot {
+        pane_ids,
+        active_pane_id: Some(viewer),
+        ..
+    } = &screen.root
+    else {
+        panic!("one slot: {:?}", screen.root);
     };
-    assert_eq!(axis, &splitty_core::mux::Axis::Horizontal);
-    assert_eq!(children[0].collect_pane_ids(), [PaneId::from("p1")]);
-    let viewer = children[1].collect_pane_ids();
+    assert_eq!(pane_ids, &[PaneId::from("p1"), viewer.clone()]);
     assert_eq!(
-        screen.panes[&viewer[0]]
+        screen.panes[viewer]
             .viewer
             .as_ref()
             .map(|viewer| (viewer.source.clone(), viewer.revision)),
         Some((ViewerSource::File { path: resolved }, 1))
     );
 
-    crate::cli::viewer::submit(&server, &request)
-        .await
-        .expect("again");
-    let again = state
-        .mux_store
-        .get_screen(&ScreenId::from("s1"))
-        .expect("screen");
+    let again = open(plan, false).await;
     assert_eq!(again.panes.len(), 2, "no further pane");
     assert_eq!(
-        again.panes[&viewer[0]].viewer.as_ref().map(|v| v.revision),
+        again.panes[viewer].viewer.as_ref().map(|v| v.revision),
         Some(2)
     );
 
-    let notes = dir.path().join("notes.txt");
-    std::fs::write(&notes, "notes").expect("file");
-    let request = crate::cli::viewer::prepare(&notes, "s1", "p1", true).expect("request");
-    crate::cli::viewer::submit(&server, &request)
-        .await
-        .expect("tab");
-    let screen = state
-        .mux_store
-        .get_screen(&ScreenId::from("s1"))
-        .expect("screen");
-    let slot = screen.root.find_slot(&PaneId::from("p1")).expect("slot");
-    assert!(
-        matches!(slot, splitty_core::mux::LayoutNode::Slot { pane_ids, active_pane_id: Some(active), .. }
-            if pane_ids.len() == 2 && pane_ids[1] == *active && screen.panes[active].viewer.is_some()),
-        "{slot:?}"
-    );
+    let screen = open(file("notes.txt"), true).await;
+    let LayoutNode::Split { axis, children, .. } = &screen.root else {
+        panic!("a split: {:?}", screen.root);
+    };
+    assert_eq!(axis, &Axis::Horizontal);
+    assert_eq!(&children[0].collect_pane_ids(), pane_ids);
+    let beside = children[1].collect_pane_ids();
+    assert!(screen.panes[&beside[0]].viewer.is_some());
 }
 
 /// cli, Open In A Viewer Pane: a server that does not know `open_viewer`

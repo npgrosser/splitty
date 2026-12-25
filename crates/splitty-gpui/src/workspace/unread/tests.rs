@@ -3,7 +3,7 @@ use crate::workspace::chrome::view_tests::with_view;
 use crate::workspace::{Command, Destination, Update, WorkerCommand, Workspace};
 use gpui_kit::{Entity, Modifiers, VisualTestContext, WindowVisibility};
 use serde_json::json;
-use splitty_client_core::workspace::{ScreenKey, SourceId, SourceToken, WindowWorkspace};
+use splitty_client_core::workspace::{PaneKey, ScreenKey, SourceId, SourceToken, WindowWorkspace};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -740,10 +740,39 @@ fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
             "source":{"kind":"file","path":"/plan.md"},"originPaneId":"p1","revision":1
         }});
         let event = json!({"type":"mux.screen_snapshot","screen":now});
-        let mut local = model.source_mut(source).unwrap();
-        local.apply_snapshot(owner, &event).unwrap();
-        drop(local);
-        model.ui_test_show_arrivals(source, &[terminal]);
+        let arrive = |model: &mut WindowWorkspace, written: &[PaneKey]| {
+            let mut local = model.source_mut(source).unwrap();
+            local.apply_snapshot(owner, &event).unwrap();
+            drop(local);
+            model.ui_test_show_arrivals(source, written);
+        };
+        // What the user has open keeps the keyboard.
+        let mut covered = model.clone();
+        arrive(&mut covered, &[]);
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| {
+                let before = workspace.model.clone().unwrap();
+                for is_palette in [true, false] {
+                    if is_palette {
+                        workspace.toggle_palette(window, cx);
+                    } else {
+                        workspace.connect_host(window, cx);
+                    }
+                    let keyboard = window.focused(cx);
+                    workspace.reconcile(covered.clone(), window, cx);
+                    let shown = workspace.selected_model().unwrap().focused_pane();
+                    assert_eq!(shown, Some("v1"));
+                    assert_eq!(window.focused(cx), keyboard);
+                    if is_palette {
+                        workspace.close_palette(window, cx);
+                    } else {
+                        workspace.close_drawer_popover(window, cx);
+                    }
+                    workspace.reconcile(before.clone(), window, cx);
+                }
+            });
+        });
+        arrive(&mut model, &[terminal]);
         window.update(|window, cx| {
             view.update(cx, |workspace, cx| workspace.reconcile(model, window, cx));
         });

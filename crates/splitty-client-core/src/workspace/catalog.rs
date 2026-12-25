@@ -98,6 +98,7 @@ pub struct SourceWorkspace {
     template_names_supported: bool,
     scratchpad_versions_supported: bool,
     template_failures: HashMap<String, (String, String)>,
+    marks: arrivals::Marks,
     reconciling: bool,
     route_generation: u64,
     catalog_initialized: bool,
@@ -517,6 +518,7 @@ impl SourceWorkspace {
             template_names_supported: false,
             scratchpad_versions_supported: false,
             template_failures: HashMap::new(),
+            marks: arrivals::Marks::default(),
             reconciling: false,
             route_generation: 0,
             catalog_initialized: false,
@@ -728,6 +730,21 @@ impl SourceWorkspace {
         for screen in self.models.values_mut() {
             screen.show_arrivals(&written);
         }
+        self.marks.follow(&mut self.models);
+    }
+    /// The review of a document was answered: the terminal that it covers
+    /// comes back, whatever Screen the window shows.
+    pub(crate) fn uncover_terminal(&mut self, client: &Client, document: &str) -> io::Result<bool> {
+        let id = self.screen_for(document).map(str::to_owned);
+        let screen = id.and_then(|id| self.models.get_mut(&id));
+        let Some(screen) = screen.filter(|_| !self.reconciling) else {
+            return Ok(false);
+        };
+        let uncovered = screen.uncover_terminal(document);
+        if uncovered {
+            screen.sync_selected_tabs(client)?;
+        }
+        Ok(uncovered)
     }
     /// Whether a document waits behind the tab that its group shows.
     pub fn document_waits(&self, pane: &str) -> bool {

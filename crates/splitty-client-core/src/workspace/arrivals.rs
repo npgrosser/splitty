@@ -71,23 +71,80 @@ impl ScreenModel {
         origin.is_none_or(|origin| origin.as_str() != front)
     }
 
-    /// The terminal behind a document that covers it: the one that it was
-    /// opened from, as a tab of the same group.
-    pub fn covered_terminal(&self, document: &str) -> Option<&str> {
-        let screen = self.snapshot()?;
-        let slot = find_slot(screen, document)?;
-        let LayoutNode::Slot { pane_ids, .. } = slot else {
-            return None;
+    /// Have a document that covers the terminal it was opened from, as a tab of
+    /// the same group, give way to it. The keyboard goes along where the
+    /// document had it.
+    pub(super) fn uncover_terminal(&mut self, document: &str) -> bool {
+        let covered = self.snapshot().and_then(|screen| {
+            let slot = find_slot(screen, document)?;
+            let LayoutNode::Slot { id, pane_ids, .. } = slot else {
+                return None;
+            };
+            let viewer = screen.panes.get(&PaneId::from(document))?.viewer.as_ref()?;
+            let origin = viewer.origin_pane_id.as_ref()?;
+            let covers = self.selected_pane(slot) == Some(document) && pane_ids.contains(origin);
+            covers.then(|| (id.to_string(), origin.to_string()))
+        });
+        let Some((slot, terminal)) = covered else {
+            return false;
         };
-        let shown = self.selected_pane(slot) == Some(document);
-        let viewer = screen.panes.get(&PaneId::from(document))?.viewer.as_ref()?;
-        let origin = viewer.origin_pane_id.as_ref().filter(|_| shown)?;
-        pane_ids.contains(origin).then(|| origin.as_str())
+        if self.focused_pane.as_deref() == Some(document) {
+            self.focused_pane = Some(terminal.clone());
+        }
+        self.selected_tabs.insert(slot, terminal);
+        true
     }
 
     /// Whether a document waits behind the tab that its group shows.
     pub(super) fn document_waits(&self, pane: &str) -> bool {
         self.waiting.contains(pane)
+    }
+
+    /// Take over the mark of a document that has come from another Screen.
+    /// Returns whether it is here.
+    fn take_mark(&mut self, document: &str) -> bool {
+        let slot = self.snapshot().and_then(|it| find_slot(it, document));
+        let Some(slot) = slot else {
+            return false;
+        };
+        if self.selected_pane(slot) != Some(document) {
+            self.waiting.insert(document.to_owned());
+        }
+        true
+    }
+}
+
+/// The documents that wait on the Screens of a source, each with its Screen.
+/// One that moves to another Screen keeps its mark, though the two Screens
+/// report it one after the other.
+#[derive(Clone, Default)]
+pub(super) struct Marks(Vec<(String, String)>);
+
+impl Marks {
+    /// More of them are not remembered while no Screen has them.
+    const LIMIT: usize = 64;
+
+    /// Give the marks that a Screen has lost to the Screen that has the
+    /// document now.
+    pub(super) fn follow(&mut self, screens: &mut HashMap<String, ScreenModel>) {
+        let is_on = |screens: &HashMap<String, ScreenModel>, id: &str, document: &str| {
+            let screen = screens.get(id).and_then(ScreenModel::snapshot);
+            screen.is_some_and(|screen| find_slot(screen, document).is_some())
+        };
+        let mut lost = std::mem::take(&mut self.0);
+        lost.retain(|(id, document)| {
+            !is_on(screens, id, document)
+                && !screens
+                    .values_mut()
+                    .any(|screen| screen.take_mark(document))
+        });
+        lost.truncate(Self::LIMIT);
+        for (id, screen) in screens {
+            let waiting = screen.waiting.iter();
+            self.0
+                .extend(waiting.map(|document| (id.clone(), document.clone())));
+        }
+        self.0.extend(lost);
     }
 }
 
@@ -194,20 +251,56 @@ mod tests {
     }
 
     #[test]
-    fn a_document_names_the_terminal_that_it_covers() {
+    fn an_answered_document_gives_way_to_the_terminal_that_it_covers() {
         let mut model = window();
         let plan = open(&mut model, "a", "/plan.md", &[]);
-        assert_eq!(model.covered_terminal(&plan), Some("a"));
-        assert_eq!(model.covered_terminal("a"), None);
+        assert!(model.uncover_terminal(&plan));
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+        assert_eq!(model.focused_pane(), Some("a"));
+        assert!(!model.uncover_terminal(&plan), "it is behind already");
+
+        // The user has gone on in another terminal meanwhile.
+        model.select_tab(&plan);
+        model.focus_pane("c");
+        assert!(model.uncover_terminal(&plan));
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+        assert_eq!(model.focused_pane(), Some("c"));
+
         model.select_tab("b");
-        assert_eq!(model.covered_terminal(&plan), None, "it is not in front");
+        assert!(!model.uncover_terminal(&plan));
+        assert_eq!(model.displayed_panes(), ["b", "c"], "another tab in front");
         let beside = open(&mut model, "c", "/notes.md", &[]);
         let mut screen = model.server_snapshot().unwrap().clone();
         screen.revision += 1;
         let document = screen.panes.get_mut(&PaneId::from(beside.as_str()));
         document.unwrap().viewer.as_mut().unwrap().origin_pane_id = Some("a".into());
         arrive(&mut model, serde_json::to_value(screen).unwrap(), &[]);
-        assert_eq!(model.covered_terminal(&beside), None, "in another group");
+        assert!(!model.uncover_terminal(&beside), "in another group");
+    }
+
+    /// The service's next state, after `op`.
+    fn after(model: &ScreenModel, op: Value) -> Value {
+        let last = model.server_snapshot().unwrap().clone();
+        let op = serde_json::from_value(op).unwrap();
+        let (mut next, _) = mux::reduce_screen(last, op).unwrap();
+        next.revision += 1;
+        serde_json::to_value(next).unwrap()
+    }
+
+    #[test]
+    fn the_keyboard_stays_in_the_group_whose_pane_was_closed() {
+        let mut model = window();
+        model.focus_pane("c");
+        let plan = open(&mut model, "c", "/plan.md", &[]);
+        assert_eq!(model.focused_pane(), Some(plan.as_str()));
+        let closed = after(&model, json!({"type": "close_pane", "paneId": plan}));
+        arrive(&mut model, closed, &[]);
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+        assert_eq!(model.focused_pane(), Some("c"));
+        // Without the group it goes to the first one.
+        let closed = after(&model, json!({"type": "close_pane", "paneId": "c"}));
+        arrive(&mut model, closed, &[]);
+        assert_eq!(model.focused_pane(), Some("a"));
     }
 
     #[test]

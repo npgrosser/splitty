@@ -1426,6 +1426,11 @@ impl ScreenModel {
         let Some(screen) = self.snapshot.as_ref() else {
             return;
         };
+        let focused_slot = self.focused_pane.as_ref().and_then(|focused| {
+            let mut tabs = self.selected_tabs.iter();
+            let (slot, _) = tabs.find(|(_, shown)| *shown == focused)?;
+            Some(slot.clone())
+        });
         let mut valid_slots = HashSet::new();
         reconcile_node(&screen.root, &mut self.selected_tabs, &mut valid_slots);
         for floating in &screen.floating {
@@ -1462,7 +1467,12 @@ impl ScreenModel {
             .as_ref()
             .is_none_or(|pane| !visible.contains(pane))
         {
-            self.focused_pane = visible.into_iter().next();
+            // The keyboard stays in the group whose pane has gone.
+            let shown = focused_slot.and_then(|slot| self.selected_tabs.get(&slot));
+            self.focused_pane = shown
+                .filter(|pane| visible.contains(pane))
+                .cloned()
+                .or_else(|| visible.into_iter().next());
         }
     }
 }

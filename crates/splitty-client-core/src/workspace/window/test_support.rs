@@ -482,16 +482,23 @@ impl WindowWorkspace {
         Ok((key, terminal))
     }
 
-    /// The remote terminal fixture with a viewer pane `v1` of `/srv/plan.md`
-    /// beside its terminal pane, opened from it.
+    /// The source's service takes remarks and writes reviews.
     #[doc(hidden)]
+    pub fn ui_test_reviews(&mut self, id: SourceId) {
+        self.source_mut(id).unwrap().set_reviews_supported(true);
+    }
+
     /// Give the documents that have arrived their places, as the worker does
     /// while `written` are written in.
+    #[doc(hidden)]
     pub fn ui_test_show_arrivals(&mut self, id: SourceId, written: &[PaneKey]) {
         let mut source = self.source_mut(id).expect("fixture source");
         source.show_arrivals(written);
     }
 
+    /// The remote terminal fixture with a viewer pane `v1` of `/srv/plan.md`
+    /// beside its terminal pane, opened from it.
+    #[doc(hidden)]
     pub fn ui_test_remote_viewer_fixture(
         &mut self,
         target: &str,

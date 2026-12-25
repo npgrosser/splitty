@@ -55,7 +55,7 @@ pub(super) struct ViewerPane {
     suggesting: bool,
     /// The thread chosen in the list or by its mark.
     chosen: Option<String>,
-    _input_events: Option<Subscription>,
+    _input_events: Vec<Subscription>,
     _view_events: Option<Subscription>,
     /// The syntax colors of the source lines, once they are worked out.
     syntax: Option<Arc<Vec<syntax::LineSpans>>>,
@@ -110,7 +110,7 @@ impl ViewerPane {
             replacement: None,
             suggesting: false,
             chosen: None,
-            _input_events: None,
+            _input_events: Vec::new(),
             _view_events: None,
             syntax: None,
             syntax_task: None,
@@ -441,6 +441,9 @@ impl Workspace {
         match update.content {
             ViewerContent::Unchanged => {}
             ViewerContent::Failed { code, error } => {
+                if code == "changed" {
+                    entry.changed_while_read();
+                }
                 entry.shown = None;
                 entry.version = None;
                 entry.text = None;
@@ -778,6 +781,7 @@ impl Workspace {
             header = header.child(
                 div()
                     .id(SharedString::from(format!("viewer-notes-toggle-{key}")))
+                    .debug_selector(|| "viewer-notes-toggle".into())
                     .flex_none()
                     .px(chrome_rems(6.))
                     .py(chrome_rems(2.))

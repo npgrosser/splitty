@@ -382,6 +382,12 @@ impl Workspace {
         popover.input = Some(input);
     }
 
+    /// Whether a panel is open that has a field for the keyboard.
+    pub(super) fn popover_has_field(&self) -> bool {
+        let popover = self.drawer_popover.as_ref();
+        popover.is_some_and(|popover| popover.input.is_some())
+    }
+
     /// Forget the panel without moving focus or the Drawer.
     pub(super) fn drop_drawer_popover(&mut self, cx: &mut Context<Self>) -> Option<DrawerPopover> {
         let popover = self.drawer_popover.take()?;
