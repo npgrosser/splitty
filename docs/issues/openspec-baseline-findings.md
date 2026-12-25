@@ -469,12 +469,12 @@ Hardening candidates, not open holes.
   `stream-agent-text`). If the replacement of a text by another one of the same length were lost, the next piece
   would continue the wrong text. The pipes deliver in order and end on a loss, so this is not known to happen.
   A checksum of the text in `Output::Writing` (`crates/splitty-agent/src/bridge/shared.rs`) would rule it out.
-- **A running document loses its reading position on macOS** (found on 2026-12-24 by the engine test on a
-  real Mac). `viewer-panes`, "Running A Document", promises that a new version of the document runs at the
-  same reading position. On Windows it does. WKWebView shows the new version from its top after
-  `reload()`, and why is open. The document stays isolated, only the position is lost. `tests/web_view.rs` leaves out this one check on macOS (`KEEPS_POSITION`) and prints what the
-  document sees while it loads. Read that in a CI run first, then restore the position in
-  `crates/splitty-gpui/src/web_view/macos.rs`.
+- **Fixed (2026-12-25), to be confirmed by a CI run: a running document lost its reading position on macOS.**
+  WebKit showed the new version from its top after `reload()`: a CI run saw a navigation of the kind `reload`,
+  the full height, and no scroll event. Now a script in a world of the app's own keeps the position
+  (`KEEP_POSITION` in `crates/splitty-gpui/src/web_view/macos/document.rs`). `tests/web_view.rs` expects it on
+  both systems. So far only its types were checked for macOS, and the script in a stand-in for a document. Where
+  the test fails in the CI, leave out this one commit.
 - **Links in a rendered document open nothing** (found on 2026-12-24 in the review of
   `viewer-sandboxed-html`). `access-control`, "Rendered Documents Are Inert", promises that a link to a
   website opens in the system browser, a relative link the named file in a viewer pane, and an anchor its

@@ -194,6 +194,8 @@ const blob = (text, type) => URL.createObjectURL(new Blob([text], {type}));
   await refuse('load', () => new PressureObserver(() => 0).observe('cpu').then(() => 'watched'));
   await refuse('model', () => Summarizer.create().then(() => 'created'));
   await refuse('later', () => { fetchLater('HTTP/later', {activateAfter: 0}); });
+  // The app keeps the reading position with a script of its own on macOS.
+  await refuse('app', () => webkit.messageHandlers.position.postMessage(null).then(() => 'answered'));
 
   // What the engine offers besides, apart from what a document may have.
   const harmless = /^(ch-.*|aria-notify|autoplay|clipboard-write|cross-origin-isolated|focus-without-user-activation|media-playback-while-not-visible|sync-xhr)$/;

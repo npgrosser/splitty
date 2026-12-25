@@ -41,10 +41,6 @@ const LIGHT: Look = Look {
     zoom: 1.,
 };
 
-/// WKWebView shows a new version from its top. The cause is open, see "native
-/// app" in `docs/issues/openspec-baseline-findings.md`.
-const KEEPS_POSITION: bool = !cfg!(target_os = "macos");
-
 fn main() {
     // With the feature, the module's engine is the one of the window tests.
     if cfg!(feature = "ui-test-support") || !WebView::is_available() {
@@ -209,20 +205,8 @@ async fn check(
         ),
     ] {
         show(version, script, cx)?;
-        let is_lost = version > 1 && !KEEPS_POSITION;
-        for mut state in states {
-            if is_lost {
-                state.as_object_mut().ok_or("no state")?.remove("scroll");
-            }
+        for state in states {
             wrong.extend(comes_to(&window, cx, &state).await.err());
-        }
-        if is_lost {
-            // What could tell why.
-            cx.background_executor()
-                .timer(Duration::from_millis(500))
-                .await;
-            let title = window.update(cx, |view, _, _| view.title());
-            println!("the position is lost: {}", title.unwrap_or_default());
         }
     }
     // A new version starts in the scheme that the window has by then.

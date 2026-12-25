@@ -10,12 +10,15 @@
 //!   the UI delegate, which offers none;
 //! - WebRTC, which goes past all of these, is switched off. An engine without
 //!   the switch runs no document;
-//! - it keeps its data in memory, and the app gives it no message handler.
+//! - it keeps its data in memory, and the app gives it no message handler. The
+//!   one for the reading position is in a world of the app's own, which the
+//!   document cannot see.
 use super::{
     super::policy::{headers, is_own_address, is_part_of_document, may_load, REMOVE_INTERFACES},
     *,
 };
 use objc2_foundation::{NSData, NSDictionary, NSHTTPURLResponse, NSSet};
+use std::ptr::{null, null_mut};
 
 /// Exists only inside the document's own view. The engine takes a scheme that
 /// an app serves for as trustworthy as `https`.
@@ -36,6 +39,34 @@ thread_local! {
     static COMPILED_RULES: RefCell<Option<Retained<WKContentRuleList>>> =
         const { RefCell::new(None) };
 }
+
+/// Keeps the reading position, since WebKit shows what it loads again from its
+/// top. Once a version is there, and again once all of it is, it goes where the
+/// one before was read. One that moves by itself stays where it is. A version
+/// that goes tells the app where it was read, but not if this script has put it
+/// there: one that is too short, such as a file that is still written, changes
+/// nothing.
+///
+/// It runs in a world of the app's own. If the app asked the engine from outside
+/// instead, that would count as a click in the document, which may write to the
+/// clipboard then.
+const KEEP_POSITION: &str = "\
+(async () => { \
+const app = webkit.messageHandlers.position; \
+const here = () => scrollX + ' ' + scrollY; \
+let put = '0 0'; \
+addEventListener('pagehide', () => { if (here() !== put) app.postMessage(here()); }, true); \
+const before = await app.postMessage(null); \
+if (!before) return; \
+const [left, top] = before.split(' '); \
+const go = () => { \
+if (here() !== put) return; \
+scrollTo({left, top, behavior: 'instant'}); \
+put = here(); \
+}; \
+go(); \
+addEventListener('load', go); \
+})();";
 
 /// The entries of the engine's menu that concern the document's text. The
 /// others lead out of the document.
@@ -81,6 +112,8 @@ pub(super) struct Served {
     /// origin.
     address: String,
     document: RefCell<Arc<str>>,
+    /// Where it was read last, in the words of [`KEEP_POSITION`].
+    position: RefCell<Option<Retained<NSString>>>,
     reports: Reports,
 }
 
@@ -131,6 +164,25 @@ define_class!(
         fn terminated(&self, _: &WKWebView) {
             let why = Report::Stopped("The document has ended unexpectedly.");
             let _ = self.ivars().reports.send(why);
+        }
+    }
+
+    unsafe impl WKScriptMessageHandlerWithReply for Keeper {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]
+        fn keep_position(
+            &self,
+            _: &WKUserContentController,
+            message: &WKScriptMessage,
+            reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>,
+        ) {
+            let position = &self.ivars().position;
+            // SAFETY: the engine hands over a complete message.
+            if let Ok(told) = unsafe { message.body() }.downcast::<NSString>() {
+                position.replace(Some(told));
+            }
+            let known = position.borrow().clone();
+            let known = known.as_ref().map_or(null(), Retained::as_ptr);
+            reply.call((known.cast_mut().cast(), null_mut()));
         }
     }
 
@@ -259,6 +311,7 @@ pub(super) async fn open(
     let keeper = Keeper::alloc(main).set_ivars(Served {
         address: format!("{SCHEME}://{}/", uuid::Uuid::new_v4().simple()),
         document: RefCell::new(document),
+        position: RefCell::new(None),
         reports,
     });
     // SAFETY: NSObject's initializer, with the instance variables set.
@@ -290,6 +343,21 @@ pub(super) async fn open(
                 &NSString::from_str(REMOVE_INTERFACES),
                 WKUserScriptInjectionTime::AtDocumentStart,
                 false,
+            ),
+        );
+        let world = WKContentWorld::worldWithName(&NSString::from_str("splitty"), main);
+        content.addScriptMessageHandlerWithReply_contentWorld_name(
+            ProtocolObject::from_ref(&*keeper),
+            &world,
+            &NSString::from_str("position"),
+        );
+        content.addUserScript(
+            &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(main),
+                &NSString::from_str(KEEP_POSITION),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+                &world,
             ),
         );
         let view = EngineView::open(main, request, &configuration, &KEPT_ENTRIES);

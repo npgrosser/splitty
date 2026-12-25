@@ -252,7 +252,7 @@ impl Shown {
         match (&self.delegate, content) {
             (Delegate::Document(keeper), Content::Document(document)) => {
                 if keeper.replace(document) && self.view.is_loaded() {
-                    // Loading it again keeps the reading position.
+                    // The document's side keeps the reading position.
                     // SAFETY: called on the main thread, like all of the view.
                     unsafe { self.view.reload() };
                 }
