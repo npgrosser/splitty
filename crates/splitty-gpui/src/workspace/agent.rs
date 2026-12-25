@@ -750,6 +750,10 @@ impl Panel {
             facts,
             mut frames,
         } = endpoint.hub(cx).connect(pid);
+        cx.subscribe_in(&terminal, window, |this, _, entered, window, cx| {
+            this.entered(entered, window, cx)
+        })
+        .detach();
         let live = Live::new(terminal, facts, focused, reported, cx);
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Find sessions or recent messages"));

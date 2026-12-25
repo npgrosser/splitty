@@ -3876,6 +3876,8 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
         "asked and answered out of sight",
         "in sight",
         "still reported",
+        "in output on its way",
+        "on a return, in output on its way",
     ];
     for way in ways {
         with_view(|window, view| {
@@ -3912,12 +3914,26 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
                 chat.come_back(window, &view);
                 pass(window, 330);
             }
+            let lacks = way.ends_with("in output on its way");
+            if way == "on a return, in output on its way" {
+                chat.leave(window, &view);
+                chat.come_back(window, &view);
+                chat.answer(window, |_| {});
+                pass(window, 500);
+                pass(window, 0);
+                assert!(window.debug_bounds("agent-terminal").is_some());
+            }
             // Somebody has answered it elsewhere.
             chat.cli.dialog = None;
-            chat.cli.paint(window, &chat.terminal);
+            if lacks {
+                chat.lacks_output(window);
+            } else {
+                chat.cli.paint(window, &chat.terminal);
+            }
             match way {
                 "on a return" => pass(window, 25),
                 "in sight" | "still reported" => {}
+                _ if lacks => {}
                 _ => chat.look(window, &view),
             }
             window.simulate_keystrokes("n o");
@@ -3929,8 +3945,157 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
             if way == "on a return" {
                 chat.answer(window, |_| {});
             }
+            if lacks {
+                chat.run(window);
+                assert!(chat.cli.keys.is_empty() && chat.waits(window), "{way}");
+                chat.has_all_output(window);
+            }
             chat.run(window);
             assert_eq!(chat.cli.keys, [&b"no"[..], b"\r"], "{way}");
+        });
+    }
+}
+
+/// Whatever its user enters for a question that may be over stays in sight in
+/// the composer, and sends nothing. A terminal that the user has chosen takes
+/// everything, as without a chat.
+#[test]
+fn what_is_entered_for_a_question_that_may_be_over_is_in_the_composer() {
+    use gpui_kit::EntityInputHandler as _;
+    let entered = [
+        ("enter", ""),
+        ("up", ""),
+        ("a composed letter", "é"),
+        ("a dictated line", "é\nè"),
+        ("a paste", "mine"),
+        ("a pasted picture", "[Image #1] "),
+    ];
+    for (what, left) in entered {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            let enter = |window: &mut VisualTestContext, chat: &Chat| match what {
+                // No key comes with it.
+                "a composed letter" | "a dictated line" => window.update(|window, cx| {
+                    let terminal = &chat.terminal;
+                    terminal.update(cx, |t, cx| t.replace_text_in_range(None, left, window, cx));
+                }),
+                "a paste" | "a pasted picture" => {
+                    if what == "a paste" {
+                        let item = ClipboardItem::new_string(left.into());
+                        window.update(|_, cx| cx.write_to_clipboard(item));
+                    } else {
+                        copy_picture(window);
+                    }
+                    update(window, &view, |w, window, cx| {
+                        w.run_command(super::KeyCommand::Paste, window, cx)
+                    });
+                }
+                key => window.simulate_keystrokes(key),
+            };
+            window.simulate_keystrokes("n o t e");
+            chat.cli.dialog = Some("Do you want to proceed?");
+            chat.cli.paint(window, &chat.terminal);
+            chat.run(window);
+            super::chrome::view_tests::click(window, "agent-terminal");
+            pass(window, 0);
+            chat.cli.dialog = None;
+            chat.lacks_output(window);
+            enter(window, &chat);
+            pass(window, 0);
+            assert_eq!(chat.text(window), format!("note{left}"), "{what}");
+            assert!(window.debug_bounds("agent-pending").is_none(), "{what}");
+            window.update(|window, cx| {
+                let (_, _, writes) = chat.panel.read(cx).test_draft_state(window, cx);
+                assert!(writes, "{what}");
+            });
+            chat.has_all_output(window);
+            chat.run(window);
+            assert!(chat.cli.keys.is_empty(), "{what}");
+
+            // One that is still open has the keyboard again.
+            window.simulate_keystrokes("secondary-a backspace");
+            chat.cli.dialog = Some("Do you want to proceed?");
+            chat.cli.paint(window, &chat.terminal);
+            chat.run(window);
+            super::chrome::view_tests::click(window, "agent-terminal");
+            pass(window, 0);
+            chat.lacks_output(window);
+            window.simulate_keystrokes("enter");
+            chat.has_all_output(window);
+            pass(window, 500);
+            pass(window, 0);
+            assert!(chat.cli.keys.is_empty(), "{what}");
+            enter(window, &chat);
+            chat.run(window);
+            // The path of a picture follows once it was stored.
+            let keys = usize::from(what != "a pasted picture");
+            assert_eq!(chat.cli.keys.len(), keys, "{what}");
+        });
+    }
+    // The letter comes with the change that ends a question, before anything
+    // is drawn, and the host still reports it.
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.cli.dialog = Some("Do you want to proceed?");
+        chat.cli.paint(window, &chat.terminal);
+        chat.answer(window, |f| {
+            f.sessions[0].state.status = agentctl_protocol::Status::Waiting;
+        });
+        chat.run(window);
+        chat.cli.dialog = None;
+        window.update(|window, cx| {
+            assert!(chat.terminal.read(cx).has_focus(window));
+            chat.terminal.update(cx, |t, cx| {
+                t.feed(chat.cli.screen().as_bytes(), false, cx);
+                t.replace_text_in_range(None, "é", window, cx);
+            });
+        });
+        chat.run(window);
+        assert!(chat.cli.keys.is_empty());
+        assert_eq!(chat.text(window), "é");
+    });
+    // With a list in its place it takes nothing that nobody would see.
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut chat = Chat::open(window, &view);
+        super::chrome::view_tests::click(window, "agent-prompts");
+        chat.cli.dialog = Some("Do you want to proceed?");
+        chat.cli.paint(window, &chat.terminal);
+        chat.run(window);
+        super::chrome::view_tests::click(window, "agent-terminal");
+        pass(window, 0);
+        chat.cli.dialog = None;
+        chat.lacks_output(window);
+        window.simulate_keystrokes("n o");
+        chat.has_all_output(window);
+        chat.run(window);
+        assert!(chat.cli.keys.is_empty());
+        assert_eq!(chat.text(window), "");
+    });
+    for chosen in ["shown by the user", "still reported"] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            let lacks = chosen == "shown by the user";
+            if lacks {
+                super::chrome::view_tests::click(window, "agent-peek");
+            } else {
+                chat.answer(window, |f| {
+                    f.sessions[0].state.status = agentctl_protocol::Status::Waiting;
+                });
+            }
+            pass(window, 0);
+            super::chrome::view_tests::click(window, "agent-terminal");
+            pass(window, 0);
+            if lacks {
+                chat.lacks_output(window);
+            }
+            window.simulate_keystrokes("h i");
+            chat.has_all_output(window);
+            chat.run(window);
+            assert_eq!(chat.cli.keys, [b"h", b"i"], "{chosen}");
+            assert_eq!(chat.text(window), "", "{chosen}");
         });
     }
 }

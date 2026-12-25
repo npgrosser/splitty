@@ -54,6 +54,18 @@ pub(crate) struct FileDrop(pub Vec<std::path::PathBuf>);
 
 impl EventEmitter<FileDrop> for Terminal {}
 
+/// What the user enters for the program of a terminal inside another view.
+/// That view decides in the same step whether the program gets it.
+#[derive(Clone)]
+pub(crate) enum Entered {
+    /// What a key means to the program.
+    Key(Vec<u8>),
+    Text(String),
+    Paste(ClipboardItem),
+}
+
+impl EventEmitter<Entered> for Terminal {}
+
 pub(crate) enum Pasted {
     Text(String),
     Files(Vec<PastedFile>),
@@ -1817,12 +1829,30 @@ impl Terminal {
         }
     }
 
-    fn paste_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+    /// The user has entered this here, or in a view that shows this terminal.
+    fn entered(&mut self, entered: Entered, cx: &mut Context<Self>) {
         self.used = true;
-        match pasted(item) {
-            Pasted::Text(text) => self.paste_text(&text),
-            Pasted::Files(files) => cx.emit(FilePaste(files)),
-            Pasted::Nothing => {}
+        if self.inset.is_some() {
+            cx.emit(entered);
+        } else {
+            self.enter(entered, cx);
+        }
+    }
+
+    /// The program gets it.
+    pub(crate) fn enter(&mut self, entered: Entered, cx: &mut Context<Self>) {
+        match entered {
+            Entered::Key(bytes) => {
+                self.send_bytes(bytes);
+            }
+            Entered::Text(text) => {
+                self.send_bytes(text.into_bytes());
+            }
+            Entered::Paste(item) => match pasted(&item) {
+                Pasted::Text(text) => self.paste_text(&text),
+                Pasted::Files(files) => cx.emit(FilePaste(files)),
+                Pasted::Nothing => {}
+            },
         }
     }
 
@@ -1947,7 +1977,7 @@ impl Terminal {
             }
             LocalAction::Paste => {
                 if let Some(item) = cx.read_from_clipboard() {
-                    self.paste_item(&item, cx);
+                    self.entered(Entered::Paste(item), cx);
                 }
                 cx.notify();
             }
@@ -2019,8 +2049,9 @@ impl Terminal {
             && !key.modifiers.platform
             && !cx.platform_info().is_mac()
         {
-            if let Some(Pasted::Files(files)) = cx.read_from_clipboard().map(|item| pasted(&item)) {
-                cx.emit(FilePaste(files));
+            let files = |item: &ClipboardItem| matches!(pasted(item), Pasted::Files(_));
+            if let Some(item) = cx.read_from_clipboard().filter(files) {
+                self.entered(Entered::Paste(item), cx);
                 cx.stop_propagation();
                 return;
             }
@@ -2038,12 +2069,11 @@ impl Terminal {
         });
         match result {
             Some(Ok(Some(bytes))) => {
-                self.used = true;
                 let result = self.engine.as_mut().map(Engine::scroll_bottom);
                 self.operation(result);
                 self.links.cancel();
                 self.search_wake(cx);
-                self.send_bytes(bytes);
+                self.entered(Entered::Key(bytes), cx);
                 window.notify_text_input_changed(&self.focus);
                 cx.stop_propagation();
                 cx.notify();
@@ -3856,10 +3886,7 @@ impl EntityInputHandler for Terminal {
         self.operation(result);
         self.links.cancel();
         self.search_wake(cx);
-        self.send(Command::Input {
-            generation: self.generation,
-            bytes: text.as_bytes().to_vec(),
-        });
+        self.entered(Entered::Text(text.to_owned()), cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -3913,7 +3940,7 @@ impl EntityInputHandler for Terminal {
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        self.paste_item(&item, cx);
+        self.entered(Entered::Paste(item), cx);
         cx.notify();
     }
 }

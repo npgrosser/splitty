@@ -3,6 +3,7 @@
 //! needs more than a message.
 use super::prompt::{self, Prompt};
 use super::*;
+use crate::terminal::{pasted, Entered, Pasted};
 use splitty_client_core::workspace::{BlockedKind, ProgramState, ProgramStatus};
 use worker::{Facts, Report, Shown};
 
@@ -362,6 +363,50 @@ impl Panel {
             Stage::List => true,
             Stage::Dialog => self.live.no_line(),
             _ => false,
+        }
+    }
+
+    /// Whether the program gets what the user has just entered. A question
+    /// does only while the screen shows it now. A terminal that the user has
+    /// chosen always does, as without a chat.
+    fn hears(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.asks() {
+            return self.shows_terminal() && !self.refocus;
+        }
+        self.scan(cx);
+        self.asks()
+    }
+
+    /// The user has entered this into the terminal inside the chat. What is not
+    /// for the program is for the composer. It sends nothing there.
+    pub(super) fn entered(
+        &mut self,
+        entered: &Entered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hears(cx) {
+            let terminal = self.live.terminal.clone();
+            return terminal.update(cx, |t, cx| t.enter(entered.clone(), cx));
+        }
+        self.place_focus(window, cx);
+        if !self.draft.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let text = match entered {
+            Entered::Key(_) => None,
+            Entered::Text(text) => Some(text.clone()),
+            Entered::Paste(item) => match pasted(item) {
+                Pasted::Text(text) => Some(text),
+                Pasted::Files(files) => {
+                    self.stage_images(files, window, cx);
+                    None
+                }
+                Pasted::Nothing => None,
+            },
+        };
+        if let Some(text) = text {
+            self.draft.update(cx, |d, cx| d.insert(text, window, cx));
         }
     }
 
