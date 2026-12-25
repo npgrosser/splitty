@@ -361,7 +361,10 @@ impl WindowWorkspace {
     /// A lost host is connected again. Its Screens have not arrived yet.
     #[doc(hidden)]
     pub fn ui_test_reached(&mut self, id: SourceId) -> io::Result<SourceToken> {
-        self.recover(id)?;
+        let status = self.host(id).map(|host| host.status());
+        if status != Some(SourceStatus::Connecting) {
+            self.recover(id)?;
+        }
         self.bind_remote_parts(id, Uuid::new_v4(), ConnectionBudget::default())?;
         let source = self.source(id);
         let owner = source.ok_or_else(|| invalid("fixture source missing"))?;
@@ -380,10 +383,23 @@ impl WindowWorkspace {
         id: SourceId,
         screens: &[(&str, &[&str])],
     ) -> io::Result<()> {
+        self.ui_test_screens_back(id, screens)?;
+        for (screen, panes) in screens {
+            self.ui_test_tabs(id, screen, panes)?;
+        }
+        Ok(())
+    }
+    /// The same before its terminals are attached.
+    #[doc(hidden)]
+    pub fn ui_test_screens_back(
+        &mut self,
+        id: SourceId,
+        screens: &[(&str, &[&str])],
+    ) -> io::Result<()> {
         let ids: Vec<_> = screens.iter().map(|(screen, _)| *screen).collect();
         self.ui_test_remote_catalog(id, &ids)?;
         for (screen, panes) in screens {
-            self.ui_test_tabs(id, screen, panes)?;
+            self.tabs(id, screen, panes)?;
         }
         self.screens_complete(id)
     }
@@ -391,13 +407,24 @@ impl WindowWorkspace {
         let action = self.host(id).map(|host| host.action_target().clone());
         let host = action.and_then(|action| self.host_mut(&action));
         host.ok_or_else(|| invalid("fixture host missing"))?.catalog = CatalogState::Ready;
-        self.show_current(id);
+        self.show_current(id, &[]);
         Ok(())
     }
     /// One tab group with a running terminal per pane: on the session `s-<pane>`
     /// or the one that is named after it, as in `p0=s-other`.
     #[doc(hidden)]
     pub fn ui_test_tabs(&mut self, id: SourceId, screen: &str, panes: &[&str]) -> io::Result<()> {
+        let sessions = self.tabs(id, screen, panes)?;
+        let source = self.source_mut(id);
+        let mut source = source.ok_or_else(|| invalid("fixture source missing"))?;
+        let connection = source.connection_id();
+        for session in &sessions {
+            source.attach_with_pid(connection, session, None);
+        }
+        Ok(())
+    }
+    /// The sessions of these tabs.
+    fn tabs(&mut self, id: SourceId, screen: &str, panes: &[&str]) -> io::Result<Vec<String>> {
         let source = self.source_mut(id);
         let mut source = source.ok_or_else(|| invalid("fixture source missing"))?;
         let connection = source.connection_id();
@@ -426,10 +453,7 @@ impl WindowWorkspace {
                 "panes":entries,"sessions":sessions
             }}),
         )?;
-        for (_, session) in &named {
-            source.attach_with_pid(connection, session, None);
-        }
-        Ok(())
+        Ok(named.into_iter().map(|(_, session)| session).collect())
     }
     #[doc(hidden)]
     pub fn ui_test_silent(&mut self, id: SourceId, silent: bool) {
@@ -510,13 +534,17 @@ impl WindowWorkspace {
         hub: splitty_agent::Hub,
     ) -> io::Result<(ScreenKey, TerminalToken)> {
         let (screen, terminal) = self.remote_terminal_with_pid(target, Some(pid))?;
-        self.source_mut(screen.source_id())
-            .expect("ready host")
-            .set_remote_agents(Some((
-                Arc::new(hub),
-                vec![crate::shell_profiles::AgentCli::Codex],
-            )));
+        self.ui_test_agents(screen.source_id(), hub);
         Ok((screen, terminal))
+    }
+
+    /// The current connection of this host reads the conversations of its
+    /// agents with `hub`.
+    #[doc(hidden)]
+    pub fn ui_test_agents(&mut self, id: SourceId, hub: splitty_agent::Hub) {
+        let agents = (Arc::new(hub), vec![crate::shell_profiles::AgentCli::Codex]);
+        let source = self.source_mut(id);
+        source.expect("ready host").set_remote_agents(Some(agents));
     }
 
     fn remote_terminal_with_pid(

@@ -762,6 +762,7 @@ impl ScreenModel {
         for pane in tabs.chain(&last.focused_pane) {
             self.select_tab(pane);
         }
+        self.note_missed(last);
     }
 
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {

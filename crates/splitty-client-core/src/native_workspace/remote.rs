@@ -1226,7 +1226,10 @@ impl<'a> Remotes<'a> {
                 state.status() == SourceStatus::Ready
                     && state.catalog_state() == CatalogState::Ready
             });
-            out.changed |= complete && window.show_current(id);
+            if complete && window.shows_last(id) {
+                let written = self.presence.written(std::time::Instant::now());
+                out.changed |= window.show_current(id, &written);
+            }
             if window.execution_token(id).is_some() {
                 if let Some(source) = &mut host.source {
                     let failed = window

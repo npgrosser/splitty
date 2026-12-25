@@ -1169,14 +1169,17 @@ fn a_host_that_is_reached_again_keeps_its_last_picture_until_the_new_one_is_comp
     last(&window, "until the worker has seen it");
     assert_eq!(window.execution_token(id), Some(owner));
 
-    assert!(window.show_current(id));
+    assert!(window.show_current(id, &[]));
     let (states, terminal) = picture(&window.presented());
     assert_eq!(states, all(Ready));
     let terminal = terminal.expect("the same terminal on the new connection");
     assert_eq!(terminal.source_token(), owner);
     assert_eq!(terminal.pane_key(), old.pane_key());
     assert_eq!(terminal.session_id(), old.session_id());
-    assert!(!window.show_current(id), "there is nothing left to replace");
+    assert!(
+        !window.show_current(id, &[]),
+        "there is nothing left to replace"
+    );
 }
 
 /// While a host may come back at any moment, nothing on its Screens changes,
@@ -1295,7 +1298,7 @@ fn a_tab_that_is_chosen_while_the_host_is_away_stays_chosen() {
     assert_eq!(shown(&window), both);
     catalog(&mut window, id, &["a"]);
     show(&mut window, &tabs);
-    assert!(window.show_current(id));
+    assert!(window.show_current(id, &[]));
     assert_eq!(shown(&window), both);
     assert!(
         window.focus_terminal(&key, &left).is_err(),
@@ -1307,8 +1310,75 @@ fn a_tab_that_is_chosen_while_the_host_is_away_stays_chosen() {
     reach(&mut window, id);
     catalog(&mut window, id, &["a"]);
     show(&mut window, &["p0", "p1", "p2"]);
-    assert!(window.show_current(id));
+    assert!(window.show_current(id, &[]));
     assert_eq!(shown(&window).0, ["p0", "p1"]);
+}
+
+/// What a program shows while its host is away arrives with the next
+/// connection. What has waited behind a terminal goes on waiting.
+#[test]
+fn documents_arrive_and_wait_across_a_lost_connection() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let id = remote(&mut window, "vm1");
+    catalog(&mut window, id, &["a"]);
+    open(&mut window, id, "a");
+    // Three terminals side by side, each with the documents opened from it.
+    let show = |window: &mut WindowWorkspace, revision: u64, documents: [&[&str]; 3]| {
+        let mut panes = serde_json::Map::new();
+        let mut sessions = serde_json::Map::new();
+        let mut slots = Vec::new();
+        for (index, documents) in documents.into_iter().enumerate() {
+            let (terminal, session) = (format!("p{index}"), format!("s{index}"));
+            let mut tabs = vec![terminal.clone()];
+            panes.insert(terminal.clone(), json!({"id":terminal,"sessionId":session}));
+            sessions.insert(session.clone(), json!({"id":session,"status":"running"}));
+            for document in documents {
+                let source = json!({"kind":"file","path":format!("/{document}.md")});
+                let viewer = json!({"source":source,"originPaneId":terminal,"revision":1});
+                panes.insert(
+                    (*document).to_owned(),
+                    json!({"id":document,"role":"viewer","viewer":viewer}),
+                );
+                tabs.push((*document).to_owned());
+            }
+            slots.push(json!({"type":"slot","id":format!("g{index}"),
+                "paneIds":tabs,"activePaneId":tabs.last()}));
+        }
+        let event = json!({"type":"mux.screen_snapshot","screen":{"id":"a","revision":revision,
+            "root":{"type":"split","id":"split","axis":"horizontal","sizes":[0.4,0.3,0.3],
+                "children":slots},
+            "panes":panes,"sessions":sessions}});
+        let mut source = window.source_mut(id).unwrap();
+        let connection = source.connection_id();
+        source.apply_snapshot(connection, &event).unwrap();
+    };
+    let shown = |window: &WindowWorkspace, document: &str| {
+        let shown = window.presented();
+        let source = shown.source(id).unwrap();
+        let in_front = source.displayed_panes().iter().any(|pane| pane == document);
+        (in_front, source.document_waits(document))
+    };
+    let (front, waits) = ((true, false), (false, true));
+    let writes = |window: &WindowWorkspace, pane: &str| {
+        let source = window.source(id).unwrap();
+        [source.terminal_token(pane).unwrap().pane_key()]
+    };
+
+    show(&mut window, 1, [&[], &[], &[]]);
+    show(&mut window, 2, [&["before"], &[], &[]]);
+    let written = writes(&window, "p0");
+    window.source_mut(id).unwrap().show_arrivals(&written);
+    assert_eq!(shown(&window, "before"), waits);
+
+    lose(&mut window, id);
+    reach(&mut window, id);
+    catalog(&mut window, id, &["a"]);
+    show(&mut window, 4, [&["before"], &["plan"], &["notes"]]);
+    let written = writes(&window, "p2");
+    assert!(window.show_current(id, &written));
+    assert_eq!(shown(&window, "before"), waits, "as before");
+    assert_eq!(shown(&window, "plan"), front);
+    assert_eq!(shown(&window, "notes"), waits, "somebody writes there");
 }
 
 #[test]

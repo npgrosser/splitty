@@ -7,26 +7,19 @@ impl ScreenModel {
     /// Note the documents that `next` shows for the first time or again. What
     /// the first state of a Screen has was there before.
     pub(super) fn note_arrivals(&mut self, next: &ScreenState) {
-        let Some(last) = self.server_snapshot() else {
-            return;
-        };
-        let revision = |screen: &ScreenState, pane: &PaneId| {
-            let viewer = screen.panes.get(pane)?.viewer.as_ref()?;
-            Some(viewer.revision)
-        };
-        let is_active = |pane: &&PaneId| {
-            matches!(find_slot(next, pane.as_str()), Some(LayoutNode::Slot { active_pane_id, .. })
-                if active_pane_id.as_ref() == Some(*pane))
-        };
-        let arrived: Vec<_> = next
-            .panes
-            .keys()
-            // A pane that was not there has no revision, which is the least.
-            .filter(|pane| revision(next, pane) > revision(last, pane))
-            .filter(is_active)
-            .map(ToString::to_string)
-            .collect();
-        self.arrived.extend(arrived);
+        if let Some(last) = self.server_snapshot() {
+            let arrived = arrivals(last, next);
+            self.arrived.extend(arrived);
+        }
+    }
+
+    /// The same for the time between two connections, whose first state says
+    /// nothing about it. `last` is this Screen on the one before.
+    pub(super) fn note_missed(&mut self, last: &Self) {
+        if let (Some(last), Some(next)) = (last.server_snapshot(), self.server_snapshot()) {
+            let arrived = arrivals(last, next);
+            self.arrived.extend(arrived);
+        }
     }
 
     /// Bring what has arrived to the front of its group. The keyboard goes
@@ -112,6 +105,22 @@ impl ScreenModel {
         }
         true
     }
+}
+
+/// The documents that `next` shows for the first time since `last`, or again.
+fn arrivals(last: &ScreenState, next: &ScreenState) -> Vec<String> {
+    let revision = |screen: &ScreenState, pane: &PaneId| {
+        let viewer = screen.panes.get(pane)?.viewer.as_ref()?;
+        Some(viewer.revision)
+    };
+    let is_active = |pane: &&PaneId| {
+        matches!(find_slot(next, pane.as_str()), Some(LayoutNode::Slot { active_pane_id, .. })
+            if active_pane_id.as_ref() == Some(*pane))
+    };
+    let panes = next.panes.keys();
+    // A pane that was not there has no revision, which is the least.
+    let shown = panes.filter(|pane| revision(next, pane) > revision(last, pane));
+    shown.filter(is_active).map(ToString::to_string).collect()
 }
 
 /// The documents that waited on the Screens of a source before its last event,

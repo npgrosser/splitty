@@ -698,8 +698,8 @@ impl WindowWorkspace {
         source.is_some_and(|source| source.last.is_some())
     }
     /// Every opened Screen of this host is there again. The windows show the new
-    /// connection from now on.
-    pub(crate) fn show_current(&mut self, id: SourceId) -> bool {
+    /// connection from now on. `written` are the panes that somebody writes in.
+    pub(crate) fn show_current(&mut self, id: SourceId, written: &[PaneKey]) -> bool {
         let Some(source) = self.remotes.iter_mut().find(|source| source.id == id) else {
             return false;
         };
@@ -708,6 +708,7 @@ impl WindowWorkspace {
         };
         if let Some(workspace) = &mut source.workspace {
             workspace.follow_choices(&last);
+            workspace.show_arrivals(written);
         }
         true
     }
