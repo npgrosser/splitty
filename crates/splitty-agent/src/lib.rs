@@ -605,6 +605,44 @@ pub fn waiting(s: &Session) -> bool {
     s.state.status == Status::Waiting || s.state.waiting_for.is_some()
 }
 
+/// The other end of a hub in a test. The host has ended when it is dropped.
+#[cfg(feature = "test-util")]
+pub struct Script {
+    clients: mpsc::Receiver<Subscriber>,
+    /// Those who follow the overview, the latest one last.
+    pub overviews: Vec<(watch::Receiver<Query>, watch::Sender<Arc<Index>>)>,
+    _running: watch::Sender<()>,
+}
+
+/// The host's end of a [`Connection`].
+#[cfg(feature = "test-util")]
+pub struct View {
+    pub shell: Option<u32>,
+    pub facts: watch::Receiver<Option<Facts>>,
+    pub requests: mpsc::Receiver<Request>,
+    pub frames: watch::Sender<Arc<Frame>>,
+}
+
+#[cfg(feature = "test-util")]
+impl Script {
+    /// The next conversation view that has connected.
+    pub fn view(&mut self) -> Option<View> {
+        loop {
+            match self.clients.try_recv().ok()? {
+                Subscriber::Panel(client) => {
+                    return Some(View {
+                        shell: client.shell,
+                        facts: client.facts,
+                        requests: client.requests,
+                        frames: client.frames,
+                    })
+                }
+                Subscriber::Index(query, results) => self.overviews.push((query, results)),
+            }
+        }
+    }
+}
+
 impl Hub {
     fn run<F: std::future::Future<Output = ()> + Send + 'static>(
         worker: impl FnOnce(mpsc::Receiver<Subscriber>) -> F + Send + 'static,
@@ -633,6 +671,25 @@ impl Hub {
     pub fn gone(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut running = self.1.clone();
         async move { while running.changed().await.is_ok() {} }
+    }
+
+    /// Whether the work of the hub has ended. Whoever connects from now on gets
+    /// no answer.
+    pub fn is_gone(&self) -> bool {
+        self.1.has_changed().is_err()
+    }
+
+    /// A host that does only what the test does with the script.
+    #[cfg(feature = "test-util")]
+    pub fn scripted() -> (Self, Script) {
+        let (tx, clients) = mpsc::channel(16);
+        let (running, gone) = watch::channel(());
+        let script = Script {
+            clients,
+            overviews: Vec::new(),
+            _running: running,
+        };
+        (Self(tx, gone), script)
     }
 
     #[cfg(feature = "test-util")]
