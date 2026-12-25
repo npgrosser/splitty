@@ -9,6 +9,7 @@ const MOVED: &str = "Not sent. The chat has moved to this window. Press Enter ag
 pub(crate) struct Moved {
     /// The chat was on display, and not its terminal.
     shown: bool,
+    pub(in crate::workspace) start: Start,
     words: Option<Words>,
 }
 
@@ -37,6 +38,10 @@ impl PaneView {
         let words = words.map(|panel| panel.update(cx, |panel, cx| panel.pack(window, cx)));
         Moved {
             shown: self.show_agent || before.shown,
+            start: match self.agent_start {
+                Start::Settled | Start::Moved => Start::Moved,
+                _ => Start::None,
+            },
             words: words.or(before.words),
         }
     }
@@ -131,7 +136,12 @@ mod tests {
                     let shown = true;
                     let mut requests = panel.fixture_host(cx);
                     panel.set_draft("".into(), window, cx);
-                    panel.unpack(Moved { shown, words }, window, cx);
+                    let moved = Moved {
+                        shown,
+                        words,
+                        ..Moved::default()
+                    };
+                    panel.unpack(moved, window, cx);
                     assert_eq!(panel.draft_text(cx), "now");
                     let asked = requests.try_recv();
                     assert!(matches!(asked, Ok(Request::Choose(Some(a))) if a == picked));

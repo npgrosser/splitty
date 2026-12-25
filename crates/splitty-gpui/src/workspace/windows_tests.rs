@@ -13,6 +13,7 @@ use splitty_client_core::native_workspace::{
 };
 use splitty_client_core::workspace::{PaneKey, ScreenKey, WindowId, WindowWorkspace};
 use std::sync::{atomic::AtomicBool, Arc};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -439,6 +440,40 @@ fn a_chat_changes_windows_with_what_is_written_in_it() {
         chat.window.simulate_keystrokes("x");
         assert_eq!(chat.text(), format!("{text}x"), "{case}");
         assert!(!agent.sent(), "{case}");
+    }
+}
+
+/// Whoever has chosen the terminal finds it in the other window as well, also
+/// while the overview there does not know its agent yet, and from there on.
+#[test]
+fn a_chosen_terminal_changes_windows_without_its_chat() {
+    for to in [SECOND, WindowId::FIRST] {
+        let mut agent = Agent::new();
+        drop(agent.chat(WindowId::FIRST, found));
+        agent.toggle(WindowId::FIRST);
+        agent.with(WindowId::FIRST, |_, _, _, cx| cx.notify());
+        agent.app.run_until_parked();
+        agent.go(SECOND);
+        if to == WindowId::FIRST {
+            agent.go(to);
+        }
+        // Whether there is a chat, open or in preparation, after this answer.
+        let chat_after = |agent: &mut Agent, runs: &[&str], fresh| {
+            agent.with(to, |view, _, _, cx| {
+                view.tab_prefs.agent_chat = Some(true);
+                view.fixture_running(runs, fresh, cx);
+            });
+            for _ in 0..3 {
+                agent.app.executor().advance_clock(Duration::from_secs(1));
+                agent.app.run_until_parked();
+            }
+            agent.with(to, |view, key, _, _| view.panes[key].agent.is_some())
+        };
+        for runs in [&["p-work"][..], &[]] {
+            assert!(!chat_after(&mut agent, runs, false), "{to:?}: {runs:?}");
+        }
+        // The choice was for that agent. The next one opens its chat.
+        assert!(chat_after(&mut agent, &["p-work"], true), "{to:?}");
     }
 }
 

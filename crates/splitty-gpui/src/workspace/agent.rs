@@ -185,6 +185,9 @@ pub(super) enum Start {
     Opening,
     /// The user has the last word until the agent ends.
     Settled,
+    /// So it was in another window. The overview of this one can be older than
+    /// the terminal here and has to find its agent first.
+    Moved,
 }
 
 /// The terminal has its pane for itself again.
@@ -286,6 +289,8 @@ impl Workspace {
                 && row.is_some_and(|r| r.fresh == Some(true));
             let used = !starts && view.terminal.read(cx).used();
             let next = match (&view.agent_start, running) {
+                (Start::Moved, Some(true)) => Start::Settled,
+                (Start::Moved, _) => continue,
                 (Start::Settled, _) if view.show_agent => continue,
                 _ if view.show_agent => Start::Settled,
                 (Start::Free, Some(false)) | (_, None) => continue,

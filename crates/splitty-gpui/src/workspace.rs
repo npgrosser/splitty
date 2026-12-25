@@ -3890,7 +3890,7 @@ impl Workspace {
         let selection_background = self.appearance.selection_background;
         // A terminal view another window showed for this terminal comes with
         // its Screen; any other terminal starts a view of its own.
-        let (terminal, moved) = match crate::windows::Windows::take_parked(&key, &route, cx) {
+        let (terminal, mut moved) = match crate::windows::Windows::take_parked(&key, &route, cx) {
             Some((terminal, moved)) => {
                 terminal.update(cx, |terminal, cx| {
                     terminal.replace_commands(commands);
@@ -3969,7 +3969,7 @@ impl Workspace {
             PaneView {
                 agent: None,
                 show_agent: false,
-                agent_start: agent::Start::default(),
+                agent_start: std::mem::take(&mut moved.start),
                 moved,
                 terminal_focused: Rc::default(),
                 agent_route: Uuid::new_v4().to_string(),
