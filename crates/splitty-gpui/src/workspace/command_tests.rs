@@ -3887,6 +3887,28 @@ fn drafts_of_two_conversations_never_mix() {
             }
         });
     }
+    // Another picture in the same place makes it another draft.
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, unread(own));
+        picture(window);
+        window.simulate_keystrokes("a a enter");
+        chat.run(window);
+        chat.answer(window, another);
+        chat.run(window);
+        assert_eq!(chat.text(window), "[Image #1] aa");
+        super::chrome::view_tests::click(window, "agent-remove-image");
+        pass(window, 0);
+        assert_eq!(chat.text(window).trim(), "aa");
+        window.simulate_keystrokes("home");
+        picture(window);
+        assert_eq!(chat.text(window), "[Image #1] aa");
+        chat.answer(window, own);
+        assert_eq!(chat.text(window), "");
+        chat.answer(window, another);
+        assert_eq!(chat.text(window), "[Image #1] aa");
+    });
 }
 
 /// The composer is for the conversation on display, also when messages of two

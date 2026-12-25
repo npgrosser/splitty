@@ -464,9 +464,11 @@ impl Panel {
         true
     }
 
-    /// What the composer holds: its words, and how many pictures.
-    fn held(&self, cx: &App) -> (SharedString, usize) {
-        (self.draft.read(cx).value(), self.draft_images().len())
+    /// What the composer holds: its words, and the keys of its pictures.
+    fn held(&self, cx: &App) -> (SharedString, Vec<String>) {
+        let pictures = self.draft_images().iter();
+        let keys = pictures.map(|photo| photo.preview.key.clone()).collect();
+        (self.draft.read(cx).value(), keys)
     }
 
     /// This message and those behind it are drafts again. The composer takes

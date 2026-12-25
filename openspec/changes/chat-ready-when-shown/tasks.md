@@ -41,7 +41,7 @@
 - [x] 2.23 `Terminal::screen` gives nothing while output is missing. A message waits for it, and one that has begun goes on unless that takes longer than 4 s. In-process (the same file): `a_message_outlasts_the_output_that_its_terminal_lacks`, `a_host_gets_the_text_of_a_terminal_that_has_all_its_output`, and a message that is taken back in `text_from_elsewhere_stays_in_the_terminal`. In `terminal.rs`: `a_part_of_the_screen_stays_in_its_place_while_output_is_missing`.
 - [x] 2.24 What the user enters into the terminal inside a chat goes to the question that the screen shows in the same step, or into the composer. In-process (the same file): `what_is_entered_for_a_question_that_may_be_over_is_in_the_composer` (Enter, an arrow, composed text, a paste, a picture, a letter that comes with the change itself, a list in the place of the composer, and a terminal that the user has chosen), and two more ways in `a_question_that_has_just_been_answered_gets_no_key`.
 - [x] 2.25 Another process, another conversation and a list of sessions stop a waiting message also while its chat is checked. In-process: extend `what_speaks_against_a_message_that_waits_does_so_for_good`.
-- [x] 2.26 Drafts of two conversations with a name never mix, and a joined draft stays where it is. In-process (the same file): `drafts_of_two_conversations_never_mix` (words, an image, both, nothing), `messages_of_two_conversations_come_back_to_their_own`, `words_for_a_nameless_conversation_stay_where_they_joined_others`.
+- [x] 2.26 Drafts of two conversations with a name never mix, and a joined draft stays where it is. In-process (the same file): `drafts_of_two_conversations_never_mix` (words, an image, both, nothing, an image in the place of another), `messages_of_two_conversations_come_back_to_their_own`, `words_for_a_nameless_conversation_stay_where_they_joined_others`.
 
 ## 3. Window
 
@@ -71,7 +71,7 @@
 
 ## 6. Completion
 
-- [ ] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
   - Review 1 (2026-12-24): GPT-6.3 Astra, effort high, of another model family than the builder. Revision 44545a81. It read the change and wrote its own view tests with the fixtures of the repository and a simulated CLI. Verdict: changes required, eight findings, each reproduced except for the consequence of the sixth. No findings in the notifications and in the handling of the new fields by an older desktop. Not covered: real Windows and SSH sessions, memory, file watchers.
   - Decision of the lead: all eight are fixed in this change. Each one has a test that failed before.
 
@@ -116,5 +116,14 @@
 
   - Decision of the lead: the causes and not the sequences. A new conversation has one name. The terminal is asked for its present screen, by every key as well. Drafts of two named conversations never mix. What cannot be read is not taken for what is not there. The one way out with one ticket and one check stays, and so do CRS-9, CRS-10 and **Edit** below a waiting message.
   - Found while correcting: messages of two conversations that come back at once, where the composer is for the one on display. A message whose new conversation nobody has read yet, which would be out of reach in a draft of its own and therefore stays in sight. A list of sessions during the check, which stops a message as well.
-  - The probes are regression tests now, except for the accepted points, together with the cases next to them. A recheck of these corrections is open.
+  - The probes are regression tests now, except for the accepted points, together with the cases next to them.
+  - Recheck 3 (2026-12-25), of these four corrections only: the same reviewer, revision 0b785e04. All 14 targeted regression tests passed. It reproduced three sequences with a simulated CLI. The state that cannot be read is fixed.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. While an agent starts, its process shows blank conversation A and then blank B. A message goes to B | critical | accepted: nothing has been said in either, and the message begins the conversation that the agent has. The first name binds a message once the agent is there, since something may be under way to it by then |
+  | 2. During the check after a return, a nameless conversation or a question comes and goes, and the message still goes out | high | accepted: it goes to the conversation that its user saw, which is looked at again at the moment of typing. The rule that anything stops a message for good was stricter than its purpose |
+  | 3. A picture that takes the place of another one, below the same words, moves to the conversation of the first | high | fixed: the draft is compared by its pictures and not by their number (2.26) |
+
+  - Decision of the lead: the guarantee is the recipient at the moment of typing. The design and the spec say that now instead of listing sequences. No further recheck: the remaining correction is one comparison with a regression test that failed before.
 - [ ] 6.2 Full check before merge as listed in AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

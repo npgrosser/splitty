@@ -683,8 +683,8 @@ pub(super) struct Panel {
     /// The process of the new conversation that the composer belonged to.
     new_in: Option<worker::Identity>,
     /// Where the words in the composer were written, if they went along, and
-    /// what it held then, with the number of its pictures.
-    carried: Option<(Address, (SharedString, usize))>,
+    /// what it held then, with the keys of its pictures.
+    carried: Option<(Address, (SharedString, Vec<String>))>,
     /// What was on display when each subagent was opened. None stands for the
     /// conversation that the host found in the terminal.
     opened_from: HashMap<Address, Option<Address>>,
