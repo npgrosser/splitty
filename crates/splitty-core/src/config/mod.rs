@@ -98,12 +98,15 @@ pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::R
     // never observes a partially written file. `mode(0o600)` applies at
     // creation, so there is no window in which the file exists world-readable.
     let tmp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let create = || {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600).open(&tmp)
+    };
+    // What a crash has left there can be a link by now. Never write into it.
+    let mut file = create().or_else(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => std::fs::remove_file(&tmp).and_then(|()| create()),
+        _ => Err(error),
+    })?;
     file.write_all(contents)?;
     file.sync_all()?;
     drop(file);
@@ -238,6 +241,18 @@ mod tests {
     /// leave a temporary file behind.
     #[test]
     #[cfg(unix)]
+    fn write_private_file_leaves_what_a_link_names_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("a.json"), dir.path().join("other"));
+        std::fs::write(&other, "mine").unwrap();
+        std::os::unix::fs::symlink(&other, path.with_extension("tmp")).unwrap();
+        write_private_file(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(path.symlink_metadata().unwrap().is_file());
+    }
+
+    #[test]
     fn write_private_file_overwrites_without_widening() {
         use std::os::unix::fs::PermissionsExt;
 
