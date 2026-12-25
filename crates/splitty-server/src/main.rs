@@ -146,9 +146,9 @@ enum Commands {
     #[command(hide = true, disable_help_flag = true)]
     Connect(RemovedArgs),
 
-    /// Show a file in a viewer pane next to this terminal; request a folder,
-    /// or a file with --with or --editor, in the local client's editor
-    /// (requires confirmation)
+    /// Show a file in a viewer pane, as a tab of this terminal's pane; request
+    /// a folder, or a file with --with or --editor, in the local client's
+    /// editor (requires confirmation)
     Open {
         /// Existing file or folder, relative to this shell
         #[arg(default_value = ".")]
@@ -159,10 +159,13 @@ enum Commands {
         /// Request the file in the client's preferred editor instead
         #[arg(long = "editor")]
         in_editor: bool,
-        /// Show the file as a tab of the pane instead of beside it
+        /// Show the file to the right of the pane instead of as its tab
+        #[arg(long, conflicts_with_all = ["editor", "in_editor", "tab"])]
+        split: bool,
+        /// Show the file as a tab of the pane (the default)
         #[arg(long, conflicts_with_all = ["editor", "in_editor"])]
         tab: bool,
-        /// Pane to show the file next to (defaults to $SPLITTY_PANE_ID)
+        /// Pane the file belongs to (defaults to $SPLITTY_PANE_ID)
         #[arg(long, conflicts_with_all = ["editor", "in_editor"])]
         pane: Option<String>,
         /// Screen of that pane (defaults to $SPLITTY_SCREEN_ID)
@@ -778,6 +781,7 @@ async fn async_main() {
             path,
             editor,
             in_editor,
+            split,
             tab,
             pane,
             screen,
@@ -789,14 +793,14 @@ async fn async_main() {
                         &path,
                         &resolve_screen(&screen),
                         &resolve_pane(&pane),
-                        tab,
+                        split,
                     )?;
                     let server = cli::discover()?;
                     return cli::viewer::submit(&server, &request).await;
                 }
-                if tab || pane.is_some() || screen.is_some() {
+                if split || tab || pane.is_some() || screen.is_some() {
                     return Err(cli::CliError::Usage(
-                        "--tab, --pane and --screen apply only to a file shown in a viewer pane"
+                        "--split, --tab, --pane and --screen apply only to a file shown in a viewer pane"
                             .into(),
                     ));
                 }
@@ -2122,8 +2126,9 @@ mod editor_cli_tests {
         assert!(Cli::try_parse_from(["splitty", "open", "--in", "splitty"]).is_err());
     }
 
-    /// cli, Open In A Viewer Pane (As a tab) and Open In Client Editor: the
-    /// viewer's flags, `--editor`, and no viewer flag next to an editor.
+    /// cli, Open In A Viewer Pane (Beside the terminal) and Open In Client
+    /// Editor: the viewer's flags, `--editor`, and no viewer flag next to an
+    /// editor.
     #[test]
     fn open_takes_the_viewer_flags_or_the_editor_flags() {
         let cli = Cli::try_parse_from([
@@ -2142,6 +2147,16 @@ mod editor_cli_tests {
             Commands::Open { path, tab: true, pane: Some(pane), screen: Some(screen), in_editor: false, editor: None, .. }
                 if path == std::path::Path::new("notes.txt") && pane == "p1" && screen == "s1"
         ));
+        let cli = Cli::try_parse_from(["splitty", "open", "--split", "notes.txt"]).expect("parse");
+        let beside = matches!(
+            cli.command,
+            Commands::Open {
+                split: true,
+                tab: false,
+                ..
+            }
+        );
+        assert!(beside);
         let cli =
             Cli::try_parse_from(["splitty", "open", "--editor", "src/main.rs"]).expect("parse");
         assert!(matches!(
@@ -2168,6 +2183,9 @@ mod editor_cli_tests {
         assert!(!opens_in_viewer(&file, None, true));
         assert!(!opens_in_viewer(&file, Some("zed"), false));
         for flags in [
+            ["--split", "--tab"],
+            ["--split", "--editor"],
+            ["--split", "--with=zed"],
             ["--tab", "--editor"],
             ["--tab", "--with=zed"],
             ["--pane=p1", "--editor"],

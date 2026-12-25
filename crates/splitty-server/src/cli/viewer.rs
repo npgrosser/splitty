@@ -1,5 +1,6 @@
-//! `splitty open <file>`: show a file of this machine in a viewer pane next
-//! to the caller's pane, without a confirmation (`cli`, Open In A Viewer Pane).
+//! `splitty open <file>`: show a file of this machine in a viewer pane, as a
+//! tab of the caller's pane or beside it, without a confirmation (`cli`, Open
+//! In A Viewer Pane).
 use super::{send_mux_op, CliError, ServerInfo};
 use crate::client_session::viewer::MAX_FILE_BYTES;
 use serde_json::{json, Value};
@@ -39,9 +40,10 @@ pub struct Request {
     pub(super) op: Value,
 }
 
-/// Check the file at `path` and build the `open_viewer` op that shows it next
-/// to `pane` of `screen`, or around the screen's layout without a pane.
-pub fn prepare(path: &Path, screen: &str, pane: &str, tab: bool) -> Result<Request, CliError> {
+/// Check the file at `path` and build the `open_viewer` op that shows it in
+/// the group of `pane` of `screen` or, with `split`, beside it. Without a pane
+/// it goes around the screen's layout.
+pub fn prepare(path: &Path, screen: &str, pane: &str, split: bool) -> Result<Request, CliError> {
     let path = resolve(path)?;
     if screen.is_empty() && pane.is_empty() {
         return Err(CliError::Usage(
@@ -51,7 +53,7 @@ pub fn prepare(path: &Path, screen: &str, pane: &str, tab: bool) -> Result<Reque
     }
     let mut op = json!({
         "type": "open_viewer",
-        "placement": if tab { "tab" } else { "right" },
+        "placement": if split { "right" } else { "tab" },
         "source": {"kind": "file", "path": path},
     });
     if !pane.is_empty() {
@@ -146,7 +148,7 @@ mod tests {
     }
 
     /// cli, Open In A Viewer Pane: the op for the implicit or explicit pane
-    /// and screen, `--tab`, and both output lines.
+    /// and screen, `--split`, and both output lines.
     #[test]
     fn the_op_names_the_pane_and_the_placement_and_the_outcome_the_pane() {
         let dir = tempfile::tempdir().expect("fixture");
@@ -158,12 +160,12 @@ mod tests {
         assert_eq!(
             request.op,
             json!({
-                "type": "open_viewer", "paneId": "p1", "placement": "right",
+                "type": "open_viewer", "paneId": "p1", "placement": "tab",
                 "source": {"kind": "file", "path": path},
             })
         );
         let request = prepare(&file, "s1", "", true).expect("request");
-        assert_eq!(request.op["placement"], "tab");
+        assert_eq!(request.op["placement"], "right");
         assert!(request.op.get("paneId").is_none());
         assert!(
             prepare(&file, "", "p1", false).is_ok(),

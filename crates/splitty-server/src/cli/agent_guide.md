@@ -67,14 +67,17 @@ is different: its pane runs that program and does not become a shell after exit.
 ## Show a file to the user
 
 From an ordinary pane (not under `SPLITTY_AGENT_SOCK`), show a plan, a report or any
-other text file of this server in a read-only viewer pane next to your pane:
+other text file of this server in a read-only viewer pane:
 
 ```sh
 splitty open PLAN.md
-splitty open --tab build/report.html
+splitty open --split build/report.html
 ```
 
-No confirmation is asked; the command prints `Opened <path> in pane <id>` and exits 0.
+The file opens as a tab in front of your pane, or with `--split` beside it. Where the
+user keeps your files beside your pane, every further one goes there. While the user is
+typing, it waits behind your pane and its tab has a mark. No confirmation is asked; the
+command prints `Opened <path> in pane <id>` and exits 0.
 Markdown and HTML are rendered without running scripts. For an interactive HTML file,
 tell the user to choose **Run scripts** in the pane's bar (Windows and macOS). It then
 runs without network access and links, so put scripts, styles and data inline and images

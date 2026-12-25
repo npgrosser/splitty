@@ -1,5 +1,5 @@
 //! `splitty review`: show a file, or a text from standard input, in a viewer
-//! pane next to the caller's pane and wait for the user's verdict in a window
+//! pane as `splitty open` does and wait for the user's verdict in a window
 //! (`cli`, Review Command). The request waits as long as the user takes;
 //! ending the command ends the wait. With `--hook claude-code` the command is
 //! Claude Code's hook for the approval of a plan (`cli`, Review Hook For
@@ -66,7 +66,7 @@ pub fn text(
         )));
     }
     let mut op = json!({
-        "type": "open_viewer", "paneId": pane, "placement": "right",
+        "type": "open_viewer", "paneId": pane, "placement": "tab",
         "source": {"kind": "text", "title": title, "text": text},
         "replace": true,
     });
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(
             review.op,
             json!({
-                "type": "open_viewer", "paneId": "p1", "placement": "right",
+                "type": "open_viewer", "paneId": "p1", "placement": "tab",
                 "source": {"kind": "text", "title": "Plan", "text": "1. Step one\n", "format": "markdown"},
                 "replace": true, "cwd": "/home/me/app",
             })
@@ -616,7 +616,7 @@ mod tests {
         std::fs::write(&plan, "# Plan").expect("file");
         let review = file(&plan, "s1", "p1").expect("file");
         assert_eq!(review.op["source"]["kind"], "file");
-        assert_eq!(review.op["placement"], "right");
+        assert_eq!(review.op["placement"], "tab");
         assert_eq!(review.op["paneId"], "p1");
         assert!(review.op.get("replace").is_none());
         assert!(matches!(file(&plan, "s1", ""), Err(CliError::Usage(_))));

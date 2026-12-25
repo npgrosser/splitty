@@ -28,16 +28,18 @@ Splitty shows the offer with **Save** and **Dismiss** in the windows that show t
 
 ## View files in Splitty: `splitty open`
 
-From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane to the right of that terminal:
+From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, as a tab in front of that terminal:
 
 ```sh
 splitty open PLAN.md              # rendered Markdown, switchable to its source
 splitty open report.html          # rendered HTML, on Windows and macOS with its scripts if you want
 splitty open src/main.rs          # source with syntax highlighting
-splitty open --tab build.log      # as a tab next to the terminal instead of a split
+splitty open --split build.log    # beside the terminal instead of in front of it
 ```
 
-Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Further files from the same terminal open as tabs next to the first one, so the terminal keeps its width. Nothing needs confirming, since only the file is shown. Files up to 8 MB.
+Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Nothing needs confirming, since only the file is shown. Files up to 8 MB.
+
+To read beside the terminal, drag the tab to one of its sides or use `--split`. Further files from this terminal then open there as tabs too. A file does not cover what you are doing: while you type, and while another terminal or a document that waits for your review is in front, it waits behind, and its tab has a dot. Closing a file brings its terminal back to the front.
 
 **An image** is fitted into its pane. Click it to open it over the window: the wheel zooms at the pointer, dragging moves the image, a click switches between the whole image and its details, and `Esc` closes it. `+`, `-` and `0` work as well. The large image follows changes to its file too.
 
