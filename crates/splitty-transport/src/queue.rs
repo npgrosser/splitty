@@ -19,6 +19,8 @@ pub struct Context {
     closed: watch::Sender<bool>,
     parent: Option<Arc<Context>>,
     is_local: bool,
+    is_watched: bool,
+    silent: watch::Sender<bool>,
     underway: Arc<Underway>,
 }
 impl Default for Context {
@@ -33,6 +35,8 @@ impl Context {
             closed: watch::channel(false).0,
             parent: None,
             is_local: false,
+            is_watched: false,
+            silent: watch::channel(false).0,
             underway: Arc::default(),
         }
     }
@@ -45,6 +49,29 @@ impl Context {
             is_local: true,
             ..self
         }
+    }
+    /// For a connection whose user is told when the other end is silent. The
+    /// link asks it more often for that.
+    pub fn watched(self) -> Self {
+        Self {
+            is_watched: true,
+            ..self
+        }
+    }
+    pub fn is_watched(&self) -> bool {
+        self.is_watched
+    }
+    /// Whether the other end is silent, as far as anybody watches it.
+    pub fn is_silent(&self) -> bool {
+        *self.silent.borrow()
+    }
+    /// Changes with `is_silent`.
+    pub fn silence(&self) -> watch::Receiver<bool> {
+        self.silent.subscribe()
+    }
+    pub(crate) fn set_silent(&self, silent: bool) {
+        self.silent
+            .send_if_modified(|old| std::mem::replace(old, silent) != silent);
     }
     /// How long the other end has for something it must do within `limit` on a
     /// link that can die unnoticed.
@@ -66,6 +93,8 @@ impl Context {
             closed: watch::channel(false).0,
             parent: Some(Arc::new(self.clone())),
             is_local: false,
+            is_watched: false,
+            silent: watch::channel(false).0,
             underway: Arc::default(),
         }
     }

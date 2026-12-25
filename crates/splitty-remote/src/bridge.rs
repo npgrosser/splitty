@@ -339,10 +339,13 @@ impl NativeBridge {
         // host frame must remain a reportable backend failure rather than
         // masquerading as cancellation of the document preparing that host.
         let mut peer_context = context.child();
-        if live.owner_cleanup {
+        peer_context = if live.owner_cleanup {
             // The helper is a process of this machine.
-            peer_context = peer_context.local();
-        }
+            peer_context.local()
+        } else {
+            // A window tells when its host does not answer.
+            peer_context.watched()
+        };
         let peer_closing = peer_context.clone();
         live.owner_watch = Some(tokio::spawn(async move {
             let mut owner = context.closing();

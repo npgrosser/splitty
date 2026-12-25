@@ -11,6 +11,7 @@ use serde::Serialize;
 use std::{
     future::Future,
     io,
+    pin::Pin,
     sync::{Arc, Mutex},
     task::Poll,
     time::Duration,
@@ -356,8 +357,28 @@ fn wall() -> Duration {
     now
 }
 
+/// Notes when something has last arrived, also a part of a long frame.
+struct Heard<R> {
+    reader: R,
+    at: Arc<Mutex<Instant>>,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Heard<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buffer.filled().len();
+        let read = Pin::new(&mut self.reader).poll_read(cx, buffer);
+        if buffer.filled().len() > before {
+            *self.at.lock().expect("time of the last bytes") = Instant::now();
+        }
+        read
+    }
+}
+
 async fn read_loop<R: AsyncRead + Unpin>(
-    mut reader: R,
+    reader: R,
     sender: &Sender,
     ledger: Arc<Mutex<flow::Credits>>,
     incoming: queue::Sender<Incoming>,
@@ -365,9 +386,19 @@ async fn read_loop<R: AsyncRead + Unpin>(
     closed_reason: &Mutex<Option<Arc<Charged<wire::Closed>>>>,
 ) -> io::Result<()> {
     let mut closing = sender.context.closing();
+    let heard = Arc::new(Mutex::new(Instant::now()));
+    let at = heard.clone();
+    let mut reader = Heard { reader, at };
     let mut ping = time::interval_at(Instant::now() + wire::PING_INTERVAL, wire::PING_INTERVAL);
     ping.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-    let mut outstanding: Option<u32> = None;
+    // The nonce of the ping that waits for its pong, and when it was sent.
+    let mut outstanding: Option<(u32, Instant)> = None;
+    let ask = || {
+        let nonce = rand::random();
+        sender
+            .control(Kind::Ping, &wire::Ping { nonce })
+            .map(|()| Some((nonce, Instant::now())))
+    };
     // Liveness is time since the last matched pong (or connection start),
     // checked at 15-second ticks, not a fresh 30-second grace for every ping.
     let mut last_pong = Instant::now();
@@ -393,24 +424,24 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     if last_pong.elapsed() >= sender.context.patience(wire::LIVENESS_TIMEOUT) {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "native peer did not answer ping"));
                     }
-                    if outstanding.is_none() {
-                        let nonce = rand::random(); outstanding = Some(nonce);
-                        sender.control(Kind::Ping, &wire::Ping { nonce })?;
-                    }
+                    if outstanding.is_none() { outstanding = ask()?; }
                 }
                 _ = wake.tick() => {
                     let now = (Instant::now(), wall());
                     let slept = slept(now.1.saturating_sub(seen.1), now.0 - seen.0);
                     seen = now;
                     if slept && woken.is_none() {
-                        if outstanding.is_none() {
-                            let nonce = rand::random(); outstanding = Some(nonce);
-                            sender.control(Kind::Ping, &wire::Ping { nonce })?;
-                        }
+                        if outstanding.is_none() { outstanding = ask()?; }
                         woken = Some(now.0 + sender.context.patience(wire::WAKE_GRACE));
                     }
                     if woken.is_some_and(|deadline| now.0 >= deadline) {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "native peer did not answer ping after the machine woke"));
+                    }
+                    if sender.context.is_watched() {
+                        let quiet = heard.lock().expect("time of the last bytes").elapsed();
+                        if quiet >= wire::QUIET && outstanding.is_none() { outstanding = ask()?; }
+                        let asked = outstanding.is_some_and(|(_, at)| at.elapsed() >= wire::ANSWER_TIME);
+                        sender.context.set_silent(quiet >= wire::SILENCE && asked);
                     }
                 }
                 // Keep this exact future across control ticks. Liveness is
@@ -421,6 +452,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
         let Some(frame) = frame else {
             return Ok(());
         };
+        if sender.context.is_watched() {
+            sender.context.set_silent(false);
+        }
         match frame.value.kind {
             Kind::Credit => {
                 ledger.lock().expect("credit ledger").acknowledge(
@@ -440,7 +474,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             Kind::Pong => {
                 let pong: Charged<wire::Ping> =
                     frame.value.decode_control(&sender.context.budget)?;
-                if outstanding == Some(pong.nonce) {
+                if outstanding.is_some_and(|(nonce, _)| nonce == pong.nonce) {
                     outstanding = None;
                     last_pong = Instant::now();
                     woken = None;
@@ -1272,6 +1306,79 @@ mod tests {
         drop(raw);
         assert!(peer.recv().await.is_none(), "an end that goes is noticed");
         peer.shutdown().await;
+    }
+
+    /// Whoever watches a connection learns within seconds that the other end is
+    /// silent. The connection stays, and the first sign of life ends it.
+    #[tokio::test(start_paused = true)]
+    async fn an_end_that_sends_nothing_is_silent_until_it_does_again() {
+        use tokio::io::AsyncWriteExt;
+        let (server, mut raw) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(server);
+        let context = queue::Context::default().watched();
+        let mut peer = Peer::start(read, write, &ready(), context.clone());
+        let silence = context.silence();
+        let budget = ConnectionBudget::default();
+        time::sleep(Duration::from_secs(5)).await;
+        assert!(!*silence.borrow(), "it had no time to answer");
+        time::sleep(Duration::from_secs(4)).await;
+        assert!(*silence.borrow(), "asked, and nothing came");
+        let mut asked = 0;
+        while let Ok(frame) =
+            time::timeout(Duration::from_millis(1), codec::read(&mut raw, &budget)).await
+        {
+            asked += usize::from(frame.unwrap().unwrap().value.kind == Kind::Ping);
+        }
+        assert_eq!(asked, 1, "one question at a time");
+        // Not an answer to it, but a sign of life.
+        let frame = Frame::data(Kind::Text, Delivery::new(3), b"hello").unwrap();
+        let mut hello = Vec::new();
+        codec::write(&mut hello, &frame).await.unwrap();
+        // A long frame that arrives slowly counts from its first bytes.
+        for part in hello.chunks(hello.len().div_ceil(4)) {
+            raw.write_all(part).await.unwrap();
+            time::sleep(Duration::from_secs(3)).await;
+            assert!(!*silence.borrow(), "something arrives");
+        }
+        assert!(peer.recv().await.is_some());
+        assert!(!context.is_closed());
+        peer.shutdown().await;
+    }
+
+    /// An end that answers is never silent, however little happens. A
+    /// connection that nobody watches asks no more often than before.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_watched_connection_asks_an_idle_end_every_few_seconds() {
+        for (context, questions) in [
+            (queue::Context::default().watched(), 12..=20),
+            (queue::Context::default(), 4..=4),
+        ] {
+            let (server, mut raw) = tokio::io::duplex(4096);
+            let (read, write) = tokio::io::split(server);
+            let peer = Peer::start(read, write, &ready(), context.clone());
+            let budget = ConnectionBudget::default();
+            let mut silence = context.silence();
+            let mut asked = 0;
+            let _ = time::timeout(Duration::from_secs(61), async {
+                loop {
+                    let frame = codec::read(&mut raw, &budget).await.unwrap().unwrap();
+                    assert_eq!(frame.value.kind, Kind::Ping);
+                    let ping: wire::Ping = frame.value.decode().unwrap();
+                    asked += 1;
+                    // A slow link.
+                    time::sleep(Duration::from_millis(900)).await;
+                    codec::write(&mut raw, &Frame::json(Kind::Pong, &ping).unwrap())
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
+            assert!(questions.contains(&asked), "{asked}");
+            assert!(!silence.has_changed().unwrap(), "never silent");
+            assert!(!*silence.borrow_and_update());
+            assert!(!context.is_closed());
+            peer.shutdown().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

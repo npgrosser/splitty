@@ -236,7 +236,10 @@ impl Owner {
         let (service, relay) = tokio::io::duplex(CHUNK);
         let (input, incoming) = mpsc::channel(2);
         let (released, release) = watch::channel(false);
-        let stream_context = context.child().local();
+        let mut stream_context = context.child().local();
+        if context.is_watched() {
+            stream_context = stream_context.watched();
+        }
         let refused = Arc::new(OnceLock::new());
         let id = {
             let mut routes = self.routes.lock().expect("owner routes");

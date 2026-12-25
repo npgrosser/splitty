@@ -21,7 +21,15 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PING_INTERVAL: Duration = Duration::from_secs(15);
 pub const LIVENESS_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often a connection compares the wall clock with its own timers.
+/// After this long without anything from the other end, someone who watches the
+/// connection asks it with a ping.
+pub const QUIET: Duration = Duration::from_secs(2);
+/// An end that has sent nothing for this long is silent, provided that it had
+/// `ANSWER_TIME` to answer a ping. Nothing ends because of it.
+pub const SILENCE: Duration = Duration::from_secs(6);
+pub const ANSWER_TIME: Duration = Duration::from_secs(3);
+/// How often a connection compares the wall clock with its own timers, and
+/// looks whether the other end is silent.
 pub const WAKE_CHECK: Duration = Duration::from_secs(2);
 /// How far the wall clock must run ahead between two checks for the machine
 /// to count as having slept.
