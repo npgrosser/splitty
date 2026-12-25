@@ -49,6 +49,8 @@ refreshing:
 - Thinking that Claude Code marks for display (`thinkingDisplay: "updates"`) is
   read in the phase `summary`. All other thinking stays out.
 - A torn line in a transcript is skipped. The upstream reader rejects the file.
+- `Error::is_unrecorded` tells a conversation that surely has no transcript yet
+  from one whose transcript the Claude or Antigravity adapter cannot reach.
 - The observed effort and model follow `/effort` and `/model` as soon as Claude
   records their result.
 - The Antigravity adapter reads its metadata cache into memory before parsing.

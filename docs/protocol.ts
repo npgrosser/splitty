@@ -2081,10 +2081,10 @@ interface RemoteReady {
  * its conversation, and true once it is there or there is none. A read that
  * failed counts as well and comes with `problem`. `process` on a Frame and on
  * an Index row is the agent in the foreground, `{ pid, start }`. `age` on a
- * Frame compares its conversation with that process: "blank" (the host has
- * looked for a history and there is not one record), "own" (the first record
- * is from after its start) or "earlier". It is absent while the history is
- * read and where the host cannot tell. `fresh` on an Index row tells whether
+ * Frame compares its conversation with that process: "blank" (the host is sure
+ * that there is not one record), "own" (the first record is from after its
+ * start) or "earlier". It is absent while the history is read, where it cannot
+ * be reached and where the host cannot tell. `fresh` on an Index row tells whether
  * that process started a few seconds ago. Older hosts omit all of these.
  * `compare: true` on a Frame or row asks for the visible text. Without any
  * Observe the host takes the desktop for an older one: a likely conversation

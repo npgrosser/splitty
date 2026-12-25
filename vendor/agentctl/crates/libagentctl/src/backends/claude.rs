@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom},
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -205,12 +205,17 @@ impl ClaudeBackend {
             {
                 return use_it(found);
             }
-            own.and_then(|path| {
-                use_it(Found {
-                    path,
-                    own: true,
-                    until: None,
-                })
+            let path = own.map_err(|e| match job(&root, &root_id) {
+                // It has a past, only nobody can tell where.
+                Some(state) if !state["movedFromSessionId"].is_null() && e.is_unrecorded() => {
+                    Error::unavailable("claude")
+                }
+                _ => e,
+            })?;
+            use_it(Found {
+                path,
+                own: true,
+                until: None,
             })
         })
         .await
@@ -506,14 +511,18 @@ fn lookup_transcript_cached(
 }
 
 /// The one project directory's transcript of a session or subagent; a
-/// transcript in two projects is ambiguous.
+/// transcript in two projects is ambiguous. One in a directory that cannot be
+/// searched, or behind a link that leads nowhere, is not known to be missing.
 fn find_transcript(projects: &Path, root_id: &str, child: Option<&str>) -> Result<PathBuf> {
-    let entries = std::fs::read_dir(projects).map_err(|_| {
-        Error::new(
-            ErrorCode::Unsupported,
-            "Claude transcript directory is unavailable",
-        )
+    let entries = std::fs::read_dir(projects).map_err(|e| {
+        // The first transcript creates it.
+        let home = projects.parent().is_some_and(Path::is_dir);
+        match e.kind() {
+            ErrorKind::NotFound if home && !projects.is_symlink() => Error::unrecorded("claude"),
+            _ => Error::unavailable("claude"),
+        }
     })?;
+    let mut missing = Error::unrecorded("claude");
     let mut found = None;
     for project in entries {
         let project = project.map_err(|_| Error::unavailable("claude"))?.path();
@@ -524,14 +533,18 @@ fn find_transcript(projects: &Path, root_id: &str, child: Option<&str>) -> Resul
                 .join(format!("agent-{child}.jsonl")),
             None => project.join(format!("{root_id}.jsonl")),
         };
-        if candidate.try_exists().unwrap_or(false) {
-            if found.is_some() {
+        match candidate.symlink_metadata() {
+            Ok(_) if found.is_some() => {
                 return Err(Error::incompatible("claude", "transcript location"));
             }
-            found = Some(candidate);
+            Ok(_) => found = Some(candidate),
+            Err(e) if e.kind() == ErrorKind::NotFound && project.is_dir() => {}
+            // Not a project.
+            Err(e) if e.kind() == ErrorKind::NotADirectory => {}
+            Err(_) => missing = Error::unavailable("claude"),
         }
     }
-    found.ok_or_else(|| Error::new(ErrorCode::Unsupported, "Claude transcript is not available"))
+    found.ok_or(missing)
 }
 #[async_trait::async_trait]
 impl Backend for ClaudeBackend {

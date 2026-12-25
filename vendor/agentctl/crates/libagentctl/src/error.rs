@@ -67,6 +67,17 @@ impl Error {
         )
         .detail("backend", backend)
     }
+    /// The history of this conversation surely does not exist yet. Where
+    /// anything could hide one, reading it has to fail in another way.
+    #[cfg(any(feature = "claude", feature = "agy"))]
+    pub(crate) fn unrecorded(backend: &str) -> Self {
+        let message = format!("{backend} has not recorded this conversation yet");
+        Self::new(ErrorCode::Unsupported, message).detail("recorded", false)
+    }
+    /// Whether the history could not be read since it surely does not exist.
+    pub fn is_unrecorded(&self) -> bool {
+        self.as_protocol().details.get("recorded") == Some(&false.into())
+    }
     #[cfg(any(
         feature = "claude",
         feature = "codex",

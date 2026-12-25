@@ -796,11 +796,10 @@ fn transcript_path(root: &Path, id: &str) -> Result<PathBuf> {
     let relative = Path::new("brain")
         .join(id)
         .join(".system_generated/logs/transcript.jsonl");
-    if matches!(root.join(&relative).try_exists(), Ok(false)) {
-        return Err(Error::new(
-            ErrorCode::Unsupported,
-            "Antigravity transcript is not available",
-        ));
+    let path = root.join(&relative);
+    // A link can lead nowhere.
+    if matches!(path.try_exists(), Ok(false)) && !path.ancestors().any(Path::is_symlink) {
+        return Err(Error::unrecorded("agy"));
     }
     native_path(root, &relative)
 }

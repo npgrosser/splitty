@@ -460,7 +460,9 @@ pub trait Backend: Send + Sync {
     /// Read matching text/activity and preserve exclusive cursor semantics,
     /// including skipped rows. Mutable activity may be repeated with the same
     /// ID while the cursor stays before its native record; never consume partial
-    /// conversation text or report has_more without cursor progress.
+    /// conversation text or report has_more without cursor progress. A failure
+    /// tells by [`Error::is_unrecorded`](crate::Error::is_unrecorded) whether
+    /// there surely is no history yet.
     async fn read(&self, session: &Session, query: &ReadQuery) -> Result<ReadPage>;
     /// Experimental, read-only selection and catalog for one loaded session.
     async fn models(&self, _session: &Session) -> Result<NativeModels> {

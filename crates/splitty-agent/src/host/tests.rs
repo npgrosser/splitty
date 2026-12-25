@@ -1448,6 +1448,95 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
     .unwrap();
 }
 
+/// Only a history that is surely not there belongs to a new conversation, and
+/// one that was read counts, however old the listing is.
+#[tokio::test]
+async fn a_history_out_of_reach_makes_no_conversation_new() {
+    use std::{fs, os::unix::fs::symlink};
+    async fn read(backend: Arc<dyn Backend>, listed: Session) -> Frame {
+        let host = Host::new(vec![backend], receipts::Store(None)).unwrap();
+        let mut frame = Frame {
+            target: Some(Target::manual(listed.address.clone())),
+            sessions: vec![listed],
+            ..Frame::default()
+        };
+        history(&host, &mut frame, false, &mut images::Shelf::default()).await;
+        frame
+    }
+    let id = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let line = serde_json::json!({"type":"user","uuid":"one","sessionId":id,
+        "timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"Earlier"}});
+    let title = serde_json::json!({"type":"ai-title","aiTitle":"Export","sessionId":id});
+    for (case, blank, entries, problem) in [
+        ("no conversation has a history", true, 0, false),
+        ("this one has none", true, 0, false),
+        ("an old listing", false, 1, false),
+        ("one has gone since the listing", false, 0, true),
+        // Only a session that was moved or reopened has these before a message.
+        ("settings", false, 0, false),
+        ("moved from elsewhere", false, 0, true),
+        ("one project out of reach", false, 0, true),
+        ("all projects out of reach", false, 0, true),
+        ("a link to one leads nowhere", false, 0, true),
+        ("a link to all leads nowhere", false, 0, true),
+        ("a link to it leads nowhere", false, 0, true),
+        ("no home", false, 0, true),
+        ("no file", false, 0, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let file = projects.join(format!("example/{id}.jsonl"));
+        let mut listed = session("claude", id);
+        listed.can_read = case == "one has gone since the listing";
+        if !matches!(case, "no conversation has a history" | "no home") {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(projects.join("notes"), "").unwrap();
+        }
+        // A loop is out of reach for every user.
+        match case {
+            "an old listing" => fs::write(&file, format!("{line}\n")).unwrap(),
+            "settings" => fs::write(&file, format!("{title}\n")).unwrap(),
+            "moved from elsewhere" => {
+                let job = home.path().join("jobs").join(&id[..8]);
+                let from = "729ba819-79e1-4ac4-a08b-42859a11e99b";
+                let state = serde_json::json!({"sessionId":id,"movedFromSessionId":from});
+                fs::create_dir_all(&job).unwrap();
+                fs::write(job.join("state.json"), state.to_string()).unwrap();
+            }
+            "one project out of reach" => symlink("other", projects.join("other")).unwrap(),
+            "a link to one leads nowhere" => symlink("gone", projects.join("other")).unwrap(),
+            "a link to it leads nowhere" => symlink("gone", &file).unwrap(),
+            "all projects out of reach" | "a link to all leads nowhere" => {
+                fs::remove_dir_all(&projects).unwrap();
+                let loops = case == "all projects out of reach";
+                symlink(if loops { "projects" } else { "gone" }, &projects).unwrap();
+            }
+            "no home" => fs::remove_dir(home.path()).unwrap(),
+            "no file" => fs::create_dir(&file).unwrap(),
+            _ => {}
+        }
+        let mut options = libagentctl::ClaudeOptions::default();
+        options.config_dir = Some(home.path().to_owned());
+        let frame = read(Arc::new(ClaudeBackend::new(options)), listed).await;
+        assert_eq!(frame.age, blank.then_some(Age::Blank), "{case}");
+        assert_eq!(frame.entries.len(), entries, "{case}");
+        assert_eq!(frame.problem.is_some(), problem, "{case}");
+    }
+    for (leads, blank) in [(None, true), (Some("gone"), false), (Some("brain"), false)] {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(leads) = leads {
+            symlink(leads, home.path().join("brain")).unwrap();
+        }
+        let mut listed = session("agy", id);
+        listed.can_read = false;
+        let mut options = libagentctl::AgyOptions::default();
+        options.data_dir = Some(home.path().to_owned());
+        let frame = read(Arc::new(AgyBackend::new(options)), listed).await;
+        assert_eq!(frame.age, blank.then_some(Age::Blank), "{leads:?}");
+        assert_eq!(frame.problem.is_some(), !blank, "{leads:?}");
+    }
+}
+
 /// What was written for a new conversation only goes to one that began here.
 #[test]
 fn a_conversation_is_as_old_as_its_first_record() {
@@ -1470,7 +1559,6 @@ fn a_conversation_is_as_old_as_its_first_record() {
     // This is when its process started.
     claude.started_at = Some(new.into());
     for (times, launched, expected) in [
-        (vec![], None, Some(Age::Blank)),
         (vec![Some(new)], launched, Some(Age::Own)),
         (
             vec![Some("2026-01-01T09:59:58.500Z")],
@@ -1486,6 +1574,7 @@ fn a_conversation_is_as_old_as_its_first_record() {
         assert_eq!(age(&claude, &page(&times), launched), expected, "{times:?}");
     }
     let mut codex = session("codex", "one");
+    assert_eq!(age(&codex, &page(&[]), None), Some(Age::Blank));
     for (created, expected) in [(new, Age::Own), (old, Age::Earlier)] {
         codex.started_at = Some(created.into());
         let long = page(&vec![Some(new); 100]);

@@ -385,7 +385,9 @@ const ROUNDING: i64 = 2;
 fn age(s: &Session, page: &ReadPage, launched: Option<i64>) -> Option<Age> {
     let records = page.entries.len() + page.activities.len();
     if records == 0 {
-        return Some(Age::Blank);
+        // Claude Code begins a transcript with its first message, unless the
+        // session was moved or reopened. Then the others are somewhere else.
+        return (s.backend != "claude").then_some(Age::Blank);
     }
     // Claude Code dates its process there.
     let created = s.started_at.as_ref().filter(|_| s.backend != "claude");
@@ -423,13 +425,13 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
     frame.age = match &page {
         Ok(page) => age(&s, page, launched),
         // A new conversation can have a live owner and inbox before any JSONL.
-        Err(e) => (!s.can_read && e.code() == ErrorCode::Unsupported).then_some(Age::Blank),
+        Err(e) => (!s.can_read && e.is_unrecorded()).then_some(Age::Blank),
     };
-    if !s.can_read {
-        return;
-    }
+    // What was read counts, also if the listing did not know it yet.
     let Ok(page) = page else {
-        frame.problem = Some("History unavailable".into());
+        if frame.age.is_none() {
+            frame.problem = Some("History unavailable".into());
+        }
         return;
     };
     frame.waiting_for_background = page.waiting_for_background;
