@@ -17,7 +17,8 @@ const MAX_TEXT: usize = 256 * 1024;
 const MAX_PIECES: usize = 10_000;
 /// Pieces of a message can arrive after the next message has begun.
 const MAX_MESSAGES: usize = 8;
-/// Those that a chat reads come on top. The open chats limit their number.
+/// Those of a chat come on top, also while it rests. The open chats limit
+/// their number.
 const MAX_SESSIONS: usize = 64;
 /// Between two updates of a view.
 const PACE: Duration = Duration::from_millis(100);
@@ -162,6 +163,22 @@ fn insert(messages: &mut Vec<Message>, message: Message) -> usize {
     index
 }
 
+/// The message with this ID, known or new.
+fn message<'a>(
+    messages: &'a mut Vec<Message>,
+    id: &str,
+    turn: Option<&str>,
+    order: Option<u64>,
+) -> &'a mut Message {
+    let known = messages.iter().position(|message| message.id == id);
+    let index = known.unwrap_or_else(|| {
+        // The stream of an adapter is in order.
+        let last = messages.last().map_or(0, |message| message.order);
+        insert(messages, Message::new(id, turn, order.unwrap_or(last)))
+    });
+    &mut messages[index]
+}
+
 /// Follows a session through its adapter until the last chat of it is closed.
 struct Source(tokio::task::JoinHandle<()>);
 impl Drop for Source {
@@ -215,19 +232,18 @@ impl Store {
         change: impl FnOnce(&mut Message),
     ) {
         self.change(session, |messages| {
-            let known = messages.iter().position(|message| message.id == id);
-            let index = known.unwrap_or_else(|| {
-                // The stream of an adapter is in order.
-                let last = messages.last().map_or(0, |message| message.order);
-                insert(messages, Message::new(id, turn, order.unwrap_or(last)))
-            });
-            change(&mut messages[index]);
+            change(message(messages, id, turn, order));
         });
     }
 
-    fn step(&self, session: &Address, text: LiveText) {
-        let turn = text.turn.as_deref();
-        self.message(session, &text.message, turn, None, |message| {
+    /// With `fresh`, the text takes the place of all that was there. A message
+    /// that went on without us would have a gap.
+    fn step(&self, session: &Address, text: LiveText, fresh: bool) {
+        self.change(session, |messages| {
+            if fresh {
+                messages.clear();
+            }
+            let message = message(messages, &text.message, text.turn.as_deref(), None);
             match text.step {
                 LiveStep::Began(text) => message.piece(0, text),
                 LiveStep::Text(text) => message.append(text),
@@ -260,11 +276,10 @@ impl Store {
             let mut fresh = true;
             while let Some(text) = steps.recv().await {
                 let Some(host) = host.upgrade() else { return };
-                // A message that went on without us would have a gap.
-                if std::mem::take(&mut fresh) {
-                    host.writing.change(&followed.address, Vec::clear);
-                }
-                host.writing.step(&followed.address, text);
+                // An end brings no text that could take the place of another.
+                let ended = text.step == LiveStep::Ended;
+                host.writing.step(&followed.address, text, fresh && !ended);
+                fresh &= ended;
             }
         })));
         sources.insert(session.address.clone(), Arc::downgrade(&source));
@@ -306,6 +321,14 @@ impl Feed {
         {
             feed.asked = Some(Instant::now());
             feed.source = Store::source(host, session);
+        }
+    }
+
+    /// The chat is out of sight. Nobody follows the agent for it, but what the
+    /// history lacks stays, also if other sessions write meanwhile.
+    pub(super) fn rest(feed: &mut Option<Self>) {
+        if let Some(feed) = feed {
+            (feed.source, feed.asked) = (None, None);
         }
     }
 

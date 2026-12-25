@@ -142,7 +142,7 @@ message parsing.
 **Text of an answer.** The history has a block of text when it is complete. Until
 then `host/writing.rs` keeps the text in memory, and a frame carries in `writing`
 what its history lacks. Codex and OpenCode are followed by their adapter while a
-chat shows the session (`Backend::live_text`): Codex as a further, silent client of
+chat shows the session (`Backend::live_text`), and a chat that rests keeps the text: Codex as a further, silent client of
 a loaded thread, OpenCode over its event stream. Claude Code runs the hook
 `MessageDisplay` of Splitty's plugin, whose command `splitty agent-text` hands each
 piece to every socket in `run/agent-text`. A managed policy makes Claude Code exit

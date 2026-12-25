@@ -216,6 +216,31 @@ mod view_tests {
             assert_eq!(offset(window), up);
             assert_eq!(window.update(TextSelection::selected_text), selected);
 
+            // The chat rests and returns, first as it was and then with more.
+            host(window, &panel, |frame| {
+                (frame.resume_sequence, frame.manual_resume) = (Some(0), true);
+            });
+            window.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.suspend();
+                    assert!(panel.resume.is_some());
+                    panel.wake(None, cx);
+                })
+            });
+            for more in [3, 4] {
+                window.update(|window, cx| {
+                    let change = |frame: &mut Frame| {
+                        frame.writing[0].text = format!("{long}{}", lines(more));
+                    };
+                    panel.update(cx, |panel, cx| panel.frame_fixture(change, window, cx))
+                });
+                for _ in 0..3 {
+                    pass(window, 0);
+                }
+                assert_eq!(offset(window), up);
+                assert_eq!(window.update(TextSelection::selected_text), selected);
+            }
+
             let last = body(window, "agent-body-w");
             records(window, &panel, "r");
             assert!(window.debug_bounds("agent-body-w").is_none());

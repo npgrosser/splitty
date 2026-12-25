@@ -161,6 +161,7 @@ fn sessions_without_a_chat_are_let_go() {
         store.step(
             &session("codex", n),
             LiveText::new("m", LiveStep::Began("Text".into())),
+            false,
         );
         drop(store.follow(&session("claude", n)));
     }
@@ -449,6 +450,81 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
         .await
         .unwrap();
     one.writes("More").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_that_rests_keeps_what_the_history_lacks() {
+    let fake = FakeBackend::new("fake");
+    let session = session("fake", CLAUDE);
+    let other = self::session("fake", "0198c0de-0000-7000-8000-00000000abcd");
+    fake.upsert(session.clone());
+    fake.upsert(other.clone());
+    let host = host(&fake);
+    let send = async |text: &mpsc::Sender<LiveText>, step| {
+        text.send(LiveText::new("m", step)).await.unwrap();
+    };
+    let long = Duration::from_secs(30);
+    let text = fake.write_live();
+    let mut chat = Chat::open(&host, &session, true).await;
+    send(&text, LiveStep::Began("First part".into())).await;
+    chat.writes("First part").await;
+    // It is out of sight while another session has a chat and writes. The
+    // answer is there on return, before the adapter says anything.
+    let away = async |chat: &mut Chat, text: &mpsc::Sender<LiveText>, meanwhile: &dyn Fn()| {
+        let (resume, paused) = oneshot::channel();
+        chat.requests.send(Request::Suspend(paused)).await.unwrap();
+        tokio::time::timeout(long, text.closed()).await.unwrap();
+        let elsewhere = fake.write_live();
+        let mut second = Chat::open(&host, &other, true).await;
+        send(&elsewhere, LiveStep::Began("Elsewhere".into())).await;
+        second.writes("Elsewhere").await;
+        drop(second);
+        tokio::time::timeout(long, elsewhere.closed())
+            .await
+            .unwrap();
+        meanwhile();
+        let text = fake.write_live();
+        resume.send(()).unwrap();
+        tokio::time::sleep(long).await;
+        text
+    };
+    let shown = |chat: &Chat| {
+        let writing = chat.frames.borrow().writing.clone();
+        let writing = writing.into_iter().map(|w| (w.text, w.cut));
+        writing.collect::<Vec<_>>()
+    };
+    let text = away(&mut chat, &text, &|| {}).await;
+    assert_eq!(shown(&chat), [("First part".to_owned(), false)]);
+    // It takes the place of what was there.
+    send(&text, LiveStep::Began("First part and more".into())).await;
+    tokio::time::sleep(long).await;
+    assert_eq!(shown(&chat), [("First part and more".to_owned(), false)]);
+    // The answer ends without a record. Nothing comes from the adapter then.
+    let text = away(&mut chat, &text, &|| {}).await;
+    send(&text, LiveStep::Ended).await;
+    tokio::time::sleep(long).await;
+    assert_eq!(shown(&chat), [("First part and more".to_owned(), false)]);
+    let text = away(&mut chat, &text, &|| {}).await;
+    assert_eq!(shown(&chat), [("First part and more".to_owned(), false)]);
+    // What has a record now goes.
+    let record = || {
+        let author = Author::new(AuthorKind::Assistant, true);
+        let whole = "First part and more. The end";
+        let mut entry = Entry::new("m", session.address.clone(), author, whole);
+        entry.role = Some(ConversationRole::Assistant);
+        fake.push(entry);
+    };
+    away(&mut chat, &text, &record).await;
+    assert!(shown(&chat).is_empty());
+    assert_eq!(chat.frames.borrow().entries.len(), 1);
+    drop(chat);
+    tokio::time::sleep(long).await;
+    drop(host.writing.follow(&other.address));
+    let sessions = host.writing.sessions.lock().unwrap();
+    assert!(
+        !sessions.contains_key(&session.address),
+        "a closed chat holds nothing"
+    );
 }
 
 #[tokio::test]
