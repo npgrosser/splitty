@@ -1,0 +1,82 @@
+# Design
+
+## Context
+
+A viewer pane shows a file or a text. HTML can run its scripts in the system's web engine (`crates/splitty-gpui/src/web_view.rs`: WebView2 on Windows, WKWebView on macOS, none on Linux). The engine's view lies beneath the window's own content, and focus, shortcuts, menus in front, clipping and dragging are solved. Its rules are those of a document without an address: every request, navigation, window and permission is refused, on Windows also by engine arguments that hold for the whole engine process.
+
+A link to `localhost` in a terminal of a host already opens a forward and then the system browser (`remote-screens`, Native Forwarded Browser Activation). A click in a chat and the port lists use the same way.
+
+An earlier version showed web applications through a proxy on Splitty's own origin, where their scripts could reach the terminals. That way stays closed: no address of Splitty serves or proxies a page.
+
+## Goals / Non-Goals
+
+**Goals**
+
+- A development server's page beside or in front of the terminal that runs it, on this computer and on a host, with its own hot reload.
+- The page finds nothing of Splitty, and what a program on a host opens waits for the user.
+- An older window or service neither fails nor loses anything because of such a pane.
+
+**Non-Goals**
+
+- A browser for everyday use. There is no history, download, password or extension support, and "Open in browser" is always at hand.
+- An own engine for Linux.
+
+## Decisions
+
+### The record is a text with an address
+
+A page is a `text` document whose record also has `page`, its address: `{"kind": "text", "title": "localhost:5173", "text": "http://localhost:5173/", "page": "http://localhost:5173/"}`. A new `kind` would be the obvious choice, but a window that does not know a `kind` refuses the whole Screen, and a service that finds an unknown one in its stored workspace starts with an empty one. As it is, an older window shows the address as text, and an older service keeps the pane as that text.
+
+The service checks the address and sets `text` to it. `viewer-pages-v1` says that a service keeps `page`; without it neither the CLI nor a window opens one.
+
+### `localhost` means the machine of the pane
+
+The address in the record, in the pane's field and in messages is the one that holds on the pane's machine. The window translates it. On this computer nothing changes. For a host, a loopback address with port P becomes `http://localhost:<L>` with the local port L of the host's forward of P, and the window opens that forward first if needed. Every address that the page reports goes the other way.
+
+A page of a host that navigates to another port of `localhost` means the host again, so the window stops the navigation, opens a forward for that port and goes there. Requests of a page to other ports are beyond the window: they reach the computer that the window runs on, as in the system browser. They work where the port is forwarded under its own number, which is what a forward tries first.
+
+A forward that is built anew after a reconnect can get another port. The pane then loads the page from there.
+
+### One engine module, two sets of rules
+
+`web_view.rs` keeps the lifecycle, focus, keys and look for both. What an engine loads becomes `Content::Document` or `Content::Page`, and the engine applies the rules of the one or the other. A page needs an engine process of its own on Windows, because the arguments that close the network hold for a process; its folder is another one. The rules of documents do not change.
+
+A page may load anything from anywhere, as in a browser. The window refuses:
+
+- every bridge between page and app: host objects, messages, scripts of the app in the page;
+- new windows. A link that asks for one opens in the system browser, at a click only;
+- downloads, printing by itself, and programs of other schemes;
+- camera, microphone, location, notifications, screen content, and reading the clipboard. Writing to it is allowed at a click;
+- navigation to anything but `http` and `https`.
+
+### Every host has a store of its own
+
+Cookies do not know ports, and everything a window shows of its hosts lives on `localhost`. With one store the page of one host could read the login of another. So each host has a profile of its own, and this computer has one. Profiles stay when the app ends, so that a login lasts.
+
+### What a program opens on a host waits for a click
+
+A page of a host runs on the user's computer, in an engine that can reach what a browser there can reach. In the system browser a click stands before that. A program on a host could otherwise start one at any time with `splitty open`. The pane therefore names the address and loads it after a click. The answer holds for this host and port while the app runs. A page that the user opens needs no further question. Neither does one that a program on this computer opens, since that program could start the browser itself.
+
+### The page waits for its server
+
+Development servers start slowly and restart often. A page that cannot be reached is no error for the user to handle: the pane says that the address does not answer and tries again, after one second at first and every five seconds later, as long as it is in view. A page that has loaded stays as it is when its server goes, since its own script notices that and reloads.
+
+### No engine
+
+On Linux the pane shows the address and "Open in browser". Opening stays the user's click there as well.
+
+## Risks / Trade-offs
+
+- [A page of a host attacks services on the user's computer or network] → the same as with a forward in the system browser; nothing loads from a host without a click. Named in the documentation.
+- [The engine shows a page over the pane's own controls] → it is composited beneath the window's content, and clipped to the pane.
+- [Logins in a second store] → named; "Open in browser" uses the browser's own.
+- [macOS can only be tested on a real Mac] → the engine test runs there in CI, with a server of its own.
+- [Memory of many pages] → a page loads when its pane is first shown and ends with the pane.
+
+## Provisional decisions
+
+- **PAGE-1** (provisional, tbd): the address field takes any `http` and `https` address, `splitty open` only those of `localhost`. Alternatives: only `localhost` everywhere, which breaks logins that lead elsewhere and back; or any address for programs too.
+- **PAGE-2** (provisional, tbd): what a program on a host opens is loaded after a click, once for each port while the app runs. Alternatives: at each opening, or never.
+- **PAGE-3** (provisional, tbd): each host has a lasting store of cookies and logins of its own. Alternative: a store that is empty at each start.
+- **PAGE-4** (provisional, tbd): links that ask for a new window open in the system browser. Alternative: another tab in the pane's group.
+- **PAGE-5** (provisional, tbd): the engine does not ask a service whether an address is known to be harmful. Alternative: the engine's own check, which sends addresses to its maker.
