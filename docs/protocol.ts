@@ -1539,7 +1539,10 @@ interface SetScratchpadOp {
  * a file a viewer pane of the screen already shows is not opened again: the
  * first such pane in layout order becomes its slot's active pane, its
  * `revision` rises by one, and a `paneId` that yields an origin becomes its
- * `originPaneId`. Rejected: a file path that is relative, starts with "//",
+ * `originPaneId`. Any other document goes, whatever its placement, to the
+ * slot of the first viewer pane that names the terminal `paneId` as its
+ * origin and stands in another slot than that terminal, if there is one.
+ * Rejected: a file path that is relative, starts with "//",
  * is over 4096 bytes, or holds a backslash, a "." or ".." segment, control
  * characters or U+200B..U+200F, U+202A..U+202E, U+2060..U+206F, U+FEFF; a
  * text over 256 KiB of UTF-8, a title outside 1 to 200 characters or with

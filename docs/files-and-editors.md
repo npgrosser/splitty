@@ -80,7 +80,7 @@ The pane's bar then reads **Review waiting**, and its annotation panel starts wi
 - **Approve** lets the command go on with status 0. Comments not yet sent go along as notes, and the command prints them as a review; with none it prints nothing.
 - **Request changes** answers with the review, which the command prints, and ends it with status 3. It also works without any comment, as a plain rejection.
 
-A general comment written before the verdict goes along with the answer. The review starts with its verdict (`Verdict: approved` or `Verdict: changes requested`) and lists the general comments before the comments on passages; it notes when the file changed while the command waited. The answered annotations are marked as sent. `--json` prints the outcome as JSON with the same status. Closing the pane first ends the command with status 1. A text piped in is rendered as Markdown, or shown as plain text with `--format text`. Piped in again from the same pane with the same title, it replaces the text of its viewer pane, which keeps its annotations; while a command still waits for that pane, a second one fails and changes nothing. Two commands started at once cannot take each other's answer: the one whose text the other replaced before it waited fails.
+Where the document covers the terminal that asked, your answer brings that terminal back to the front. A general comment written before the verdict goes along with the answer. The review starts with its verdict (`Verdict: approved` or `Verdict: changes requested`) and lists the general comments before the comments on passages; it notes when the file changed while the command waited. The answered annotations are marked as sent. `--json` prints the outcome as JSON with the same status. Closing the pane first ends the command with status 1. A text piped in is rendered as Markdown, or shown as plain text with `--format text`. Piped in again from the same pane with the same title, it replaces the text of its viewer pane, which keeps its annotations; while a command still waits for that pane, a second one fails and changes nothing. Two commands started at once cannot take each other's answer: the one whose text the other replaced before it waited fails.
 
 ### Plans of Claude Code
 
@@ -101,7 +101,7 @@ As a hook of Claude Code, `splitty review` takes over the approval of a plan whe
 }
 ```
 
-When Claude Code in a Splitty terminal asks to approve its plan, the plan opens in a viewer pane next to it, titled `Plan`, instead of Claude Code's own dialog:
+When Claude Code in a Splitty terminal asks to approve its plan, the plan opens in a viewer pane as `splitty open` opens a file, titled `Plan`, instead of Claude Code's own dialog:
 
 - **Approve** leaves plan mode. Comments not yet sent go along as notes: Claude Code gets the plan followed by a rule and the review.
 - **Request changes** keeps Claude Code in plan mode with the review as the reason; its next plan replaces the text of the same pane, which keeps the annotations and their threads.

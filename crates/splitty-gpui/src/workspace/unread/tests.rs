@@ -710,10 +710,14 @@ fn has(window: &mut VisualTestContext, selector: String) -> bool {
 fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
     with_view(|window, view| {
         let owner = Uuid::new_v4();
-        let mut model = model(owner);
+        // More tabs than the bar has room for.
+        let behind = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"];
+        let mut model = model_with(owner, &behind);
+        let source = model.lifecycle_token().source_id();
+        model.source_mut(source).unwrap().focus_pane("p1");
         let _commands = setup(window, &view, model.clone());
         let screen = model.local_source().screen_key("work");
-        let terminal = model.local_source().pane_key("p0");
+        let terminal = model.local_source().pane_key("p1");
         window.update(|window, cx| {
             window.activate_window();
             view.update(cx, |workspace, cx| workspace.focus_current(window, cx));
@@ -729,13 +733,13 @@ fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
         let local = model.local_source();
         let mut now = serde_json::to_value(local.snapshot().unwrap()).unwrap();
         now["revision"] = json!(3);
-        now["root"]["children"][0]["paneIds"] = json!(["p0", "v1"]);
-        now["root"]["children"][0]["activePaneId"] = json!("v1");
+        let group = &mut now["root"]["children"][1];
+        group["paneIds"].as_array_mut().unwrap().push(json!("v1"));
+        group["activePaneId"] = json!("v1");
         now["panes"]["v1"] = json!({"id":"v1","role":"viewer","title":"plan.md","viewer":{
-            "source":{"kind":"file","path":"/plan.md"},"originPaneId":"p0","revision":1
+            "source":{"kind":"file","path":"/plan.md"},"originPaneId":"p1","revision":1
         }});
         let event = json!({"type":"mux.screen_snapshot","screen":now});
-        let source = model.lifecycle_token().source_id();
         let mut local = model.source_mut(source).unwrap();
         local.apply_snapshot(owner, &event).unwrap();
         drop(local);
@@ -749,13 +753,17 @@ fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
             [has(window, "tab-waiting-v1".into()), has(window, drawer)]
         };
         assert_eq!(marks(window), [true, true]);
+        redraw(window);
+        let mark = window.debug_bounds("tab-waiting-v1").unwrap();
+        let bar_ends = window.debug_bounds("group-new-tab-right").unwrap();
+        assert!(mark.right() <= bar_ends.left(), "the mark is in view");
         let tab = window.debug_bounds("tab-title-v1-plan.md").unwrap();
         window.simulate_click(tab.center(), Modifiers::default());
         redraw(window);
         assert_eq!(marks(window), [false, false]);
         window.update(|_, cx| {
             let shown = view.read(cx).selected_model().unwrap().displayed_panes();
-            assert_eq!(shown, ["v1", "p1"]);
+            assert_eq!(shown, ["p0", "v1"]);
         });
     });
 }

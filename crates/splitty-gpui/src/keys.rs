@@ -175,8 +175,8 @@ fn shifted_digit(key: &Keystroke, layout: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{belongs_to_system, chord, shifted_digit};
-    use gpui_kit::{Keystroke, Modifiers};
+    use super::{belongs_to_system, chord, edits_text, shifted_digit};
+    use gpui_kit::{KeyDownEvent, Keystroke, Modifiers};
     use splitty_client_core::keymap::{Command, Keymap, Platform};
 
     fn key(name: &str, modifiers: Modifiers) -> Keystroke {
@@ -197,6 +197,39 @@ mod tests {
             &Keymap::defaults(platform),
             chord(keystroke, shift, layout)?,
         )
+    }
+
+    #[test]
+    fn a_key_edits_text_unless_it_is_a_command_or_types_nothing() {
+        let held = |ctrl, alt, platform| Modifiers {
+            control: ctrl,
+            alt,
+            platform,
+            ..Default::default()
+        };
+        let none = Modifiers::default();
+        for (name, typed, modifiers, alt_gr, edits) in [
+            ("a", Some("a"), none, false, true),
+            ("backspace", None, none, false, true),
+            // Some systems name the character of a command's key too.
+            ("a", Some("a"), held(true, false, false), false, false),
+            ("v", Some("v"), held(false, false, true), false, false),
+            ("q", Some("@"), held(true, true, false), true, true),
+            ("q", Some("@"), held(true, true, false), false, false),
+            ("enter", Some("\n"), none, false, false),
+            ("left", None, none, false, false),
+        ] {
+            let event = KeyDownEvent {
+                keystroke: Keystroke {
+                    key: name.into(),
+                    key_char: typed.map(str::to_owned),
+                    modifiers,
+                },
+                is_held: false,
+                prefer_character_input: alt_gr,
+            };
+            assert_eq!(edits_text(&event), edits, "{name} {modifiers:?}");
+        }
     }
 
     #[test]

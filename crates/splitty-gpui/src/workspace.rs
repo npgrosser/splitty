@@ -8379,13 +8379,18 @@ fn reveal_changed_tabs(
                     }
                     _ => true,
                 };
-                if changed {
-                    if let Some(index) = current.selected_pane(node).and_then(|selected| {
-                        pane_ids.iter().position(|pane| pane.as_str() == selected)
-                    }) {
-                        if let Some(handle) = handles.get(&screen.layout_key(id.as_str())) {
-                            handle.handle.scroll_to_item(index);
-                        }
+                // A document that has just come to wait shows its mark.
+                let news = pane_ids.iter().rposition(|pane| {
+                    let waits = |model: &SourceWorkspace| model.document_waits(pane.as_str());
+                    waits(current) && !previous.is_some_and(waits)
+                });
+                let index = news.or_else(|| {
+                    let selected = current.selected_pane(node).filter(|_| changed)?;
+                    pane_ids.iter().position(|pane| pane.as_str() == selected)
+                });
+                if let Some(index) = index {
+                    if let Some(handle) = handles.get(&screen.layout_key(id.as_str())) {
+                        handle.handle.scroll_to_item(index);
                     }
                 }
             }

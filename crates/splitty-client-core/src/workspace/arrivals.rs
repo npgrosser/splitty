@@ -251,6 +251,35 @@ mod tests {
         assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
     }
 
+    #[test]
+    fn only_a_document_in_front_of_its_group_in_the_service_comes_forward() {
+        let mut model = window();
+        let (mut screen, plan) = opened(&model, "a", "/plan.md");
+        screen["root"]["children"][0]["activePaneId"] = json!("b");
+        arrive(&mut model, screen, &[]);
+        assert_eq!(model.displayed_panes(), ["a", "c"]);
+        assert!(!model.document_waits(&plan), "somebody chose another tab");
+    }
+
+    #[test]
+    fn a_document_no_longer_waits_once_nothing_is_before_it_or_it_is_gone() {
+        for closed in ["a", "the document"] {
+            let mut model = window();
+            let plan = open(&mut model, "a", "/plan.md", &["a"]);
+            assert!(model.document_waits(&plan));
+            let pane = if closed == "a" { "a" } else { plan.as_str() };
+            let op = json!({"type": "close_pane", "paneId": pane});
+            let last = model.server_snapshot().unwrap().clone();
+            let op = serde_json::from_value(op).unwrap();
+            let (mut next, _) = mux::reduce_screen(last, op).unwrap();
+            next.revision += 1;
+            arrive(&mut model, serde_json::to_value(next).unwrap(), &[]);
+            assert!(!model.document_waits(&plan), "{closed}");
+            let front = if closed == "a" { plan.as_str() } else { "a" };
+            assert_eq!(model.displayed_panes(), [front, "c"]);
+        }
+    }
+
     /// A window that opens a Screen, or whose host is back, shows what it
     /// chose before, or what the service has in front.
     #[test]
