@@ -1,9 +1,11 @@
 //! `splitty open <file>`: show a file of this machine in a viewer pane, as a
 //! tab of the caller's pane or beside it, without a confirmation (`cli`, Open
-//! In A Viewer Pane).
+//! In A Viewer Pane). `splitty open <url>` does so with a page that a port of
+//! this machine serves (`cli`, Open A Page In A Pane).
 use super::{send_mux_op, CliError, ServerInfo};
 use crate::client_session::viewer::MAX_FILE_BYTES;
 use serde_json::{json, Value};
+use splitty_core::mux::page_of_this_machine;
 use std::path::Path;
 
 /// The absolute path of the regular file at `path`, links followed, that a
@@ -32,7 +34,14 @@ pub fn resolve(path: &Path) -> Result<String, CliError> {
         .map_err(|_| CliError::Usage("The path must be valid UTF-8".into()))
 }
 
-/// A checked `splitty open` of a file: the op and the screen it goes to.
+/// The web address that `splitty open` was given in place of a path.
+pub fn web_address(path: &Path) -> Option<String> {
+    let (scheme, rest) = path.to_str()?.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https").then(|| format!("{scheme}://{rest}"))
+}
+
+/// A checked `splitty open`: the op and the screen it goes to.
 #[derive(Debug)]
 pub struct Request {
     pub(super) path: String,
@@ -45,6 +54,35 @@ pub struct Request {
 /// it goes around the screen's layout.
 pub fn prepare(path: &Path, screen: &str, pane: &str, split: bool) -> Result<Request, CliError> {
     let path = resolve(path)?;
+    let source = json!({"kind": "file", "path": path});
+    request(path, source, screen, pane, split)
+}
+
+/// [`prepare`] for the page at `address`, which has to be one of this machine.
+/// Whether anything answers there is seen by the window that shows it.
+pub fn prepare_page(
+    address: &str,
+    screen: &str,
+    pane: &str,
+    split: bool,
+) -> Result<Request, CliError> {
+    let address = page_of_this_machine(address).ok_or_else(|| {
+        CliError::Usage(
+            "Only a page of this machine opens in a pane, such as http://localhost:5173. Open other addresses in the browser."
+                .into(),
+        )
+    })?;
+    let source = json!({"kind": "page", "address": address});
+    request(address, source, screen, pane, split)
+}
+
+fn request(
+    path: String,
+    source: Value,
+    screen: &str,
+    pane: &str,
+    split: bool,
+) -> Result<Request, CliError> {
     if screen.is_empty() && pane.is_empty() {
         return Err(CliError::Usage(
             "Run this command in a Splitty terminal, or supply --screen <id> and --pane <id>"
@@ -54,7 +92,7 @@ pub fn prepare(path: &Path, screen: &str, pane: &str, split: bool) -> Result<Req
     let mut op = json!({
         "type": "open_viewer",
         "placement": if split { "right" } else { "tab" },
-        "source": {"kind": "file", "path": path},
+        "source": source,
     });
     if !pane.is_empty() {
         op["paneId"] = json!(pane);
@@ -81,6 +119,12 @@ pub async fn submit(server: &ServerInfo, request: &Request) -> Result<(), CliErr
                         .into(),
                 )
             }
+            CliError::Api(400, message) if message.contains("unknown variant `page`") => {
+                CliError::Failed(
+                    "This Splitty server cannot show web pages in panes. Update it, or open the page in the browser."
+                        .into(),
+                )
+            }
             other => other,
         })?;
     println!("{}", outcome(&request.path, &answer));
@@ -103,6 +147,36 @@ fn outcome(path: &str, answer: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cli, Open A Page In A Pane: the address, which has to be one of this
+    /// machine.
+    #[test]
+    fn a_page_of_this_machine_opens_by_its_address() {
+        let address = web_address(Path::new("HTTP://127.0.0.1:5173/admin?tab=2")).expect("web");
+        let request = prepare_page(&address, "s1", "p1", false).expect("request");
+        assert_eq!(request.path, "http://localhost:5173/admin?tab=2");
+        assert_eq!(
+            request.op,
+            json!({
+                "type": "open_viewer", "paneId": "p1", "placement": "tab",
+                "source": {"kind": "page", "address": "http://localhost:5173/admin?tab=2"},
+            })
+        );
+        for path in ["PLAN.md", "file:///etc/passwd", "http:/localhost", "a://b"] {
+            assert_eq!(web_address(Path::new(path)), None, "{path}");
+        }
+        for elsewhere in ["https://example.com/", "http://192.168.0.1:5173/"] {
+            let answer = prepare_page(elsewhere, "s1", "p1", false);
+            assert!(
+                matches!(answer, Err(CliError::Usage(message)) if message.contains("browser")),
+                "{elsewhere}"
+            );
+        }
+        assert!(matches!(
+            prepare_page("http://localhost", "", "", false),
+            Err(CliError::Usage(message)) if message.contains("--pane")
+        ));
+    }
 
     /// cli, Open In A Viewer Pane (Too large) and the files it refuses.
     #[test]

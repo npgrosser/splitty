@@ -87,6 +87,18 @@ the same file brings its pane forward (`Showing <path> in pane <id>`) instead of
 one. A regular file of at most 8 MiB; a folder, `--editor` or `--with vscode|zed`
 request the user's editor instead, with a confirmation.
 
+The page of a web server on this machine opens the same way, for example of the
+development server that you have started:
+
+```sh
+splitty open http://localhost:5173/admin
+```
+
+Only addresses of this machine are taken (`localhost`, `*.localhost`, `127.0.0.1`,
+`[::1]`). The page reloads itself as in a browser, and waits for a server that does not
+listen yet. The user may have to allow it once in the pane, and sees only the address
+where the app has no web engine.
+
 The user may annotate the document in that pane and send you the review. It reaches
 you as text pasted at your prompt or as an inserted file path. The review is Markdown:
 the document's name and path, the general comments, then numbered sections with the

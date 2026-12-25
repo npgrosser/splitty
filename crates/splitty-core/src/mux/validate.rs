@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use super::ops::{Arrangement, ScreenOp, ViewerPlacement};
+use super::page::page_address_is_valid;
 use super::state::{
     equal_sizes, AnnotationKind, AnnotationReply, Axis, FloatBounds, LayoutNode, PaneRole,
     ReplyAuthor, ReviewWait, ScreenState, SentEntry, SlotLocation, ViewerAnnotation, ViewerSource,
@@ -96,7 +97,8 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
         } => {
             // Only the CLI replaces a text, by title and origin; a window's
             // viewer is always a new pane.
-            if *replace && (new_pane_id.is_some() || !matches!(source, ViewerSource::Text { .. })) {
+            let is_text = matches!(source, ViewerSource::Text { page: false, .. });
+            if *replace && (new_pane_id.is_some() || !is_text) {
                 return Err(MuxError::ViewerReplaceInvalid);
             }
             validate_open_viewer(
@@ -141,6 +143,13 @@ fn validate_open_viewer(
                 return Err(MuxError::ViewerPathInvalid);
             }
         }
+        ViewerSource::Text {
+            text, page: true, ..
+        } => {
+            if !page_address_is_valid(text) {
+                return Err(MuxError::PageAddressInvalid);
+            }
+        }
         ViewerSource::Text { title, text, .. } => {
             if text.len() > VIEWER_TEXT_LIMIT {
                 return Err(MuxError::ViewerTextTooLong {
@@ -183,19 +192,22 @@ pub fn viewer_path_is_valid(path: &str) -> bool {
         && !path.starts_with("//")
         && path.len() <= VIEWER_PATH_LIMIT
         && !path.contains('\\')
-        && !path.chars().any(|c| {
-            c.is_control()
-                || matches!(
-                    c,
-                    '\u{200b}'..='\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2060}'..='\u{206f}'
-                        | '\u{feff}'
-                )
-        })
+        && !path.chars().any(|c| c.is_control() || is_invisible(c))
         && !path
             .split('/')
             .any(|segment| segment == "." || segment == "..")
+}
+
+/// Formatting characters that a reader does not see: U+200B..U+200F,
+/// U+202A..U+202E, U+2060..U+206F and U+FEFF.
+pub(super) fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+    )
 }
 
 /// The record of the viewer pane `pane_id`.

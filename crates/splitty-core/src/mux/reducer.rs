@@ -1248,16 +1248,19 @@ fn text_viewer_of(
             .get(id)
             .and_then(|pane| pane.viewer.as_ref())
             .is_some_and(|viewer| {
-                matches!(&viewer.source, ViewerSource::Text { title: shown, .. } if shown == title)
-                    && viewer.origin_pane_id.as_ref() == origin
+                let shown = match &viewer.source {
+                    ViewerSource::Text { title, page, .. } if !page => Some(title),
+                    _ => None,
+                };
+                shown == Some(title) && viewer.origin_pane_id.as_ref() == origin
             })
     })
 }
 
-/// The viewer pane of the screen that already shows a `file` source, first
+/// The viewer pane of the screen that already shows a file or a page, first
 /// in layout order: the root layout depth first, then the floating entries.
 fn viewer_showing(state: &ScreenState, source: &ViewerSource) -> Option<PaneId> {
-    let ViewerSource::File { .. } = source else {
+    let (ViewerSource::File { .. } | ViewerSource::Text { page: true, .. }) = source else {
         return None;
     };
     state.panes_in_layout_order().find(|id| {
@@ -4828,6 +4831,7 @@ mod tests {
     // ── open_viewer (viewer-panes) ───
 
     const PLAN: &str = "/home/me/app/PLAN.md";
+    const PAGE: &str = "http://localhost:5173/";
 
     fn open_viewer(fields: serde_json::Value) -> ScreenOp {
         // Exercise the public wire format as well as the reducer.
@@ -4840,6 +4844,10 @@ mod tests {
 
     fn file(path: &str) -> serde_json::Value {
         serde_json::json!({"kind": "file", "path": path})
+    }
+
+    fn page(address: &str) -> serde_json::Value {
+        serde_json::json!({"kind": "page", "address": address})
     }
 
     fn viewer_of(state: &ScreenState, pane: &str) -> ViewerState {
@@ -5106,6 +5114,7 @@ mod tests {
                 title: "Selection from claude".into(),
                 text: "## Plan\n1. tests".into(),
                 format: None,
+                page: false,
             }
         );
 
@@ -5465,6 +5474,18 @@ mod tests {
                 "title",
             ),
             (
+                serde_json::json!({"paneId": "p1", "source": page("file:///etc/passwd")}),
+                "http or https",
+            ),
+            (
+                serde_json::json!({"paneId": "p1", "source": page("http://me:secret@localhost/")}),
+                "http or https",
+            ),
+            (
+                serde_json::json!({"paneId": "p1", "source": page(PAGE), "replace": true}),
+                "replace",
+            ),
+            (
                 serde_json::json!({"paneId": "p1", "cwd": "app", "source": text("Selection", "x")}),
                 "cwd",
             ),
@@ -5574,6 +5595,54 @@ mod tests {
         );
         let op: ScreenOp = serde_json::from_value(wire.clone()).expect("wire op");
         assert_eq!(serde_json::to_value(&op).expect("op"), wire);
+    }
+
+    /// page-panes, Page Panes (A development server): the record keeps the
+    /// address, also in the projection, and the same address is shown again.
+    #[test]
+    fn a_page_opened_again_is_loaded_again_in_its_pane() {
+        let store = store_with(two_pane_screen());
+        let id = ScreenId::from("screen1");
+        let open = |address: &str| {
+            let fields = serde_json::json!({
+                "paneId": "p1", "placement": "tab", "source": page(address),
+            });
+            store.dispatch_screen(&id, open_viewer(fields)).unwrap();
+            store.get_screen(&id).unwrap()
+        };
+        let pages = |state: &ScreenState| -> Vec<(Option<String>, String, u64)> {
+            let shown = state.clone().without_viewer_texts();
+            let viewers = shown.panes_in_layout_order().filter_map(|pane| {
+                let pane = &shown.panes[&pane];
+                let viewer = pane.viewer.as_ref()?;
+                let address = viewer.source.page_address()?.to_owned();
+                Some((pane.title.clone(), address, viewer.revision))
+            });
+            viewers.collect()
+        };
+        let title = Some("localhost:5173".to_owned());
+        open(PAGE);
+        assert_eq!(
+            pages(&open(PAGE)),
+            [(title.clone(), PAGE.to_owned(), 2)],
+            "one pane, which loads its page again"
+        );
+
+        // A text with the title of the page neither shows nor replaces it.
+        let text = serde_json::json!({
+            "paneId": "p1", "placement": "tab", "replace": true,
+            "source": {"kind": "text", "title": "localhost:5173", "text": "A text."},
+        });
+        store.dispatch_screen(&id, open_viewer(text)).unwrap();
+        let admin = "http://localhost:5173/admin".to_owned();
+        assert_eq!(
+            pages(&open(&admin)),
+            [
+                (title, PAGE.to_owned(), 2),
+                (Some("localhost:5173/admin".into()), admin, 1)
+            ]
+        );
+        assert_eq!(store.get_screen(&id).unwrap().panes.len(), 5);
     }
 
     /// viewer-panes, Reopening A File (An agent opens its plan again, Another
@@ -7657,6 +7726,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "# Plan".into(),
                 format: Some(TextFormat::Markdown),
+                page: false,
             }
         );
         let snapshot =
@@ -7676,6 +7746,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "plain words".into(),
                 format: None,
+                page: false,
             }
         );
 
@@ -7767,6 +7838,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "1. Compute the list on demand.".into(),
                 format: None,
+                page: false,
             }
         );
     }
@@ -7822,6 +7894,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "1. Compute the list on demand.".into(),
                 format: None,
+                page: false,
             }
         );
         assert_eq!(viewer.revision, 2);

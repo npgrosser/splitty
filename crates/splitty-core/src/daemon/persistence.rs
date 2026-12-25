@@ -347,6 +347,7 @@ mod tests {
                 title: "Selection from claude".into(),
                 text: "the agent's answer".into(),
                 format: None,
+                page: false,
             })
         );
     }

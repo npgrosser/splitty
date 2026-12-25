@@ -249,6 +249,10 @@ pub enum ViewerSource {
         /// How a window shows the text; plain text when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<TextFormat>,
+        /// The text is the address of a web page, which the pane shows
+        /// (`page-panes`). A version that does not know this shows the text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        page: bool,
     },
 }
 
@@ -871,11 +875,14 @@ impl ScreenState {
 
     /// The screen without the text of its `text` viewer documents, as
     /// snapshots and the control API show it; windows read the text with
-    /// `viewer.read`.
+    /// `viewer.read`. The address of a page stays.
     pub fn without_viewer_texts(mut self) -> Self {
         for pane in self.panes.values_mut() {
             if let Some(ViewerState {
-                source: ViewerSource::Text { text, .. },
+                source:
+                    ViewerSource::Text {
+                        text, page: false, ..
+                    },
                 ..
             }) = &mut pane.viewer
             {

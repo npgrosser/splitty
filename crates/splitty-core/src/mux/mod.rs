@@ -21,6 +21,7 @@ mod grid;
 mod job_reducer;
 pub mod jobs;
 mod ops;
+mod page;
 mod reducer;
 mod review;
 mod state;
@@ -38,6 +39,7 @@ pub use close_assessment::{
 pub use effects::Effect;
 pub use grid::{find_neighbor, project_grid, PaneRect};
 pub use ops::{AgentCli, AgentLaunch, Arrangement, Direction, Op, ScreenOp, ViewerPlacement};
+pub use page::{page_address_is_valid, page_of_this_machine};
 pub use review::{
     anchors_in_list_order, build_review, is_pending, review_safe_text, AnchorState,
     AnnotationAnchor, RenderedPassage, Review, ReviewRequest, Verdict, RENDERED_PASSAGE_LIMIT,
@@ -189,6 +191,12 @@ pub enum MuxError {
         state::VIEWER_PATH_LIMIT
     )]
     ViewerPathInvalid,
+
+    #[error(
+        "a page's address must be an http or https URL of at most {} bytes with a host, without user name, spaces, backslashes, control characters and invisible formatting characters",
+        state::VIEWER_PATH_LIMIT
+    )]
+    PageAddressInvalid,
 
     #[error("a viewer's text holds at most {limit} bytes, got {got}")]
     ViewerTextTooLong { limit: usize, got: usize },

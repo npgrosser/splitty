@@ -328,6 +328,7 @@ pub enum ScreenOp {
         placement: Option<ViewerPlacement>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_pane_id: Option<PaneId>,
+        #[serde(with = "super::page")]
         source: ViewerSource,
         /// The working directory of a `text` document; a file's is its directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]

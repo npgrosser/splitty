@@ -154,6 +154,7 @@ async fn the_control_api_leaves_out_the_text_a_viewer_shows() {
             title: "Selection from claude".into(),
             text: "the selected answer".into(),
             format: None,
+            page: false,
         }),
         "the record keeps the text"
     );

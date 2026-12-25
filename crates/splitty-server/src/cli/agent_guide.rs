@@ -48,6 +48,7 @@ mod tests {
             "old grants/cursors expire",
             "splitty download build/report.pdf",
             "splitty open PLAN.md",
+            "splitty open http://localhost:5173/admin",
             "Opened <path> in pane <id>",
             "pasted at your prompt or as an inserted file path",
             "splitty comments PLAN.md --all",

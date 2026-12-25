@@ -152,11 +152,12 @@ enum Commands {
     #[command(hide = true, disable_help_flag = true)]
     Connect(RemovedArgs),
 
-    /// Show a file in a viewer pane, as a tab of this terminal's pane; request
-    /// a folder, or a file with --with or --editor, in the local client's
-    /// editor (requires confirmation)
+    /// Show a file, or a page that this machine serves, in a viewer pane, as a
+    /// tab of this terminal's pane; request a folder, or a file with --with or
+    /// --editor, in the local client's editor (requires confirmation)
     Open {
-        /// Existing file or folder, relative to this shell
+        /// Existing file or folder, relative to this shell, or the address of
+        /// a page, such as http://localhost:5173
         #[arg(default_value = ".")]
         path: std::path::PathBuf,
         /// Override the client-side editor preference
@@ -803,6 +804,17 @@ async fn async_main() {
             session,
         } => {
             handle_ctl(async {
+                if let Some(address) = cli::viewer::web_address(&path) {
+                    if editor.is_some() || in_editor {
+                        return Err(cli::CliError::Usage(
+                            "A web page opens in a pane, without --with and --editor".into(),
+                        ));
+                    }
+                    let (screen, pane) = (resolve_screen(&screen), resolve_pane(&pane));
+                    let request = cli::viewer::prepare_page(&address, &screen, &pane, split)?;
+                    let server = cli::discover()?;
+                    return cli::viewer::submit(&server, &request).await;
+                }
                 if opens_in_viewer(&path, editor.as_deref(), in_editor) {
                     let request = cli::viewer::prepare(
                         &path,
@@ -815,7 +827,7 @@ async fn async_main() {
                 }
                 if split || tab || pane.is_some() || screen.is_some() {
                     return Err(cli::CliError::Usage(
-                        "--split, --tab, --pane and --screen apply only to a file shown in a viewer pane"
+                        "--split, --tab, --pane and --screen apply only to a file or page shown in a viewer pane"
                             .into(),
                     ));
                 }

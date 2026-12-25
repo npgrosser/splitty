@@ -75,6 +75,8 @@ pub const TEMPLATE_NAMES: &str = "template-names-v1";
 pub const SCRATCHPAD_VERSIONS: &str = "scratchpad-versions-v1";
 /// The server anchors annotations and builds reviews on request.
 pub const VIEWER_REVIEWS: &str = "viewer-reviews-v1";
+/// Viewer panes name web pages (`page-panes`, Page Panes).
+pub const VIEWER_PAGES: &str = "viewer-pages-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -101,7 +103,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 15] = [
+const SESSION: [&str; 16] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -114,6 +116,7 @@ const SESSION: [&str; 15] = [
     TEMPLATE_NAMES,
     SCRATCHPAD_VERSIONS,
     VIEWER_REVIEWS,
+    VIEWER_PAGES,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

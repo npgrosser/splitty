@@ -616,6 +616,7 @@ mod tests {
             title: title.into(),
             text: String::new(),
             format: None,
+            page: false,
         }
     }
 

@@ -281,8 +281,24 @@ type ViewerSource =
    * `format` "markdown" renders it as a Markdown document; plain text without
    * it. `splitty review --text` sets it unless `--format text`; terminal
    * selections never do. Any other value rejects the op.
+   *
+   * With `page`, which servers with `viewer-pages-v1` write, the pane shows
+   * the web page at the address `text`; then `text` stays in snapshots, and
+   * `format` is absent. A client that does not know `page` shows the address.
    */
-  | { kind: "text"; title: string; text?: string; format?: "markdown" };
+  | { kind: "text"; title: string; text?: string; format?: "markdown"; page?: true };
+
+/**
+ * A document as `open_viewer` names it: as in the record, but a page is a kind
+ * of its own, which servers without `viewer-pages-v1` refuse. The server makes
+ * the record's title from the address: an absolute http or https URL with a
+ * host, without user name and password, at most 4096 bytes, and without
+ * spaces, backslashes and the characters that a file path must not have.
+ */
+type OpenedDocument =
+  | { kind: "file"; path: string }
+  | { kind: "text"; title: string; text?: string; format?: "markdown" }
+  | { kind: "page"; address: string };
 
 /**
  * A Session is a PTY process managed by the server.
@@ -1538,7 +1554,7 @@ interface SetScratchpadOp {
  * entry holds no splits, so beside a floating pane every placement is "tab".
  * Without `paneId`: the only pane of an empty root layout, else the right
  * half of a new horizontal split around the root layout. Without `newPaneId`,
- * a file a viewer pane of the screen already shows is not opened again: the
+ * a file or page a viewer pane of the screen already shows is not opened again: the
  * first such pane in layout order becomes its slot's active pane, its
  * `revision` rises by one, and a `paneId` that yields an origin becomes its
  * `originPaneId`. Any other document goes, whatever its placement, to the
@@ -1562,7 +1578,7 @@ interface OpenViewerOp {
   /** Default "right". */
   placement?: "right" | "left" | "above" | "below" | "tab";
   newPaneId?: string;
-  source: ViewerSource;
+  source: OpenedDocument;
   /** A text's working directory; absolute. */
   cwd?: string;
   /**
