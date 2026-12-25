@@ -20,7 +20,8 @@ presses Enter. The conversation on the terminal's screen receives it, whatever
 history the chat displays at that moment.
 
 - **Enter** sends, **Shift+Enter** starts a new line, and the button turns into
-  **Stop** while the agent works.
+  **Stop** while the agent works. A message that cannot go out yet waits in the
+  chat and says so. **Edit** below it takes it back into the composer.
 - A message to a working agent waits there for its turn, as in the terminal.
 - Commands work the same way. Type `/` for commands and skills, or `$` for
   Codex skills. Choosing a suggestion only edits the text. Sending `/model`
@@ -99,13 +100,13 @@ as text, so the chat cannot show it.
 A chat out of sight loads nothing. When you come back, it shows what it had, and
 what the agent wrote meanwhile follows a moment later. You can write at once:
 Enter sends as soon as Splitty has checked that the terminal still shows this
-conversation. If it shows another one, if you go to the terminal first or if the
-check takes longer than a minute, the message is not sent. The chat says so, and
-your text stays in the composer.
+conversation. If it shows another one, if the agent asks something, if you go to
+the terminal first or if the check takes longer than a minute, the message is
+not sent. The chat says so, and your text is in the composer again.
 
 When you move a Screen to another window, its chats keep what you have written,
-with the images. A message that was still waiting does not go out there by
-itself: press Enter again.
+with the images. A message that was still waiting is in the composer there: press
+Enter again. Where you had gone back to the terminal, you see it there as well.
 
 Images appear when the agent recorded them as attachments or results. Images
 the agent only looked at stay folded behind the image button of their group.

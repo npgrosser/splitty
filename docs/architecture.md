@@ -132,7 +132,8 @@ one-second intervals, and a stable revision allows reuse of a successful read.
 The status of a conversation does not wait for a long history: a first frame can
 come without its messages, and `history_read` says so. An older host leaves the
 field out. There an empty history counts as read two seconds after its
-conversation has shown up.
+conversation has shown up. A conversation counts as new only when the adapter is
+sure that it has no transcript. One out of reach is a `problem` in the frame.
 The frame also carries bounded observations: processes of a verified worker,
 subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
@@ -156,7 +157,9 @@ conversation the host is sure of. Names from a CLI pass a filter in the adapter.
 open chats reuse its catalog. The history is a cached view: typing, the caret
 and the sign of a working agent redraw only the composer. An optional model
 catalog permits a typed setting on a live Codex thread after fresh validation.
-All other settings are commands in the terminal.
+All other settings are commands in the terminal. The bar above a chat and above
+its terminal has several forms (`workspace/agent/fitting.rs`). The one with the
+most words that fits is drawn.
 
 **Opening and resting.** With `agents.openInChat`, each pane follows its agent
 (`Start` in `workspace/agent.rs`). An agent whose process has just started
@@ -170,22 +173,30 @@ a record is for a minute. All others are suspended, and the host reads nothing
 for them. The overview goes on to tell whether their agent runs. On return a
 chat may paint its last page at once and replaces it when the host has resolved
 the conversation again under the matching resume sequence. It knows nothing
-about the screen of its terminal any more. Until it has read that again, from a
-terminal that has all its output, the composer has the keyboard.
+about the screen of its terminal any more. Until the host has answered and the
+screen was read again, from a terminal that has all its output, the composer has
+the keyboard. A question gets it only after a look at the screen in the same
+step, and every change of the terminal is looked at while it has it.
 
-**Waiting messages.** Enter counts while an agent starts and while a chat is
-checked, and the message goes out later (`workspace/agent/held.rs`). It belongs
-to the conversation on display. A new one has no name, so frames carry the
-`process` of the CLI and the `age` of the conversation compared with it. Only a
-conversation without a record in the same process is the new one with its name.
-Everything else, a minute and the switch to the terminal give the message back
-to the composer with a notice.
+**Messages on their way.** Enter takes the words and images out of the composer
+at once (`workspace/agent/outgoing.rs`). The message stands in the chat with a
+ticket: the conversation on display, the process that showed it and the time.
+One check decides whether it goes, waits or comes back. A loop asks it, and
+typing asks it again in the same step as each key until the text has begun. So
+Enter counts while an agent starts and while a chat is checked. A new
+conversation has no name, so frames carry the `process` of the CLI and the `age`
+of the conversation compared with it. Only a conversation without a record in
+the same process is the new one with its name. Everything else, a question, a
+minute and the switch to the terminal give the message back to the composer with
+a notice, also when that is over a moment later. A message that the terminal has
+received stays in the chat until the history shows it.
 
 **Another window.** A terminal view goes to another window as it is
 (`windows.rs`). The panel of a chat is bound to its window by its input fields
 and tasks. So the old window leaves the drafts, their images and the messages
 without a record next to the terminal (`workspace/agent/moved.rs`), and the new
-one builds a panel from them. A message that waits does not go along.
+one builds a panel from them. A message that has not gone out is in the composer
+again. A terminal that was chosen instead of its chat stays one.
 
 **Older versions.** A desktop that never reports is an older one. The host links
 it only on certain evidence or its explicit choice, suggests a likely
