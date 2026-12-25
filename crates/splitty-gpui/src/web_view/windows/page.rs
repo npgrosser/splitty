@@ -47,6 +47,8 @@ pub(super) struct Visit {
     /// Where it wanted to go last and may not.
     refused: RefCell<Option<String>>,
     has_failed: Cell<bool>,
+    /// Whether anything has answered yet.
+    has_shown: Cell<bool>,
     /// The engine's number of the navigation that is under way.
     loading: Cell<Option<u64>>,
     pub(super) reports: Reports,
@@ -59,6 +61,7 @@ impl Visit {
             site: RefCell::new(site),
             refused: RefCell::default(),
             has_failed: Cell::new(false),
+            has_shown: Cell::new(false),
             loading: Cell::new(None),
             reports,
         }
@@ -74,8 +77,14 @@ impl Visit {
         self.site.replace(site.clone());
     }
 
-    pub(super) fn has_failed(&self) -> bool {
+    fn has_failed(&self) -> bool {
         self.has_failed.get()
+    }
+
+    /// Whether what is shown has not answered. The engine loads again only
+    /// what has.
+    pub(super) fn is_unanswered(&self) -> bool {
+        self.has_failed() || !self.has_shown.get()
     }
 
     fn event(&self, event: PageEvent) {
@@ -206,6 +215,7 @@ impl Shown {
                     args.IsErrorPage(&mut is_error)?;
                     known.has_failed.set(is_error.as_bool());
                     if !is_error.as_bool() {
+                        known.has_shown.set(true);
                         known.event(PageEvent::Answers(true));
                         let _ = known.reports.send(Report::Ready);
                     }

@@ -633,7 +633,7 @@ impl Shown {
             match (to, shows) {
                 (Go::Back, _) => engine.GoBack(),
                 (Go::Forward, _) => engine.GoForward(),
-                (Go::Again, Shows::Page(visit)) if visit.has_failed() => {
+                (Go::Again, Shows::Page(visit)) if visit.is_unanswered() => {
                     engine.Navigate(&HSTRING::from(visit.address()))
                 }
                 (Go::Again, _) => engine.Reload(),
