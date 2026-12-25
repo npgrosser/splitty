@@ -359,13 +359,11 @@ impl Workspace {
             };
             let is_kept = match endpoint(model, &view.route) {
                 Some(endpoint) => endpoint.pid() == panel.read(cx).pid,
-                None if is_to_come(model, &view.route) => {
-                    let loss = lost(model, &view.route);
+                None => missing(model, &view.route).is_some_and(|loss| {
                     panel.update(cx, |panel, cx| panel.lose_host(loss, cx));
                     // One that nobody has seen is made anew when it is wanted.
                     view.show_agent || panel.read(cx).has_drafts(cx)
-                }
-                None => false,
+                }),
             };
             if !is_kept {
                 view.show_agent = false;
@@ -414,8 +412,10 @@ impl Workspace {
             return;
         };
         let Some(endpoint) = endpoint(model, &view.route) else {
-            let loss = self::lost(model, &view.route);
-            return panel.update(cx, |panel, cx| panel.lose_host(loss, cx));
+            let loss = missing(model, &view.route);
+            return panel.update(cx, |panel, cx| {
+                loss.into_iter().for_each(|loss| panel.lose_host(loss, cx))
+            });
         };
         if panel.read(cx).pauses() {
             return;
@@ -450,23 +450,22 @@ impl PaneView {
     }
 }
 
-/// Whether a terminal that has no host to ask gets one again: its connection is
-/// lost, or the next one has not reached this terminal yet.
-fn is_to_come(model: &WindowWorkspace, route: &TerminalToken) -> bool {
+/// Why a terminal has no host that could be asked. None for one that has ended.
+pub(super) fn missing(model: &WindowWorkspace, route: &TerminalToken) -> Option<Loss> {
     let (token, id) = (route.source_token(), route.source_token().source_id());
     let source = model.source(id);
-    model.execution_token(id) != Some(token)
-        || source.is_some_and(|source| !source.session_ready(route.session_id()))
-}
-
-/// Why a terminal has no host that could be asked.
-fn lost(model: &WindowWorkspace, route: &TerminalToken) -> Loss {
-    let id = route.source_token().source_id();
-    match model.host(id).map(|host| host.status()) {
+    let is_there = source.is_none_or(|source| source.session_ready(route.session_id()));
+    if model.execution_token(id) == Some(token) && is_there {
+        // It is connected, but nobody there reads the conversations.
+        let unread = |s: &SourceWorkspace| model.host(id).is_some() && !s.reads_agents();
+        return source.filter(|s| unread(s)).map(|_| Loss::Helper);
+    }
+    // Its connection is lost, or the next one has not reached it yet.
+    Some(match model.host(id).map(|host| host.status()) {
         // The service of this computer is not started again.
         None | Some(SourceStatus::Offline) => Loss::Offline,
         Some(_) => Loss::Away,
-    }
+    })
 }
 
 #[cfg(all(test, feature = "ui-test-support"))]

@@ -258,6 +258,11 @@ impl Workspace {
                 continue;
             };
             let Some((endpoint, tab)) = self.agent_tab(view, cx) else {
+                let model = self.model.as_ref();
+                let missing = model.and_then(|model| link::missing(model, &view.route));
+                if missing == Some(link::Loss::Helper) {
+                    self.agents.known.remove(&view.agent_route);
+                }
                 continue;
             };
             if tab.shell.is_none() && tab.link.is_none() && !self.agents.open {
@@ -301,18 +306,19 @@ impl Workspace {
                 continue;
             };
             let (query, mut updates) = hub.index(query);
-            let reader = cx.spawn(async move |owner, cx| loop {
-                let closed = updates.changed().await.is_err();
-                let index = if closed {
-                    Arc::new(Index {
-                        failed: true,
-                        ..Default::default()
-                    })
-                } else {
-                    updates.borrow_and_update().clone()
-                };
-                if owner
-                    .update(cx, |this, cx| {
+            let reader = cx.spawn(async move |owner, cx| {
+                let mut closed = false;
+                while !closed {
+                    closed = updates.changed().await.is_err();
+                    let index = if closed {
+                        Arc::new(Index {
+                            failed: true,
+                            ..Default::default()
+                        })
+                    } else {
+                        updates.borrow_and_update().clone()
+                    };
+                    let noted = owner.update(cx, |this, cx| {
                         if let Some(sub) = this.agents.sources.get_mut(&source) {
                             sub.index = index;
                             this.note_agents(source);
@@ -323,12 +329,20 @@ impl Workspace {
                         if this.agents.sources.get(&source).is_some_and(asks) {
                             this.sync_agents(cx);
                         }
-                    })
-                    .is_err()
-                    || closed
-                {
-                    return;
+                    });
+                    if noted.is_err() {
+                        return;
+                    }
                 }
+                // Mostly another one follows at once and takes the place of this.
+                cx.background_executor().timer(SETTLES).await;
+                let _ = owner.update(cx, |this, cx| {
+                    let views = this.panes.values();
+                    for view in views.filter(|view| view.route.source_token() == source) {
+                        this.agents.known.remove(&view.agent_route);
+                    }
+                    cx.notify();
+                });
             });
             let settles = cx.spawn(async move |owner, cx| {
                 cx.background_executor().timer(SETTLES).await;

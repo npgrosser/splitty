@@ -605,7 +605,9 @@ fn letters(text: &str) -> String {
 
 /// Drop each message that the history shows, one record per message. A message
 /// goes to what the terminal shows, which may be another conversation by now.
-/// `used` keeps the records of earlier messages, whatever is on display since.
+/// Others can write there as well, so until it has gone out only its very text
+/// counts, and none that has pictures. `used` keeps the records of earlier
+/// messages, whatever is on display since.
 fn settle(
     pending: &mut Vec<Pending>,
     used: &mut HashSet<String>,
@@ -614,6 +616,13 @@ fn settle(
     let mut recorded = Vec::new();
     pending.retain(|p| {
         let sent = timestamp(p.entry.at.as_deref());
+        // Nobody can type a tab into the line.
+        let exact = |text: &str| typing::clean(text).trim().replace('\t', "    ");
+        let own = exact(&p.entry.text);
+        let same = |recorded: &str| {
+            Some(letters(recorded)) == p.text
+                && (p.sent.is_some() || p.photos.is_empty() && exact(recorded) == own)
+        };
         let found = entries.iter().find(|e| {
             let here = e.session == p.entry.session;
             let clocks = if here { CLOCKS * 24 } else { CLOCKS };
@@ -622,7 +631,7 @@ fn settle(
                 && at.zip(sent).map_or(here, |(at, sent)| at + clocks >= sent)
                 && !p.earlier.contains(&e.id)
                 && !used.contains(&e.id)
-                && Some(letters(&chat::claude_pastes(&e.text))) == p.text
+                && same(&chat::claude_pastes(&e.text))
         });
         let Some(entry) = found else { return true };
         used.insert(entry.id.clone());
@@ -702,8 +711,9 @@ pub(super) struct Panel {
     picture_files: picture::Files,
     /// Records of messages from here.
     settled: HashSet<String>,
-    /// Drafts with a message that may have arrived. They need a click until
-    /// they are sent or empty, even if a held Enter repeats the submit event.
+    /// What the terminal can have of a draft that was a message before. One
+    /// that may have arrived needs a click until it is sent or empty, even if a
+    /// held Enter repeats the submit event.
     doubtful: HashSet<Address>,
     compact: bool,
     problem: Option<SharedString>,
@@ -961,6 +971,13 @@ impl Panel {
         }
     }
 
+    /// Drop the messages that this history shows.
+    fn confirm(&mut self, frame: &Frame) {
+        for (id, entry) in settle(&mut self.pending, &mut self.settled, &frame.entries) {
+            self.media.recorded(&id, &entry);
+        }
+    }
+
     /// A new picture of the session from its agent host.
     fn receive(&mut self, next: Arc<Frame>, window: &mut Window, cx: &mut Context<Self>) {
         // Process samples change every second and concern the activity only.
@@ -977,9 +994,7 @@ impl Panel {
             self.seen = true;
         }
         let notice = self.settle_in(&next, window, cx);
-        for (id, entry) in settle(&mut self.pending, &mut self.settled, &next.entries) {
-            self.media.recorded(&id, &entry);
-        }
+        self.confirm(&next);
         if self.frame.target != next.target {
             self.live.unclear = None;
             self.settings = Default::default();
@@ -1636,7 +1651,7 @@ impl Panel {
                     }
                     Err(refusal) => {
                         this.problem = Some(match refusal {
-                            typing::Refusal::Gone => refusal.message().into(),
+                            typing::Refusal::Lost(typing::Left::Enter) => refusal.message().into(),
                             _ => "The terminal shows something else right now.".into(),
                         });
                     }
@@ -1807,7 +1822,7 @@ mod tests {
                 .iter()
                 .map(|id| (*id).to_owned())
                 .collect::<HashSet<_>>(),
-            sent: None,
+            sent: Some(std::time::Instant::now()),
             unconfirmed: false,
             photos: Vec::new(),
         };
@@ -1835,6 +1850,22 @@ mod tests {
         older.at = Some("2026-01-01T09:50:00Z".into());
         settle(&mut later, &mut used, &[older]);
         assert_eq!(later.len(), 1);
+
+        // Nobody else has it yet while it is typed or waits.
+        for (text, words, counts) in [
+            ("continue?", "Continue! ", false),
+            ("continue?", "continue?\n", true),
+            ("now here", "nowhere", false),
+            ("now  here", "now here", false),
+            ("now here", "[Image #1] now here", false),
+            ("a\tb", "a    b ", true),
+        ] {
+            let mut waits = vec![message(text, &[])];
+            waits[0].sent = None;
+            let record = entry("record", words, AuthorKind::Unknown);
+            settle(&mut waits, &mut HashSet::new(), &[record]);
+            assert_eq!(waits.is_empty(), counts, "{words}");
+        }
 
         // Marks that the CLIs add to attachments, references and pastes.
         for (sent, recorded) in [

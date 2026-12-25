@@ -31,6 +31,8 @@ const LOST: Duration = Duration::from_millis(600);
 const ACCEPT: Duration = Duration::from_millis(900);
 /// The CLIs move their cursor within a few milliseconds.
 const MOVE: Duration = Duration::from_millis(120);
+/// A CLI that was busy takes up all that has waited for it at once.
+const REST: Duration = Duration::from_millis(300);
 /// More rows than any message has that was typed here.
 const MAX_ROWS: usize = 1000;
 /// A completion menu can take the first Enter for itself.
@@ -44,10 +46,20 @@ pub(super) enum Write {
     Image(String),
 }
 
+/// What an attempt to send a message can have left in the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Left {
+    #[default]
+    Nothing,
+    /// The line has changed, or still will.
+    Keys,
+    /// Enter was pressed. It has arrived, or it still will.
+    Enter,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
-    /// Nothing was sent. It is not allowed, or not yet, or the connection has
-    /// ended before Enter. Then a part of the text can be in the line.
+    /// Nothing was typed. It is not allowed, or not yet.
     Early,
     /// Nothing was typed.
     NotReady,
@@ -55,20 +67,21 @@ pub(super) enum Refusal {
     Draft,
     /// The text may be in the line.
     Unsent,
-    /// The terminal is gone, or its connection, after Enter. What the line
-    /// shows on the next one can tell whether that has arrived.
-    Gone,
+    /// The terminal is gone, or its connection.
+    Lost(Left),
 }
 
 impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Early | Self::NotReady => {
+            Self::Early | Self::NotReady | Self::Lost(Left::Nothing) => {
                 "Not sent. The terminal shows something else right now."
             }
             Self::Draft => "Not sent. The terminal has text that was not sent yet.",
-            Self::Unsent => "Not sent. Check the input line in the terminal.",
-            Self::Gone => {
+            Self::Unsent | Self::Lost(Left::Keys) => {
+                "Not sent. Check the input line in the terminal."
+            }
+            Self::Lost(Left::Enter) => {
                 "The connection to the terminal was lost. Check the history before sending again."
             }
         }
@@ -229,8 +242,7 @@ struct Line<'a> {
     /// between. Once the text has begun it goes on.
     may: May<'a>,
     begun: Cell<bool>,
-    /// The CLI can have more by now than a part of a text in its line.
-    entered: Cell<bool>,
+    left: Cell<Left>,
     /// The connection that all of it goes over.
     connection: Cell<Option<u64>>,
 }
@@ -242,7 +254,7 @@ impl<'a> Line<'a> {
             cli,
             may,
             begun: Cell::new(false),
-            entered: Cell::new(false),
+            left: Cell::default(),
             connection: Cell::new(None),
         }
     }
@@ -260,12 +272,8 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// Without Enter the agent has nothing of it, and it can begin anew.
     fn lost(&self) -> Refusal {
-        match self.entered.get() {
-            true => Refusal::Gone,
-            false => Refusal::Early,
-        }
+        Refusal::Lost(self.left.get())
     }
 
     /// The time that counts between two looks. A host that does not answer can
@@ -327,6 +335,25 @@ impl<'a> Line<'a> {
         }
     }
 
+    /// The line is like this for a while without a break. A redraw can hide it
+    /// for a moment.
+    async fn stays(
+        &self,
+        cx: &mut AsyncApp,
+        wanted: impl Fn(&Prompt) -> bool,
+    ) -> Result<bool, Refusal> {
+        for _ in 0..3 {
+            self.until(LOST, cx, |p| p.is_some()).await?;
+            let other = |p: Option<&Prompt>| !p.is_some_and(&wanted);
+            match self.until(REST, cx, other).await? {
+                None => return Ok(self.read(cx)?.is_some_and(|p| wanted(&p))),
+                Some(Some(_)) => return Ok(false),
+                Some(None) => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// The line shows all that was typed so far, and more than `before`. The
     /// end of a repetitive text looks the same without its last part.
     async fn echoed(
@@ -359,7 +386,9 @@ impl<'a> Line<'a> {
     }
 
     fn write(&self, text: &str, paste: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
-        self.put(true, |terminal| terminal.type_text(text, paste), cx)
+        self.put(true, |terminal| terminal.type_text(text, paste), cx)?;
+        self.left.set(Left::Keys);
+        Ok(())
     }
 
     fn put(
@@ -382,35 +411,40 @@ impl<'a> Line<'a> {
         })
     }
 
-    /// Put unsent text aside where the CLI can bring it back, and return it.
-    /// What an earlier attempt has `left` goes for good.
-    async fn clear(&self, left: Option<&Typed>, cx: &mut AsyncApp) -> Result<Prompt, Refusal> {
-        let Some(mut prompt) = self.read(cx)? else {
-            return Err(Refusal::NotReady);
-        };
-        if prompt.open {
-            // The key for the end of the line moves the cursor behind a draft
-            // and leaves it in front of a hint.
-            self.press("e", true, cx)?;
-            let moved = |p: Option<&Prompt>| p.is_some_and(|p| !p.open);
-            self.until(MOVE, cx, moved).await?;
-            // The agent may be asking something by now.
-            prompt = self.read(cx)?.ok_or(Refusal::NotReady)?;
+    /// What is in the line, if there is one. A hint and a draft look the same
+    /// while the cursor is in front of them.
+    async fn look(&self, limit: Duration, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
+        let prompt = self.read(cx)?;
+        if !prompt.as_ref().is_some_and(Prompt::is_open) {
+            return Ok(prompt);
         }
+        // The key for the end of the line moves the cursor behind a draft and
+        // leaves it in front of a hint.
+        self.press("e", true, cx)?;
+        let moved = |p: Option<&Prompt>| p.is_some_and(|p| !p.is_open());
+        self.until(limit, cx, moved).await?;
+        // The agent may be asking something by now.
+        self.read(cx)
+    }
+
+    /// Put unsent text aside where the CLI can bring it back, and return it.
+    async fn clear(&self, cx: &mut AsyncApp) -> Result<Prompt, Refusal> {
+        let prompt = self.look(MOVE, cx).await?.ok_or(Refusal::NotReady)?;
+        self.put_aside(prompt, cx).await
+    }
+
+    async fn put_aside(&self, prompt: Prompt, cx: &mut AsyncApp) -> Result<Prompt, Refusal> {
         if prompt.is_empty() {
             return Ok(prompt);
         }
-        if self.cli == "claude" && left.is_some_and(|left| prompt.begins(left)) {
-            let wiped = self.wipe(prompt, cx).await?;
-            return wiped.then(Prompt::default).ok_or(Refusal::Draft);
-        }
         match self.cli {
-            // Stashed, and restored after the next message.
-            "claude" => self.press("s", true, cx)?,
+            // Stashed, and restored after the next message. There is room for one.
+            "claude" if !self.stashed(cx)? => self.press("s", true, cx)?,
             // Kept in the history. On an empty line this key would quit.
             "codex" => self.press("c", true, cx)?,
             _ => return Err(Refusal::Draft),
         }
+        self.left.set(Left::Keys);
         let empty = |p: Option<&Prompt>| p.is_some_and(Prompt::is_empty);
         if self.until(ACCEPT, cx, empty).await?.is_some() {
             Ok(prompt)
@@ -419,23 +453,20 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// Remove what Claude Code shows in its line, unless something else joins
-    /// it. This key takes one row at a time and leaves the agent alone.
-    async fn wipe(&self, mut shown: Prompt, cx: &mut AsyncApp) -> Result<bool, Refusal> {
-        for _ in 0..MAX_ROWS {
-            if shown.is_empty() {
-                return Ok(true);
-            }
-            self.press("u", true, cx)?;
-            let less = |p: Option<&Prompt>| p.is_some_and(|p| *p != shown);
-            self.until(MOVE, cx, less).await?;
-            match self.read(cx)? {
-                Some(next) if next.rest_of(&shown) => shown = next,
-                // Somebody types there, or the agent asks something.
-                _ => break,
-            }
-        }
-        Ok(false)
+    /// The line has this message once and goes on to do so, and nobody else has
+    /// sent it in the meantime.
+    async fn settles(&self, typed: &Typed, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        let alone = self.stays(cx, |p| p.has_once(typed)).await?;
+        let may = cx.update(|cx| (self.may)(true, cx));
+        (alone && may).then_some(()).ok_or(Refusal::Unsent)
+    }
+
+    /// The CLI gives its line back once it has taken a message. An Enter of a
+    /// lost connection can also still arrive, and nobody knows what another one
+    /// would meet after it. So nothing is pressed here.
+    async fn gave_way(&self, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        let free = self.stays(cx, Prompt::is_free).await?;
+        free.then_some(()).ok_or(Refusal::Unsent)
     }
 
     async fn enter(&self, typed: &Typed, aside: &Prompt, cx: &mut AsyncApp) -> Result<(), Refusal> {
@@ -445,7 +476,7 @@ impl<'a> Line<'a> {
         }
         let stashed = self.stashed(cx)?;
         self.press("enter", false, cx)?;
-        self.entered.set(true);
+        self.left.set(Left::Enter);
         if self.taken(typed, ACCEPT, cx).await? {
             return Ok(());
         }
@@ -483,45 +514,30 @@ impl<'a> Line<'a> {
     }
 }
 
-/// What the line shows of a message in the end.
-fn whole(writes: &[Write]) -> Typed {
-    let mut typed = Typed::default();
-    for write in writes {
-        match write {
-            Write::Text(text) => typed.text.push_str(text),
-            Write::Paste(text) => {
-                typed.text.push_str(text);
-                typed.pasted = true;
-            }
-            Write::Image(_) => typed.images += 1,
-        }
-    }
-    typed
-}
-
-/// Whether the CLI has taken a message whose Enter was pressed right before the
-/// connection ended. None where nobody can tell.
-pub(super) fn has_taken(line: &Prompt, writes: &[Write]) -> Option<bool> {
-    match line {
-        line if line.is_empty() => Some(true),
-        line if holds(line, &whole(writes)) => Some(false),
-        _ => None,
-    }
-}
-
-/// Types a message and presses Enter. After an earlier attempt its text, or
-/// the beginning of it, can stand in the line.
+/// Types a message and presses Enter. `left` is what an earlier attempt can have
+/// left in the terminal when its connection ended.
 pub(super) async fn deliver(
     terminal: &WeakEntity<Terminal>,
     cli: &str,
     writes: &[Write],
-    again: bool,
+    left: Left,
     may: May<'_>,
     cx: &mut AsyncApp,
 ) -> Result<(), Refusal> {
     let line = Line::new(terminal, cli, may);
-    let left = again.then(|| whole(writes));
-    let aside = line.clear(left.as_ref(), cx).await?;
+    // After a loss a redraw can hide the line for a moment, and there is time to
+    // wait for the cursor.
+    let (again, limit, hidden) = match left {
+        Left::Nothing => (false, MOVE, Refusal::NotReady),
+        Left::Keys => (true, ACCEPT, Refusal::Early),
+        Left::Enter => return line.gave_way(cx).await,
+    };
+    let found = line.look(limit, cx).await?.ok_or(hidden)?;
+    if again && !found.is_empty() {
+        // It can be a part of the message, and as well anything else.
+        return Err(Refusal::Unsent);
+    }
+    let aside = line.put_aside(found.clone(), cx).await?;
     let mut typed = Typed::default();
     let mut shown = Prompt::default();
     for write in writes {
@@ -553,11 +569,12 @@ pub(super) async fn deliver(
             }
         }
     }
-    match line.enter(&typed, &aside, cx).await {
-        // The same words were there before, and can be back.
-        Err(Refusal::Gone) if holds(&aside, &typed) => Err(Refusal::Unsent),
-        sent => sent,
+    // The first attempt can still arrive as well, and a draft can stand behind a
+    // cursor that moves late.
+    if again || found.hides(&typed) {
+        line.settles(&typed, cx).await?;
     }
+    line.enter(&typed, &aside, cx).await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,14 +602,14 @@ pub(super) async fn take_back(
         .map(|from| Typed::joined(&waiting[from..]))
         .collect::<Vec<_>>();
     let found = |p: Option<&Prompt>| p.and_then(|p| queues.iter().position(|q| p.shows(q)));
-    line.clear(None, cx).await?;
+    line.clear(cx).await?;
     // The messages can be in the line from here on.
     line.begun.set(true);
-    line.entered.set(true);
+    line.left.set(Left::Enter);
     line.press("up", false, cx)?;
     let shown = line.until(ACCEPT, cx, |p| found(p).is_some()).await?;
     let shown = shown.flatten();
-    let Some((from, shown)) = found(shown.as_ref()).zip(shown) else {
+    let Some((from, mut shown)) = found(shown.as_ref()).zip(shown) else {
         let empty = line.read(cx)?.is_none_or(|p| p.is_empty());
         return Ok(if empty {
             Returned::Nothing
@@ -600,11 +617,26 @@ pub(super) async fn take_back(
             Returned::Other
         });
     };
-    // From the first key on, only the composer has the whole messages.
-    Ok(match line.wipe(shown, cx).await {
-        Ok(true) => Returned::From(from),
-        _ => Returned::Partly(from),
-    })
+    // This key removes one row at a time and leaves the agent alone. From the
+    // first one on, only the composer has the whole messages.
+    for _ in 0..MAX_ROWS {
+        if shown.is_empty() {
+            return Ok(Returned::From(from));
+        }
+        if line.press("u", true, cx).is_err() {
+            break;
+        }
+        let less = |p: Option<&Prompt>| p.is_some_and(|p| *p != shown);
+        if line.until(MOVE, cx, less).await.is_err() {
+            break;
+        }
+        match line.read(cx) {
+            Ok(Some(next)) if next.rest_of(&shown) => shown = next,
+            // Somebody types there, or the agent asks something.
+            _ => break,
+        }
+    }
+    Ok(Returned::Partly(from))
 }
 
 /// Let Claude Code take up what waits. Whether anything did. It takes a text in
@@ -624,7 +656,7 @@ pub(super) async fn send_now(
         Some(prompt::Offer::WithDraft) => return Err(Refusal::Draft),
         Some(prompt::Offer::Free) => line.press("enter", true, cx)?,
     }
-    line.entered.set(true);
+    line.left.set(Left::Enter);
     // Without an input line the screen says nothing: it can be a redraw, or a
     // question of the agent, which stays.
     let mut waited = Duration::ZERO;
@@ -656,7 +688,7 @@ pub(super) async fn press_empty(
     cx: &mut AsyncApp,
 ) -> Result<(), Refusal> {
     let line = Line::new(&terminal, cli, &|_, _| true);
-    line.clear(None, cx).await?;
+    line.clear(cx).await?;
     line.press(key, false, cx)
 }
 

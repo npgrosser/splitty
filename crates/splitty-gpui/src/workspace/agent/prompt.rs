@@ -16,11 +16,13 @@ pub(super) struct Prompt {
     shell: bool,
     /// The beginning of the text can be out of sight.
     cut: bool,
+    /// Its end is.
+    more: bool,
     /// Rows that the CLI counts above the visible part.
     above: usize,
-    /// The cursor is at the start, with text behind it. That is a hint or a
+    /// The cursor is at the start, in front of this text. That is a hint or a
     /// draft, and looks the same.
-    pub open: bool,
+    behind: String,
     /// Characters before the cursor while it is in the first row.
     before: Option<usize>,
 }
@@ -36,9 +38,23 @@ impl Prompt {
 
     /// The cursor waits at the start of these rows.
     fn start<'a>(shell: bool, text: impl IntoIterator<Item = &'a str>) -> Self {
+        let rows = text.into_iter().map(str::trim);
+        let rows = rows.filter(|row| !row.is_empty()).collect::<Vec<_>>();
         let mut prompt = Self::new(shell, String::new());
-        prompt.open = text.into_iter().any(|row| !row.trim().is_empty());
+        if rows != [EDIT_HINT] {
+            prompt.behind = rows.join("\n");
+        }
         prompt
+    }
+
+    /// The cursor is in front of a hint or a draft.
+    pub fn is_open(&self) -> bool {
+        !self.behind.is_empty()
+    }
+
+    fn more(mut self, more: bool) -> Self {
+        self.more = more;
+        self
     }
 
     /// Without a count, any line of some height can be the end of a longer text.
@@ -59,12 +75,19 @@ impl Prompt {
             && (plain(&self.draft) && plain(&typed.text) || exact())
     }
 
-    /// This text, or its beginning, is all that is in sight.
-    pub fn begins(&self, typed: &Typed) -> bool {
-        let (shown, attached) = signs(&self.draft);
-        let (all, named) = signs(typed.text.trim_start());
-        let part = attached <= typed.images + named && all.starts_with(&shown);
-        self.shows(typed) || !self.cut && !self.shell && part
+    /// The line shows all of this text and nothing else. For `holds` its end is
+    /// enough, or the mark of any paste, and two of the same emoji are one.
+    pub fn has_once(&self, typed: &Typed) -> bool {
+        let (shown, all) = (signs(&self.draft).0, signs(&typed.text).0);
+        let own = all.strip_prefix(SHELL).filter(|_| self.shell);
+        let whole = !self.cut && !self.more && !self.is_open();
+        whole && holds(self, typed) && shown == own.unwrap_or(&all)
+    }
+
+    /// The text behind the cursor can be this one, the beginning of it, or more.
+    pub fn hides(&self, typed: &Typed) -> bool {
+        let (behind, all) = (signs(&self.behind).0, signs(&typed.text).0);
+        self.is_open() && (all.starts_with(&behind) || behind.starts_with(&all))
     }
 
     /// What is left after some of the text was removed at its end.
@@ -76,7 +99,15 @@ impl Prompt {
     pub fn is_empty(&self) -> bool {
         self.draft.is_empty() && !self.shell
     }
+
+    /// Certainly empty, also behind the cursor and out of sight.
+    pub fn is_free(&self) -> bool {
+        self.is_empty() && !self.is_open() && !self.more
+    }
 }
+
+/// Stands in the empty line of Claude Code while messages wait.
+const EDIT_HINT: &str = "Press up to edit queued messages";
 
 /// None for a CLI whose input line is not known. A visible cursor alone could
 /// also be that of the shell after the CLI has ended.
@@ -110,7 +141,7 @@ pub(super) fn offer(screen: &Screen) -> Option<Offer> {
     // The line is empty where the cursor waits at the start of the only row,
     // with nothing behind it but the hint for this state.
     let text = screen.rows[line].strip_prefix('❯').map(str::trim);
-    let empty = matches!(text, Some("" | "Press up to edit queued messages"));
+    let empty = matches!(text, Some("" | EDIT_HINT));
     let only = screen.rows.get(line + 1).is_some_and(|row| border(row))
         && above.last().is_some_and(|row| scrolled(row, '↑').is_none());
     Some(if empty && only && col <= 2 {
@@ -201,6 +232,7 @@ fn boxed(screen: &Screen, marker: char) -> Option<Prompt> {
     let rows = &screen.rows;
     let end =
         (row + 1..rows.len()).find(|y| border(&rows[*y]) || scrolled(&rows[*y], '↓').is_some())?;
+    let more = !border(&rows[end]);
     let mut first = row;
     let mut hidden = None;
     let sign = loop {
@@ -222,7 +254,7 @@ fn boxed(screen: &Screen, marker: char) -> Option<Prompt> {
         let line = &rows[first][sign.len_utf8()..];
         let rest = rows[first + 1..end].iter().map(String::as_str);
         let text = std::iter::once(line).chain(rest);
-        return Some(Prompt::start(sign == SHELL, text));
+        return Some(Prompt::start(sign == SHELL, text).more(more));
     }
     let text = &rows[first];
     let line = sign.map_or_else(
@@ -240,7 +272,7 @@ fn boxed(screen: &Screen, marker: char) -> Option<Prompt> {
     let mut prompt = Prompt::new(sign == Some(SHELL), draft).cut(hidden.is_some());
     prompt.above = hidden.unwrap_or(0);
     prompt.before = (row == first).then(|| col.saturating_sub(2));
-    Some(prompt)
+    Some(prompt.more(more))
 }
 
 fn join<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a String>) -> String {
@@ -306,7 +338,7 @@ fn indented(screen: &Screen, marker: char) -> Option<Prompt> {
     if first == row && col <= at + 2 {
         let text = (first..=last).map(|y| part(y, at + 1)).collect::<Vec<_>>();
         let text = text.iter().map(String::as_str);
-        return Some(Prompt::start(sign == Some(SHELL), text));
+        return Some(Prompt::start(sign == Some(SHELL), text).more(down.is_some()));
     }
     let shown = |y: usize, at: usize| {
         let row = [up.filter(|_| y == first), down.filter(|_| y == last)];
@@ -318,7 +350,7 @@ fn indented(screen: &Screen, marker: char) -> Option<Prompt> {
     let draft = join(line.strip_prefix(' ').unwrap_or(&line), &rest);
     let mut prompt = Prompt::new(sign == Some(SHELL), draft).cut(cut);
     prompt.before = (row == first).then(|| col.saturating_sub(at + 2));
-    Some(prompt)
+    Some(prompt.more(down.is_some()))
 }
 
 /// Rows from the upper border of a dialog to the end of the screen. Claude
@@ -383,7 +415,7 @@ fn emoji(c: char) -> bool {
 }
 
 /// All visible signs, and the number of attachments. Rows are wrapped anywhere,
-/// and terminals drop signs without a width.
+/// terminals drop signs without a width, and a CLI may compose letters.
 fn signs(text: &str) -> (String, usize) {
     let (mut plain, mut images) = (String::new(), 0);
     let mut rest = text;
@@ -407,17 +439,22 @@ fn signs(text: &str) -> (String, usize) {
             || sparkle(c)
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}')
     };
-    // A CLI may compose letters and take emoji apart. Any of those are alike.
     let composed = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&plain);
-    let mut signs = String::with_capacity(composed.len());
-    for c in composed.chars().filter(|c| !hidden(*c)) {
+    let signs = composed.chars().filter(|c| !hidden(*c)).collect();
+    (signs, images)
+}
+
+/// A CLI may take emoji apart, so any of those are alike.
+fn alike(signs: &str) -> String {
+    let mut result = String::with_capacity(signs.len());
+    for c in signs.chars() {
         if !emoji(c) {
-            signs.push(c);
-        } else if !signs.ends_with('\u{fffd}') {
-            signs.push('\u{fffd}');
+            result.push(c);
+        } else if !result.ends_with('\u{fffd}') {
+            result.push('\u{fffd}');
         }
     }
-    (signs, images)
+    result
 }
 
 /// The line holds this text and nothing else. A command can have a hint behind
@@ -429,6 +466,7 @@ pub(super) fn holds(prompt: &Prompt, typed: &Typed) -> bool {
     }
     let (shown, attached) = signs(&prompt.draft);
     let (all, named) = signs(text);
+    let (shown, all) = (alike(&shown), alike(&all));
     let all = if prompt.shell {
         &all[SHELL.len_utf8()..]
     } else {
@@ -480,6 +518,57 @@ mod tests {
     }
 
     const LINE: &str = "────────────────────────────────";
+
+    /// With the cursor in front of it a text looks like a hint, except the one
+    /// that everybody knows.
+    #[test]
+    fn a_line_is_free_only_without_any_text() {
+        const MORE: &str = "──────── ↓ 2 more ──────────────";
+        for (row, end, free, hides) in [
+            ("❯", LINE, true, false),
+            ("❯\u{a0}Press up to edit queued messages", LINE, true, false),
+            ("❯", MORE, false, false),
+            ("❯\u{a0}go on", LINE, false, true),
+            ("❯\u{a0}go", LINE, false, true),
+            ("❯\u{a0}go on there", LINE, false, true),
+            ("❯\u{a0}private", LINE, false, false),
+        ] {
+            let line = find("claude", &screen(&[LINE, row, end], (2, 1), true)).unwrap();
+            assert!(line.is_empty());
+            assert_eq!(line.is_free(), free, "{row} {end}");
+            assert_eq!(line.hides(&text("go on")), hides, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_more_than_a_text_does_not_have_it_once() {
+        let line = |draft: &str| Prompt::new(false, draft.into());
+        let long = "the same words again and again";
+        for (line, typed, once) in [
+            (line("go on"), "go on", true),
+            (line("go\n on"), "go on", true),
+            (line("go ongo on"), "go on", false),
+            (line("👍"), "👍", true),
+            (line("👍👍"), "👍", false),
+            (line("go on").more(true), "go on", false),
+            (line("/model opus"), "/model", false),
+            (Prompt::new(true, "ls".into()), "!ls", true),
+            (Prompt::new(true, "lsls".into()), "!ls", false),
+            (Prompt::start(true, [""]), "!", true),
+            (Prompt::start(true, ["private"]), "!", false),
+            (line(long), long, true),
+            (line(long).cut(true), long, false),
+        ] {
+            assert_eq!(line.has_once(&text(typed)), once, "{typed}");
+        }
+        let paste = Typed {
+            pasted: true,
+            ..text(long)
+        };
+        assert!(line(long).has_once(&paste));
+        // Any other paste has such a mark as well.
+        assert!(!line("[Pasted text #1 +18 lines]").has_once(&paste));
+    }
 
     #[test]
     fn claude_offers_to_send_only_below_what_waits() {

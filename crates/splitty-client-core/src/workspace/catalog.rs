@@ -987,6 +987,11 @@ impl SourceWorkspace {
         ))
     }
 
+    /// Whether somebody reads the conversations of agents on this host.
+    pub fn reads_agents(&self) -> bool {
+        self.remote_agents.is_some()
+    }
+
     /// Whether the host can start agents, also while it is away.
     pub fn offers_agents(&self) -> bool {
         let agents = self.remote_agents.as_ref();

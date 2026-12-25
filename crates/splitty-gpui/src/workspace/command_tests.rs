@@ -756,8 +756,8 @@ fn agent_view_preserves_the_terminal_and_does_not_forward_keys() {
 /// sends it on Enter and gives way to dialogs. Claude Code unless `codex`.
 #[derive(Default)]
 pub(super) struct Cli {
-    codex: bool,
-    marker: Option<char>,
+    pub(super) codex: bool,
+    pub(super) marker: Option<char>,
     pub(super) draft: String,
     pub(super) stash: String,
     pub(super) sent: Vec<String>,
@@ -767,7 +767,10 @@ pub(super) struct Cli {
     surprise: Option<&'static str>,
     calm: usize,
     /// The cursor is in front of the draft.
-    home: bool,
+    pub(super) home: bool,
+    /// Claude Code shows only the last rows of a long draft and counts the others.
+    pub(super) height: Option<usize>,
+    pub(super) has_quit: bool,
     /// Messages wait here while the agent works.
     queue: Option<Vec<String>>,
     /// Somebody types this after the first row was removed.
@@ -777,7 +780,9 @@ pub(super) struct Cli {
 impl Cli {
     pub(super) fn screen(&self) -> String {
         let rule = "─".repeat(40);
-        let line = self.draft.replace('\n', "\r\n  ");
+        let rows = self.draft.split('\n').collect::<Vec<_>>();
+        let above = self.height.map_or(0, |n| rows.len().saturating_sub(n));
+        let line = rows[above..].join("\r\n  ");
         let home = if self.home { "\r\x1b[2C" } else { "" };
         let kept = match self.stash.is_empty() {
             true => "",
@@ -795,9 +800,12 @@ impl Cli {
                 format!("\x1b[2J\x1b[H{rule}\r\n {dialog}\r\n ❯ 1. Yes\r\n   2. No\x1b[3;2H")
             }
             None => {
-                let marker = self.marker.unwrap_or('❯');
+                let (marker, edge) = match above {
+                    0 => (self.marker.unwrap_or('❯'), rule.clone()),
+                    _ => (' ', format!("── ↑ {above} more {rule}")),
+                };
                 format!(
-                    "\x1b[2J\x1b[H{waits}{kept}{rule}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
+                    "\x1b[2J\x1b[H{waits}{kept}{edge}\r\n{marker}\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\x1b8{home}"
                 )
             }
         }
@@ -845,7 +853,9 @@ impl Cli {
                     .truncate(start - usize::from(at_start && start > 0));
                 self.draft.push_str(self.typed.take().unwrap_or_default());
             }
+            b"\x13" if self.draft.is_empty() => self.draft = std::mem::take(&mut self.stash),
             b"\x13" => self.stash = std::mem::take(&mut self.draft),
+            b"\x03" => self.has_quit = std::mem::take(&mut self.draft).is_empty(),
             [first, ..] if *first >= 0x20 || *first == b'\n' => {
                 self.draft.push_str(std::str::from_utf8(bytes).unwrap())
             }

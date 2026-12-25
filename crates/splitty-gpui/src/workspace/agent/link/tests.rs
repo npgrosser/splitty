@@ -8,7 +8,7 @@ use crate::workspace::{Command, WorkerCommand, Workspace};
 use gpui_kit::{Entity, VisualTestContext, WindowVisibility};
 use splitty_client_core::appearance::test_support::{settings_snapshot, Availability};
 use splitty_client_core::native_workspace::{FileUpdate, Update};
-use splitty_client_core::workspace::{SourceId, WindowId, WindowWorkspace};
+use splitty_client_core::workspace::{SourceId, SourceToken, WindowId, WindowWorkspace};
 use worker::{Frame, Hub, Index, Request, Row, Script, Shown, View};
 
 /// The shell of the terminal.
@@ -179,7 +179,7 @@ impl Lab {
         self.model.ui_test_reached(self.id).unwrap();
         let (hub, script) = Hub::scripted();
         self.script = Some(script);
-        self.model.ui_test_agents(self.id, hub);
+        self.model.ui_test_agents(self.id, Some(hub));
     }
 
     fn tell_screens(&mut self) {
@@ -223,6 +223,22 @@ impl Lab {
         assert_eq!(self.host.as_ref().unwrap().shell, Some(SHELL));
     }
 
+    /// The terminal has another CLI than Claude Code.
+    fn runs(&mut self, cli: &str, window: &mut VisualTestContext, terminal: &Entity<Terminal>) {
+        let session = &mut self.frame.sessions[0];
+        session.address = Address::new(cli, "chat").unwrap();
+        (session.backend, session.id) = (cli.into(), "chat".into());
+        self.frame.entries.clear();
+        found(&mut self.frame);
+        match cli {
+            "codex" => self.cli.codex = true,
+            _ => self.cli.marker = Some('>'),
+        }
+        self.cli.paint(window, terminal);
+        self.answers(window, |_| {});
+        pass(window, 500);
+    }
+
     /// What was typed into the terminal and has not arrived yet.
     fn typed(&mut self) -> Vec<Vec<u8>> {
         let sent = std::iter::from_fn(|| self.commands.try_recv().ok());
@@ -257,6 +273,14 @@ impl Lab {
         }
         others
     }
+}
+
+/// The CLI is about to draw its screen again.
+fn clear(window: &mut VisualTestContext, terminal: &Entity<Terminal>) {
+    window.update(|_, cx| {
+        let gone = b"\x1b[2J\x1b[H";
+        terminal.update(cx, |terminal, cx| terminal.feed(gone, false, cx));
+    });
 }
 
 fn shows(window: &mut VisualTestContext, selector: &'static str) -> bool {
@@ -390,33 +414,45 @@ fn a_chat_asks_the_next_connection_for_what_its_user_has_chosen() {
 
 /// What reads the conversations of a host is a part of the connection. It can
 /// end before the window hears that the connection has, so the chat waits a
-/// moment. After that nobody follows until the next connection.
+/// moment, unless the connection has given it up. After that nobody follows
+/// until the next one.
 #[test]
 fn a_chat_says_that_its_host_reads_no_conversations_any_more() {
-    with_view(|window, view| {
-        let mut lab = Lab::open(window, &view);
-        let chat = lab.chat(window, &view).unwrap();
-        let missing = "agent-state-Not up to date";
-        (lab.script, lab.host) = (None, None);
-        pass(window, 0);
-        window.simulate_keystrokes("h i enter");
-        pass(window, 900);
-        assert!(!shows(window, missing));
-        assert_eq!(words(window, &chat), Default::default());
-        pass(window, 200);
-        assert!(shows(window, missing) && shows(window, "agent-body-answer"));
-        assert!(
-            !shows(window, "agent-try-again"),
-            "there is nothing to start"
-        );
-        let notice = "Not sent. Chat history is unavailable. The terminal works.";
-        assert_eq!(words(window, &chat), ("hi".into(), notice.into()));
-        lab.lose(window, &view);
-        lab.comes_back(window, &view);
-        lab.answers(window, |_| {});
-        assert!(shows(window, "agent-state-Ready"));
-        assert_eq!(words(window, &chat), ("hi".into(), "".into()));
-    });
+    for given_up in [false, true] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let chat = lab.chat(window, &view).unwrap();
+            let missing = "agent-state-Not up to date";
+            if given_up {
+                window.simulate_keystrokes("h i");
+                lab.model.ui_test_agents(lab.id, None);
+                lab.show(window, &view);
+                assert!(shows(window, missing));
+                window.simulate_keystrokes("enter");
+            } else {
+                (lab.script, lab.host) = (None, None);
+                pass(window, 0);
+                window.simulate_keystrokes("h i enter");
+                pass(window, 900);
+                assert!(!shows(window, missing));
+                assert_eq!(words(window, &chat), Default::default());
+                pass(window, 200);
+            }
+            assert_eq!(lab.chat(window, &view), Some(chat.clone()));
+            assert!(shows(window, missing) && shows(window, "agent-body-answer"));
+            assert!(
+                !shows(window, "agent-try-again"),
+                "there is nothing to start"
+            );
+            let notice = "Not sent. Chat history is unavailable. The terminal works.";
+            assert_eq!(words(window, &chat), ("hi".into(), notice.into()));
+            lab.lose(window, &view);
+            lab.comes_back(window, &view);
+            lab.answers(window, |_| {});
+            assert!(shows(window, "agent-state-Ready"));
+            assert_eq!(words(window, &chat), ("hi".into(), "".into()));
+        });
+    }
 }
 
 /// Enter counts while the host is away. The message goes out once, after the
@@ -519,53 +555,106 @@ fn a_message_for_an_absent_host_goes_out_while_nobody_looks() {
     });
 }
 
+type Upload = (Option<SourceToken>, Uuid);
+
+/// The pictures that the window sends to the host.
+fn uploads(commands: Vec<WorkerCommand>) -> Vec<Upload> {
+    let ids = commands.iter().filter_map(|command| match command.kind() {
+        Command::StoreFiles { request_id, .. } => Some((command.source_token(), *request_id)),
+        _ => None,
+    });
+    ids.collect()
+}
+
+fn send_a_picture(window: &mut VisualTestContext) {
+    copy_picture(window);
+    window.simulate_keystrokes("secondary-v");
+    pass(window, 0);
+    window.simulate_keystrokes("h i enter");
+}
+
+/// The host has the one picture of this message.
+fn stores(window: &mut VisualTestContext, view: &Entity<Workspace>, upload: &[Upload]) {
+    let [(Some(source), request_id)] = *upload else {
+        panic!("one upload: {upload:?}");
+    };
+    update(window, view, |w, window, cx| {
+        let paths = vec!["/tmp/a.png".into()];
+        let stored = FileUpdate::Stored {
+            source,
+            request_id,
+            paths,
+        };
+        w.file_update(stored, window, cx);
+    });
+}
+
 /// They would not reach the host any sooner.
 #[test]
 fn the_pictures_of_a_message_wait_for_its_host() {
-    with_view(|window, view| {
-        let uploads = |commands: Vec<WorkerCommand>| {
-            let ids = commands.iter().filter_map(|command| match command.kind() {
-                Command::StoreFiles { request_id, .. } => {
-                    Some((command.source_token(), *request_id))
-                }
-                _ => None,
-            });
-            ids.collect::<Vec<_>>()
-        };
-        let mut lab = Lab::open(window, &view);
-        lab.lose(window, &view);
-        copy_picture(window);
-        window.simulate_keystrokes("secondary-v");
-        pass(window, 0);
-        window.simulate_keystrokes("h i enter");
-        assert_eq!(uploads(lab.run(window, &view)), []);
-        assert!(shows(window, "agent-pending"));
-        pass(window, 30_000);
-        lab.comes_back(window, &view);
-        assert_eq!(uploads(lab.run(window, &view)), []);
-        lab.answers(window, |_| {});
-        let upload = uploads(lab.run(window, &view));
-        let [(Some(source), request_id)] = upload[..] else {
-            panic!("one upload: {upload:?}");
-        };
-        assert_eq!(Some(source), lab.model.execution_token(lab.id));
-        // Its minute stands still until they are there.
-        pass(window, 50_000);
-        lab.run(window, &view);
-        assert!(lab.cli.keys.is_empty(), "it does not go without them");
-        update(window, &view, |w, window, cx| {
-            let paths = vec!["/tmp/a.png".into()];
-            let stored = FileUpdate::Stored {
-                source,
-                request_id,
-                paths,
-            };
-            w.file_update(stored, window, cx);
+    for while_away in [true, false] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            lab.lose(window, &view);
+            if while_away {
+                send_a_picture(window);
+                assert_eq!(uploads(lab.run(window, &view)), []);
+                assert!(shows(window, "agent-pending"));
+                pass(window, 30_000);
+            }
+            lab.comes_back(window, &view);
+            if !while_away {
+                send_a_picture(window);
+            }
+            let unconfirmed = uploads(lab.run(window, &view));
+            assert_eq!(unconfirmed, [], "nobody has confirmed it");
+            lab.answers(window, |_| {});
+            let upload = uploads(lab.run(window, &view));
+            assert_eq!(upload.len(), 1);
+            assert_eq!(upload[0].0, lab.model.execution_token(lab.id));
+            // Its minute stands still until they are there.
+            pass(window, 50_000);
+            lab.run(window, &view);
+            assert!(lab.cli.keys.is_empty(), "it does not go without them");
+            stores(window, &view, &upload);
+            assert_eq!(uploads(lab.run(window, &view)), []);
+            assert_eq!(lab.cli.keys[0], b"\x1b[200~/tmp/a.png\x1b[201~");
+            assert_eq!(lab.cli.sent, ["[Image #1] hi"]);
         });
-        assert_eq!(uploads(lab.run(window, &view)), []);
-        assert_eq!(lab.cli.keys[0], b"\x1b[200~/tmp/a.png\x1b[201~");
-        assert_eq!(lab.cli.sent, ["[Image #1] hi"]);
-    });
+    }
+}
+
+/// The host has the picture, but the CLI may not.
+#[test]
+fn a_message_with_a_picture_begins_anew_in_an_empty_line() {
+    for arrives in [false, true] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let chat = lab.chat(window, &view).unwrap();
+            send_a_picture(window);
+            let upload = uploads(lab.run(window, &view));
+            stores(window, &view, &upload);
+            pass(window, 100);
+            let picture = b"\x1b[200~/tmp/a.png\x1b[201~";
+            let typed = lab.typed();
+            assert_eq!(typed, [picture]);
+            if arrives {
+                lab.cli.take(&typed[0]);
+            }
+            lab.lose(window, &view);
+            lab.comes_back(window, &view);
+            lab.answers(window, |_| {});
+            lab.cli.keys.clear();
+            assert_eq!(uploads(lab.run(window, &view)), [], "the host has it");
+            if arrives {
+                assert!(lab.cli.keys.is_empty());
+                assert_eq!(words(window, &chat).1, UNSENT);
+            } else {
+                assert_eq!(lab.cli.keys, [&picture[..], b" hi", b"\r"]);
+                assert_eq!(lab.cli.sent, ["[Image #1] hi"]);
+            }
+        });
+    }
 }
 
 /// The terminal behind the chat is a click away, also while the host is.
@@ -595,12 +684,22 @@ fn a_chat_and_its_terminal_change_places_while_their_host_is_away() {
 /// message is in the composer again.
 #[test]
 fn a_message_for_an_absent_host_comes_back_when_something_has_changed() {
-    for change in ["conversation", "process", "question", "late", "offline"] {
+    let changes = ["conversation", "process", "question", "late", "offline"];
+    let begun = [false, true].map(|begun| changes.map(|change| (change, begun)));
+    for (change, begun) in begun.into_iter().flatten() {
         with_view(|window, view| {
             let mut lab = Lab::open(window, &view);
             let chat = lab.chat(window, &view).unwrap();
-            lab.lose(window, &view);
+            if !begun {
+                lab.lose(window, &view);
+            }
             window.simulate_keystrokes("h i enter");
+            if begun {
+                pass(window, 100);
+                assert_eq!(lab.typed(), [b"hi"]);
+                lab.lose(window, &view);
+                pass(window, 100);
+            }
             assert_eq!(words(window, &chat), Default::default());
             match change {
                 "late" => pass(window, 60_000),
@@ -643,83 +742,221 @@ fn a_message_for_an_absent_host_comes_back_when_something_has_changed() {
                 lab.answers(window, |_| {});
                 assert_eq!(words(window, &chat), ("hi".into(), "".into()));
             }
+            if change == "late" {
+                lab.comes_back(window, &view);
+                lab.answers(window, |_| {});
+                window.simulate_keystrokes("enter");
+                lab.run(window, &view);
+                // A part of one that had begun can stand in the line.
+                let sent = if begun { &[][..] } else { &["hi"] };
+                assert_eq!(lab.cli.sent, sent, "Enter alone");
+            }
         });
     }
 }
 
-/// Without Enter nobody has a message, whatever has arrived of it. It begins
-/// anew after the return, and what stands of it in the line goes before that.
+const UNSENT: &str = "Not sent. Check the input line in the terminal.";
+
+/// Into an empty line a message is typed once more. Nobody can tell whose text
+/// another line holds, so then it comes back, and it is up to its user.
 #[test]
-fn a_message_whose_connection_ends_before_enter_goes_out_after_the_return() {
-    for arrives in ["nothing", "its beginning", "all of it", "nothing, at once"] {
+fn a_message_whose_connection_ends_before_enter_needs_an_empty_line() {
+    let long = "It has two parts. ".repeat(9);
+    for (cli, line) in [
+        ("claude", "empty"),
+        ("claude", "empty, at once"),
+        ("claude", "empty, and hidden at first"),
+        ("codex", "empty"),
+        ("agy", "empty"),
+        ("claude", "the beginning"),
+        ("claude", "all of it"),
+        ("claude", "a draft of somebody"),
+        ("claude", "a draft behind a slow cursor"),
+    ] {
         with_view(|window, view| {
             let mut lab = Lab::open(window, &view);
             let chat = lab.chat(window, &view).unwrap();
-            let message = "It has two parts. ".repeat(if arrives == "all of it" { 1 } else { 9 });
-            window.simulate_input(&message);
+            let terminal = lab.terminal(window, &view);
+            // The stand-in wraps no text as Codex does.
+            let message = if cli == "codex" {
+                "hi"
+            } else {
+                long.trim_end()
+            };
+            if cli != "claude" {
+                lab.runs(cli, window, &terminal);
+            }
+            window.simulate_input(message);
             window.simulate_keystrokes("enter");
             pass(window, 100);
             let typed = lab.typed();
             assert_eq!(typed.len(), 1, "a text without Enter");
-            if !arrives.starts_with("nothing") {
-                lab.cli.take(&typed[0]);
+            match line {
+                "the beginning" => lab.cli.take(&typed[0]),
+                "all of it" => lab.cli.draft = message.into(),
+                "a draft of somebody" => lab.cli.draft = "It".into(),
+                "a draft behind a slow cursor" => {
+                    lab.cli.draft = "private".into();
+                    lab.cli.home = true;
+                }
+                _ => {}
             }
-            if arrives.ends_with("at once") {
+            let stands = lab.cli.draft.clone();
+            if line.ends_with("at once") {
                 lab.is_replaced(window, &view);
             } else {
                 lab.lose(window, &view);
                 pass(window, 600);
                 let waits = "agent-message-Goes out when the connection is back";
-                assert!(shows(window, waits), "{arrives}");
+                assert!(shows(window, waits), "{line}");
                 lab.comes_back(window, &view);
             }
-            lab.answers(window, |_| {});
-            if arrives.starts_with("nothing") {
-                pass(window, 100);
-                let waits = window.update(|_, cx| chat.read(cx).waiting());
-                assert!(!waits, "it has begun, so nobody takes it back");
+            if line.ends_with("hidden at first") {
+                clear(window, &terminal);
             }
+            lab.answers(window, |_| {});
+            if line.ends_with("hidden at first") {
+                pass(window, 100);
+                lab.cli.paint(window, &terminal);
+            }
+            if lab.cli.home {
+                pass(window, 500);
+                assert_eq!(lab.typed(), [b"\x05"], "is it a hint?");
+                lab.cli.take(b"\x05");
+                lab.cli.paint(window, &terminal);
+            }
+            lab.cli.keys.clear();
             lab.run(window, &view);
-            assert_eq!(lab.cli.sent, [message.trim_end()], "{arrives}");
-            let left = [&lab.cli.draft, &lab.cli.stash];
-            assert_eq!(left, ["", ""], "{arrives}: it is no draft");
-            assert_eq!(words(window, &chat), Default::default(), "{arrives}");
+            if stands.is_empty() {
+                assert_eq!(lab.cli.sent, [message], "{cli} {line}");
+                assert_eq!(lab.cli.draft, "", "{cli} {line}");
+                assert_eq!(words(window, &chat), Default::default(), "{line}");
+                return;
+            }
+            assert!(lab.cli.keys.is_empty(), "{line}: {:?}", lab.cli.keys);
+            let returned = (message.to_owned(), UNSENT.to_owned());
+            assert_eq!(words(window, &chat), returned, "{line}");
+            window.simulate_keystrokes("enter");
+            lab.run(window, &view);
+            assert!(lab.cli.sent.is_empty(), "{line}: Enter alone sends nothing");
+            click(window, "agent-send");
+            lab.run(window, &view);
+            assert_eq!(lab.cli.sent, [message], "{line}");
+            assert_eq!(lab.cli.draft, stands, "{line}: it is back");
         });
     }
 }
 
-/// The text of a lost connection stands in the line for every window.
+/// Claude Code has room for one draft that is put aside, and Codex quits when
+/// the key for that meets an empty line. So neither happens twice by itself.
 #[test]
-fn a_message_that_somebody_else_has_sent_meanwhile_does_not_go_out() {
-    with_view(|window, view| {
-        let mut lab = Lab::open(window, &view);
-        window.simulate_keystrokes("h i enter");
-        pass(window, 100);
-        assert_eq!(lab.typed().len(), 1);
-        lab.lose(window, &view);
-        lab.comes_back(window, &view);
-        lab.answers(window, |frame| {
-            let address = frame.sessions[0].address.clone();
-            let author = agentctl_protocol::Author::new(AuthorKind::Human, true);
-            let mut sent = Entry::new("sent", address, author, "hi");
-            sent.role = Some(ConversationRole::User);
-            frame.entries.push(sent);
+fn a_draft_that_was_put_aside_outlasts_the_next_attempt() {
+    for cli in ["claude", "codex"] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let chat = lab.chat(window, &view).unwrap();
+            let terminal = lab.terminal(window, &view);
+            if cli == "codex" {
+                lab.runs(cli, window, &terminal);
+            }
+            lab.cli.draft = "private".into();
+            lab.cli.paint(window, &terminal);
+            window.simulate_keystrokes("h i enter");
+            pass(window, 100);
+            let aside = lab.typed();
+            assert_eq!(aside.len(), 1);
+            if cli == "claude" {
+                lab.cli.take(&aside[0]);
+                lab.cli.paint(window, &terminal);
+                pass(window, 100);
+                let text = lab.typed();
+                assert_eq!(text, [b"hi"]);
+                lab.cli.take(&text[0]);
+            }
+            lab.lose(window, &view);
+            lab.comes_back(window, &view);
+            lab.answers(window, |_| {});
+            lab.cli.keys.clear();
+            lab.run(window, &view);
+            assert!(lab.cli.keys.is_empty(), "{cli}: {:?}", lab.cli.keys);
+            assert_eq!(words(window, &chat).1, UNSENT, "{cli}");
+            if cli == "codex" {
+                lab.cli.take(&aside[0]);
+                assert!(!lab.cli.has_quit);
+                return;
+            }
+            click(window, "agent-send");
+            lab.run(window, &view);
+            assert!(lab.cli.keys.is_empty(), "{:?}", lab.cli.keys);
+            let line = (&*lab.cli.draft, &*lab.cli.stash);
+            assert_eq!(line, ("hi", "private"));
+            let notice = words(window, &chat).1;
+            assert!(notice.starts_with("Not sent. The terminal has text"));
         });
-        lab.run(window, &view);
-        assert!(lab.cli.keys.is_empty());
-        assert!(!shows(window, "agent-pending"));
-    });
+    }
 }
 
-/// After Enter the line tells whether a message has arrived. Where it cannot,
-/// only a click sends the message again.
+/// The text of a lost connection stands in the line for every window. Only the
+/// same words say that somebody has sent it.
+#[test]
+fn a_message_that_somebody_else_has_sent_meanwhile_does_not_go_out() {
+    for (sent, late) in [("go on?", false), ("go on?", true), ("Go on!", false)] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let terminal = lab.terminal(window, &view);
+            window.simulate_input("go on?");
+            window.simulate_keystrokes("enter");
+            pass(window, 100);
+            assert_eq!(lab.typed().len(), 1);
+            lab.lose(window, &view);
+            lab.comes_back(window, &view);
+            if late {
+                // It is in the line once more and rests there.
+                lab.answers(window, |_| {});
+                pass(window, 100);
+                assert_eq!(lab.typed(), [b"go on?"]);
+                lab.cli.draft = "go on?".into();
+                lab.cli.paint(window, &terminal);
+                pass(window, 100);
+            }
+            lab.answers(window, |frame| {
+                let address = frame.sessions[0].address.clone();
+                let author = agentctl_protocol::Author::new(AuthorKind::Human, true);
+                let mut sent = Entry::new("sent", address, author, sent);
+                sent.role = Some(ConversationRole::User);
+                frame.entries.push(sent);
+            });
+            lab.run(window, &view);
+            if sent == "go on?" {
+                assert!(lab.cli.keys.is_empty(), "{late}: {:?}", lab.cli.keys);
+                assert!(!shows(window, "agent-pending"));
+            } else {
+                assert_eq!(lab.cli.sent, ["go on?"]);
+            }
+        });
+    }
+}
+
+/// After Enter an empty line tells that a message has arrived. Nobody knows
+/// what another Enter would meet, so anything else needs a click.
 #[test]
 fn a_message_whose_connection_ends_after_enter_arrives_once() {
-    for (enter, case) in [
-        (true, "has arrived"),
-        (false, "has not arrived"),
-        (true, "somebody types"),
-        (false, "late"),
+    for case in [
+        "it has arrived",
+        "it has arrived, and waits",
+        "it has arrived, and the line is hidden at first",
+        "it has arrived, and the line is empty and hidden at first",
+        "it has arrived, but a draft is back",
+        "it has arrived, but somebody types",
+        "it has not arrived",
+        "it has not arrived, and the cursor stands before it",
+        "it has not arrived, and the line is hidden at first",
+        "it has not arrived, and the line is empty at first",
+        "it has not arrived, and the line is hidden and empty at first",
+        "it has not arrived, and the line is empty and hidden at first",
+        "it has not arrived within a minute",
+        "it arrives after the return",
+        "it arrives after two losses",
     ] {
         with_view(|window, view| {
             let mut lab = Lab::open(window, &view);
@@ -734,10 +971,20 @@ fn a_message_whose_connection_ends_after_enter_arrives_once() {
             pass(window, 100);
             let pressed = lab.typed();
             assert_eq!(pressed, [b"\r"], "{case}");
-            if enter {
+            if case.starts_with("it has arrived") {
                 lab.cli.take(&pressed[0]);
             }
-            if case == "somebody types" {
+            let behind = match case {
+                "it has arrived, and waits" => Some("Press up to edit queued messages"),
+                "it has arrived, but a draft is back" => Some("private"),
+                "it has not arrived, and the cursor stands before it" => Some("hi"),
+                _ => None,
+            };
+            if let Some(text) = behind {
+                lab.cli.draft = text.into();
+                lab.cli.home = true;
+            }
+            if case.ends_with("somebody types") {
                 lab.cli.take(b"another thing");
             }
             lab.cli.keys.clear();
@@ -745,34 +992,216 @@ fn a_message_whose_connection_ends_after_enter_arrives_once() {
             pass(window, 600);
             let checks = "agent-message-Checked when the connection is back";
             assert!(shows(window, checks), "{case}");
-            if case == "late" {
+            if case.ends_with("within a minute") {
                 pass(window, 60_000);
             }
             lab.comes_back(window, &view);
-            lab.answers(window, |_| {});
+            if case.ends_with("two losses") {
+                // The second one comes while the chat waits for the line.
+                clear(window, &terminal);
+                lab.answers(window, |_| {});
+                pass(window, 100);
+                assert_eq!(words(window, &chat), Default::default());
+                lab.lose(window, &view);
+                pass(window, 600);
+                lab.comes_back(window, &view);
+            }
+            let mut first = ["hidden", "empty"].to_vec();
+            first.retain(|sight| case.contains(sight));
+            first.sort_by_key(|sight| case.find(sight));
+            for (at, sight) in first.iter().enumerate() {
+                if *sight == "hidden" {
+                    clear(window, &terminal);
+                } else {
+                    let text = std::mem::take(&mut lab.cli.draft);
+                    lab.cli.paint(window, &terminal);
+                    lab.cli.draft = text;
+                }
+                if at == 0 {
+                    lab.answers(window, |_| {});
+                }
+                pass(window, 200);
+            }
+            lab.cli.paint(window, &terminal);
+            if first.is_empty() {
+                lab.answers(window, |_| {});
+            }
             lab.run(window, &view);
             let (text, notice) = words(window, &chat);
-            if case.ends_with("arrived") {
+            assert!(lab.cli.keys.is_empty(), "{case}: {:?}", lab.cli.keys);
+            if case.starts_with("it has arrived") && !case.contains("but") {
                 assert_eq!((text, notice), Default::default(), "{case}");
                 assert_eq!(lab.cli.sent, ["hi"], "{case}");
-                assert_eq!(lab.cli.keys.is_empty(), enter, "{case}");
                 assert!(shows(window, "agent-pending"), "{case}: until its record");
                 return;
             }
             assert_eq!(text, "hi", "{case}");
-            let why = match case {
-                "late" => "The connection to the terminal was lost.",
-                _ => "Not sent. Check the input line in the terminal.",
-            };
+            let why = "The connection to the terminal was lost. Check the history";
             assert!(notice.starts_with(why), "{case}: {notice}");
             window.simulate_keystrokes("enter");
             lab.run(window, &view);
-            assert!(lab.cli.keys.is_empty(), "{case}");
-            click(window, "agent-send");
-            lab.run(window, &view);
-            assert_eq!(lab.cli.sent.last().unwrap(), "hi", "{case}");
+            assert!(lab.cli.sent.len() < 2, "{case}: Enter alone sends nothing");
+            if case.starts_with("it arrives") {
+                lab.cli.take(&pressed[0]);
+                assert_eq!(lab.cli.sent, ["hi"], "{case}");
+            } else if case.starts_with("it has not arrived") {
+                click(window, "agent-send");
+                lab.run(window, &view);
+                assert_eq!(lab.cli.sent, ["hi"], "{case}");
+            }
         });
     }
+}
+
+/// A busy CLI can have the text of the lost connection before it and not show
+/// it yet, or a draft with the same words behind its cursor. Then it has them
+/// twice, and that does not go out.
+#[test]
+fn a_message_that_a_busy_terminal_gets_twice_does_not_go_out() {
+    for (text, draft) in [("go", false), ("👍", false), ("go", true)] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let chat = lab.chat(window, &view).unwrap();
+            let terminal = lab.terminal(window, &view);
+            if draft {
+                lab.cli.draft = text.into();
+                lab.cli.home = true;
+                lab.cli.paint(window, &terminal);
+                pass(window, 100);
+            }
+            window.simulate_input(text);
+            window.simulate_keystrokes("enter");
+            pass(window, 100);
+            let mut late = lab.typed();
+            if draft {
+                assert_eq!(late, [b"\x05"]);
+                pass(window, 100);
+            } else {
+                assert_eq!(late, [text.as_bytes()]);
+                lab.lose(window, &view);
+                lab.comes_back(window, &view);
+                lab.answers(window, |_| {});
+                pass(window, 100);
+            }
+            late.extend(lab.typed());
+            assert_eq!(late.last().unwrap(), text.as_bytes());
+            assert_eq!(late.len(), 2);
+            for bytes in &late {
+                lab.cli.take(bytes);
+                lab.cli.paint(window, &terminal);
+                pass(window, 100);
+            }
+            assert_eq!(lab.cli.draft, text.repeat(2));
+            lab.run(window, &view);
+            assert!(lab.cli.sent.is_empty(), "{text}");
+            assert_eq!(words(window, &chat), (text.to_owned(), UNSENT.to_owned()));
+        });
+    }
+}
+
+/// Above the rows in sight can be a draft whose cursor moved late, or the
+/// message once more. So nothing goes out by itself that begins out of sight.
+#[test]
+fn a_message_that_begins_out_of_sight_does_not_go_out_by_itself() {
+    for above in ["nothing", "a draft", "the message"] {
+        with_view(|window, view| {
+            let mut lab = Lab::open(window, &view);
+            let chat = lab.chat(window, &view).unwrap();
+            let terminal = lab.terminal(window, &view);
+            lab.cli.height = Some(6);
+            let rows = ["review", "these", "rows"].repeat(4);
+            for row in &rows {
+                window.simulate_input(row);
+                window.simulate_keystrokes("shift-enter");
+            }
+            window.simulate_keystrokes("backspace enter");
+            pass(window, 100);
+            let text = rows.join("\n");
+            assert_eq!(lab.typed(), [text.as_bytes()]);
+            lab.lose(window, &view);
+            lab.comes_back(window, &view);
+            if above == "a draft" {
+                lab.cli.draft = "private ".into();
+                lab.cli.home = true;
+                lab.cli.paint(window, &terminal);
+            }
+            lab.answers(window, |_| {});
+            pass(window, 1200);
+            let mut late = lab.typed();
+            assert_eq!(late.pop().unwrap(), text.as_bytes());
+            late.push(text.clone().into_bytes());
+            for bytes in late {
+                lab.cli.take(&bytes);
+            }
+            lab.cli.paint(window, &terminal);
+            pass(window, 100);
+            if above == "the message" {
+                lab.cli.take(text.as_bytes());
+                lab.cli.paint(window, &terminal);
+            }
+            let stands = lab.cli.draft.clone();
+            lab.run(window, &view);
+            assert!(lab.cli.sent.is_empty(), "{above}: {:?}", lab.cli.sent);
+            let returned = (text.clone(), UNSENT.to_owned());
+            assert_eq!(words(window, &chat), returned, "{above}");
+            click(window, "agent-send");
+            lab.run(window, &view);
+            assert_eq!(lab.cli.sent, [text], "{above}");
+            assert_eq!(lab.cli.draft, stands, "{above}: it is back");
+        });
+    }
+}
+
+/// The agent can ask something while the message waits for its Enter.
+#[test]
+fn a_question_that_opens_before_enter_gets_no_answer() {
+    with_view(|window, view| {
+        let mut lab = Lab::open(window, &view);
+        let terminal = lab.terminal(window, &view);
+        window.simulate_keystrokes("g o enter");
+        pass(window, 100);
+        assert_eq!(lab.typed(), [b"go"]);
+        lab.lose(window, &view);
+        lab.comes_back(window, &view);
+        lab.answers(window, |_| {});
+        pass(window, 100);
+        for bytes in lab.typed() {
+            lab.cli.take(&bytes);
+        }
+        lab.cli.paint(window, &terminal);
+        pass(window, 100);
+        assert!(lab.typed().is_empty(), "it rests");
+        lab.cli.dialog = Some("Allow this command?");
+        lab.cli.paint(window, &terminal);
+        pass(window, 3000);
+        assert!(lab.typed().is_empty(), "Enter would allow it");
+    });
+}
+
+/// The CLIs suggest messages in an empty line, and somebody can send one.
+#[test]
+fn a_message_that_the_terminal_suggests_goes_out_after_a_loss() {
+    with_view(|window, view| {
+        let mut lab = Lab::open(window, &view);
+        let terminal = lab.terminal(window, &view);
+        window.simulate_input("fix it");
+        window.simulate_keystrokes("enter");
+        pass(window, 100);
+        assert_eq!(lab.typed(), [b"fix it"]);
+        lab.lose(window, &view);
+        lab.comes_back(window, &view);
+        lab.cli.draft = "fix it".into();
+        lab.cli.home = true;
+        lab.cli.paint(window, &terminal);
+        lab.answers(window, |_| {});
+        // No key moves the cursor behind a hint.
+        pass(window, 1200);
+        assert_eq!(lab.typed(), [&b"\x05"[..], b"fix it"]);
+        lab.cli.home = false;
+        lab.cli.paint(window, &terminal);
+        lab.run(window, &view);
+        assert_eq!(lab.cli.sent, ["fix it"]);
+    });
 }
 
 /// A host that does not answer can still do so on the same connection. What
@@ -1009,6 +1438,27 @@ fn an_agent_that_ends_leaves_its_terminal_at_once() {
         lab.overview(window, false);
         assert!(!shows(window, "agent-strip"));
     });
+}
+
+/// Nor does it stay there when nobody can tell any more whether it has.
+#[test]
+fn a_terminal_names_no_agent_when_nobody_reads_its_host() {
+    for given_up in [true, false] {
+        with_view(|window, view| {
+            let mut lab = Lab::new(window, &view);
+            pass(window, 5000);
+            if given_up {
+                lab.model.ui_test_agents(lab.id, None);
+                lab.show(window, &view);
+            } else {
+                (lab.script, lab.host) = (None, None);
+                pass(window, 1000);
+                assert!(shows(window, "agent-strip"), "another one can follow");
+                pass(window, 1000);
+            }
+            assert!(!shows(window, "agent-strip"));
+        });
+    }
 }
 
 /// The next helpers of this computer.

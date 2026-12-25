@@ -534,17 +534,18 @@ impl WindowWorkspace {
         hub: splitty_agent::Hub,
     ) -> io::Result<(ScreenKey, TerminalToken)> {
         let (screen, terminal) = self.remote_terminal_with_pid(target, Some(pid))?;
-        self.ui_test_agents(screen.source_id(), hub);
+        self.ui_test_agents(screen.source_id(), Some(hub));
         Ok((screen, terminal))
     }
 
     /// The current connection of this host reads the conversations of its
-    /// agents with `hub`.
+    /// agents with `hub`, or not at all.
     #[doc(hidden)]
-    pub fn ui_test_agents(&mut self, id: SourceId, hub: splitty_agent::Hub) {
-        let agents = (Arc::new(hub), vec![crate::shell_profiles::AgentCli::Codex]);
+    pub fn ui_test_agents(&mut self, id: SourceId, hub: Option<splitty_agent::Hub>) {
+        let launchers = vec![crate::shell_profiles::AgentCli::Codex];
+        let agents = hub.map(|hub| (Arc::new(hub), launchers));
         let source = self.source_mut(id);
-        source.expect("ready host").set_remote_agents(Some(agents));
+        source.expect("ready host").set_remote_agents(agents);
     }
 
     fn remote_terminal_with_pid(
