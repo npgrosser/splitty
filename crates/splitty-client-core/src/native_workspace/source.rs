@@ -3918,6 +3918,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    /// page-panes, Opening A Page: from a pane of the shown Screen, where the
+    /// service knows pages.
+    #[tokio::test]
+    async fn a_window_opens_a_page_beside_a_pane_that_it_shows() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let screen = client.create_screen("Screen 1").unwrap().screen_id;
+        let mut shown = ShownWindow::open(client, &screen, in_use(), (50, 30)).await;
+        let (id, token, terminal) = (shown.id, shown.token, shown.pane.clone());
+        let open = |shown: &mut ShownWindow, screen: &str, pane: &str| {
+            let kind = CommandKind::OpenPage {
+                screen: screen.into(),
+                pane: pane.into(),
+                address: crate::external_links::WebUrl::parse("http://localhost:5173/admin")
+                    .unwrap(),
+            };
+            let effects = shown
+                .source
+                .command(&mut shown.window, Command::new(token, kind));
+            let updates = effects.unwrap().updates;
+            updates.into_iter().find_map(|update| match update {
+                Update::Status(why) => Some(why),
+                _ => None,
+            })
+        };
+        for (screen, pane) in [("another", terminal.as_str()), (&screen, "another")] {
+            let refused = open(&mut shown, screen, pane).expect("a reason");
+            assert!(refused.contains("no longer"), "{refused}");
+        }
+        let model = shown.window.source_mut(id).unwrap();
+        assert!(model.pages_supported());
+        drop(model);
+        let supports = |shown: &mut ShownWindow, value| {
+            let mut model = shown.window.source_mut(id).unwrap();
+            model.set_pages_supported(value);
+        };
+        supports(&mut shown, false);
+        let refused = open(&mut shown, &screen, &terminal).expect("a reason");
+        assert!(refused.contains("Update Splitty"), "{refused}");
+        supports(&mut shown, true);
+        assert_eq!(open(&mut shown, &screen, &terminal), None);
+        let pages = |shown: &ShownWindow| -> Vec<String> {
+            let model = shown.window.source(id).unwrap();
+            let panes = model.snapshot().unwrap().panes.values();
+            let sources = panes
+                .filter_map(|pane| pane.viewer.as_ref())
+                .map(|it| &it.source);
+            let pages = sources.filter_map(|source| source.page_address());
+            pages.map(str::to_owned).collect()
+        };
+        shown
+            .pump("the page", |shown| !pages(shown).is_empty())
+            .await;
+        assert_eq!(pages(&shown), ["http://localhost:5173/admin"]);
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     fn pty(cols: u16, rows: u16) -> presence::PtySize {
         presence::PtySize {
             cols,

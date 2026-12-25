@@ -202,10 +202,8 @@ impl Workspace {
             .pages
             .keys()
             .filter(|key| {
-                self.model_for_source(key.source_id()).is_none_or(|model| {
-                    model.screen_for(key.pane_id()).is_none()
-                        && self.execution_token(key.source_id()).is_some()
-                })
+                self.model_for_source(key.source_id())
+                    .is_none_or(|model| model.screen_for(key.pane_id()).is_none())
             })
             .cloned()
             .collect();

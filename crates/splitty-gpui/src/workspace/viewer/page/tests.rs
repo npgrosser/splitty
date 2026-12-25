@@ -6,7 +6,7 @@ use crate::workspace::{
     command_tests::{model, no_floats, setup, side_by_side},
     hosts::HostGroupTarget,
     popover::{PopoverAnchor, PopoverKind},
-    Command, WorkerCommand, Workspace,
+    Command, Destination, WorkerCommand, Workspace,
 };
 use gpui_kit::{point, px, Entity, Modifiers, MouseButton, Pixels, Point, VisualTestContext};
 use splitty_client_core::{
@@ -15,7 +15,11 @@ use splitty_client_core::{
     ports::{ForwardAction, ForwardOutcome, ForwardResult, ForwardSnapshot},
     workspace::WindowWorkspace,
 };
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 const SHOP: &str = "http://localhost:5173/";
@@ -65,7 +69,7 @@ fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
             model.select(model.lifecycle_token(), &screen).unwrap();
         }
         record(&mut model, 3, address);
-        model.ui_test_pages(model.shown_key().unwrap().source_id());
+        model.ui_test_pages(model.shown_key().unwrap().source_id(), true);
         let owner = model.lifecycle_token();
         let sent = setup(window, &view, model);
         window.update(|window, cx| {
@@ -260,6 +264,7 @@ fn a_page_of_this_computer_is_loaded_at_once_and_names_itself() {
         assert!(pane.asked().is_empty());
         let site = pane.engine().site.borrow().clone().unwrap();
         assert_eq!(site.home, Home::Here);
+        assert_eq!(site.store, "This computer");
         assert!(pane.is_shown("tab-title-p1-localhost:5173"));
 
         pane.engine().show();
@@ -271,8 +276,19 @@ fn a_page_of_this_computer_is_loaded_at_once_and_names_itself() {
         pane.click("page-again");
         assert_eq!(*pane.engine().steps.borrow(), [Go::Again]);
 
-        // Opened again it starts from the address that it was opened with.
-        pane.open_again(SHOP);
+        // Opened again it starts from the address that it was opened with, as
+        // soon as the window is in sight.
+        for is_visible in [false, true] {
+            pane.window.update(|_, cx| {
+                pane.view
+                    .update(cx, |view, _| view.notification_window_visible = is_visible)
+            });
+            if !is_visible {
+                pane.open_again(SHOP);
+                assert_eq!(pane.loaded(), [SHOP]);
+            }
+        }
+        pane.draw();
         assert_eq!(pane.loaded(), [SHOP, SHOP]);
     });
 }
@@ -291,8 +307,12 @@ fn a_page_of_a_host_waits_for_the_user_and_then_for_its_forward() {
         assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
         assert!(pane.is_shown("page-connecting"));
         assert!(pane.loaded().is_empty());
-        pane.forward(&active(&[(5173, 5174)]));
+        let way = active(&[(5173, 5174)]);
+        pane.forward(&way.replace("up", "down"));
+        assert!(pane.loaded().is_empty(), "it does not lead there yet");
+        pane.forward(&way);
         assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+        assert_eq!(pane.engine().site.borrow().as_ref().unwrap().store, "vm1");
         assert_eq!(pane.field(), SHOP);
         pane.engine()
             .change(state("http://localhost:5174/cart?a=1", ""));
@@ -336,6 +356,55 @@ fn a_page_moves_with_its_forward_and_stays_without_it() {
         assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
         pane.let_wait_pass();
         assert!(pane.asked().is_empty(), "once");
+        pane.forward("[]");
+        assert!(pane.asked().is_empty(), "also where that has not helped");
+        pane.click("page-try-button");
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+    });
+}
+
+/// page-panes, The Address Belongs To The Pane's Machine: a page stays while its
+/// host is away, and goes with its pane.
+#[test]
+fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        pane.engine().show();
+        pane.draw();
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, cx| {
+                let model = view.model.as_mut().unwrap();
+                let host = model.shown_key().unwrap().source_id();
+                model.ui_test_reconnecting(host).unwrap();
+                cx.notify();
+            })
+        });
+        pane.draw();
+        assert_eq!(pane.loaded(), [SHOP]);
+    });
+    with_page(None, SHOP, |pane| {
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, cx| {
+                let model = view.model.as_mut().unwrap();
+                let source = model.local_source().source_token();
+                let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                    "id":"work","revision":4,"floating":no_floats(),
+                    "root":{"type":"slot","id":"left","paneIds":["p0"]},
+                    "panes":{"p0":{"id":"p0","sessionId":"s-p0"}},
+                    "sessions":{"s-p0":{"id":"s-p0","status":"running"}}
+                }});
+                let mut local = model.source_mut(source.source_id()).unwrap();
+                local
+                    .apply_snapshot(source.connection_id(), &event)
+                    .unwrap();
+                cx.notify();
+            })
+        });
+        pane.draw();
+        assert!(pane
+            .window
+            .update(|_, cx| pane.view.read(cx).pages.is_empty()));
     });
 }
 
@@ -352,6 +421,9 @@ fn a_link_to_another_port_of_the_host_gets_a_forward_of_its_own() {
         let docs = WebUrl::parse("http://localhost:8080/docs").unwrap();
         pane.happens(PageEvent::Leads(docs));
         assert_eq!(pane.asked(), [(8080, ForwardAction::Start)]);
+        // The page that it leaves can still change.
+        pane.engine().change(state(SHOP, "The shop"));
+        pane.draw();
         assert_eq!(pane.field(), "http://localhost:8080/docs");
         assert_eq!(pane.loaded().len(), 1);
         pane.forward(&active(&[(5173, 5173), (8080, 8081)]));
@@ -374,15 +446,20 @@ fn a_page_asks_a_server_that_does_not_answer_again() {
         pane.happens(PageEvent::Answers(false));
         assert!(pane.is_shown("page-waiting"));
         assert!(pane.engine().steps.borrow().is_empty());
-        for asked in 1..=2 {
+        for (asked, wait) in [(1, 2), (2, 4), (3, 5), (4, 5)] {
             pane.let_wait_pass();
             pane.happens(PageEvent::Answers(false));
             assert_eq!(*pane.engine().steps.borrow(), vec![Go::Again; asked]);
+            let next = pane.window.update(|_, cx| {
+                let page = pane.view.read(cx).pages.values().next().unwrap();
+                page.wait.unwrap().1
+            });
+            assert_eq!(next, Duration::from_secs(wait));
         }
         pane.happens(PageEvent::Answers(true));
         assert!(!pane.is_shown("page-waiting"));
         pane.draw();
-        assert_eq!(pane.engine().steps.borrow().len(), 2);
+        assert_eq!(pane.engine().steps.borrow().len(), 4);
     });
 }
 
@@ -434,6 +511,19 @@ fn the_user_enters_an_address_and_goes_there() {
         assert_eq!(pane.field(), "http://localhost:9000/a");
         pane.forward(&active(&[(9000, 9000)]));
         assert_eq!(pane.loaded(), ["http://localhost:9000/a"]);
+
+        pane.click("page-address");
+        pane.window.simulate_input("half an add");
+        pane.engine()
+            .change(state("http://localhost:9000/next", ""));
+        pane.draw();
+        assert_eq!(pane.field(), "half an add", "the page has gone on");
+        pane.window.update(|window, cx| {
+            pane.view
+                .update(cx, |view, cx| view.select("p0", window, cx))
+        });
+        pane.draw();
+        assert_eq!(pane.field(), "http://localhost:9000/next");
 
         pane.click("page-address");
         pane.window.simulate_input("file:///etc/passwd");
@@ -559,10 +649,29 @@ fn a_link_in_a_terminal_opens_in_a_pane() {
                 terminal.presentation(cx).unwrap().bounds().center()
             })
         });
-        pane.draw();
-        pane.opened();
+        let supports = |pane: &mut Pane, are_shown| {
+            pane.window.update(|_, cx| {
+                pane.view.update(cx, |view, _| {
+                    let model = view.model.as_mut().unwrap();
+                    let host = model.shown_key().unwrap();
+                    model.ui_test_pages(host.source_id(), are_shown);
+                    let terminal = view.selected_model().unwrap().pane_key("p0");
+                    view.presence.writes(terminal);
+                })
+            });
+            pane.draw();
+            pane.opened();
+        };
+        supports(pane, false);
+        pane.choose_first(middle);
+        assert!(pane.opened().is_empty(), "the host does not know pages");
+        supports(pane, true);
         pane.choose_first(middle);
         assert_eq!(pane.opened(), [("p0".to_owned(), link)]);
+        let written = pane
+            .window
+            .update(|_, cx| pane.view.read(cx).presence.written(Instant::now()));
+        assert!(written.is_none(), "the page need not wait for that line");
         pane.open_again("http://localhost:3000/");
         assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
     });
@@ -629,5 +738,16 @@ fn a_port_of_the_list_opens_in_a_pane() {
             assert_eq!(pane.opened(), [opened], "with {focused} in use");
             assert!(pane.asked().is_empty(), "nothing opens in the browser");
         }
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, _| {
+                let model = view.model.as_ref().unwrap();
+                let host = model.shown_key().unwrap().source_id();
+                let local = model.local_source().source_token().source_id();
+                assert!(view.page_opener(host).is_some());
+                assert!(view.page_opener(local).is_none(), "its Screen is not shown");
+                view.destination = Destination::Settings;
+                assert!(view.page_opener(host).is_none(), "no Screen is shown");
+            })
+        });
     });
 }
