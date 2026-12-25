@@ -10,6 +10,7 @@ model {
     }
     native_api -> splitty.transport.budget 'Retain decoded session allocation charges'
     native_api -> splitty.transport.codec 'Validate and charge bounded JSON session envelopes'
+    native_api -> ids 'Name each port forward'
 
 
     // Foundations, without dependencies

@@ -2015,7 +2015,7 @@ async fn the_hub_reconnects_and_hands_over_sessions_through_real_ssh() {
     assert_eq!(socket.next_json().await["type"], "mux.welcome");
     wait_for_recent(&lab).await;
     let forward = expected_forward(service.port, local);
-    wait_for_active(&hub, &serde_json::json!([forward])).await;
+    let forward = wait_for_active(&hub, &serde_json::json!([forward])).await;
     assert_eq!(health(local), "ok");
     socket
         .send(
@@ -2060,10 +2060,7 @@ async fn the_hub_reconnects_and_hands_over_sessions_through_real_ssh() {
     loop {
         let rebuilt = forward_ssh(&hub);
         let (_, list) = hub.forwards("GET", None).await;
-        if list == serde_json::json!([forward])
-            && !rebuilt.is_empty()
-            && !rebuilt.contains(&forwards[0])
-        {
+        if list == forward && !rebuilt.is_empty() && !rebuilt.contains(&forwards[0]) {
             break;
         }
         assert!(Instant::now() < deadline, "not rebuilt: {list}");
@@ -2229,6 +2226,19 @@ fn expected_forward(remote: u16, local: u16) -> serde_json::Value {
     })
 }
 
+/// Forwards without the names that the service has given them.
+fn unnamed(mut forwards: serde_json::Value) -> serde_json::Value {
+    let rows = match &mut forwards {
+        serde_json::Value::Array(rows) => rows.iter_mut().collect(),
+        row => vec![row],
+    };
+    for row in rows {
+        let row = row.as_object_mut().expect("a forward");
+        assert!(row.remove("id").is_some_and(|id| id.is_string()), "{row:?}");
+    }
+    forwards
+}
+
 /// Smoke-level D7 regression: a real OpenSSH child has reached ProxyCommand,
 /// but sshd has not even started. TCP reachability cannot authorize success.
 /// The positive control uses the identical gate and actual host service.
@@ -2329,7 +2339,7 @@ async fn the_hub_waits_for_real_ssh_bind_after_the_pre_auth_gate() {
                 "positive control authenticated"
             );
             assert_eq!(status, 200, "{body}");
-            assert_eq!(body, expected_forward(service.port, local));
+            assert_eq!(unnamed(body), expected_forward(service.port, local));
             assert_eq!(
                 forward_ssh(&hub),
                 ssh,
@@ -2359,13 +2369,14 @@ fn saved_document(mut entries: Vec<serde_json::Value>) -> serde_json::Value {
     serde_json::json!({"version": 1, "forwards": entries})
 }
 
-async fn wait_for_active(hub: &HubServer, expected: &serde_json::Value) {
+/// The active forwards, with their names, once they are the `expected` ones.
+async fn wait_for_active(hub: &HubServer, expected: &serde_json::Value) -> serde_json::Value {
     let deadline = Instant::now() + WAIT;
     loop {
         let (status, actual) = hub.forwards("GET", None).await;
         assert_eq!(status, 200);
-        if actual == *expected {
-            return;
+        if unnamed(actual.clone()) == *expected {
+            return actual;
         }
         assert!(
             Instant::now() < deadline,
@@ -2514,8 +2525,8 @@ async fn saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_l
     );
 
     let mut socket = browse_empty_host(&hub).await;
-    let frontend_forward = expected_forward(frontend.port, locals[0]);
-    wait_for_active(&hub, &serde_json::json!([frontend_forward])).await;
+    let expected = serde_json::json!([expected_forward(frontend.port, locals[0])]);
+    let frontend_forward = wait_for_active(&hub, &expected).await;
     assert_no_extra_hub_frames(&mut socket).await;
     assert_eq!(health(locals[0]), "ok");
     assert!(
@@ -2541,7 +2552,7 @@ async fn saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_l
     // A new real readiness event neither resumes the pause nor duplicates the
     // running mapping. The first forward survives losing its browsing socket.
     let mut socket = browse_empty_host(&hub).await;
-    wait_for_active(&hub, &serde_json::json!([frontend_forward])).await;
+    assert_eq!(wait_for_active(&hub, &expected).await, frontend_forward);
     assert_no_extra_hub_frames(&mut socket).await;
     assert_eq!(forward_ssh(&hub), frontend_ssh);
     assert_eq!(hub.preferences("GET", None).await, (200, saved));
@@ -2560,7 +2571,7 @@ async fn saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_l
         assert_eq!(forward_ssh(&hub), frontend_ssh);
         assert_eq!(
             hub.forwards("GET", None).await,
-            (200, serde_json::json!([frontend_forward]))
+            (200, frontend_forward.clone())
         );
         assert_eq!(
             health(locals[0]),
@@ -2599,7 +2610,7 @@ async fn saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_l
     // Explicit Resume is the remaining consent that can enable the paused API.
     let (status, resumed) = hub.forwards("POST", Some(&api_key)).await;
     assert_eq!(status, 200, "{resumed}");
-    assert_eq!(resumed, expected_forward(api.port, locals[1]));
+    assert_eq!(unnamed(resumed), expected_forward(api.port, locals[1]));
     assert_eq!(health(locals[1]), "ok");
     entries[0]["enabled"] = true.into();
     assert_eq!(
@@ -2679,13 +2690,7 @@ async fn the_hub_forwards_a_port_a_host_pane_listens_on() {
     let body = format!(r#"{{"target":"{HOST}","port":{port}}}"#);
     let (status, forward) = hub.forwards("POST", Some(&body)).await;
     assert_eq!(status, 200, "{forward}");
-    assert_eq!(
-        forward,
-        serde_json::json!({
-            "target": HOST, "remote": port, "local": port,
-            "url": format!("http://localhost:{port}"), "state": "up",
-        })
-    );
+    assert_eq!(unnamed(forward.clone()), expected_forward(port, port));
     assert_eq!(
         listeners(port),
         [format!("0100007F:{port:04X}")],

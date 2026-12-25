@@ -1848,7 +1848,8 @@ async fn listed_until(
 /// remote-screens, Port Forwards Through The Hub (Forward a dev server):
 /// the host's port here when it is free, any free one when it is not,
 /// announced as `localhost`; a repeated request gets the forward that
-/// exists; `GET` lists them; `DELETE` ends one and frees its port.
+/// exists; `GET` lists them, each with its own name; `DELETE` ends one and
+/// frees its port.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwards_are_opened_listed_and_stopped() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1858,13 +1859,16 @@ async fn forwards_are_opened_listed_and_stopped() {
     let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a busy port");
     let busy = busy.local_addr().expect("address").port();
 
-    let opened = json!({
-        "target": "vm1", "remote": free, "local": free,
-        "url": format!("http://localhost:{free}"), "state": "up",
-    });
+    let (status, opened) =
+        exchange(&router, api("POST", FORWARDS, Some(&forward("vm1", free)))).await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let id = opened["id"].as_str().expect("a name");
     assert_eq!(
-        exchange(&router, api("POST", FORWARDS, Some(&forward("vm1", free)))).await,
-        (StatusCode::OK, opened.clone())
+        opened,
+        json!({
+            "id": id, "target": "vm1", "remote": free, "local": free,
+            "url": format!("http://localhost:{free}"), "state": "up",
+        })
     );
     assert_eq!(through(free), format!("forwarded {free}"));
     assert_eq!(
@@ -1885,6 +1889,8 @@ async fn forwards_are_opened_listed_and_stopped() {
         .and_then(|port| u16::try_from(port).ok())
         .expect("a local port");
     assert_ne!(local, busy, "the busy port is left alone");
+    assert!(moved["id"].is_string(), "{moved}");
+    assert_ne!(moved["id"], opened["id"]);
     assert_eq!(moved["remote"], busy);
     assert_eq!(moved["url"], format!("http://localhost:{local}"));
     assert_eq!(through(local), format!("forwarded {busy}"));
