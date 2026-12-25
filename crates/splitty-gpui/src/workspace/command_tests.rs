@@ -3131,11 +3131,20 @@ fn of_another_agent(frame: &mut Frame) {
     frame.process = Some(super::agent::fixture_process(124));
 }
 
-fn another(frame: &mut Frame) {
-    let id = "another";
+fn called(frame: &mut Frame, id: &str) {
     frame.sessions[0].id = id.into();
     frame.sessions[0].address = agentctl_protocol::Address::new("claude", id).unwrap();
+}
+
+fn another(frame: &mut Frame) {
+    called(frame, "another");
     found(frame);
+}
+
+/// Another new conversation of the same process.
+fn second(frame: &mut Frame) {
+    another(frame);
+    named(frame);
 }
 
 /// The host still reads the history of this conversation.
@@ -3618,6 +3627,87 @@ fn an_enter_while_a_history_is_read_counts_for_its_conversation() {
     }
 }
 
+/// A new conversation has one name. Nothing that waits for it goes to a second
+/// one, however new that is, nor to one that has none. It is in sight again
+/// then, with what its user went on writing.
+#[test]
+fn a_message_for_a_new_conversation_takes_its_first_name_only() {
+    let first: Answer = |frame| {
+        called(frame, "test");
+        named(frame);
+    };
+    let ways: [(&str, &[Answer], bool); 7] = [
+        ("its name", &[first], true),
+        ("a second one", &[second], false),
+        ("a second one, still read", &[|f| unread(second)(f)], false),
+        ("a second one in between", &[second, first], false),
+        ("none any more", &[nameless], false),
+        ("none in between", &[nameless, first], false),
+        ("none, and a second one", &[nameless, second], false),
+    ];
+    for shown in ["at Enter", "during the wait"] {
+        for (what, answers, goes) in ways {
+            with_view(|window, view| {
+                let case = format!("{what}, {shown}");
+                let mut chat = Chat::open(window, &view);
+                chat.answer(window, nameless);
+                if shown == "at Enter" {
+                    // Its record is missing, so the composer waits for it.
+                    window.simulate_keystrokes("h i enter");
+                    chat.run(window);
+                    assert_eq!(std::mem::take(&mut chat.cli.sent), ["hi"]);
+                    chat.answer(window, unread(first));
+                } else {
+                    update(window, &view, |w, _, cx| w.fixture_new(cx));
+                    chat.leave(window, &view);
+                    chat.come_back(window, &view);
+                }
+                window.simulate_keystrokes("n o enter");
+                chat.run(window);
+                chat.answer(window, unread(first));
+                chat.run(window);
+                assert!(chat.waits(window), "{case}");
+                window.simulate_keystrokes("m o r e");
+                for answer in answers {
+                    chat.answer(window, answer);
+                }
+                chat.run(window);
+                assert_eq!(chat.cli.sent.len(), usize::from(goes), "{case}");
+                assert_eq!(chat.unsent(window), !goes, "{case}");
+                let text = if goes { "more" } else { "no\n\nmore" };
+                assert_eq!(chat.text(window), text, "{case}");
+                if what == "none, and a second one" {
+                    // What went out before belongs to the first one as well.
+                    assert!(window.debug_bounds("agent-pending").is_none(), "{case}");
+                }
+            });
+        }
+    }
+    // The name on display counts from Enter on, whatever comes right behind.
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, nameless);
+        window.simulate_keystrokes("h i enter");
+        chat.run(window);
+        chat.answer(window, unread(first));
+        window.simulate_keystrokes("n o");
+        let panel = chat.panel.clone();
+        window.update(|window, cx| {
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("enter").unwrap(), cx);
+            window.defer(cx, move |window, cx| {
+                panel.update(cx, |p, cx| p.frame_fixture(second, window, cx));
+            });
+        });
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        assert!(chat.unsent(window));
+        assert_eq!(chat.text(window), "no");
+        // So the words go back to it as well.
+        chat.answer(window, first);
+        assert_eq!(chat.text(window), "no");
+    });
+}
+
 /// Another draft can be there for the conversation that a new one turns out to
 /// be, and the next message can be begun already.
 #[test]
@@ -3737,9 +3827,10 @@ fn a_message_is_for_the_same_conversation_until_its_text_begins() {
 /// Nobody has pressed Enter. The words stay in sight all the same.
 #[test]
 fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
-    let answers: [(&str, Answer, bool); 5] = [
+    let answers: [(&str, Answer, bool); 6] = [
         ("its name", named, true),
         ("with its message", recorded, true),
+        ("a second name", second, false),
         ("an older one", found, false),
         ("nobody can tell", uncertain, false),
         ("of another agent", of_another_agent, false),
@@ -3760,6 +3851,9 @@ fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
                 let message = window.debug_bounds("agent-pending").is_some();
                 (chat.text(window), notice, message)
             };
+            if what == "a second name" {
+                chat.answer(window, unread(named));
+            }
             chat.answer(window, unread(answer));
             if same {
                 assert_eq!(says(window), ("note".into(), false, true), "{what}");
@@ -4141,6 +4235,10 @@ fn what_speaks_against_a_message_that_waits_does_so_for_good() {
         "minute",
         "sleep",
         "another conversation",
+        "a new conversation",
+        "another conversation during the check",
+        "another agent during the check",
+        "a list during the check",
         "no answer",
         "question",
     ];
@@ -4148,6 +4246,11 @@ fn what_speaks_against_a_message_that_waits_does_so_for_good() {
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
             chat.leave(window, &view);
+            // Its terminal or its history keeps the message waiting.
+            let checks = way.ends_with("during the check");
+            if checks {
+                chat.lacks_output(window);
+            }
             chat.come_back(window, &view);
             window.simulate_keystrokes("n o enter");
             chat.run(window);
@@ -4165,15 +4268,18 @@ fn what_speaks_against_a_message_that_waits_does_so_for_good() {
                     let minute = std::time::Duration::from_secs(60);
                     chat.panel.update(cx, |p, _| p.fixture_slept(minute));
                 }),
-                // Its history keeps the message waiting.
                 _ => {
-                    let read = |frame: &mut Frame| frame.history_read = Some(false);
-                    chat.answer(window, read);
+                    chat.answer(window, |frame| frame.history_read = Some(checks));
                     chat.run(window);
                     assert!(chat.waits(window), "{way}");
                     let before = window.update(|_, cx| chat.panel.read(cx).frame().clone());
                     chat.answer(window, |frame| match way {
-                        "another conversation" => another(frame),
+                        _ if way.starts_with("another conversation") => another(frame),
+                        "a new conversation" => nameless(frame),
+                        "another agent during the check" => {
+                            frame.process = Some(super::agent::fixture_process(124));
+                        }
+                        "a list during the check" => frame.shown = Some(Shown::List),
                         "no answer" => {
                             nameless(frame);
                             frame.shown = Some(Shown::Unclear);
@@ -4185,6 +4291,9 @@ fn what_speaks_against_a_message_that_waits_does_so_for_good() {
                     });
                     chat.answer(window, |frame| *frame = before);
                     chat.answer(window, |frame| frame.history_read = Some(true));
+                    if checks {
+                        chat.has_all_output(window);
+                    }
                 }
             }
             chat.answer(window, |_| {});

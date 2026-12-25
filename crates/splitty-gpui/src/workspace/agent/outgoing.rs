@@ -24,8 +24,11 @@ const ANOTHER: &str =
 /// What a message knows while it waits. Its entry names the conversation.
 #[derive(Default)]
 pub(super) struct Ticket {
-    /// The CLI that showed it. A new conversation has no other name.
+    /// The CLI that showed it.
     process: Option<Identity>,
+    /// The first name that this CLI has shown for its new conversation. There
+    /// is no second one: what comes under another name is another one.
+    name: Option<Address>,
     /// The chat said that nobody can tell which conversation it is.
     unclear: bool,
     /// When its minute began. The first clock stands still while the machine
@@ -68,6 +71,13 @@ fn age_beside(process: Option<&Identity>, next: &Frame) -> Option<Age> {
     (next.history_read != Some(false)).then(|| next.age.unwrap_or(Age::Earlier))
 }
 
+impl Pending {
+    /// Its conversation, by the name that it has got.
+    fn own(&self) -> &Address {
+        self.ticket.name.as_ref().unwrap_or(&self.entry.session)
+    }
+}
+
 impl Panel {
     /// What a frame puts on display. A CLI that starts has no conversation
     /// yet, whatever its host takes for one.
@@ -83,6 +93,19 @@ impl Panel {
     pub(super) fn unsettled(&self) -> bool {
         let place = self.place(&self.frame);
         place.is_some_and(|place| self.draft_for.as_ref() != Some(&place))
+    }
+
+    /// What is written for a new conversation takes the name on display, unless
+    /// it has one already.
+    fn name_new(&mut self, frame: &Frame) {
+        let Some(name) = self.place(frame).filter(|name| name.id() != NEW) else {
+            return;
+        };
+        for p in &mut self.pending {
+            if p.entry.session.id() == NEW && p.ticket.process == frame.process {
+                p.ticket.name.get_or_insert_with(|| name.clone());
+            }
+        }
     }
 
     /// A message waits for the terminal, or is about to come back.
@@ -186,6 +209,8 @@ impl Panel {
             unconfirmed: false,
             photos,
         });
+        // The name on display counts from now on.
+        self.review();
         self.command_only = false;
         self.prompts = false;
         self.searching = false;
@@ -323,23 +348,31 @@ impl Panel {
             Stage::Dialog | Stage::List => return stop(Refusal::NotReady.message()),
             Stage::Nothing | Stage::Chat => {}
         }
-        // The title of a terminal can come a moment after its agent.
-        let open = self.unknown() && !self.given_up() && (p.ticket.unclear || !self.answered);
-        if self.checks() || !self.frame.ready || open {
+        if !self.frame.ready {
             return Verdict::Wait;
         }
-        let written_for = Some(&p.entry.session);
-        let same =
-            place(&self.frame).as_ref() == written_for && self.frame.process == p.ticket.process;
-        if !same {
-            // Its name is there, and the host still reads the history.
-            let named = self.unsettled() && self.draft_for.as_ref() == written_for;
-            return if named { Verdict::Wait } else { stop(CHANGED) };
+        let shown = place(&self.frame);
+        let other = shown.as_ref() != Some(p.own());
+        // This much is certain, also while the chat still checks the terminal.
+        if self.frame.shown == Some(Shown::List) {
+            return stop(Refusal::NotReady.message());
+        } else if self.frame.process != p.ticket.process
+            || (other && shown.is_some_and(|shown| shown.id() != NEW))
+        {
+            return stop(CHANGED);
         }
+        // The title of a terminal can come a moment after its agent.
+        let title = self.unknown() && !self.given_up() && (p.ticket.unclear || !self.answered);
+        if self.checks() || title {
+            return Verdict::Wait;
+        }
+        // The host still reads the history behind this name.
+        let open = *p.own() != p.entry.session;
         match (self.unknown(), p.ticket.unclear) {
+            _ if other || (open && !self.unsettled()) => stop(CHANGED),
             (true, false) => stop(UNCLEAR),
             (false, true) => stop(CHANGED),
-            _ if self.frame.history_read == Some(false) => Verdict::Wait,
+            _ if open || self.frame.history_read == Some(false) => Verdict::Wait,
             _ => Verdict::Go,
         }
     }
@@ -363,6 +396,7 @@ impl Panel {
 
     /// What speaks against a message now does so for good.
     pub(super) fn review(&mut self) {
+        self.name_new(&self.frame.clone());
         for at in 0..self.pending.len() {
             let p = &self.pending[at];
             if let (None, Verdict::Stop(why)) = (&p.text, self.shows(p)) {
@@ -508,6 +542,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<&'static str> {
+        self.name_new(next);
         // The host may still find another one. A start is known anyway.
         if !next.ready && self.starting.is_none() && self.draft_for.is_some() {
             return None;
@@ -540,16 +575,20 @@ impl Panel {
             }
         };
         let words = self.has_words(cx);
-        let under_way = self.pending.iter().any(|p| p.entry.session == old);
+        let own = |p: &Pending| p.entry.session == old && *p.own() == place;
+        let under_way = self.pending.iter().any(own);
         let new = old.id() == NEW && place.id() != NEW && (words || under_way);
+        // Words have one name as well, once one was on display.
+        let before = self.place(&self.frame);
+        let first = before.is_none_or(|before| before.id() == NEW || before == place);
         // Without its history nobody knows whether it is the same one.
-        let age = if new {
+        let age = if new && first {
             age_beside(process.as_ref(), next)?
         } else {
             Age::Earlier
         };
         if age != Age::Earlier {
-            for p in self.pending.iter_mut().filter(|p| p.entry.session == old) {
+            for p in self.pending.iter_mut().filter(|p| own(p)) {
                 p.entry.session = place.clone();
                 // One that waits is for a conversation in which nobody has said
                 // anything.
