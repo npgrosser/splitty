@@ -1,8 +1,8 @@
 //! OpenCode V2's local HTTP API. Never starts a service or answers an approval.
 use super::util;
 use crate::{
-    Backend, DeliverOptions, Delivered, Error, ReadPage, ReadQuery, Result, TurnCompletion,
-    WatchTrigger, envelope,
+    Backend, DeliverOptions, Delivered, Error, LiveStep, LiveText, ReadPage, ReadQuery, Result,
+    TurnCompletion, WatchTrigger, envelope,
 };
 use agentctl_protocol::*;
 use reqwest::{Client, Method, Url};
@@ -13,6 +13,7 @@ use std::{fmt, net::IpAddr, os::unix::fs::MetadataExt, path::PathBuf, time::Dura
 use tokio::io::AsyncReadExt;
 
 const WATCH_TRIGGER_CHANNEL_CAPACITY: usize = 64;
+const LIVE_TEXT_CHANNEL_CAPACITY: usize = 256;
 const WATCH_RECONNECT_MIN_BACKOFF: Duration = Duration::from_millis(100);
 const WATCH_RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
@@ -664,6 +665,37 @@ impl Backend for OpenCodeBackend {
             .any(|item| item["id"].as_str() == Some(backend_message_id));
         Ok(Some(found))
     }
+    async fn live_text(&self, session: &Session) -> Result<tokio::sync::mpsc::Receiver<LiveText>> {
+        native_id(&session.id)?;
+        let client = self.sse_client.clone().ok_or_else(unavailable)?;
+        let mut events = self
+            .connection()
+            .await?
+            .events(&client)
+            .await
+            .ok_or_else(unavailable)?;
+        let id = session.id.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(LIVE_TEXT_CHANNEL_CAPACITY);
+        tokio::spawn(async move {
+            let mut last = String::new();
+            loop {
+                let payload = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    payload = events.next() => payload,
+                };
+                let Some(payload) = payload else {
+                    return;
+                };
+                if let Some(text) = live_text(&payload, &id, &mut last)
+                    && tx.send(text).await.is_err()
+                {
+                    return;
+                }
+            }
+        });
+        Ok(rx)
+    }
     async fn history_revision(&self, session: &Session) -> Result<Option<String>> {
         if session.backend != "opencode" || native_id(&session.id).is_err() {
             return Ok(None);
@@ -846,6 +878,101 @@ fn dispatch_sse_payload(tx: &tokio::sync::mpsc::Sender<WatchTrigger>, payload: &
         .unwrap_or(WatchTrigger::DiscoveryChanged);
     try_emit_trigger(tx, trigger)
 }
+/// The payloads of the service's event stream.
+struct Events {
+    response: reqwest::Response,
+    line: Vec<u8>,
+    data: Vec<String>,
+    oversized: bool,
+    ready: std::collections::VecDeque<String>,
+}
+impl Connection {
+    async fn events(&self, client: &Client) -> Option<Events> {
+        let mut request = client
+            .request(Method::GET, self.url.join("/api/event").ok()?)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(password) = &self.password {
+            request = request.basic_auth("opencode", Some(password));
+        }
+        let response = request.send().await.ok()?;
+        response.status().is_success().then(|| Events {
+            response,
+            line: Vec::new(),
+            data: Vec::new(),
+            oversized: false,
+            ready: Default::default(),
+        })
+    }
+}
+impl Events {
+    /// None at the end of the stream.
+    async fn next(&mut self) -> Option<String> {
+        loop {
+            if let Some(payload) = self.ready.pop_front() {
+                return Some(payload);
+            }
+            match self.response.chunk().await {
+                Ok(Some(bytes)) => bytes.iter().for_each(|byte| self.push(*byte)),
+                Ok(None) | Err(_) => {
+                    self.end_event();
+                    return self.ready.pop_front();
+                }
+            }
+        }
+    }
+    fn end_event(&mut self) {
+        if !self.data.is_empty() {
+            self.ready.push_back(self.data.join("\n"));
+            self.data.clear();
+        }
+    }
+    fn push(&mut self, byte: u8) {
+        if byte != b'\n' {
+            if self.line.len() >= MAX_SSE_LINE_BYTES {
+                self.line.clear();
+                self.oversized = true;
+            } else if !self.oversized {
+                self.line.push(byte);
+            }
+            return;
+        }
+        let line = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.oversized) {
+            return;
+        }
+        let Ok(line) = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(&line)) else {
+            return;
+        };
+        if line.is_empty() {
+            self.end_event();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            if self.data.iter().map(String::len).sum::<usize>() + rest.len() <= MAX_SSE_LINE_BYTES {
+                self.data.push(rest.to_owned());
+            }
+        }
+    }
+}
+/// A step of a message of this session. The entry of a message joins its texts
+/// with a line break, `last` is the message of the text before.
+fn live_text(payload: &str, id: &str, last: &mut String) -> Option<LiveText> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    let kind = value["type"].as_str()?.strip_prefix("session.text.")?;
+    let data = &value["data"];
+    if data["sessionID"] != id {
+        return None;
+    }
+    let message = data["assistantMessageID"].as_str()?;
+    let step = match kind {
+        "started" if message == last => LiveStep::Text("\n".into()),
+        "started" => LiveStep::Began(String::new()),
+        "delta" => LiveStep::Text(data["delta"].as_str()?.to_owned()),
+        "ended" => LiveStep::Ended,
+        _ => return None,
+    };
+    message.clone_into(last);
+    Some(LiveText::new(message, step))
+}
 async fn run_watch_triggers(backend: OpenCodeBackend, tx: tokio::sync::mpsc::Sender<WatchTrigger>) {
     let Some(sse_client) = backend.sse_client.clone() else {
         return;
@@ -873,31 +1000,19 @@ async fn run_watch_triggers(backend: OpenCodeBackend, tx: tokio::sync::mpsc::Sen
                 continue;
             }
         };
-        let Ok(url) = conn.url.join("/api/event") else {
-            return;
-        };
-        let mut request = sse_client
-            .request(Method::GET, url)
-            .header(reqwest::header::ACCEPT, "text/event-stream");
-        if let Some(password) = &conn.password {
-            request = request.basic_auth("opencode", Some(password));
-        }
-        let response = tokio::select! {
+        let opened = tokio::select! {
             biased;
             _ = tx.closed() => return,
-            res = request.send() => res,
+            res = conn.events(&sse_client) => res,
         };
-        let mut response = match response {
-            Ok(resp) if resp.status().is_success() => resp,
-            _ => {
-                tokio::select! {
-                    biased;
-                    _ = tx.closed() => return,
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(WATCH_RECONNECT_MAX_BACKOFF);
-                continue;
+        let Some(mut events) = opened else {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                _ = tokio::time::sleep(backoff) => {}
             }
+            backoff = (backoff * 2).min(WATCH_RECONNECT_MAX_BACKOFF);
+            continue;
         };
         backoff = WATCH_RECONNECT_MIN_BACKOFF;
         if had_healthy
@@ -911,67 +1026,17 @@ async fn run_watch_triggers(backend: OpenCodeBackend, tx: tokio::sync::mpsc::Sen
             return;
         }
         had_healthy = true;
-        let mut buf: Vec<u8> = Vec::new();
-        let mut data_lines: Vec<String> = Vec::new();
-        let mut drop_oversized = false;
         loop {
-            let chunk = tokio::select! {
+            let payload = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                chunk = response.chunk() => chunk,
+                payload = events.next() => payload,
             };
-            match chunk {
-                Ok(Some(bytes)) => {
-                    for &byte in bytes.as_ref() {
-                        if byte == b'\n' {
-                            if drop_oversized {
-                                buf.clear();
-                                drop_oversized = false;
-                                continue;
-                            }
-                            if buf.last() == Some(&b'\r') {
-                                buf.pop();
-                            }
-                            if let Ok(line) = std::str::from_utf8(&buf) {
-                                if line.is_empty() {
-                                    if !data_lines.is_empty() {
-                                        let payload = data_lines.join("\n");
-                                        data_lines.clear();
-                                        if !dispatch_sse_payload(&tx, &payload) {
-                                            return;
-                                        }
-                                    }
-                                } else if let Some(rest) = line.strip_prefix("data:") {
-                                    let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                                    if data_lines.iter().map(String::len).sum::<usize>()
-                                        + rest.len()
-                                        <= MAX_SSE_LINE_BYTES
-                                    {
-                                        data_lines.push(rest.to_owned());
-                                    }
-                                }
-                            }
-                            buf.clear();
-                        } else if !drop_oversized {
-                            if buf.len() < MAX_SSE_LINE_BYTES {
-                                buf.push(byte);
-                            } else {
-                                buf.clear();
-                                drop_oversized = true;
-                            }
-                        }
-                    }
-                }
-                Ok(None) | Err(_) => {
-                    if !data_lines.is_empty() {
-                        let payload = data_lines.join("\n");
-                        data_lines.clear();
-                        if !dispatch_sse_payload(&tx, &payload) {
-                            return;
-                        }
-                    }
-                    break;
-                }
+            let Some(payload) = payload else {
+                break;
+            };
+            if !dispatch_sse_payload(&tx, &payload) {
+                return;
             }
         }
         tokio::select! {

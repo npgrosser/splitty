@@ -333,6 +333,44 @@ pub struct NativeModels {
     pub choices: Vec<NativeModel>,
 }
 
+/// A step of a message that the agent is writing. The history gets the message
+/// when it is complete, as an entry with the same ID.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LiveText {
+    /// Native entry ID.
+    pub message: String,
+    /// What happened to it.
+    pub step: LiveStep,
+}
+impl LiveText {
+    /// Construct a step.
+    pub fn new(message: &str, step: LiveStep) -> Self {
+        Self {
+            message: message.to_owned(),
+            step,
+        }
+    }
+}
+// Never the text: a debug line could end in a log.
+impl std::fmt::Debug for LiveText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveText").finish_non_exhaustive()
+    }
+}
+
+/// See [`LiveText`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum LiveStep {
+    /// The text up to now. A reader that never sees this step came later and
+    /// lacks the beginning.
+    Began(String),
+    /// More text.
+    Text(String),
+    /// Nothing follows. An interrupted message can end without this step.
+    Ended,
+}
+
 /// One enabled skill advertised by a native service. Both strings are display
 /// data. Neither the source path nor the skill's instructions are requested
 /// from the filesystem.
@@ -505,6 +543,14 @@ pub trait Backend: Send + Sync {
         Err(crate::Error::new(
             ErrorCode::Unsupported,
             "This backend does not report usage limits",
+        ))
+    }
+    /// Follow what a running session writes, until the receiver is dropped or
+    /// the service ends the connection. Neither changes the session.
+    async fn live_text(&self, _session: &Session) -> Result<tokio::sync::mpsc::Receiver<LiveText>> {
+        Err(crate::Error::new(
+            ErrorCode::Unsupported,
+            "This backend does not report text before it is complete",
         ))
     }
     /// Cheap read-only history revision. None means that no reliable change

@@ -68,6 +68,9 @@ refreshing:
   `NativeContext.limits` carries what its session file recorded. Sessions whose
   ID begins like that of a Claude query are never listed. Nothing that names an
   account leaves the module, and names pass a filter there.
+- `Backend::live_text` streams the text of an answer while it is written. Codex
+  rejoins a loaded thread as a further client and never answers a request on
+  that connection. OpenCode reads its event stream. `Debug` never prints text.
 
 On macOS, keep the command-local interpreter search path in the Claude
 and Codex adapters. Finder launches the desktop without a login shell.

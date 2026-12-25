@@ -30,6 +30,7 @@ struct State {
     context: crate::NativeContext,
     limits: Option<Result<crate::NativeLimits>>,
     limit_queries: usize,
+    live: Option<tokio::sync::mpsc::Receiver<crate::LiveText>>,
 }
 enum Record {
     Text(Entry),
@@ -165,6 +166,12 @@ impl FakeBackend {
     pub fn hold_limits(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.limits_gate.clone().try_lock_owned().unwrap()
     }
+    /// What the next reader of live text gets. Dropping the sender ends it.
+    pub fn write_live(&self) -> tokio::sync::mpsc::Sender<crate::LiveText> {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        self.state.lock().unwrap().live = Some(rx);
+        tx
+    }
     /// Count queries for usage limits.
     pub fn limit_queries(&self) -> usize {
         self.state.lock().unwrap().limit_queries
@@ -190,6 +197,13 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn kind(&self) -> &str {
         &self.kind
+    }
+    async fn live_text(
+        &self,
+        _session: &Session,
+    ) -> Result<tokio::sync::mpsc::Receiver<crate::LiveText>> {
+        let live = self.state.lock().unwrap().live.take();
+        live.ok_or_else(|| Error::unavailable(&self.kind))
     }
     fn reports_limits(&self) -> bool {
         self.state.lock().unwrap().limits.is_some()

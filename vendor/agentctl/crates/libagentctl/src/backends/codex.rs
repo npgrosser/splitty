@@ -1,8 +1,9 @@
-//! Codex's queue CLI, pooled reads and an explicit one-shot thread model change.
+//! Codex's queue CLI, pooled reads, the text of a running thread and an explicit
+//! one-shot thread model change.
 use super::{limits, util};
 use crate::{
-    Backend, DeliverOptions, Delivered, Error, ReadPage, ReadQuery, Result, TurnCompletion,
-    WatchTrigger, envelope,
+    Backend, DeliverOptions, Delivered, Error, LiveStep, LiveText, ReadPage, ReadQuery, Result,
+    TurnCompletion, WatchTrigger, envelope,
 };
 use agentctl_protocol::*;
 use futures_util::{SinkExt, StreamExt};
@@ -25,6 +26,7 @@ const RECENT_PAGE: usize = 100;
 /// Enough for a page of conversation after a long run of tool calls.
 const RECENT_ITEMS: usize = 600;
 const LIMIT: usize = 100 * 1024;
+const LIVE_TEXT_CHANNEL_CAPACITY: usize = 256;
 const MAX_CACHED_ROLLOUTS: usize = 1024;
 const WATCH_TRIGGER_CHANNEL_CAPACITY: usize = 64;
 const WATCH_RECONNECT_MIN_BACKOFF: Duration = Duration::from_millis(100);
@@ -407,6 +409,54 @@ impl WsClient {
             return Err(Error::incompatible("codex", "thread/settings/update").possibly_sent());
         }
         Ok(())
+    }
+
+    /// Consumes the connection, which gets the messages of this thread from now
+    /// on. Codex sends them only to the clients of a thread, and rejoining a
+    /// thread that its service has loaded changes nothing in it. Resuming any
+    /// other thread would load it.
+    async fn follow(mut self, id: &str) -> Result<Self> {
+        let response = self
+            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .await
+            .map_err(RpcError::into_error)?;
+        if normalize(&response["thread"])?.id != id
+            || response["thread"]["status"]["type"] == "notLoaded"
+        {
+            return Err(CodexBackend::unavailable());
+        }
+        let params = json!({"threadId":id,"excludeTurns":true});
+        let response = self.exchange("thread/resume", params).await;
+        if response.map_err(RpcError::into_error)?["thread"]["id"] != id {
+            return Err(Error::incompatible("codex", "thread/resume identity"));
+        }
+        Ok(self)
+    }
+
+    /// The next notification. None at the end of the connection. Requests of
+    /// the service, such as approvals, belong to the other clients.
+    async fn notification(&mut self) -> Option<(String, Value)> {
+        loop {
+            match self.socket.next().await?.ok()? {
+                Message::Text(text) => {
+                    let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if value.get("id").is_some() {
+                        continue;
+                    }
+                    if let Some(method) = value["method"].as_str().map(str::to_owned) {
+                        return Some((method, value["params"].take()));
+                    }
+                }
+                Message::Ping(data) => {
+                    let pong = self.socket.send(Message::Pong(data));
+                    tokio::time::timeout(self.timeout, pong).await.ok()?.ok()?;
+                }
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
     }
 
     async fn exchange(
@@ -795,6 +845,31 @@ impl Backend for CodexBackend {
             .rpc("skills/list", json!({"cwds": [cwd], "forceReload": false}))
             .await?;
         enabled_skills(&response, cwd)
+    }
+    async fn live_text(&self, session: &Session) -> Result<tokio::sync::mpsc::Receiver<LiveText>> {
+        check_identity(session)?;
+        let id = session.id.clone();
+        let mut client = self.client().await?.follow(&id).await?;
+        let (tx, rx) = tokio::sync::mpsc::channel(LIVE_TEXT_CHANNEL_CAPACITY);
+        tokio::spawn(async move {
+            let mut last = None;
+            loop {
+                let notification = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    notification = client.notification() => notification,
+                };
+                let Some((method, params)) = notification else {
+                    return;
+                };
+                if let Some(text) = live_text(&method, &params, &id, &mut last)
+                    && tx.send(text).await.is_err()
+                {
+                    return;
+                }
+            }
+        });
+        Ok(rx)
     }
     async fn history_revision(&self, session: &Session) -> Result<Option<String>> {
         // Active turns can mutate in-memory `thread/read` items before the
@@ -1251,6 +1326,43 @@ fn try_emit_trigger(tx: &tokio::sync::mpsc::Sender<WatchTrigger>, trigger: Watch
         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
     }
 }
+/// A step of a message of this thread, from a notification. An interrupted
+/// message ends with its turn, `last` is the message that is written.
+fn live_text(
+    method: &str,
+    params: &Value,
+    id: &str,
+    last: &mut Option<String>,
+) -> Option<LiveText> {
+    if notification_thread_id(params) != Some(id) {
+        return None;
+    }
+    let text = live_step(method, params, last)?;
+    *last = (text.step != LiveStep::Ended).then(|| text.message.clone());
+    Some(text)
+}
+fn live_step(method: &str, params: &Value, last: &Option<String>) -> Option<LiveText> {
+    let item = &params["item"];
+    let message = || {
+        item["id"]
+            .as_str()
+            .filter(|_| item["type"] == "agentMessage")
+    };
+    match method {
+        // A client that joins a thread gets this for the current message.
+        "item/started" => {
+            let text = item["text"].as_str().unwrap_or_default().to_owned();
+            Some(LiveText::new(message()?, LiveStep::Began(text)))
+        }
+        "item/completed" => Some(LiveText::new(message()?, LiveStep::Ended)),
+        "item/agentMessage/delta" => Some(LiveText::new(
+            params["itemId"].as_str()?,
+            LiveStep::Text(params["delta"].as_str()?.to_owned()),
+        )),
+        "turn/completed" => Some(LiveText::new(last.as_deref()?, LiveStep::Ended)),
+        _ => None,
+    }
+}
 async fn run_watch_triggers(backend: CodexBackend, tx: tokio::sync::mpsc::Sender<WatchTrigger>) {
     let mut had_healthy = false;
     let mut backoff = WATCH_RECONNECT_MIN_BACKOFF;
@@ -1288,62 +1400,35 @@ async fn run_watch_triggers(backend: CodexBackend, tx: tokio::sync::mpsc::Sender
         }
         had_healthy = true;
         loop {
-            let frame = tokio::select! {
+            let notification = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                frame = client.socket.next() => frame,
+                notification = client.notification() => notification,
             };
-            match frame {
-                Some(Ok(Message::Text(text))) => {
-                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                        continue;
-                    };
-                    // Strictly read-only: ignore server requests (messages with an `id`).
-                    if value.get("id").is_some() {
-                        continue;
+            let Some((method, params)) = notification else {
+                break;
+            };
+            let thread =
+                notification_thread_id(&params).and_then(|id| Address::new("codex", id).ok());
+            match method.as_str() {
+                "thread/started" => {
+                    if let Some(addr) = thread
+                        && !try_emit_trigger(&tx, WatchTrigger::SessionChanged(addr))
+                    {
+                        return;
                     }
-                    let Some(method) = value.get("method").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let params = value.get("params").unwrap_or(&Value::Null);
-                    match method {
-                        "thread/started" => {
-                            if let Some(id) = notification_thread_id(params)
-                                && let Ok(addr) = Address::new("codex", id)
-                                && !try_emit_trigger(&tx, WatchTrigger::SessionChanged(addr))
-                            {
-                                return;
-                            }
-                            if !try_emit_trigger(&tx, WatchTrigger::DiscoveryChanged) {
-                                return;
-                            }
-                        }
-                        "thread/status/changed" | "thread/name/updated" => {
-                            let trigger = notification_thread_id(params)
-                                .and_then(|id| Address::new("codex", id).ok())
-                                .map(WatchTrigger::SessionChanged)
-                                .unwrap_or(WatchTrigger::DiscoveryChanged);
-                            if !try_emit_trigger(&tx, trigger) {
-                                return;
-                            }
-                        }
-                        _ => {}
+                    if !try_emit_trigger(&tx, WatchTrigger::DiscoveryChanged) {
+                        return;
                     }
                 }
-                Some(Ok(Message::Ping(data))) => {
-                    let pong = tokio::select! {
-                        biased;
-                        _ = tx.closed() => return,
-                        res = tokio::time::timeout(
-                            backend.options.timeout,
-                            client.socket.send(Message::Pong(data)),
-                        ) => res,
-                    };
-                    if !matches!(pong, Ok(Ok(()))) {
-                        break;
+                "thread/status/changed" | "thread/name/updated" => {
+                    let trigger = thread
+                        .map(WatchTrigger::SessionChanged)
+                        .unwrap_or(WatchTrigger::DiscoveryChanged);
+                    if !try_emit_trigger(&tx, trigger) {
+                        return;
                     }
                 }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 _ => {}
             }
         }
@@ -1847,6 +1932,88 @@ mod context_tests {
             .unwrap_err();
         assert!(err.as_protocol().request_sent);
         assert!(!err.as_protocol().retryable);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_text_follows_a_loaded_thread_and_answers_nothing() {
+        const ID: &str = "019a5f00-1111-7222-8333-444455556666";
+        const OTHER: &str = "019a5f00-1111-7222-8333-444455557777";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let backend = CodexBackend::new(CodexOptions {
+            socket: Some(path),
+            home: Some(dir.path().into()),
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let thread = |status: &str| json!({"id":ID,"status":{"type":status}});
+        let session = normalize(&thread("active")).unwrap();
+        let item = |method: &str, thread: &str, kind: &str| json!({"method":method,"params":{"threadId":thread,"item":{"type":kind,"id":"m1","text":""}}});
+        let delta = |thread: &str, text: &str| json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"itemId":"m1","delta":text}});
+        let notifications = [
+            item("item/started", OTHER, "agentMessage"),
+            item("item/started", ID, "userMessage"),
+            json!({"method":"item/started","params":{"threadId":ID,"item":{"type":"agentMessage","id":"m1","text":"Up to now: "}}}),
+            delta(OTHER, "not here"),
+            delta(ID, "One "),
+            json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":ID}}),
+            delta(ID, "two"),
+            item("item/completed", ID, "agentMessage"),
+            json!({"method":"turn/completed","params":{"threadId":ID}}),
+            item("item/started", ID, "agentMessage"),
+            json!({"method":"turn/completed","params":{"threadId":ID,"turn":{"status":"interrupted"}}}),
+        ];
+        let server = tokio::spawn(async move {
+            for status in ["notLoaded", "active"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut methods = vec![];
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let method = request["method"].as_str().expect("no answer").to_owned();
+                    if method == "thread/resume" {
+                        // No setting of the thread may be part of it.
+                        let params = json!({"threadId":ID,"excludeTurns":true});
+                        assert_eq!(request["params"], params);
+                    }
+                    methods.push(method);
+                    if request["id"].is_null() {
+                        continue;
+                    }
+                    let reply = json!({"id":request["id"],"result":{"thread":thread(status)}});
+                    ws.send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                    if methods.last().unwrap() == "thread/resume" {
+                        for notification in &notifications {
+                            let text = notification.to_string();
+                            ws.send(Message::Text(text.into())).await.unwrap();
+                        }
+                    }
+                }
+                let expected = ["initialize", "initialized", "thread/read", "thread/resume"];
+                let loaded = status == "active";
+                assert_eq!(methods, expected[..if loaded { 4 } else { 3 }]);
+            }
+        });
+        // Resuming it would load it.
+        let error = backend.live_text(&session).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::BackendUnavailable);
+        let mut steps = backend.live_text(&session).await.unwrap();
+        for step in [
+            LiveStep::Began("Up to now: ".into()),
+            LiveStep::Text("One ".into()),
+            LiveStep::Text("two".into()),
+            LiveStep::Ended,
+            LiveStep::Began("".into()),
+            LiveStep::Ended,
+        ] {
+            assert!(steps.recv().await.unwrap() == LiveText::new("m1", step));
+        }
+        // The connection ends with its reader.
+        drop(steps);
         server.await.unwrap();
     }
 
