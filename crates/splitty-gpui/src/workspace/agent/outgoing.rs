@@ -1,0 +1,605 @@
+//! The one way out of the composer. Enter takes its words and pictures into a
+//! message that waits, and nothing can join that any more. It is for the
+//! conversation that its user saw, in the process that showed it. The terminal
+//! and the host decide when it goes. What speaks against it in the meantime
+//! counts for good and brings it back.
+use super::*;
+use std::ops::ControlFlow::{self, Break, Continue};
+use std::time::SystemTime;
+use typing::{Refusal, Write};
+use worker::{Age, Identity};
+
+/// Nobody expects a message to go out this long after Enter.
+const LIMIT: Duration = Duration::from_secs(60);
+const RECHECK: Duration = Duration::from_millis(50);
+const CHANGED: &str =
+    "Not sent. The conversation in the terminal has changed. Check it and press Enter again.";
+const UNCLEAR: &str = "Not sent. Splitty cannot tell which conversation this is. \
+     Press Enter again if it is the right one.";
+const LATE: &str = "Not sent. The terminal was not ready within a minute.";
+pub(super) const LEFT: &str = "Not sent. You went to the terminal first.";
+const ANOTHER: &str =
+    "The conversation in the terminal has changed. Check it before you send this.";
+
+/// What a message knows while it waits. Its entry names the conversation.
+#[derive(Default)]
+pub(super) struct Ticket {
+    /// The CLI that showed it. A new conversation has no other name.
+    process: Option<Identity>,
+    /// The chat said that nobody can tell which conversation it is.
+    unclear: bool,
+    /// When its minute began. The first clock stands still while the machine
+    /// sleeps, the second one can be set. None while its pictures travel.
+    since: Option<(Instant, SystemTime)>,
+    /// Paths of its pictures on the agent's host.
+    images: Vec<String>,
+    /// Why it does not go any more.
+    refused: Option<SharedString>,
+    /// No history will show it.
+    command: bool,
+    /// It came from the composer.
+    written: bool,
+    /// An earlier attempt may have arrived.
+    pub doubtful: bool,
+}
+
+#[derive(PartialEq)]
+enum Verdict {
+    Go,
+    Wait,
+    Stop(SharedString),
+}
+
+fn stop(why: &'static str) -> Verdict {
+    Verdict::Stop(why.into())
+}
+
+fn clocks(cx: &App) -> (Instant, SystemTime) {
+    (cx.background_executor().now(), SystemTime::now())
+}
+
+/// The age of a conversation that shows up where this process had a new one.
+/// Whatever is missing or speaks against it makes it an earlier one. None
+/// while the host still reads its history.
+fn age_beside(process: Option<&Identity>, next: &Frame) -> Option<Age> {
+    if process.is_none() || next.process.as_ref() != process {
+        return Some(Age::Earlier);
+    }
+    (next.history_read != Some(false)).then(|| next.age.unwrap_or(Age::Earlier))
+}
+
+impl Panel {
+    /// What a frame puts on display. A CLI that starts has no conversation
+    /// yet, whatever its host takes for one.
+    fn place(&self, frame: &Frame) -> Option<Address> {
+        match &self.starting {
+            Some(starting) => Address::new(starting.cli(), NEW).ok(),
+            None => place(frame),
+        }
+    }
+
+    /// The composer still belongs to a new conversation, while the host reads
+    /// the history of the one that has shown up.
+    pub(super) fn unsettled(&self) -> bool {
+        let place = self.place(&self.frame);
+        place.is_some_and(|place| self.draft_for.as_ref() != Some(&place))
+    }
+
+    /// A message waits for the terminal, or is about to come back.
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.iter().any(|p| p.text.is_none())
+    }
+
+    /// Enter counts now, although the message may have to wait.
+    pub(super) fn takes_enter(&self) -> bool {
+        matches!(self.stage(), Stage::Chat | Stage::Starting)
+            && !self.checking()
+            && self.subagent().is_none()
+    }
+
+    fn has_words(&self, cx: &App) -> bool {
+        !self.draft.read(cx).value().trim().is_empty() || !self.draft_images().is_empty()
+    }
+
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.draft_for.clone().filter(|_| self.has_words(cx));
+        let Some(place) = place.filter(|_| !self.media.busy()) else {
+            return;
+        };
+        if self.native_draft(cx) && !self.draft_images().is_empty() {
+            return;
+        }
+        // A message that came back can have joined a newer draft.
+        let large = self.too_many_images().then_some(media::TOO_LARGE);
+        let problem = large.or((!self.takes_enter()).then(|| Refusal::NotReady.message()));
+        if problem.is_some() {
+            self.problem = problem.map(Into::into);
+            return cx.notify();
+        }
+        self.arrange_images(window, cx);
+        let text = typing::clean(&self.draft.read(cx).value());
+        self.draft.update(cx, |s, cx| s.set_value("", window, cx));
+        self.carried = None;
+        self.deliver(place, text, true, window, cx);
+    }
+
+    /// Type a command as if the user had entered it in the terminal.
+    pub(super) fn run(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        let free = self.stage() == Stage::Chat && !self.busy();
+        if let Some(place) = self.draft_for.clone().filter(|_| free) {
+            self.settings.open = false;
+            self.deliver(place, command, false, window, cx);
+        }
+    }
+
+    /// `place` is what the composer belongs to. Only what was `written` in it
+    /// returns there if it does not get through.
+    fn deliver(
+        &mut self,
+        place: Address,
+        text: String,
+        written: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cli = self.cli().unwrap_or_default().to_owned();
+        let id = Uuid::new_v4().to_string();
+        let mut photos = Vec::new();
+        if written {
+            photos = self.media.submitted(&place, &id);
+        }
+        let ticket = Ticket {
+            process: match place.id() {
+                NEW => self.new_in.clone(),
+                _ => self.frame.process.clone(),
+            },
+            unclear: !self.checks() && self.unclear(),
+            since: photos.is_empty().then(|| clocks(cx)),
+            command: !written || self.is_command(&text),
+            written,
+            doubtful: written && self.doubtful.remove(&place),
+            ..Ticket::default()
+        };
+        if !photos.is_empty() {
+            let (id, stored) = (id.clone(), self.store_images(&photos, cx));
+            cx.spawn(async move |this, cx| {
+                let stored = stored.await;
+                let _ = this.update(cx, |this, cx| this.stored(&id, stored, cx));
+            })
+            .detach();
+        }
+        let author = agentctl_protocol::Author::new(AuthorKind::Human, true);
+        let mut entry = Entry::new(&id, place, author, text);
+        entry.at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
+        entry.role = Some(ConversationRole::User);
+        // One that has gone out makes room.
+        let old = self.pending.iter().position(|p| p.sent.is_some());
+        if let Some(old) = old.filter(|_| self.pending.len() >= 32) {
+            self.pending.remove(old);
+        }
+        self.pending.push(Pending {
+            entry,
+            ticket,
+            text: None,
+            earlier: HashSet::new(),
+            sent: None,
+            unconfirmed: false,
+            photos,
+        });
+        self.command_only = false;
+        self.prompts = false;
+        self.searching = false;
+        self.anchor = None;
+        self.problem = None;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+        let terminal = self.live.terminal.downgrade();
+        cx.spawn_in(window, async move |this, cx| loop {
+            let next = this.update_in(cx, |this, window, cx| this.next(&id, &cli, window, cx));
+            let Ok(Continue(writes)) = next else {
+                return;
+            };
+            if let Some(writes) = writes {
+                let recorded = typing::recorded(&writes);
+                let may = |begins: bool, cx: &mut App| {
+                    let text = begins.then_some(recorded.as_str());
+                    let may = this.update(cx, |this, cx| this.may_type(&id, text, cx));
+                    may.unwrap_or(false)
+                };
+                let result = typing::deliver(&terminal, &cli, &writes, &may, cx).await;
+                let over =
+                    this.update_in(cx, |this, window, cx| this.typed(&id, result, window, cx));
+                if over.unwrap_or(true) {
+                    return;
+                }
+            }
+            cx.background_executor().timer(RECHECK).await;
+        })
+        .detach();
+    }
+
+    /// The pictures of a message are on the agent's host, or it ends here.
+    fn stored(
+        &mut self,
+        id: &str,
+        stored: Result<Vec<String>, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.pending.iter().position(|p| p.entry.id == id) else {
+            return;
+        };
+        // Those behind it had to wait for them as well.
+        for (i, p) in self.pending[at..].iter_mut().enumerate() {
+            if i == 0 || p.ticket.since.is_some() {
+                p.ticket.since = Some(clocks(cx));
+            }
+        }
+        let p = &mut self.pending[at];
+        match stored {
+            Ok(images) => {
+                self.media.stored(id, &p.entry.text, &images);
+                p.ticket.images = images;
+            }
+            Err(problem) => {
+                p.ticket.refused.get_or_insert(problem);
+            }
+        }
+    }
+
+    /// What to type for this message now, or nothing yet. Break once it is not
+    /// here any more.
+    fn next(
+        &mut self,
+        id: &str,
+        cli: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ControlFlow<(), Option<Vec<Write>>> {
+        if self.unsettled() {
+            self.settle(window, cx);
+        }
+        let Some(at) = self.pending.iter().position(|p| p.entry.id == id) else {
+            return Break(());
+        };
+        let first = self.pending[..at].iter().all(|p| p.sent.is_some());
+        if !first || self.sending || self.settings.applying {
+            return Continue(None);
+        }
+        let p = &self.pending[at];
+        match self.verdict(p, cx) {
+            Verdict::Wait => Continue(None),
+            Verdict::Go => {
+                let writes = typing::plan(cli, &p.entry.text, &p.ticket.images);
+                self.sending = true;
+                cx.notify();
+                Continue(Some(writes))
+            }
+            Verdict::Stop(why) => {
+                self.bring_back(at, Some(why), window, cx);
+                Break(())
+            }
+        }
+    }
+
+    /// Asked in the same update as every key, until `text` begins.
+    fn may_type(&mut self, id: &str, text: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let at = self.pending.iter().position(|p| p.entry.id == id);
+        let goes = |at: &usize| self.verdict(&self.pending[*at], cx) == Verdict::Go;
+        let Some(at) = at.filter(goes) else {
+            return false;
+        };
+        if let Some(text) = text {
+            let p = &mut self.pending[at];
+            p.text = Some(text.to_owned());
+            p.earlier = self.frame.entries.iter().map(|e| e.id.clone()).collect();
+        }
+        true
+    }
+
+    /// Whether a message may go into the terminal now.
+    fn verdict(&self, p: &Pending, cx: &Context<Self>) -> Verdict {
+        if let Some(why) = &p.ticket.refused {
+            return Verdict::Stop(why.clone());
+        }
+        let Some((awake, at)) = p.ticket.since else {
+            return Verdict::Wait;
+        };
+        let waited = cx.background_executor().now().duration_since(awake);
+        // Without its terminal no chat is in a pane.
+        if !self.in_pane(cx) {
+            stop(LEFT)
+        } else if waited >= LIMIT || at.elapsed().is_ok_and(|waited| waited >= LIMIT) {
+            stop(LATE)
+        } else {
+            self.shows(p)
+        }
+    }
+
+    /// Whether the terminal shows what this message is for.
+    fn shows(&self, p: &Pending) -> Verdict {
+        match self.stage() {
+            Stage::Looking | Stage::Starting => return Verdict::Wait,
+            // After a question or a list of sessions it is up to the user.
+            Stage::Dialog | Stage::List => return stop(Refusal::NotReady.message()),
+            Stage::Nothing | Stage::Chat => {}
+        }
+        // The title of a terminal can come a moment after its agent.
+        let open = self.unknown() && !self.given_up() && (p.ticket.unclear || !self.answered);
+        if self.checks() || !self.frame.ready || open {
+            return Verdict::Wait;
+        }
+        let written_for = Some(&p.entry.session);
+        let same =
+            place(&self.frame).as_ref() == written_for && self.frame.process == p.ticket.process;
+        if !same {
+            // Its name is there, and the host still reads the history.
+            let named = self.unsettled() && self.draft_for.as_ref() == written_for;
+            return if named { Verdict::Wait } else { stop(CHANGED) };
+        }
+        match (self.unknown(), p.ticket.unclear) {
+            (true, false) => stop(UNCLEAR),
+            (false, true) => stop(CHANGED),
+            _ if self.frame.history_read == Some(false) => Verdict::Wait,
+            _ => Verdict::Go,
+        }
+    }
+
+    /// The terminal keeps this message waiting.
+    pub(super) fn held_up(&self, p: &Pending) -> bool {
+        p.text.is_none() && self.shows(p) == Verdict::Wait
+    }
+
+    /// Whether this conversation shows the message, also while a new one is
+    /// about to get this name, or where nobody can tell whether it has.
+    pub(super) fn in_sight(&self, p: &Pending, here: &Address) -> bool {
+        let written_for = &p.entry.session;
+        let own = written_for == here || self.draft_for.as_ref() == Some(written_for);
+        let open =
+            p.text.is_some() && self.frame.age.is_none() && self.frame.process == p.ticket.process;
+        // Commands leave nothing behind, but one that has to wait does.
+        let stays = !p.ticket.command || self.held_up(p);
+        stays && (own || (written_for.id() == NEW && open))
+    }
+
+    /// What speaks against a message now does so for good.
+    pub(super) fn review(&mut self) {
+        for at in 0..self.pending.len() {
+            let p = &self.pending[at];
+            if let (None, Verdict::Stop(why)) = (&p.text, self.shows(p)) {
+                self.pending[at].ticket.refused.get_or_insert(why);
+            }
+        }
+    }
+
+    /// No message that waits goes out any more.
+    pub(super) fn refuse(&mut self, why: impl Into<SharedString>) {
+        let why = why.into();
+        for p in self.pending.iter_mut().filter(|p| p.text.is_none()) {
+            p.ticket.refused.get_or_insert_with(|| why.clone());
+        }
+    }
+
+    /// The line in the terminal is free again. A dialog that opened meanwhile
+    /// counts from now on.
+    pub(super) fn line_is_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.stage();
+        self.sending = false;
+        self.moved(before, window, cx);
+        self.scan_soon(cx);
+        cx.notify();
+    }
+
+    /// Whether that was all for this message.
+    fn typed(
+        &mut self,
+        id: &str,
+        result: Result<(), Refusal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.line_is_free(window, cx);
+        if result.is_ok() && std::mem::take(&mut self.live.failing) {
+            self.live.pinned = false;
+        }
+        let Some(at) = self.pending.iter().position(|p| p.entry.id == id) else {
+            // Its record was faster.
+            return true;
+        };
+        match result {
+            Err(Refusal::Early) => return false,
+            Ok(()) if self.pending[at].ticket.command => {
+                self.pending.remove(at);
+            }
+            Ok(()) => {
+                let sent = Instant::now();
+                self.pending[at].sent = Some(sent);
+                self.expire(id.to_owned(), sent, cx);
+            }
+            Err(refusal) => {
+                // What went wrong is on the screen.
+                self.live.failing |= !self.live.pinned;
+                self.live.pinned = true;
+                let arrived = matches!(refusal, Refusal::Unsent | Refusal::Gone);
+                self.pending[at].ticket.doubtful |= arrived;
+                self.bring_back(at, Some(refusal.message().into()), window, cx);
+            }
+        }
+        true
+    }
+
+    /// This message and those behind it are in the composer again, whatever is
+    /// on display by now.
+    pub(super) fn bring_back(
+        &mut self,
+        at: usize,
+        why: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for p in self.pending.split_off(at).into_iter().rev() {
+            if !p.ticket.written {
+                continue;
+            }
+            let (own, doubtful) = (p.entry.session, p.ticket.doubtful);
+            self.give_back(None, p.entry.text, p.photos, doubtful, window, cx);
+            if self.draft_for.as_ref() != Some(&own) {
+                self.carried = Some((own, self.draft.read(cx).value()));
+            }
+        }
+        if why.is_some() {
+            self.problem = why;
+        }
+        cx.notify();
+    }
+
+    /// Return a message to its draft. Words written meanwhile follow it.
+    pub(super) fn give_back(
+        &mut self,
+        place: Option<Address>,
+        text: String,
+        photos: Vec<media::Photo>,
+        doubtful: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = match place.or_else(|| self.draft_for.clone()) {
+            // The conversation may have received its address meanwhile.
+            Some(place) if place.id() == NEW => self.draft_for.clone().unwrap_or(place),
+            Some(place) => place,
+            None => return,
+        };
+        let shown = self.draft_for.as_ref() == Some(&place);
+        let newer = if shown {
+            self.draft.read(cx).value()
+        } else {
+            self.drafts.remove(&place).unwrap_or_default()
+        };
+        // Its pictures come first again.
+        let back = photos.len();
+        let newer = media::renumber(&newer, self.media.count(&place), |n| Some(n + back));
+        let draft = self.join(&text, &newer);
+        self.media.restore(&place, photos);
+        if shown {
+            self.set_draft(draft, window, cx);
+        } else {
+            self.drafts.insert(place.clone(), draft);
+        }
+        if doubtful {
+            self.doubtful.insert(place);
+        }
+    }
+
+    /// The composer follows also where no frame tells it to, as at the end of
+    /// a start.
+    pub(super) fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.frame.clone();
+        let notice = self.settle_in(&frame, window, cx);
+        if notice.is_some() && notice != self.problem.as_deref() {
+            self.problem = notice.map(Into::into);
+            cx.notify();
+        }
+    }
+
+    /// The composer follows the conversation on display. The answer is what
+    /// its user has to know about that. It types nothing.
+    pub(super) fn settle_in(
+        &mut self,
+        next: &Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        // The host may still find another one. A start is known anyway.
+        if !next.ready && self.starting.is_none() && self.draft_for.is_some() {
+            return None;
+        }
+        // Words that go along are as unsent as before.
+        let unsent = (self.problem.as_deref() == Some(CHANGED)).then_some(CHANGED);
+        let Some(place) = self.place(next) else {
+            return unsent;
+        };
+        let process = self.new_in.clone();
+        if place.id() == NEW {
+            self.new_in.clone_from(&next.process);
+        }
+        if self.draft_for.as_ref() == Some(&place) {
+            return unsent;
+        }
+        // Words that went along are back with their own first, unless they are
+        // other ones by now.
+        if let Some((own, words)) = self.carried.take() {
+            if words == self.draft.read(cx).value() {
+                self.carry(&own, window, cx);
+            }
+        }
+        let old = match self.draft_for.clone() {
+            Some(old) if old != place => old,
+            Some(_) => return unsent,
+            None => {
+                self.select_draft(&place, window, cx);
+                return None;
+            }
+        };
+        let words = self.has_words(cx);
+        let under_way = self.pending.iter().any(|p| p.entry.session == old);
+        let new = old.id() == NEW && place.id() != NEW && (words || under_way);
+        // Without its history nobody knows whether it is the same one.
+        let age = if new {
+            age_beside(process.as_ref(), next)?
+        } else {
+            Age::Earlier
+        };
+        if age != Age::Earlier {
+            for p in self.pending.iter_mut().filter(|p| p.entry.session == old) {
+                p.entry.session = place.clone();
+                // One that waits is for a conversation in which nobody has said
+                // anything.
+                if age != Age::Blank && p.text.is_none() {
+                    p.ticket.refused.get_or_insert(CHANGED.into());
+                }
+            }
+            self.media.rename(&old, &place);
+            self.carry(&place, window, cx);
+            return unsent;
+        }
+        // A subagent takes no message.
+        if words && new && !next.selected().is_some_and(worker::is_subagent) {
+            self.carry(&place, window, cx);
+            self.carried = Some((old, self.draft.read(cx).value()));
+            return unsent.or(Some(ANOTHER));
+        }
+        self.select_draft(&place, window, cx);
+        None
+    }
+
+    /// What the composer holds goes along to this conversation, behind what
+    /// was written there before.
+    fn carry(&mut self, place: &Address, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.draft_for.replace(place.clone()) else {
+            return;
+        };
+        let (own, before) = (self.media.count(&old), self.media.count(place));
+        self.media.carry(&old, place);
+        if own > 0 && before > 0 {
+            let text = self.draft.read(cx).value();
+            let text = media::renumber(&text, own, |n| Some(n + before));
+            self.set_draft(text.into(), window, cx);
+        }
+        if self.doubtful.remove(&old) {
+            self.doubtful.insert(place.clone());
+        }
+        if let Some(older) = self.drafts.remove(place) {
+            let draft = self.join(&older, &self.draft.read(cx).value());
+            self.set_draft(draft, window, cx);
+        }
+    }
+
+    /// The machine slept for this long.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn fixture_slept(&mut self, long: Duration) {
+        for p in &mut self.pending {
+            if let Some((_, at)) = &mut p.ticket.since {
+                *at -= long;
+            }
+        }
+    }
+}

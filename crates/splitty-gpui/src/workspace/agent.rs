@@ -1,11 +1,11 @@
 //! An alternative surface for a live terminal. Its subscription and
 //! terminal entity remain owned by PaneView in both modes.
 mod chat;
-mod held;
 mod live;
 mod media;
 mod menu;
 mod moved;
+mod outgoing;
 mod picture;
 mod prompt;
 mod typing;
@@ -20,7 +20,6 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
-use held::Held;
 use live::{Live, Stage};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use menu::fixture_process;
@@ -223,8 +222,8 @@ impl Workspace {
                 release_terminal(view, cx);
                 // Drafts are there again when the integration is.
                 if let Some(panel) = view.agent.as_ref().filter(|p| p.read(cx).has_drafts(cx)) {
-                    panel.update(cx, |panel, cx| {
-                        panel.drop_held(held::LEFT, cx);
+                    panel.update(cx, |panel, _| {
+                        panel.refuse(outgoing::LEFT);
                         panel.suspend();
                     });
                 } else {
@@ -237,13 +236,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn agent_attached(&self, route: &TerminalToken) -> bool {
-        let model = self.model.as_ref();
-        model.and_then(|model| endpoint(model, route)).is_some()
-    }
-
     pub(super) fn agent_current(&self, route: &TerminalToken) -> bool {
-        self.agent_attached(route)
+        self.model
+            .as_ref()
+            .and_then(|model| endpoint(model, route))
+            .is_some()
             && self.tab_prefs.agents
             && self.visible.contains(&route.pane_key())
             && self.destination == Destination::Screens
@@ -275,7 +272,9 @@ impl Workspace {
             let row = self.agent_row(view);
             if let Some(panel) = view.agent.as_ref().filter(|_| view.show_agent) {
                 panel.update(cx, |panel, cx| {
-                    panel.release_held(window, cx);
+                    if panel.unsettled() {
+                        cx.defer_in(window, Panel::settle);
+                    }
                     // The host says nothing to a chat that rests.
                     if panel.resume.is_some() {
                         panel.leave_ended(running == Some(false), window, cx);
@@ -556,7 +555,7 @@ impl Workspace {
             panel.close_picture(window, cx);
             panel.refocus |= shown;
             if !shown {
-                panel.drop_held(held::LEFT, cx);
+                panel.refuse(outgoing::LEFT);
             }
         });
         self.rest_agents(cx);
@@ -566,11 +565,11 @@ impl Workspace {
     }
 }
 
-const RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// A message on its way into the history.
 struct Pending {
+    /// Its session is the conversation that it was written for.
     entry: Entry,
+    ticket: outgoing::Ticket,
     /// What the CLI records of it, reduced to letters and digits. None until
     /// it goes into the terminal.
     text: Option<String>,
@@ -640,9 +639,6 @@ pub(super) struct Panel {
     launch: Option<AgentLaunch>,
     /// The CLI has just started and has not drawn its input line yet.
     starting: Option<live::Starting>,
-    /// The draft goes out as soon as the terminal can take it, unless it
-    /// changes before.
-    held: Option<Held>,
     owner: WeakEntity<Workspace>,
     route: TerminalToken,
     host: Option<String>,
@@ -655,6 +651,9 @@ pub(super) struct Panel {
     /// A CLI has started since the chat woke up. Frames before this wake are
     /// of an earlier one, and nothing else has to wait for it.
     awaited: Option<u64>,
+    /// The host has told which conversation there is, since the CLI started or
+    /// the chat came back.
+    answered: bool,
     live: Live,
     refocus: bool,
     /// Height below the header in the last frame. A terminal alone in the
@@ -678,8 +677,8 @@ pub(super) struct Panel {
     draft_for: Option<Address>,
     /// The process of the new conversation that the composer belonged to.
     new_in: Option<worker::Identity>,
-    /// Where the words in the composer were written, if they went along.
-    carried: Option<Address>,
+    /// Where the words in the composer were written, if these went along.
+    carried: Option<(Address, SharedString)>,
     /// What was on display when each subagent was opened. None stands for the
     /// conversation that the host found in the terminal.
     opened_from: HashMap<Address, Option<Address>>,
@@ -700,10 +699,6 @@ pub(super) struct Panel {
     viewer: Option<crate::workspace::picture::Viewer>,
     picture_load: Option<gpui::Task<()>>,
     picture_files: picture::Files,
-    /// Since the last message left, the terminal has shown something other than
-    /// the conversation, or a new one has got a record. Not every conversation
-    /// has a name to tell it by.
-    strayed: bool,
     /// Records of messages from here.
     settled: HashSet<String>,
     /// Drafts with a message that may have arrived. They need a click until
@@ -773,7 +768,6 @@ impl Panel {
                 // history, which does not depend on the draft.
                 InputEvent::Change => {
                     this.dismissed = false;
-                    (this.held, this.carried) = (None, None);
                     this.settings.open = false;
                     this.settings.notice = None;
                     this.completion = 0;
@@ -815,10 +809,8 @@ impl Panel {
                 this.restoring = None;
                 this.awaited = None;
                 let lost = "Chat history is unavailable. The terminal works.";
-                this.problem = Some(match this.held.take() {
-                    Some(_) => format!("Not sent. {lost}").into(),
-                    None => lost.into(),
-                });
+                this.refuse(format!("Not sent. {lost}"));
+                this.problem = Some(lost.into());
                 this.frame = Arc::default();
                 cx.notify();
             });
@@ -827,7 +819,6 @@ impl Panel {
             owner,
             launch: None,
             starting: None,
-            held: None,
             route,
             host,
             pid,
@@ -837,6 +828,7 @@ impl Panel {
             resume: None,
             restoring: None,
             awaited: None,
+            answered: false,
             live,
             refocus: true,
             room: Rc::default(),
@@ -870,7 +862,6 @@ impl Panel {
             viewer: None,
             picture_load: None,
             picture_files: Default::default(),
-            strayed: false,
             settled: HashSet::new(),
             doubtful: HashSet::new(),
             compact: false,
@@ -890,8 +881,7 @@ impl Panel {
 
     /// Something of this chat is on its way through the terminal or the host.
     fn under_way(&self) -> bool {
-        let waits = self.held.is_some() || self.starting.is_some();
-        let waits = waits || self.pending.iter().any(|p| !p.unconfirmed);
+        let waits = self.starting.is_some() || self.pending.iter().any(|p| !p.unconfirmed);
         waits || self.sending || self.settings.applying || self.media.busy()
     }
 
@@ -905,6 +895,7 @@ impl Panel {
         if self.requests.try_send(Request::Suspend(rx)).is_ok() {
             self.resume = Some(resume);
             self.live.forget();
+            self.live.unclear = None;
         }
     }
 
@@ -912,7 +903,7 @@ impl Panel {
     fn has_drafts(&self, cx: &App) -> bool {
         let text = self.draft.read(cx).value();
         // A message on its way can still come back.
-        let coming = self.sending;
+        let coming = self.sending || self.waiting();
         coming || !text.trim().is_empty() || !self.drafts.is_empty() || self.media.has_drafts()
     }
 
@@ -951,6 +942,7 @@ impl Panel {
     }
 
     fn reopen(&mut self, row: Option<&worker::Row>) {
+        self.answered = false;
         let next = self
             .restoring
             .map(|(seq, _)| seq)
@@ -1047,10 +1039,12 @@ impl Panel {
             // It has ended before it was up.
             self.starting = None;
         }
+        self.answered |= self.frame.ready && !self.unknown();
         self.follow_shown(cx);
         self.follow_limits();
         self.report(cx);
         self.scan_soon(cx);
+        self.review();
         self.moved(before, window, cx);
         self.refocus |= self.focus.is_focused(window);
         self.leave_ended(self.stage() == Stage::Nothing, window, cx);
@@ -1468,7 +1462,6 @@ impl Panel {
         if self.draft_for.as_ref() == Some(address) {
             return;
         }
-        self.held = None;
         if let Some(old) = self.draft_for.replace(address.clone()) {
             let text = self.draft.read(cx).value();
             if !text.is_empty() {
@@ -1552,7 +1545,8 @@ impl Panel {
     /// Controls say so. The check of a chat that returns is mostly over before
     /// anybody could use them.
     fn locked(&self) -> bool {
-        self.checking() || self.sending || self.settings.applying || self.media.busy()
+        let typing = self.sending || self.waiting() || self.settings.applying;
+        self.checking() || typing || self.media.busy()
     }
 
     /// The CLI's own list of sessions, inside the chat like any dialog.
@@ -1580,207 +1574,13 @@ impl Panel {
         .detach();
     }
 
-    /// Type a command as if the user had entered it in the terminal.
-    fn run(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stage() == Stage::Chat && !self.busy() {
-            self.settings.open = false;
-            self.deliver(command, None, false, window, cx);
-        }
-    }
-
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = typing::clean(&self.draft.read(cx).value());
-        let command = self.native_draft(cx);
-        let images = !self.draft_images().is_empty();
-        if self.busy()
-            || self.subagent().is_some()
-            || (text.trim().is_empty() && !images)
-            || (command && images)
-        {
-            return;
-        }
-        let owner = self.owner.upgrade();
-        let attached = owner.is_some_and(|o| o.read(cx).agent_attached(&self.route));
-        if !attached || !self.in_pane(cx) {
-            self.problem = Some("Terminal disconnected".into());
-            return cx.notify();
-        }
-        // A message that came back can have joined a newer draft.
-        if self.too_many_images() {
-            self.problem = Some(media::TOO_LARGE.into());
-            return cx.notify();
-        }
-        if self.stage() != Stage::Chat {
-            self.problem = Some(typing::Refusal::NotReady.message().into());
-            return cx.notify();
-        }
-        self.held = None;
-        self.arrange_images(window, cx);
-        let text = typing::clean(&self.draft.read(cx).value());
-        let place = self.draft_for.clone().filter(|_| !command);
-        self.draft.update(cx, |s, cx| s.set_value("", window, cx));
-        self.deliver(text, place, true, window, cx);
-    }
-
-    /// `place` is the conversation whose history will show the message. What
-    /// was `written` in the composer returns there if it does not get through.
-    fn deliver(
-        &mut self,
-        text: String,
-        place: Option<Address>,
-        written: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(cli) = self.cli().map(str::to_owned) else {
-            return;
-        };
-        let id = Uuid::new_v4().to_string();
-        // What is known about the draft goes with it.
-        let doubtful = written
-            && self
-                .draft_for
-                .as_ref()
-                .is_some_and(|place| self.doubtful.remove(place));
-        if let Some(place) = &place {
-            let mut entry = Entry::new(
-                &id,
-                place.clone(),
-                agentctl_protocol::Author::new(AuthorKind::Human, true),
-                text.clone(),
-            );
-            entry.at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
-            entry.role = Some(ConversationRole::User);
-            if self.pending.len() >= 32 {
-                self.pending.remove(0);
-            }
-            let photos = self.media.submitted(place, &id);
-            self.pending.push(Pending {
-                entry,
-                earlier: self.frame.entries.iter().map(|e| e.id.clone()).collect(),
-                text: None,
-                sent: None,
-                unconfirmed: false,
-                photos,
-            });
-        }
-        self.sending = true;
-        self.strayed = false;
-        self.command_only = false;
-        self.prompts = false;
-        self.searching = false;
-        self.anchor = None;
-        self.problem = None;
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-        let terminal = self.live.terminal.downgrade();
-        // The message is in the chat already while its pictures travel.
-        let own = self.pending.last().filter(|p| p.entry.id == id);
-        let photos = own.map_or(&[][..], |p| p.photos.as_slice());
-        let pictures = !photos.is_empty();
-        let stored = self.store_images(photos, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let stored = stored.await;
-            // The host may have to say first which conversation is there.
-            let open = |this: &mut Self, _: &mut Context<Self>| this.checks() || this.unsettled();
-            let mut waited = Duration::ZERO;
-            while pictures && waited < held::LIMIT && matches!(this.update(cx, open), Ok(true)) {
-                cx.background_executor().timer(RECHECK).await;
-                waited += RECHECK;
-            }
-            let ready = match stored {
-                Ok(_) if waited >= held::LIMIT => Err(held::LATE.into()),
-                Ok(images) => this
-                    .update(cx, |this, cx| {
-                        // Storing takes time, in which the user can go on.
-                        if this.stage() != Stage::Chat
-                            || (!images.is_empty() && !this.may_deliver(&id, cx))
-                        {
-                            return Err("Message not sent. The session changed.".into());
-                        }
-                        let writes = typing::plan(&cli, &text, &images);
-                        this.media.stored(&id, &text, &images);
-                        if let Some(p) = this.pending.iter_mut().find(|p| p.entry.id == id) {
-                            p.text = Some(typing::recorded(&writes));
-                        }
-                        Ok(writes)
-                    })
-                    .unwrap_or_else(|_| Err("Terminal disconnected".into())),
-                Err(problem) => Err(problem),
-            };
-            let result = match ready {
-                Ok(writes) => typing::deliver(terminal, &cli, writes, cx).await,
-                Err(problem) => {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        let before = this.stage();
-                        this.sending = false;
-                        this.held = None;
-                        this.moved(before, window, cx);
-                        this.problem = Some(problem);
-                        let photos = this.withdraw(&id);
-                        if written {
-                            this.give_back(place, text, photos, doubtful, window, cx);
-                        }
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                // A dialog that opened meanwhile counts from now on.
-                let before = this.stage();
-                this.sending = false;
-                this.moved(before, window, cx);
-                match result {
-                    Ok(()) => {
-                        if std::mem::take(&mut this.live.failing) {
-                            this.live.pinned = false;
-                        }
-                        let sent = Instant::now();
-                        if let Some(p) = this.pending.iter_mut().find(|p| p.entry.id == id) {
-                            p.sent = Some(sent);
-                            this.expire(id.clone(), sent, cx);
-                        }
-                    }
-                    Err(refusal) => {
-                        this.problem = Some(refusal.message().into());
-                        this.held = None;
-                        // What went wrong is on the screen.
-                        this.live.failing |= !this.live.pinned;
-                        this.live.pinned = true;
-                        let photos = this.withdraw(&id);
-                        if written {
-                            let doubtful = doubtful
-                                || matches!(
-                                    refusal,
-                                    typing::Refusal::Unsent | typing::Refusal::Gone
-                                );
-                            this.give_back(place, text, photos, doubtful, window, cx);
-                        }
-                    }
-                }
-                this.scan_soon(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Whether a message whose pictures are stored may still go into the
-    /// terminal. The user can have used that directly in the meantime, and a
-    /// new conversation can have got its name.
-    fn may_deliver(&self, id: &str, cx: &Context<Self>) -> bool {
-        let own = self.pending.iter().find(|p| p.entry.id == id);
-        let place = own.map(|p| &p.entry.session);
-        self.stage() == Stage::Chat
-            && !self.strayed
-            && self.draft_for.as_ref() == place
-            && self.in_pane(cx)
-    }
-
     /// Bring the messages that the agent has not taken up yet back into the
-    /// composer, as one draft.
+    /// composer, as one draft. Those that still wait here come first.
     fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.pending.iter().position(|p| p.text.is_none()) {
+            self.bring_back(at, None, window, cx);
+            return self.focus_draft(window, cx);
+        }
         if self.busy() || self.stage() != Stage::Chat {
             return;
         }
@@ -1806,9 +1606,7 @@ impl Panel {
         cx.spawn_in(window, async move |this, cx| {
             let result = typing::take_back(terminal, waiting, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let before = this.stage();
-                this.sending = false;
-                this.moved(before, window, cx);
+                this.line_is_free(window, cx);
                 match result {
                     Ok(
                         returned
@@ -1844,8 +1642,6 @@ impl Panel {
                         });
                     }
                 }
-                this.scan_soon(cx);
-                cx.notify();
             });
         })
         .detach();
@@ -1864,9 +1660,7 @@ impl Panel {
         cx.spawn_in(window, async move |this, cx| {
             let result = typing::send_now(terminal, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let before = this.stage();
-                this.sending = false;
-                this.moved(before, window, cx);
+                this.line_is_free(window, cx);
                 this.problem = match result {
                     Ok(true) => None,
                     Ok(false) => Some("Not sent. The terminal does not offer it right now.".into()),
@@ -1881,8 +1675,6 @@ impl Panel {
                     }
                     Err(refusal) => Some(refusal.message().into()),
                 };
-                this.scan_soon(cx);
-                cx.notify();
             });
         })
         .detach();
@@ -1929,49 +1721,6 @@ impl Panel {
             }
         })
         .detach();
-    }
-
-    /// Take a message out that did not get through, and return its pictures.
-    fn withdraw(&mut self, id: &str) -> Vec<media::Photo> {
-        let at = self.pending.iter().position(|p| p.entry.id == id);
-        at.map_or_else(Vec::new, |at| self.pending.remove(at).photos)
-    }
-
-    /// Return a message to its draft. Words written meanwhile follow it.
-    fn give_back(
-        &mut self,
-        place: Option<Address>,
-        text: String,
-        photos: Vec<media::Photo>,
-        doubtful: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let place = match place.or_else(|| self.draft_for.clone()) {
-            // The conversation may have received its address meanwhile.
-            Some(place) if place.id() == NEW => self.draft_for.clone().unwrap_or(place),
-            Some(place) => place,
-            None => return,
-        };
-        let shown = self.draft_for.as_ref() == Some(&place);
-        let newer = if shown {
-            self.draft.read(cx).value()
-        } else {
-            self.drafts.remove(&place).unwrap_or_default()
-        };
-        // Its pictures come first again.
-        let back = photos.len();
-        let newer = media::renumber(&newer, self.media.count(&place), |n| Some(n + back));
-        let draft = self.join(&text, &newer);
-        self.media.restore(&place, photos);
-        if shown {
-            self.set_draft(draft, window, cx);
-        } else {
-            self.drafts.insert(place.clone(), draft);
-        }
-        if doubtful {
-            self.doubtful.insert(place);
-        }
     }
 
     /// A placeholder until the CLI has recorded the first message, and while
@@ -2075,6 +1824,7 @@ mod tests {
         };
         let message = |text: &str, earlier: &[&str]| Pending {
             entry: entry("local", text, AuthorKind::Human),
+            ticket: Default::default(),
             text: Some(letters(text)),
             earlier: earlier
                 .iter()

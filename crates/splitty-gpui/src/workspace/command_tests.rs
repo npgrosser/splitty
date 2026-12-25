@@ -2848,12 +2848,50 @@ impl Chat {
 
     fn come_back(&mut self, window: &mut VisualTestContext, view: &Entity<Workspace>) {
         let mut wake = rests(self.requests.try_recv().ok());
+        self.look(window, view);
+        wake.try_recv().unwrap();
+    }
+
+    /// The chat is in sight again.
+    fn look(&self, window: &mut VisualTestContext, view: &Entity<Workspace>) {
         update(window, view, |w, window, cx| {
             w.close_settings(window, cx);
+            w.drawer_overlay_open = false;
             w.focus_current(window, cx);
         });
         window.update(|window, cx| window.draw(cx).clear(cx));
-        wake.try_recv().unwrap();
+    }
+
+    /// Its CLI starts in this moment, as the overview tells it.
+    fn starts(&self, window: &mut VisualTestContext) {
+        window.update(|window, cx| {
+            let screen = b"\x1b[2J\x1b[H$ claude\r\n";
+            self.terminal.update(cx, |t, cx| t.feed(screen, false, cx));
+            let process = Some(super::agent::fixture_process(123));
+            self.panel
+                .update(cx, |p, cx| p.starts("claude", process, window, cx));
+        });
+        pass(window, 0);
+    }
+
+    /// The request for pictures that travel to the host, if there is one.
+    fn uploads(&mut self) -> Option<Uuid> {
+        let commands = std::iter::from_fn(|| self.receiver.try_recv().ok());
+        commands.into_iter().find_map(|c| match c.kind() {
+            Command::StoreFiles { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+    }
+
+    fn stored(&self, window: &mut VisualTestContext, view: &Entity<Workspace>, request_id: Uuid) {
+        update(window, view, |w, window, cx| {
+            let stored = splitty_client_core::native_workspace::FileUpdate::Stored {
+                source: w.lifecycle_token().unwrap(),
+                request_id,
+                paths: vec!["/tmp/a.png".into()],
+            };
+            w.file_update(stored, window, cx);
+        });
     }
 
     /// The next frame of the host differs in this.
@@ -2884,6 +2922,12 @@ impl Chat {
     fn unsent(&self, window: &mut VisualTestContext) -> bool {
         self.notice(window).starts_with("Not sent.")
     }
+
+    /// Enter has taken all words out of the composer, and the chat shows them.
+    fn waits(&self, window: &mut VisualTestContext) -> bool {
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        self.text(window).is_empty() && window.debug_bounds("agent-pending").is_some()
+    }
 }
 
 #[test]
@@ -2905,7 +2949,9 @@ fn a_chat_that_returns_sends_only_after_the_check() {
         chat.run(window);
         assert!(chat.cli.keys.is_empty(), "the host has not answered yet");
         assert!(window.debug_bounds("agent-check").is_some());
-        assert_eq!(chat.text(window), "hi");
+        assert!(chat.waits(window));
+        let says = "agent-message-Goes out after a check of the terminal";
+        assert!(window.debug_bounds(says).is_some());
         chat.answer(window, |_| {});
         assert!(window.debug_bounds("agent-check").is_none());
         chat.run(window);
@@ -3079,7 +3125,7 @@ fn unread(answer: Answer) -> impl Fn(&mut Frame) {
 /// A new conversation gets its name while its agent starts or while nobody
 /// looks. Every other one that shows up has not been seen by the user.
 #[test]
-fn a_held_message_goes_to_the_new_conversation_it_was_written_for() {
+fn a_message_that_waits_goes_to_the_new_conversation_it_was_written_for() {
     let answers: [(&str, Answer, bool); 9] = [
         ("no name yet", nameless, true),
         ("its name", named, true),
@@ -3112,33 +3158,31 @@ fn a_held_message_goes_to_the_new_conversation_it_was_written_for() {
             false,
         ),
     ];
-    for starts in [true, false] {
+    for way in ["at a start", "with its line on the screen", "on a return"] {
         for (what, answer, goes) in answers {
             with_view(|window, view| {
+                let case = format!("{what}, {way}");
                 let mut chat = Chat::open(window, &view);
                 chat.answer(window, nameless);
                 update(window, &view, |w, _, cx| w.fixture_new(cx));
-                if starts {
-                    window.update(|window, cx| {
-                        let screen = b"\x1b[2J\x1b[H$ claude\r\n";
-                        chat.terminal.update(cx, |t, cx| t.feed(screen, false, cx));
-                        let process = Some(super::agent::fixture_process(123));
-                        chat.panel
-                            .update(cx, |p, cx| p.starts("claude", process, window, cx));
-                    });
-                    pass(window, 0);
-                } else {
+                if way == "on a return" {
                     chat.leave(window, &view);
                     chat.come_back(window, &view);
+                } else {
+                    chat.starts(window);
+                }
+                if way == "with its line on the screen" {
+                    chat.cli.paint(window, &chat.terminal);
+                    pass(window, 100);
                 }
                 window.simulate_keystrokes("n o enter");
                 chat.run(window);
+                assert!(chat.cli.keys.is_empty() && chat.waits(window), "{case}");
                 chat.answer(window, unread(answer));
-                if starts {
+                if way == "at a start" {
                     chat.cli.paint(window, &chat.terminal);
                 }
                 chat.run(window);
-                let case = format!("{what}, at a start: {starts}");
                 assert!(!goes || !chat.unsent(window), "{case}");
                 chat.answer(window, answer);
                 chat.run(window);
@@ -3162,36 +3206,47 @@ fn a_held_message_goes_to_the_new_conversation_it_was_written_for() {
 }
 
 /// The terminal of some agents names its conversation only by its title. That
-/// can take longer than the start.
+/// can take longer than the start. Where nothing names it, its user has to see
+/// that first, also after each rest.
 #[test]
-fn a_held_message_waits_a_moment_for_the_title_of_its_terminal() {
-    for comes in [true, false] {
+fn a_message_waits_a_moment_for_the_title_of_its_terminal() {
+    for case in ["it comes", "it does not", "it never did"] {
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
-            window.update(|window, cx| {
-                let screen = b"\x1b[2J\x1b[H$ claude\r\n";
-                chat.terminal.update(cx, |t, cx| t.feed(screen, false, cx));
-                let process = Some(super::agent::fixture_process(123));
-                chat.panel
-                    .update(cx, |p, cx| p.starts("claude", process, window, cx));
-            });
-            pass(window, 0);
-            window.simulate_keystrokes("h i enter");
             let unclear = |frame: &mut Frame| {
                 nameless(frame);
                 frame.shown = Some(Shown::Unclear);
             };
-            chat.answer(window, unclear);
-            pass(window, 3000);
-            chat.cli.paint(window, &chat.terminal);
+            if case == "it never did" {
+                chat.answer(window, unclear);
+                pass(window, 2100);
+                chat.leave(window, &view);
+                chat.come_back(window, &view);
+                chat.answer(window, unclear);
+                window.simulate_keystrokes("h i enter");
+            } else {
+                chat.starts(window);
+                window.simulate_keystrokes("h i enter");
+                chat.answer(window, unclear);
+                pass(window, 3000);
+                chat.cli.paint(window, &chat.terminal);
+            }
             pass(window, 1000);
-            assert!(!chat.unsent(window));
+            assert!(chat.waits(window) && !chat.unsent(window), "{case}");
+            let comes = case == "it comes";
             if comes {
                 chat.answer(window, nameless);
+            } else {
+                pass(window, 1500);
             }
             chat.run(window);
-            assert_eq!(chat.cli.sent.len(), usize::from(comes));
-            assert_eq!(chat.unsent(window), !comes);
+            assert_eq!(chat.cli.sent.len(), usize::from(comes), "{case}");
+            assert_eq!(chat.unsent(window), !comes, "{case}");
+            if !comes {
+                window.simulate_keystrokes("enter");
+                chat.run(window);
+                assert_eq!(chat.cli.sent, ["hi"], "{case}");
+            }
         });
     }
 }
@@ -3209,42 +3264,62 @@ pub(super) fn copy_picture(window: &mut VisualTestContext) {
 }
 
 /// Images are on their way to the host for a moment, in which a new
-/// conversation can get its name.
+/// conversation can get its name, and its user go elsewhere.
 #[test]
 fn a_first_message_with_images_goes_to_its_new_conversation_only() {
-    use splitty_client_core::native_workspace::FileUpdate;
-    let answers: [(&str, Answer, bool); 6] = [
+    let unclear: Answer = |frame| {
+        nameless(frame);
+        frame.shown = Some(Shown::Unclear);
+    };
+    let answers: [(&str, Answer, bool); 11] = [
         ("still new", nameless, true),
         ("its name", named, true),
         ("its name, but late", named, false),
+        ("its name, after a slow upload", named, true),
         ("a message is there", recorded, false),
         ("an older one", found, false),
         ("of another agent", of_another_agent, false),
+        (
+            "another agent without one",
+            |frame| {
+                nameless(frame);
+                frame.process = Some(super::agent::fixture_process(124));
+            },
+            false,
+        ),
+        ("nobody can tell", unclear, false),
+        ("known in the meantime", nameless, false),
+        ("still new, after a look at the terminal", nameless, false),
     ];
     for (what, answer, goes) in answers {
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
             window.update(|_, cx| cx.set_reduce_motion(true));
             chat.answer(window, nameless);
+            if what == "known in the meantime" {
+                chat.answer(window, unclear);
+                pass(window, 2100);
+            }
             copy_picture(window);
             window.simulate_keystrokes("secondary-v");
             pass(window, 0);
             window.simulate_keystrokes("h i enter");
             pass(window, 0);
-            let commands = std::iter::from_fn(|| chat.receiver.try_recv().ok());
-            let request_id = commands.into_iter().find_map(|c| match c.kind() {
-                Command::StoreFiles { request_id, .. } => Some(*request_id),
-                _ => None,
-            });
+            let upload = chat.uploads().expect("the picture goes to the host");
             chat.answer(window, unread(answer));
-            update(window, &view, |w, window, cx| {
-                let stored = FileUpdate::Stored {
-                    source: w.lifecycle_token().unwrap(),
-                    request_id: request_id.expect("the picture goes to the host"),
-                    paths: vec!["/tmp/a.png".into()],
-                };
-                w.file_update(stored, window, cx);
-            });
+            match what {
+                "its name, after a slow upload" => pass(window, 61_000),
+                "still new, after a look at the terminal" => {
+                    for _ in 0..2 {
+                        update(window, &view, |w, window, cx| {
+                            w.toggle_focused_agent(window, cx)
+                        });
+                        pass(window, 0);
+                    }
+                }
+                _ => {}
+            }
+            chat.stored(window, &view, upload);
             chat.run(window);
             if what != "still new" {
                 assert!(chat.cli.keys.is_empty(), "{what}: not known yet");
@@ -3263,6 +3338,79 @@ fn a_first_message_with_images_goes_to_its_new_conversation_only() {
     }
 }
 
+/// Only pictures that a message has to wait for take time that does not count.
+#[test]
+fn the_minute_of_a_message_stands_still_while_pictures_before_it_travel() {
+    for before in [true, false] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
+            let picture = |window: &mut VisualTestContext| {
+                copy_picture(window);
+                window.simulate_keystrokes("secondary-v");
+                pass(window, 0);
+                window.simulate_keystrokes("enter");
+            };
+            if before {
+                picture(window);
+            }
+            window.simulate_keystrokes("h i enter");
+            if !before {
+                picture(window);
+            }
+            pass(window, 59_000);
+            let upload = chat.uploads().expect("the picture goes to the host");
+            chat.stored(window, &view, upload);
+            pass(window, 2_000);
+            chat.answer(window, |_| {});
+            chat.run(window);
+            assert_eq!(chat.cli.sent.len(), if before { 2 } else { 0 });
+            assert_eq!(chat.unsent(window), !before);
+        });
+    }
+}
+
+/// The input line can be there just when the chat gives up waiting for it.
+#[test]
+fn a_message_goes_out_although_its_agent_was_slow() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.starts(window);
+        window.simulate_keystrokes("h i enter");
+        pass(window, 3_980);
+        chat.cli.paint(window, &chat.terminal);
+        pass(window, 20);
+        chat.answer(window, nameless);
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+    });
+}
+
+/// Enter is not enough to send it again, also when its conversation has got a
+/// name in the meantime.
+#[test]
+fn a_message_that_may_have_arrived_needs_a_click() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, nameless);
+        window.simulate_keystrokes("h i enter");
+        // The CLI does not react.
+        pass(window, 5_000);
+        assert_eq!(
+            (chat.text(window), chat.unsent(window)),
+            ("hi".into(), true)
+        );
+        chat.answer(window, named);
+        assert_eq!(chat.text(window), "hi");
+        window.simulate_keystrokes("enter");
+        pass(window, 1_000);
+        let typed: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+        assert_eq!(inputs(&typed), [b"hi"]);
+    });
+}
+
 /// The composer waits for the host before it changes with the conversation. An
 /// Enter meanwhile counts for a new one that has got its name, and for one
 /// whose user was warned.
@@ -3270,7 +3418,7 @@ fn a_first_message_with_images_goes_to_its_new_conversation_only() {
 fn an_enter_before_the_host_is_sure_does_not_reach_another_conversation() {
     let answers: [(&str, Answer, bool); 5] = [
         ("its name", named, true),
-        ("with its message", recorded, true),
+        ("with a message", recorded, false),
         ("an older one", found, false),
         ("nobody can tell", uncertain, false),
         ("of another agent", of_another_agent, true),
@@ -3298,6 +3446,146 @@ fn an_enter_before_the_host_is_sure_does_not_reach_another_conversation() {
     }
 }
 
+/// The chat shows already which history its host reads. What is written then is
+/// for that one, and waits for it.
+#[test]
+fn an_enter_while_a_history_is_read_counts_for_its_conversation() {
+    let answers: [(&str, Answer, bool); 2] =
+        [("the same", found, true), ("another", another, false)];
+    for (what, answer, goes) in answers {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, nameless);
+            chat.answer(window, unread(found));
+            assert!(window.debug_bounds("agent-waits").is_some());
+            window.simulate_keystrokes("n o enter");
+            chat.run(window);
+            assert!(chat.cli.keys.is_empty() && chat.waits(window), "{what}");
+            chat.answer(window, answer);
+            chat.run(window);
+            assert_eq!(chat.cli.sent.len(), usize::from(goes), "{what}");
+            assert_eq!(chat.unsent(window), !goes, "{what}");
+            assert_eq!(chat.text(window).is_empty(), goes, "{what}");
+        });
+    }
+}
+
+/// Another draft can be there for the conversation that a new one turns out to
+/// be, and the next message can be begun already.
+#[test]
+fn nothing_joins_a_message_that_waits() {
+    for picture in [false, true] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, named);
+            if picture {
+                copy_picture(window);
+                window.simulate_keystrokes("secondary-v");
+                pass(window, 0);
+                // The picture is there without its mark in the text.
+                window.simulate_keystrokes("secondary-a backspace");
+            } else {
+                window.simulate_keystrokes("o l d");
+            }
+            chat.answer(window, nameless);
+            update(window, &view, |w, _, cx| w.fixture_new(cx));
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
+            assert!(window.debug_bounds("agent-draft-image").is_none());
+            window.simulate_keystrokes("h i enter n e x t");
+            chat.answer(window, named);
+            chat.run(window);
+            assert_eq!(chat.cli.sent, ["hi"], "a picture: {picture}");
+            let left = if picture { "next" } else { "old\n\nnext" };
+            assert_eq!(chat.text(window), left);
+            let image = window.debug_bounds("agent-draft-image");
+            assert_eq!(image.is_some(), picture);
+            assert!(chat.notice(window).is_empty());
+        });
+    }
+}
+
+/// Several messages can wait. They go out in their order, or come back in it.
+#[test]
+fn messages_that_wait_keep_their_order() {
+    for what in ["they go", "a question", "another conversation", "edit"] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.leave(window, &view);
+            chat.come_back(window, &view);
+            window.simulate_keystrokes("o n e enter t w o enter");
+            chat.run(window);
+            assert!(chat.cli.keys.is_empty() && chat.waits(window), "{what}");
+            window.simulate_keystrokes("n e x t");
+            match what {
+                "a question" => {
+                    chat.cli.dialog = Some("Do you want to proceed?");
+                    chat.cli.paint(window, &chat.terminal);
+                }
+                "edit" => {
+                    super::chrome::view_tests::click(window, "agent-take-back");
+                    chat.run(window);
+                    assert!(chat.notice(window).is_empty());
+                }
+                _ => {}
+            }
+            let other = what == "another conversation";
+            chat.answer(window, if other { another } else { found });
+            chat.run(window);
+            let (sent, left): (&[&str], _) = match what {
+                "they go" => (&["one", "two"], "next"),
+                // A draft stays with its conversation.
+                "another conversation" => (&[], "one\n\ntwo"),
+                _ => (&[], "one\n\ntwo\n\nnext"),
+            };
+            assert_eq!(chat.cli.sent, sent, "{what}");
+            assert_eq!(chat.text(window), left, "{what}");
+            let unsent = matches!(what, "a question" | "another conversation");
+            assert_eq!(chat.unsent(window), unsent, "{what}");
+        });
+    }
+}
+
+/// With a hint in its line, the terminal gets a key before the text. What
+/// changes in that moment counts as well. A text that has begun is completed.
+#[test]
+fn a_message_is_for_the_same_conversation_until_its_text_begins() {
+    let ways: [(&str, &[Answer], bool); 4] = [
+        ("the same", &[nameless], true),
+        ("another", &[of_another_agent], false),
+        (
+            "another in between",
+            &[|frame| frame.shown = Some(Shown::List), nameless],
+            false,
+        ),
+        ("another, once it has begun", &[of_another_agent], true),
+    ];
+    for (what, answers, goes) in ways {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, nameless);
+            let hint = what != "another, once it has begun";
+            if hint {
+                (chat.cli.draft, chat.cli.home) = ("Try something".into(), true);
+                chat.cli.paint(window, &chat.terminal);
+                pass(window, 100);
+            }
+            window.simulate_keystrokes("h i enter");
+            window.run_until_parked();
+            for answer in answers {
+                chat.answer(window, answer);
+            }
+            chat.run(window);
+            let first: &[u8] = if hint { b"\x05" } else { b"hi" };
+            assert_eq!(chat.cli.keys[0], first);
+            assert_eq!(chat.cli.sent.len(), usize::from(goes), "{what}");
+            assert!(goes || chat.cli.keys.len() == 1, "{what}");
+            assert_eq!(chat.text(window).is_empty(), goes, "{what}");
+            assert_eq!(chat.unsent(window), !goes, "{what}");
+        });
+    }
+}
+
 /// Nobody has pressed Enter. The words stay in sight all the same.
 #[test]
 fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
@@ -3309,6 +3597,8 @@ fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
         ("of another agent", of_another_agent, false),
     ];
     for (what, answer, same) in answers {
+        // It can have received the message.
+        let message = same || what == "nobody can tell";
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
             chat.answer(window, nameless);
@@ -3327,7 +3617,7 @@ fn a_draft_for_a_new_conversation_tells_when_another_one_is_there() {
                 assert_eq!(says(window), ("note".into(), false, true), "{what}");
             }
             chat.answer(window, answer);
-            assert_eq!(says(window), ("note".into(), !same, same), "{what}");
+            assert_eq!(says(window), ("note".into(), !same, message), "{what}");
             // The next look finds another one, or that it is the new one still.
             if !same {
                 chat.answer(window, another);
@@ -3405,12 +3695,12 @@ fn a_question_from_before_a_rest_gets_no_key() {
             assert!(window.debug_bounds("agent-terminal").is_none(), "{case}");
             window.simulate_keystrokes("n o enter");
             chat.run(window);
-            assert_eq!(chat.text(window), "no", "{case}");
+            assert!(chat.waits(window), "{case}");
             chat.answer(window, |frame| status(frame, Status::Idle));
             if old {
                 chat.run(window);
                 assert!(window.debug_bounds("agent-terminal").is_none(), "{case}");
-                assert_eq!(chat.text(window), "no", "{case}");
+                assert!(chat.waits(window), "{case}");
                 window.update(|window, cx| {
                     chat.terminal.update(cx, |t, cx| {
                         t.snapshot_chunk(chat.cli.screen().as_bytes());
@@ -3454,10 +3744,19 @@ fn an_open_question_has_the_keyboard_again_after_a_look() {
     }
 }
 
-/// Enter counts for a minute, and only while its user stays in the chat.
+/// Enter counts for a minute, and only while its user stays in the chat with
+/// the same conversation. That this is so again a moment later does not count.
 #[test]
-fn a_held_message_does_not_go_out_long_after_its_enter() {
-    for way in ["terminal", "minute", "sleep"] {
+fn what_speaks_against_a_message_that_waits_does_so_for_good() {
+    let ways = [
+        "terminal",
+        "minute",
+        "sleep",
+        "another conversation",
+        "no answer",
+        "question",
+    ];
+    for way in ways {
         with_view(|window, view| {
             let mut chat = Chat::open(window, &view);
             chat.leave(window, &view);
@@ -3474,10 +3773,31 @@ fn a_held_message_does_not_go_out_long_after_its_enter() {
                 "terminal" => toggle(window),
                 "minute" => pass(window, 60_000),
                 // Timers stand still while the machine sleeps.
-                _ => window.update(|_, cx| {
+                "sleep" => window.update(|_, cx| {
                     let minute = std::time::Duration::from_secs(60);
                     chat.panel.update(cx, |p, _| p.fixture_slept(minute));
                 }),
+                // Its history keeps the message waiting.
+                _ => {
+                    let read = |frame: &mut Frame| frame.history_read = Some(false);
+                    chat.answer(window, read);
+                    chat.run(window);
+                    assert!(chat.waits(window), "{way}");
+                    let before = window.update(|_, cx| chat.panel.read(cx).frame().clone());
+                    chat.answer(window, |frame| match way {
+                        "another conversation" => another(frame),
+                        "no answer" => {
+                            nameless(frame);
+                            frame.shown = Some(Shown::Unclear);
+                        }
+                        _ => {
+                            let asks = agentctl_protocol::Status::Waiting;
+                            frame.sessions[0].state.status = asks;
+                        }
+                    });
+                    chat.answer(window, |frame| *frame = before);
+                    chat.answer(window, |frame| frame.history_read = Some(true));
+                }
             }
             chat.answer(window, |_| {});
             chat.run(window);
@@ -3787,6 +4107,28 @@ fn a_message_that_waits_can_go_out_now() {
         assert_eq!(draft, "next");
         pass(window, 0);
         assert!(window.debug_bounds("agent-send-now").is_none());
+
+        // An Enter waits until the CLI has reacted.
+        let enter = |window: &mut VisualTestContext| {
+            window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
+            window.simulate_keystrokes("enter");
+            pass(window, 200);
+        };
+        enter(window);
+        for _ in 0..3 {
+            cli.run(window, &mut receiver, &terminal);
+        }
+        assert_eq!(cli.queue.as_deref().unwrap(), ["next"]);
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        pass(window, 0);
+        window.simulate_keystrokes("l a s t");
+        click(window, "agent-send-now");
+        enter(window);
+        let typed: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert_eq!(inputs(&typed), [b"\x1b[13;5u"]);
+        let draft = window.update(|_, cx| panel.read(cx).draft_text(cx).to_string());
+        assert_eq!(draft, "", "it waits in the chat");
     });
 }
 
@@ -4580,9 +4922,15 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
             requested[2],
             serde_json::json!({"model":"next","effort":"high"})
         );
-        stream.event(&serde_json::json!({"type":"agent.event","route":request["route"],"output":{"Ack":[requested[0],{"Ok":null}]}})).unwrap();
-        window.run_until_parked();
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "pin"));
+        // A message waits for what its agent is about to use.
+        window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
+        assert!(inputs(&press(window, &mut worker, "enter")).is_empty());
+        cli.run(window, &mut worker, &shell);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("hi"));
+        stream.event(&serde_json::json!({"type":"agent.event","route":request["route"],"output":{"Ack":[requested[0],{"Ok":null}]}})).unwrap();
+        cli.run(window, &mut worker, &shell);
+        assert_eq!(cli.sent.last().map(String::as_str), Some("pin"));
         model.disconnect(screen.source_id()).unwrap();
         update(window, &view, |workspace, window, cx| {
             workspace.reconcile(model.clone(), window, cx);

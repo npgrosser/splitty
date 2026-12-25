@@ -57,13 +57,13 @@ impl Workspace {
 }
 
 impl Panel {
-    /// The tasks here cannot tell the other window whether a message on its
-    /// way has arrived. So that one comes back to the composer.
+    /// The tasks here end with the panel, so what has not gone out comes back.
+    /// Nobody can tell the other window whether a text that has begun arrives.
     fn pack(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Words {
-        self.drop_held(MOVED, cx);
         if let Some(at) = self.pending.iter().position(|p| p.sent.is_none()) {
-            let Pending { entry, photos, .. } = self.pending.remove(at);
-            self.give_back(Some(entry.session), entry.text, photos, true, window, cx);
+            let begun = self.pending[at].text.is_some();
+            self.pending[at].ticket.doubtful |= begun;
+            self.bring_back(at, (!begun).then(|| MOVED.into()), window, cx);
         }
         self.media.reading = false;
         // Without a conversation it is about the host of this panel.

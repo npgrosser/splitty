@@ -64,9 +64,14 @@ impl Starting {
         cx.spawn(async move |panel, cx| {
             cx.background_executor().timer(after).await;
             let _ = panel.update(cx, |panel, cx| {
+                // The line can be there since the last look.
+                panel.scan(cx);
                 if panel.starting.take().is_some() {
                     panel.follow_shown(cx);
-                    panel.lose(panel.live.no_line(), cx);
+                    if !panel.live.unread {
+                        panel.lose(true, cx);
+                    }
+                    cx.notify();
                 }
             });
         })
@@ -118,7 +123,7 @@ impl Live {
     /// about a question any more.
     pub fn forget(&mut self) {
         (self.line, self.dialog, self.tall) = (None, None, None);
-        (self.scan, self.missing, self.unclear) = (None, None, None);
+        (self.scan, self.missing) = (None, None);
         (self.lost, self.now, self.kept) = (false, false, false);
         self.focused.set(false);
         self.unread = true;
@@ -198,7 +203,7 @@ impl Panel {
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
         starting.before = screen.map(|s| s.rows);
         self.starting = Some(starting);
-        self.held = None;
+        self.answered = false;
         self.live.lost = false;
         self.live.missing = None;
         // Nothing of an earlier conversation belongs to this one, and what is
@@ -512,9 +517,9 @@ impl Panel {
         self.live.lost = lost;
         self.live.unread = false;
         self.live.tall = None;
-        cx.notify();
-        // Focus needs the window. The next render has it.
         self.refocus = true;
+        self.review();
+        cx.notify();
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -529,7 +534,7 @@ impl Panel {
         }
         self.live.tall = None;
         self.live.kept &= self.stage() != Stage::Chat;
-        self.strayed |= self.stage() != Stage::Chat;
+        self.review();
         if self.has_focus(window, cx) {
             self.refocus = true;
         }
@@ -553,10 +558,11 @@ impl Panel {
             return;
         }
         // Once the composer has kept the keyboard it does so to the end of the
-        // dialog, also after the last word was deleted.
+        // dialog, also after the last word was deleted. A message that waits is
+        // about to come back to it.
         let draft = self.draft.read(cx);
-        let drafting = (self.live.kept || !draft.value().is_empty())
-            && draft.focus_handle(cx).is_focused(window);
+        let words = self.live.kept || self.waiting() || !draft.value().is_empty();
+        let drafting = words && draft.focus_handle(cx).is_focused(window);
         self.live.kept = shown && drafting;
         // Never move the keyboard away from words that are being written.
         let searching = self.searching && self.stage() == Stage::Chat;

@@ -9,7 +9,7 @@ use gpui_kit::{VisualTestContext, Window, WindowOptions};
 use splitty_client_core::agent::Frame;
 use splitty_client_core::keymap::Command as KeyCommand;
 use splitty_client_core::native_workspace::{
-    Command as WorkerCommand, CommandKind, WindowPresenceCell, WindowStart,
+    Command as WorkerCommand, CommandKind, FileUpdate, WindowPresenceCell, WindowStart,
 };
 use splitty_client_core::workspace::{PaneKey, ScreenKey, WindowId, WindowWorkspace};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -295,6 +295,23 @@ impl Agent {
         }
     }
 
+    /// The pictures of a message are on the host.
+    fn store(&mut self, id: WindowId) {
+        let asked = sent(&mut self.commands);
+        let request_id = asked.iter().find_map(|command| match command.kind() {
+            CommandKind::StoreFiles { request_id, .. } => Some(*request_id),
+            _ => None,
+        });
+        self.with(id, |view, _, window, cx| {
+            let stored = FileUpdate::Stored {
+                source: view.lifecycle_token().unwrap(),
+                request_id: request_id.expect("pictures"),
+                paths: vec!["/tmp/a.png".into()],
+            };
+            view.file_update(stored, window, cx);
+        });
+    }
+
     /// Whether anything went into a terminal or to its host.
     fn sent(&mut self) -> bool {
         sent(&mut self.commands).iter().any(|command| {
@@ -332,14 +349,15 @@ impl Chat {
 }
 
 /// A panel belongs to its window, so the other one builds its own. What is
-/// written goes along. An Enter that waits does not.
+/// written goes along. A message that waits is in the composer again.
 #[test]
 fn a_chat_changes_windows_with_what_is_written_in_it() {
     for case in [
         "a draft",
         "a new conversation",
-        "a held Enter",
-        "a message on its way",
+        "a message that waits",
+        "a picture on its way",
+        "a message that has begun",
         "behind its terminal",
         "the window closes",
     ] {
@@ -368,7 +386,7 @@ fn a_chat_changes_windows_with_what_is_written_in_it() {
         let text = chat.text();
         assert!(text.ends_with(" no"), "{text}");
         match case {
-            "a held Enter" => {
+            "a message that waits" => {
                 agent.with(from, |view, _, window, cx| view.show_settings(window, cx));
                 pass(&mut chat.window, 0);
                 rests(chat.requests.try_recv().ok());
@@ -380,12 +398,17 @@ fn a_chat_changes_windows_with_what_is_written_in_it() {
                 chat.window.simulate_keystrokes("enter");
                 pass(&mut chat.window, 1000);
                 pass(&mut chat.window, 0);
-                assert!(chat.has("agent-check"), "it waits");
-                assert_eq!(chat.text(), text);
+                assert!(chat.has("agent-check") && chat.has("agent-pending"));
+                assert_eq!(chat.text(), "");
             }
-            "a message on its way" => {
+            "a picture on its way" | "a message that has begun" => {
                 chat.window.simulate_keystrokes("enter");
                 assert_eq!(chat.text(), "");
+                if case == "a message that has begun" {
+                    agent.store(from);
+                    pass(&mut chat.window, 100);
+                    assert!(agent.sent());
+                }
             }
             "behind its terminal" => agent.toggle(from),
             _ => {}
@@ -405,11 +428,11 @@ fn a_chat_changes_windows_with_what_is_written_in_it() {
         pass(&mut chat.window, 2000);
         assert_eq!(chat.text(), text, "{case}");
         assert!(chat.has("agent-draft-image"), "{case}");
-        let unsent = chat.notice().starts_with("Not sent.");
-        assert_eq!(unsent, case == "a held Enter", "{case}");
+        let unsent = matches!(case, "a message that waits" | "a picture on its way");
+        assert_eq!(chat.notice().starts_with("Not sent."), unsent, "{case}");
         assert_eq!(chat.notice().is_empty(), !unsent, "{case}");
         // Whether that one has arrived is not known, so Enter is not enough.
-        if case == "a message on its way" {
+        if case == "a message that has begun" {
             chat.window.simulate_keystrokes("enter");
             pass(&mut chat.window, 0);
         }

@@ -10,7 +10,8 @@ use super::prompt::{self, holds, Prompt, Typed};
 use super::{letters, media};
 use crate::terminal::Terminal;
 use crate::terminal_engine::Screen;
-use gpui_kit::{AsyncApp, WeakEntity};
+use gpui_kit::{App, AsyncApp, WeakEntity};
+use std::cell::Cell;
 use std::time::Duration;
 
 /// Claude Code treats a large single write as a paste, and marks pasted text
@@ -43,6 +44,8 @@ pub(super) enum Write {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
+    /// Nothing was typed. It was not allowed any more.
+    Early,
     /// Nothing was typed.
     NotReady,
     /// Nothing was typed. The line holds text that nobody has sent.
@@ -56,7 +59,9 @@ pub(super) enum Refusal {
 impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
-            Self::NotReady => "Not sent. The terminal shows something else right now.",
+            Self::Early | Self::NotReady => {
+                "Not sent. The terminal shows something else right now."
+            }
             Self::Draft => "Not sent. The terminal has text that was not sent yet.",
             Self::Unsent => "Not sent. Check the input line in the terminal.",
             Self::Gone => "Terminal disconnected. Check the history before sending again.",
@@ -208,12 +213,29 @@ fn chunks(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Whether a key may go out. True says that a text begins with it.
+type May<'a> = &'a dyn Fn(bool, &mut App) -> bool;
+
 struct Line<'a> {
     terminal: &'a WeakEntity<Terminal>,
     cli: &'a str,
+    /// Asked in the same update as every key, so that nothing can change in
+    /// between. Once the text has begun it goes on.
+    may: May<'a>,
+    begun: Cell<bool>,
 }
 
-impl Line<'_> {
+impl<'a> Line<'a> {
+    fn new(terminal: &'a WeakEntity<Terminal>, cli: &'a str, may: May<'a>) -> Self {
+        let begun = Cell::new(false);
+        Self {
+            terminal,
+            cli,
+            may,
+            begun,
+        }
+    }
+
     fn read(&self, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
         let screen = self.screen(cx)?;
         Ok(screen.and_then(|screen| prompt::find(self.cli, &screen)))
@@ -272,21 +294,29 @@ impl Line<'_> {
     }
 
     fn press(&self, key: &str, control: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
-        self.terminal
-            .update(cx, |terminal, _| terminal.press(key, control))
-            .ok()
-            .filter(|sent| *sent)
-            .map(|_| ())
-            .ok_or(Refusal::Gone)
+        self.put(false, |terminal| terminal.press(key, control), cx)
     }
 
     fn write(&self, text: &str, paste: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
-        self.terminal
-            .update(cx, |terminal, _| terminal.type_text(text, paste))
-            .ok()
-            .filter(|sent| *sent)
-            .map(|_| ())
-            .ok_or(Refusal::Gone)
+        self.put(true, |terminal| terminal.type_text(text, paste), cx)
+    }
+
+    fn put(
+        &self,
+        text: bool,
+        put: impl FnOnce(&mut Terminal) -> bool,
+        cx: &mut AsyncApp,
+    ) -> Result<(), Refusal> {
+        cx.update(|cx| {
+            if !self.begun.get() && !(self.may)(text, cx) {
+                return Err(Refusal::Early);
+            }
+            self.begun.set(self.begun.get() || text);
+            match self.terminal.update(cx, |terminal, _| put(terminal)) {
+                Ok(true) => Ok(()),
+                _ => Err(Refusal::Gone),
+            }
+        })
     }
 
     /// Put unsent text aside where the CLI can bring it back, and return it.
@@ -366,19 +396,17 @@ impl Line<'_> {
 }
 
 pub(super) async fn deliver(
-    terminal: WeakEntity<Terminal>,
+    terminal: &WeakEntity<Terminal>,
     cli: &str,
-    writes: Vec<Write>,
+    writes: &[Write],
+    may: May<'_>,
     cx: &mut AsyncApp,
 ) -> Result<(), Refusal> {
-    let line = Line {
-        terminal: &terminal,
-        cli,
-    };
+    let line = Line::new(terminal, cli, may);
     let aside = line.clear(cx).await?;
     let mut typed = Typed::default();
     let mut shown = Prompt::default();
-    for write in &writes {
+    for write in writes {
         match write {
             Write::Text(text) => {
                 for part in chunks(text) {
@@ -430,10 +458,7 @@ pub(super) async fn take_back(
     waiting: Vec<Typed>,
     cx: &mut AsyncApp,
 ) -> Result<Returned, Refusal> {
-    let line = Line {
-        terminal: &terminal,
-        cli: "claude",
-    };
+    let line = Line::new(&terminal, "claude", &|_, _| true);
     let queues = (0..waiting.len())
         .map(|from| Typed::joined(&waiting[from..]))
         .collect::<Vec<_>>();
@@ -479,10 +504,7 @@ pub(super) async fn send_now(
     terminal: WeakEntity<Terminal>,
     cx: &mut AsyncApp,
 ) -> Result<bool, Refusal> {
-    let line = Line {
-        terminal: &terminal,
-        cli: "claude",
-    };
+    let line = Line::new(&terminal, "claude", &|_, _| true);
     let screen = line.screen(cx)?.ok_or(Refusal::NotReady)?;
     if prompt::find(line.cli, &screen).is_none() {
         return Err(Refusal::NotReady);
@@ -522,10 +544,7 @@ pub(super) async fn press_empty(
     key: &str,
     cx: &mut AsyncApp,
 ) -> Result<(), Refusal> {
-    let line = Line {
-        terminal: &terminal,
-        cli,
-    };
+    let line = Line::new(&terminal, cli, &|_, _| true);
     line.clear(cx).await?;
     line.press(key, false, cx)
 }

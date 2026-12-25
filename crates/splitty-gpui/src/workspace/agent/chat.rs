@@ -1093,11 +1093,11 @@ impl Panel {
             }
             list = list.child(centered(item.child(self.message(e, s, times[i], cx))));
         }
-        // Those of a new conversation that is about to get this name as well.
-        let here = [Some(&s.address), self.draft_for.as_ref()];
-        let pending = self.pending.iter();
-        let pending = pending.filter(|p| here.contains(&Some(&p.entry.session)));
-        if empty && (filtered || self.unclear() || pending.clone().next().is_none()) {
+        let under_way = match filtered {
+            true => Vec::new(),
+            false => self.under_way_here(s, cx),
+        };
+        if empty && (filtered || self.unclear() || under_way.is_empty()) {
             let text = if filtered {
                 Some("No matching messages")
             } else if self.unclear() {
@@ -1124,76 +1124,7 @@ impl Panel {
                 list = list.child(centered(self.tools(&steps, &viewed, cx)));
             }
         }
-        if !filtered {
-            // All that wait go out together, so the last one has the button.
-            let last = pending.clone().rfind(|p| self.waits(p));
-            let last = last.filter(|_| self.live.now).map(|p| &p.entry.id);
-            for p in pending {
-                list = list.child(centered(
-                    column()
-                        .debug_selector(|| "agent-pending".into())
-                        .child(self.message(&p.entry, s, timestamp(p.entry.at.as_deref()), cx))
-                        .when_some(self.pending_label(p), |d, label| {
-                            d.child(
-                                row()
-                                    .justify_end()
-                                    .gap_1()
-                                    .pr(chrome_rems(42.))
-                                    .child(
-                                        caption(cx)
-                                            .debug_selector(move || {
-                                                format!("agent-message-{label}")
-                                            })
-                                            .child(label),
-                                    )
-                                    .when(
-                                        self.can_take_back(p) && last == Some(&p.entry.id),
-                                        |line| {
-                                            line.child(
-                                                Button::new(SharedString::from(format!(
-                                                    "send-now-{}",
-                                                    p.entry.id
-                                                )))
-                                                .ghost()
-                                                .xsmall()
-                                                .debug_selector(|| "agent-send-now".into())
-                                                .icon(Icon::new(IconName::ArrowUp))
-                                                .label("Send now")
-                                                .tooltip(
-                                                    "Interrupt the agent, so that it takes up the \
-                                                 messages that wait",
-                                                )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.send_now(window, cx)
-                                                })),
-                                            )
-                                        },
-                                    )
-                                    .when(self.can_take_back(p), |line| {
-                                        line.child(
-                                            Button::new(SharedString::from(format!(
-                                                "take-back-{}",
-                                                p.entry.id
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .debug_selector(|| "agent-take-back".into())
-                                            .icon(Icon::new(IconName::Pencil))
-                                            .label("Edit")
-                                            .tooltip(
-                                                "Take the messages that wait back into the \
-                                                 input box",
-                                            )
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.take_back(window, cx)
-                                            })),
-                                        )
-                                    }),
-                            )
-                        }),
-                ));
-            }
-        }
+        list = list.children(under_way);
         if !filtered {
             self.rows.replace(shown);
         }
@@ -1206,8 +1137,81 @@ impl Panel {
         .into_any_element()
     }
 
+    /// Messages of this conversation that its history does not show yet.
+    fn under_way_here(&self, s: &Session, cx: &mut Context<Self>) -> Vec<Div> {
+        let pending = self.pending.iter();
+        let pending = pending.filter(|p| self.in_sight(p, &s.address));
+        let mut list = Vec::new();
+        // All that wait go out together, so the last one has the button.
+        let last = pending.clone().rfind(|p| self.waits(p));
+        let last = last.filter(|_| self.live.now).map(|p| &p.entry.id);
+        for p in pending {
+            list.push(centered(
+                column()
+                    .debug_selector(|| "agent-pending".into())
+                    .child(self.message(&p.entry, s, timestamp(p.entry.at.as_deref()), cx))
+                    .when_some(self.pending_label(p), |d, label| {
+                        d.child(
+                            row()
+                                .justify_end()
+                                .gap_1()
+                                .pr(chrome_rems(42.))
+                                .child(
+                                    caption(cx)
+                                        .debug_selector(move || format!("agent-message-{label}"))
+                                        .child(label),
+                                )
+                                .when(self.can_take_back(p) && last == Some(&p.entry.id), |line| {
+                                    line.child(
+                                        Button::new(SharedString::from(format!(
+                                            "send-now-{}",
+                                            p.entry.id
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .debug_selector(|| "agent-send-now".into())
+                                        .icon(Icon::new(IconName::ArrowUp))
+                                        .label("Send now")
+                                        .tooltip(
+                                            "Interrupt the agent, so that it takes up the \
+                                             messages that wait",
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.send_now(window, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(self.held_up(p) || self.can_take_back(p), |line| {
+                                    let id = format!("take-back-{}", p.entry.id);
+                                    line.child(
+                                        Button::new(SharedString::from(id))
+                                            .ghost()
+                                            .xsmall()
+                                            .debug_selector(|| "agent-take-back".into())
+                                            .icon(Icon::new(IconName::Pencil))
+                                            .label("Edit")
+                                            .tooltip(
+                                                "Take the messages that wait back into the \
+                                             input box",
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.take_back(window, cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                    }),
+            ));
+        }
+        list
+    }
+
     fn pending_label(&self, p: &Pending) -> Option<&'static str> {
         match p.sent {
+            None if self.stage() == Stage::Starting => Some("Goes out as soon as the agent is up"),
+            None if self.held_up(p) => Some("Goes out after a check of the terminal"),
             None => Some("Sending…"),
             Some(_) if self.waits(p) => Some("Waiting for its turn"),
             Some(_) if p.unconfirmed => Some("Sent, but the history has not confirmed it"),
@@ -1379,7 +1383,7 @@ impl Panel {
         head.when(chosen, |head| {
             head.child(
                 icon_button("change", IconName::ArrowLeftRight, "Show another history")
-                    .disabled(self.sending)
+                    .disabled(self.locked())
                     .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
             )
         })
@@ -1514,7 +1518,7 @@ impl Panel {
             let stop = active && empty && photos.is_empty();
             let starting = self.stage() == Stage::Starting;
             let ready = starting || self.stage() == Stage::Chat;
-            let locked = if stop { self.busy() } else { self.locked() };
+            let locked = if stop { self.busy() } else { self.media.busy() };
             let disabled = !ready || locked || (!stop && photos.is_empty() && empty);
             let retry = self.requires_click();
             if retry {
@@ -1534,17 +1538,9 @@ impl Panel {
             let label = if self.media.reading {
                 "Reading images…"
             } else if self.sending {
-                match self.held {
-                    Some(_) => "Goes out next",
-                    None => "Sending…",
-                }
+                "Sending…"
             } else if starting {
-                match self.held {
-                    Some(_) => "Goes out as soon as the agent is up",
-                    None => "",
-                }
-            } else if self.held.is_some() {
-                "Goes out after a check of the terminal"
+                ""
             } else if self.checks() {
                 "Checking the terminal…"
             } else if native && !photos.is_empty() {
@@ -2223,8 +2219,19 @@ impl Render for Panel {
                 .child(crate::workspace::working::Wait(reason))
         }));
         if stage == Stage::Starting {
+            // What is written already waits where it will stand later.
+            let waits = session.map(|s| self.under_way_here(s, cx));
             return root
-                .child(div().flex_1())
+                .child(
+                    column()
+                        .id("agent-first")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .py_5()
+                        .gap_5()
+                        .children(waits.into_iter().flatten()),
+                )
                 .children(session.map(|s| self.footer(s, cx)));
         }
         if session.is_some() && (self.searching || self.prompts) {
