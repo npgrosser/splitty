@@ -580,6 +580,12 @@ Hardening candidates, not open holes.
   its state under a lock. A name of its own for each writer would do. Found on 2026-12-25 during
   `stream-agent-text`, older than that change.
 
+- **Pictures of a scratchpad reach an agent as paths** (found on 2026-12-25). A picture that is pasted into the
+  scratchpad becomes the path of its stored file. A message copied from there into a chat keeps the paths: the CLI
+  gets no attachment, and the chat shows the paths, as it opens no file that a message names. Possible fix: when
+  text with paths of Splitty's own stored pictures is pasted into the composer, attach these pictures and put their
+  marks in the place of the paths.
+
 ## Stale documentation
 
 - **`README.md` has no screenshots** (2026-11-15, `remove-browser-access`): the earlier ones showed the
