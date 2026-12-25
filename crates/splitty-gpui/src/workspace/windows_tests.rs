@@ -1092,3 +1092,52 @@ fn drawer_pinning_is_per_window_and_persists_when_all_windows_agree() {
     assert!(pinned(&mut app, WindowId::FIRST));
     assert!(pinned(&mut app, SECOND));
 }
+
+/// settings, HTML Files That Run By Themselves (A window that opens later): it
+/// gets what every window shows as it is, also what came behind something else.
+#[test]
+fn a_new_window_starts_with_the_latest_of_what_every_window_shows() {
+    use splitty_client_core::appearance::test_support::{settings_snapshot, Availability};
+    use splitty_client_core::ports::ForwardSnapshot;
+    let (mut app, _commands) = application();
+    let owner = Uuid::new_v4();
+    let mut model = WindowWorkspace::new(owner);
+    let keys = model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    let token = model.lifecycle_token();
+    let settings = |generation| settings_snapshot(owner, generation, Availability::Full);
+    let forwards = |generation| {
+        let list = ForwardSnapshot::ui_test_fixture(token, generation, Some("[]"), None);
+        Update::Forwards(Arc::new(list.unwrap()))
+    };
+    let nothing = || Update::Status(String::new());
+    for batch in [
+        vec![Update::Appearance(settings(1)), forwards(1)],
+        vec![nothing(), Update::Appearance(settings(2)), forwards(2)],
+        vec![forwards(3), nothing(), Update::Appearance(settings(3))],
+        vec![nothing(), forwards(4), forwards(5)],
+    ] {
+        app.update(|cx| Windows::ui_test_deliver_batch(batch, cx));
+    }
+    run(&mut app, WindowId::FIRST, KeyCommand::MoveScreenToNewWindow);
+    model.ui_test_open_window(SECOND).unwrap();
+    model.ui_test_move_screen(&keys[0], SECOND).unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    // Its model may come behind something as well.
+    let first = Update::Workspace(Box::new(model.projection(SECOND).unwrap()));
+    let batch = [nothing(), first].map(|update| Update::ForWindow {
+        window: SECOND,
+        update: Box::new(update),
+    });
+    app.update(|cx| Windows::ui_test_deliver_batch(batch.into(), cx));
+    app.run_until_parked();
+    let view = view(&mut app, SECOND).unwrap();
+    app.update(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.settings.read(cx).ui_test_generation(), Some(3));
+        let forwards = view.ports.snapshot.as_ref();
+        assert_eq!(forwards.map(|list| list.generation()), Some(5));
+    });
+}

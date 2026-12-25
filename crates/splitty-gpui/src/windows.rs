@@ -257,7 +257,16 @@ impl Windows {
     /// Hand one update to its window as the pump does, without the stream.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(crate) fn ui_test_deliver(update: Update, cx: &mut App) {
-        let (_, updates) = mpsc::channel(1);
+        Self::ui_test_deliver_batch(vec![update], cx);
+    }
+    /// The same with those that are ready behind it.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(crate) fn ui_test_deliver_batch(batch: Vec<Update>, cx: &mut App) {
+        let (send, mut updates) = mpsc::channel(batch.len());
+        for update in batch {
+            send.try_send(update).expect("there is room");
+        }
+        let update = updates.try_recv().expect("an update");
         let mut source = Stream {
             updates,
             held: None,
@@ -349,11 +358,13 @@ impl Windows {
         source: &mut Stream,
         cx: &mut App,
     ) -> (bool, usize) {
-        if let Some(update) = &first {
-            if let (Some(copy), Some(windows)) = (update.for_every_window(), Self::get_mut(cx)) {
-                windows.state.insert(std::mem::discriminant(update), copy);
-            }
-        }
+        let mut own = Addressed {
+            source,
+            window: id,
+            shared: HashMap::new(),
+            brings_model: false,
+        };
+        first.iter().for_each(|update| own.note(update));
         let entry = Self::entry(id, cx).or_else(|| {
             // The worker's failure is written before it knows its windows;
             // with the first window closed, another one shows it.
@@ -363,11 +374,11 @@ impl Windows {
                 .flatten()
         });
         let Some((handle, workspace)) = entry else {
-            // A window that is gone reads nothing; what it was sent is dropped.
+            // A window that is gone reads nothing; what it was sent is dropped,
+            // but for the state of all windows.
+            Self::keep(own.shared, cx);
             return (false, usize::from(first.is_some()));
         };
-        let brings_model = matches!(first, Some(Update::Workspace(_)));
-        let mut own = Addressed { source, window: id };
         let result = handle
             .update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
@@ -375,10 +386,23 @@ impl Windows {
                 })
             })
             .unwrap_or((false, 0));
+        let Addressed {
+            shared,
+            brings_model,
+            ..
+        } = own;
+        Self::keep(shared, cx);
         if brings_model {
             Self::prime(id, cx);
         }
         result
+    }
+
+    /// Keep what every window shows for one that opens later.
+    fn keep(shared: HashMap<Discriminant<Update>, Update>, cx: &mut App) {
+        if let Some(windows) = Self::get_mut(cx) {
+            windows.state.extend(shared);
+        }
     }
 
     /// Give a window that just read its first model the state every window
@@ -430,6 +454,18 @@ fn addressed(update: Update) -> (WindowId, Update) {
 struct Addressed<'a> {
     source: &'a mut Stream,
     window: WindowId,
+    /// What the window has read that every window shows, the latest of each.
+    shared: HashMap<Discriminant<Update>, Update>,
+    /// Whether a model was among it.
+    brings_model: bool,
+}
+impl Addressed<'_> {
+    fn note(&mut self, update: &Update) {
+        self.brings_model |= matches!(update, Update::Workspace(_));
+        if let Some(copy) = update.for_every_window() {
+            self.shared.insert(std::mem::discriminant(update), copy);
+        }
+    }
 }
 impl UpdateSource for Addressed<'_> {
     fn next_update(&mut self) -> Option<Update> {
@@ -442,7 +478,9 @@ impl UpdateSource for Addressed<'_> {
             .as_ref()
             .is_some_and(|(window, _)| *window == self.window)
         {
-            self.source.held.take().map(|(_, update)| update)
+            let (_, update) = self.source.held.take()?;
+            self.note(&update);
+            Some(update)
         } else {
             None
         }
