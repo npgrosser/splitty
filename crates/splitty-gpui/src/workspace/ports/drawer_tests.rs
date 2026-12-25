@@ -385,6 +385,7 @@ fn drawer_up_and_saved_requests_keep_local_choice_capacity_and_stop_guards() {
                                 reason: None,
                                 browser_opened: None,
                                 settle_after: 0,
+                                for_page: false,
                             },
                         );
                     }

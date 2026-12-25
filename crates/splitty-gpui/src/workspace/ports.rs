@@ -52,6 +52,8 @@ pub(super) struct PortFeedback {
     reason: Option<String>,
     browser_opened: Option<bool>,
     settle_after: u64,
+    /// The user has opened a page of the port meanwhile.
+    for_page: bool,
 }
 impl PortFeedback {
     pub(super) fn outcome(&self) -> ForwardOutcome {
@@ -64,21 +66,23 @@ pub(super) enum OpenOrigin {
     Hosts,
     Terminal(TerminalToken),
     Drawer(HostGroupTarget),
-    /// The page of this pane.
+    /// The page of this pane, for the system browser.
     Page(PaneKey),
+    /// A page that is to appear in a pane.
+    Pane,
 }
 
 impl OpenOrigin {
     fn notice_label(&self) -> Option<&'static str> {
         match self {
-            Self::Hosts => None,
+            Self::Hosts | Self::Pane => None,
             Self::Terminal(_) | Self::Page(_) => Some("Development link"),
             Self::Drawer(_) => Some("Port opening"),
         }
     }
     fn closed_notice(&self) -> Option<&'static str> {
         match self {
-            Self::Hosts => None,
+            Self::Hosts | Self::Pane => None,
             Self::Terminal(_) | Self::Page(_) => Some("Development link closed before it opened"),
             Self::Drawer(_) => Some("Port opening canceled because its host group closed"),
         }
@@ -120,9 +124,11 @@ impl PortsView {
             return false;
         }
         let generation = snapshot.generation();
+        let is_new = !snapshot.is_loading() && snapshot.active_error().is_none();
         self.snapshot = Some(snapshot);
         self.feedback.retain(|_, feedback| {
-            feedback.outcome != ForwardOutcome::Succeeded || generation <= feedback.settle_after
+            let is_shown = is_new && generation > feedback.settle_after;
+            feedback.outcome != ForwardOutcome::Succeeded || !is_shown
         });
         true
     }
@@ -180,12 +186,14 @@ impl PortsView {
             .is_some_and(|value| value.outcome == ForwardOutcome::Pending)
     }
 
-    /// Whether the list of forwards shows what the last action for a port has
-    /// done.
-    pub(super) fn has_settled(&self, key: &MappingKey) -> bool {
-        let is_new =
-            |list: &Arc<ForwardSnapshot>| !list.is_loading() && list.active_error().is_none();
-        !self.feedback.contains_key(key) && self.snapshot.as_ref().is_some_and(is_new)
+    /// Whether the forward of a port is on its way for a page that the user has
+    /// opened, until the list of forwards shows it.
+    pub(super) fn opens_page(&self, key: &MappingKey) -> bool {
+        let is_coming = |feedback: &PortFeedback| {
+            let outcomes = [ForwardOutcome::Pending, ForwardOutcome::Succeeded];
+            feedback.for_page && outcomes.contains(&feedback.outcome)
+        };
+        self.feedback.get(key).is_some_and(is_coming)
     }
 
     /// Why the last action for a port has not succeeded.
@@ -1210,6 +1218,7 @@ impl Workspace {
                         reason: None,
                         browser_opened: None,
                         settle_after: 0,
+                        for_page: false,
                     },
                 );
                 let form = self.ports.form.as_mut().expect("form");
@@ -1446,7 +1455,11 @@ impl Workspace {
                 return;
             }
         }
+        let for_page = matches!(origin, OpenOrigin::Pane);
         if self.ports.pending(&key) && request.action() != ForwardAction::Stop {
+            if let Some(feedback) = self.ports.feedback.get_mut(&key) {
+                feedback.for_page |= for_page;
+            }
             if origin.notice_label().is_some() {
                 self.ports.link_notice = Some(format!(
                     "Port {} on {} already has an action pending",
@@ -1529,6 +1542,7 @@ impl Workspace {
                         reason: None,
                         browser_opened: None,
                         settle_after: 0,
+                        for_page,
                     },
                 );
                 self.ports.error = None;
@@ -1602,7 +1616,7 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|model| model.accepts_terminal(terminal))
                 }
-                None => false,
+                Some(OpenOrigin::Pane) | None => false,
             };
             if !valid_origin {
                 handle.revoke();
@@ -1641,6 +1655,9 @@ impl Workspace {
             };
         }
         if let Some(feedback) = self.ports.feedback.get_mut(result.key()) {
+            if feedback.for_page {
+                super::viewer::allow_pages_through(result.forward(), cx);
+            }
             feedback.outcome = result.outcome();
             feedback.reason = result.reason().map(str::to_owned);
             feedback.browser_opened = (result.action() == ForwardAction::Open).then_some(opened);
@@ -1778,7 +1795,7 @@ mod tests {
                         workspace.ports.record(key.clone(), PortFeedback {
                             owner, request_id: id, action: ForwardAction::Save,
                             outcome: ForwardOutcome::Pending, reason: None,
-                            browser_opened: None, settle_after: 0,
+                            browser_opened: None, settle_after: 0, for_page: false,
                         });
                         if first.is_none() {
                             first = Some((key, id));
@@ -2299,7 +2316,7 @@ mod tests {
                 assert_eq!(rows[0].state(), ForwardState::Paused);
                 assert!(rows[0].is_saved());
                 let key = rows[0].key().clone();
-                workspace.ports.record(key.clone(), PortFeedback { owner: token, request_id: Uuid::new_v4(), action: ForwardAction::Forget, outcome: ForwardOutcome::Uncertain, reason: Some("reply lost".into()), browser_opened: None, settle_after: 0 });
+                workspace.ports.record(key.clone(), PortFeedback { owner: token, request_id: Uuid::new_v4(), action: ForwardAction::Forget, outcome: ForwardOutcome::Uncertain, reason: Some("reply lost".into()), browser_opened: None, settle_after: 0, for_page: false });
                 assert!(workspace.ports.accept(Arc::new(ForwardSnapshot::ui_test_fixture(token, 2, Some("[]"), Some(r#"{"version":1,"forwards":[]}"#)).unwrap())));
                 assert_eq!(workspace.ports.feedback[&key].outcome, ForwardOutcome::Uncertain);
             });

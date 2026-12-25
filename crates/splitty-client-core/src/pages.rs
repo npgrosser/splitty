@@ -14,13 +14,13 @@ pub struct Way {
     port: u16,
     host: String,
     local: u16,
-    forward: Option<ForwardId>,
+    forward: ForwardId,
 }
 
 impl Way {
     /// The way to the host's `port` through a forward that listens on `local`
     /// at the address `bind`.
-    pub fn new(port: u16, bind: std::net::IpAddr, local: u16, forward: Option<ForwardId>) -> Self {
+    pub fn new(port: u16, bind: std::net::IpAddr, local: u16, forward: ForwardId) -> Self {
         let host = splitty_core::native_api::forwards::browser_host(bind);
         Self {
             port,
@@ -33,11 +33,6 @@ impl Way {
     /// The port at the host.
     pub fn port(&self) -> u16 {
         self.port
-    }
-
-    /// The forward that it leads through, where the service names it.
-    pub fn forward(&self) -> Option<&ForwardId> {
-        self.forward.as_ref()
     }
 
     /// Where this computer loads the host's `address` from, if the way leads
@@ -215,7 +210,7 @@ mod tests {
     }
 
     fn way(port: u16, bind: &str, local: u16) -> Way {
-        Way::new(port, bind.parse::<IpAddr>().unwrap(), local, None)
+        Way::new(port, bind.parse::<IpAddr>().unwrap(), local, "one".into())
     }
 
     fn host<const N: usize>(ways: [Way; N]) -> Home {

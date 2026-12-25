@@ -9,7 +9,7 @@ mod syntax;
 use super::picture::{natural, Shows, Viewer};
 use super::*;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
-pub(super) use page::{PagePane, PageWish};
+pub(super) use page::{allow_pages_through, PagePane};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::ViewerSource;
 

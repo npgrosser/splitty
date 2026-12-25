@@ -59,6 +59,13 @@ impl ForwardSnapshot {
     }
 }
 impl ForwardResult {
+    /// It has opened the forward of this name.
+    #[doc(hidden)]
+    pub fn ui_test_opened(mut self, forward: &str) -> Self {
+        self.forward = Some(forward.into());
+        self
+    }
+
     #[doc(hidden)]
     pub fn ui_test_fixture(
         owner: SourceToken,

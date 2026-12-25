@@ -1390,7 +1390,6 @@ pub struct Workspace {
     /// The documents of the viewer panes that were shown, by pane.
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
     pages: HashMap<PaneKey, viewer::PagePane>,
-    page_wishes: Vec<viewer::PageWish>,
     /// The picture of a viewer pane over the whole window.
     picture: Option<viewer::OpenPicture>,
     /// The local ports shared with hosts, as the local service has them.
@@ -2038,7 +2037,6 @@ impl Workspace {
             activity_serial: 0,
             viewers: HashMap::new(),
             pages: HashMap::new(),
-            page_wishes: Vec::new(),
             picture: None,
             shares: None,
             ssh_prompts: Default::default(),

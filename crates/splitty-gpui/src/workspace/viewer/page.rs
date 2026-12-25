@@ -22,26 +22,28 @@ use splitty_client_core::{
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const BAR_ICON: f32 = 13.;
-/// A pane that takes longer to come asks as if a program had opened it.
-const WISH: Duration = Duration::from_secs(10);
 
-/// What the user has opened pages of since the app started. Programs of the
-/// host may open others there.
+/// What the user has opened pages of since the app started. Pages of hosts load
+/// from nowhere else, whoever opens them.
 #[derive(Default)]
 struct Opened {
     /// The forwards of hosts' ports. Another forward of the same port is
     /// another question.
     forwards: HashSet<ForwardId>,
-    /// Servers elsewhere, each with the host whose program has named it.
+    /// Servers elsewhere, each with the host whose page it was.
     sites: HashSet<(String, String)>,
 }
 impl Global for Opened {}
 
-/// A page of a host that the user has opened and that has no pane yet.
-pub(in crate::workspace) struct PageWish {
-    host: SourceId,
-    server: String,
-    at: Instant,
+/// The forward that has been opened for a page of the user is there.
+pub(in crate::workspace) fn allow_pages_through(forward: Option<&ForwardId>, cx: &mut App) {
+    let opened = cx.default_global::<Opened>();
+    opened.forwards.extend(forward.cloned());
+}
+
+/// The host's port that an address leads to, if it is one of the host.
+fn mapping(host: &str, address: &WebUrl) -> Option<MappingKey> {
+    MappingKey::new(host, pages::own_port(address)?).ok()
 }
 
 pub(in crate::workspace) struct PagePane {
@@ -56,15 +58,12 @@ pub(in crate::workspace) struct PagePane {
     address: WebUrl,
     /// It has to go to the address, however it came to have it.
     is_due: bool,
-    /// The user has asked for that. Only then may a forward be opened for it.
-    is_wanted: bool,
+    /// The user has asked for that, so the pane says what has become of it.
+    was_asked: bool,
     /// The host's forwards that its pages may have come through.
     ways: Ways,
     /// The host's port whose forward has ended, and with it the page.
     stopped: Option<u16>,
-    /// The connection to the host that was asked for a forward last, and the
-    /// forward. The answer stands with the forward.
-    asked: Option<(SourceToken, MappingKey)>,
     view: Option<Entity<WebView>>,
     /// Since when, and for how long, a server that has not answered is left
     /// alone.
@@ -102,31 +101,16 @@ impl PagePane {
 
     /// The host's port that its address leads to, if it is one of a host.
     fn mapping(&self) -> Option<MappingKey> {
-        MappingKey::new(self.host.as_deref()?, pages::own_port(&self.address)?).ok()
+        mapping(self.host.as_deref()?, &self.address)
     }
 
-    /// Goes to an address, at once if the user has asked for it.
-    fn head_for(&mut self, address: WebUrl, is_wanted: bool) {
+    /// Goes to an address, once it may.
+    fn head_for(&mut self, address: WebUrl) {
         self.address = address;
         self.is_due = true;
-        self.is_wanted = is_wanted;
+        self.was_asked = false;
         self.stopped = None;
-        self.asked = None;
         self.notice = None;
-    }
-
-    /// Notes what the user has opened, now that there is a way.
-    fn note_opened(&self, way: Option<&Way>, cx: &mut App) {
-        let Some(host) = self.host.clone().filter(|_| self.is_wanted) else {
-            return;
-        };
-        let opened = cx.default_global::<Opened>();
-        match way {
-            Some(way) => opened.forwards.extend(way.forward().cloned()),
-            None => {
-                opened.sites.insert((host, pages::server(&self.address)));
-            }
-        }
     }
 
     /// Whether it still has the page that it is about to leave.
@@ -184,13 +168,8 @@ impl Workspace {
         let Some(screen) = model.screen_for(pane.pane_id()).map(str::to_owned) else {
             return;
         };
-        if model.target().is_some() {
-            self.page_wishes.push(PageWish {
-                host: source.source_id(),
-                server: pages::server(&address),
-                at: Instant::now(),
-            });
-        }
+        let host = model.target().map(str::to_owned);
+        self.allow_page(host.as_deref(), &address, cx);
         // What was typed before does not hold it back.
         self.presence.wrote();
         let command = Command::OpenPage {
@@ -212,27 +191,41 @@ impl Workspace {
         (is_in_view && self.shows_pages(&pane)).then_some(pane)
     }
 
-    /// Whether the user has just opened a page of this server. That holds for
-    /// one pane.
-    fn take_page_wish(&mut self, host: SourceId, address: &WebUrl) -> bool {
-        self.page_wishes.retain(|wish| wish.at.elapsed() < WISH);
-        let server = pages::server(address);
-        let is_it = |wish: &PageWish| wish.host == host && wish.server == server;
-        let wish = self.page_wishes.iter().position(is_it);
-        wish.map(|at| self.page_wishes.remove(at)).is_some()
+    /// The forward of a host's port, as far as this window knows.
+    fn forward_of(&self, port: &MappingKey) -> Option<ForwardId> {
+        self.ports.snapshot.as_ref()?.id(port)
     }
 
-    /// Whether a page may go to its address without a question.
+    /// The user has opened a page. That counts at once, for the forward that
+    /// its port has or gets now, and never later for another one.
+    fn allow_page(&mut self, host: Option<&str>, address: &WebUrl, cx: &mut Context<Self>) {
+        let Some(host) = host else {
+            return;
+        };
+        let Some(port) = mapping(host, address) else {
+            let site = (host.to_owned(), pages::server(address));
+            cx.default_global::<Opened>().sites.insert(site);
+            return;
+        };
+        let forward = self.forward_of(&port);
+        if forward.is_some() {
+            return allow_pages_through(forward.as_ref(), cx);
+        }
+        if let Ok(request) = ForwardRequest::start(port, None, false, None) {
+            self.submit_forward(request, OpenOrigin::Pane, cx);
+        }
+    }
+
+    /// Whether the user has opened a page where this one is to go.
     fn may_load(&self, page: &PagePane, cx: &App) -> bool {
-        let Some(host) = page.host.as_ref().filter(|_| !page.is_wanted) else {
+        let Some(host) = &page.host else {
             return true;
         };
         let opened = cx.try_global::<Opened>();
         opened.is_some_and(|opened| match page.mapping() {
             Some(port) => {
-                let forwards = self.ports.snapshot.as_ref();
-                let forward = forwards.and_then(|forwards| forwards.id(&port));
-                forward.is_some_and(|forward| opened.forwards.contains(forward))
+                let forward = self.forward_of(&port);
+                forward.is_some_and(|forward| opened.forwards.contains(&forward))
             }
             None => {
                 let site = (host.clone(), pages::server(&page.address));
@@ -363,20 +356,13 @@ impl Workspace {
                 return;
             }
         }
-        // A program or the user has opened it. What the user still waits for
-        // there stays wanted.
-        let is_same = |page: &PagePane| {
-            page.is_wanted && pages::server(&page.address) == pages::server(&address)
-        };
-        let is_wanted = self.take_page_wish(key.source_id(), &address)
-            || self.pages.get(key).is_some_and(is_same);
+        // A program or the user has opened it.
         if let Some(page) = self.pages.get_mut(key) {
-            page.head_for(address, is_wanted);
+            page.head_for(address);
             page.recorded = record.page;
             self.show_page_address(key, window, cx);
         } else {
-            let mut page = self.new_page(key, record, address, window, cx);
-            page.is_wanted = is_wanted;
+            let page = self.new_page(key, record, address, window, cx);
             self.pages.insert(key.clone(), page);
         }
         cx.notify();
@@ -403,10 +389,9 @@ impl Workspace {
             recorded: record.page,
             address,
             is_due: true,
-            is_wanted: false,
+            was_asked: false,
             ways: Ways::default(),
             stopped: None,
-            asked: None,
             view: None,
             wait: None,
             _field_events: cx.subscribe_in(
@@ -423,8 +408,7 @@ impl Workspace {
         }
     }
 
-    /// Loads the page once the user has asked for its server and there is a way
-    /// to it, or asks for one.
+    /// Loads the page once it may and there is a way to it.
     fn advance_page(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.pages.get(key) else {
             return;
@@ -432,17 +416,17 @@ impl Workspace {
         if !page.is_due {
             return self.ask_server_again(key, cx);
         }
-        if !self.may_load(page, cx) || !WebView::is_available() {
-            return;
-        }
-        let mapping = page.mapping();
-        let way = mapping
+        let port = page.mapping();
+        let is_coming = port
             .as_ref()
-            .and_then(|mapping| self.ports.snapshot.as_ref()?.way(mapping));
-        if let (Some(mapping), None) = (mapping, &way) {
-            return self.ask_for_way(key, mapping, cx);
+            .is_some_and(|port| self.ports.opens_page(port));
+        let may_load = self.may_load(page, cx) && WebView::is_available();
+        let forwards = self.ports.snapshot.as_ref();
+        let way = port.as_ref().and_then(|port| forwards?.way(port));
+        if is_coming {
+            self.pages.get_mut(key).expect("looked up above").was_asked = true;
         }
-        if !self.notification_window_visible {
+        if !may_load || port.is_some() && way.is_none() || !self.notification_window_visible {
             return;
         }
         let look = self.web_look();
@@ -453,13 +437,12 @@ impl Workspace {
         }) else {
             return;
         };
-        page.note_opened(way.as_ref(), cx);
         if let Some(way) = way {
             page.ways.take(way);
         }
-        page.stopped = None;
         page.is_due = false;
-        page.is_wanted = false;
+        page.was_asked = false;
+        page.stopped = None;
         let site = Site {
             address,
             home: page.home(),
@@ -504,32 +487,15 @@ impl Workspace {
         }
     }
 
-    /// Asks for the forward of a host's port, once for each connection to the
-    /// host and each time that the user wants it.
-    fn ask_for_way(&mut self, key: &PaneKey, mapping: MappingKey, cx: &mut Context<Self>) {
-        let Some(page) = self.pages.get_mut(key).filter(|page| page.is_wanted) else {
+    /// The user wants the page that the pane is to go to.
+    fn open_here(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(key) else {
             return;
         };
-        let Some(forwards) = &self.ports.snapshot else {
-            return;
-        };
-        let has_come = page.asked.is_some() && self.ports.has_settled(&mapping);
-        if has_come && !forwards.has(&mapping) {
-            // It has ended before the page could go through it.
-            page.is_wanted = false;
-            page.stopped = Some(mapping.remote());
-            return cx.notify();
-        }
-        let asked = Some((page.source, mapping.clone()));
-        if page.asked == asked || !self.ports.can_manage() {
-            return;
-        }
-        page.asked = asked;
-        if let Ok(request) = ForwardRequest::start(mapping, None, false, None) {
-            // It opens nothing in the browser, so nothing is to say about that.
-            self.submit_forward(request, OpenOrigin::Hosts, cx);
-        }
-        cx.notify();
+        page.was_asked = true;
+        let (host, address) = (page.host.clone(), page.address.clone());
+        self.allow_page(host.as_deref(), &address, cx);
+        self.advance_page(key, window, cx);
     }
 
     fn page_event(
@@ -558,9 +524,12 @@ impl Workspace {
                 page.wait = Some((Instant::now(), next.unwrap_or(FIRST_WAIT)));
             }
             PageEvent::Leads { address, by_click } => {
-                page.head_for(address.clone(), *by_click);
+                page.head_for(address.clone());
                 self.show_page_address(key, window, cx);
-                self.advance_page(key, window, cx);
+                match by_click {
+                    true => self.open_here(key, window, cx),
+                    false => self.advance_page(key, window, cx),
+                }
             }
             PageEvent::AsksForWindow(address) => match page.home().next(address) {
                 Next::Load => cx.open_url(address),
@@ -659,10 +628,10 @@ impl Workspace {
                 let text = page.field.read(cx).value();
                 match pages::entered(&text, &page.address) {
                     Some(address) => {
-                        page.head_for(address, true);
+                        page.head_for(address);
                         page.is_editing = false;
                         self.show_page_address(key, window, cx);
-                        self.advance_page(key, window, cx);
+                        self.open_here(key, window, cx);
                         self.leave_page_field(window, cx);
                     }
                     None => page.notice = Some("This is not the address of a web page.".into()),
@@ -701,12 +670,19 @@ impl Workspace {
         if let Some(view) = page.view.as_ref().filter(|_| !page.is_due) {
             return Some(Stage::Page(view.clone()));
         }
-        if !self.may_load(page, cx) {
-            return Some(page.stopped.map_or(Stage::Unasked, Stage::Stopped));
+        let port = page.mapping();
+        let is_coming = |port: &MappingKey| self.ports.opens_page(port);
+        if self.may_load(page, cx) || port.as_ref().is_some_and(is_coming) {
+            return Some(Stage::Connecting);
         }
-        let asked = page.asked.as_ref().map(|(_, mapping)| mapping);
-        let failure = asked.and_then(|mapping| self.ports.failure(mapping));
-        Some(failure.map_or(Stage::Connecting, Stage::NoWay))
+        Some(match port.filter(|_| page.was_asked) {
+            // Without a reason it has come and has ended again.
+            Some(port) => match self.ports.failure(&port) {
+                Some(why) => Stage::NoWay(why),
+                None => Stage::Stopped(port.remote()),
+            },
+            None => page.stopped.map_or(Stage::Unasked, Stage::Stopped),
+        })
     }
 
     /// A page pane's body: its bar and the page, or why there is none.
@@ -996,10 +972,7 @@ impl Workspace {
         };
         page.notice = None;
         match action {
-            PageAction::Open => {
-                page.head_for(page.address.clone(), true);
-                self.advance_page(key, window, cx);
-            }
+            PageAction::Open => self.open_here(key, window, cx),
             PageAction::Browse => {
                 let address = page.address.clone();
                 self.browse(key, &address, cx);
@@ -1013,9 +986,9 @@ impl Workspace {
                     view.read(cx).go(to);
                 }
             }
+            PageAction::Again if page.is_due => self.open_here(key, window, cx),
             PageAction::Again => {
-                page.asked = None;
-                if let Some(view) = page.view.as_ref().filter(|_| !page.is_due) {
+                if let Some(view) = &page.view {
                     if let Some(wait) = &mut page.wait {
                         *wait = (Instant::now(), FIRST_WAIT);
                     }

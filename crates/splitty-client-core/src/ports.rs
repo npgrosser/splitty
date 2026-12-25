@@ -248,6 +248,7 @@ pub struct ForwardResult {
     action: ForwardAction,
     outcome: ForwardOutcome,
     reason: Option<String>,
+    forward: Option<ForwardId>,
     open: Option<ForwardOpen>,
 }
 impl ForwardResult {
@@ -266,8 +267,13 @@ impl ForwardResult {
             action: request.action,
             outcome,
             reason,
+            forward: None,
             open: None,
         }
+    }
+    /// The forward that the request has opened, or has found there.
+    pub fn forward(&self) -> Option<&ForwardId> {
+        self.forward.as_ref()
     }
     pub fn owner(&self) -> SourceToken {
         self.owner
@@ -312,9 +318,17 @@ pub struct ForwardSnapshot {
     active_error: Option<String>,
     saved_error: Option<String>,
 }
+/// The name of a forward. A service that gives none has only the ports to tell
+/// it by, which another forward can have as well.
+fn id_of(active: &ActiveForward) -> ForwardId {
+    let ports = || {
+        let (target, remote) = (&active.target, active.remote);
+        format!("{target}:{remote} at {}:{}", active.bind, active.local).into()
+    };
+    active.id.clone().unwrap_or_else(ports)
+}
 fn way_of(active: &ActiveForward) -> Way {
-    let forward = active.id.clone();
-    Way::new(active.remote, active.bind, active.local, forward)
+    Way::new(active.remote, active.bind, active.local, id_of(active))
 }
 impl ForwardSnapshot {
     pub(crate) fn new(owner: SourceToken, available: bool) -> Self {
@@ -345,13 +359,9 @@ impl ForwardSnapshot {
         let mut active = self.active.iter().flat_map(|active| active.iter());
         active.find(|active| active.target == key.target && active.remote == key.remote)
     }
-    /// Whether a port of a host is forwarded, though it may be down at present.
-    pub fn has(&self, key: &MappingKey) -> bool {
-        self.forward(key).is_some()
-    }
-    /// The name of that forward.
-    pub fn id(&self, key: &MappingKey) -> Option<&ForwardId> {
-        self.forward(key)?.id.as_ref()
+    /// The forward of a port of a host, though it may be down at present.
+    pub fn id(&self, key: &MappingKey) -> Option<ForwardId> {
+        self.forward(key).map(id_of)
     }
     /// The way to a port of a host, while its forward is up.
     pub fn way(&self, key: &MappingKey) -> Option<Way> {

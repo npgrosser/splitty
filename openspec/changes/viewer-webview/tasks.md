@@ -13,7 +13,7 @@
 - [x] 2.2 `web_view.rs`: `Content::Page` beside `Content::Document`, and what an engine reports of a page: address, title, loading, ways back and forward, not reachable, an address for the system browser.
 - [x] 2.3 `workspace/viewer/page.rs`: the pane with its bar, the question before a page of a host, the wait for a server, the forward, the keyboard. View tests with the engine that only notes what it is told: opened by the user and by a program, on this computer and on a host, a server that comes later, a new forward after a reconnect, an address entered, a window without an engine.
 - [x] 2.4 "Open in Pane" for a link in a terminal, the addresses that a chat's message names, and a port of the host in view. Unit in `external_links.rs` for the addresses in a message; view tests beside those of the pane.
-- [x] 2.5 A page lives as long as the forwards that it may have come through, also out of view, and the user's word for a port as long as its forward (`Ways`, `Opened`, `ForwardSnapshot::keeps`). View: `a_page_lives_as_long_as_its_forward`, `a_page_ends_with_the_forward_that_it_is_about_to_come_through`, `a_page_that_has_left_a_forward_starts_anew_when_it_ends`, `a_page_whose_address_nobody_can_read_ends_with_its_forward`, `a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended`, `a_service_that_names_no_forward_has_no_word_for_later`.
+- [x] 2.5 A page lives as long as the forwards that it may have come through, also out of view, and the user's word for a port as long as its forward (`Ways`, `Opened`, `ForwardSnapshot::keeps`). It counts at the click and for one forward, and only a click opens one (`ForwardResult::forward`). View: `a_page_lives_as_long_as_its_forward`, `a_page_ends_with_the_forward_that_it_is_about_to_come_through`, `a_page_that_has_left_a_forward_starts_anew_when_it_ends`, `a_page_whose_address_nobody_can_read_ends_with_its_forward`, `a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended`, `a_forward_without_a_name_is_known_by_its_ports`.
 - [x] 2.6 A page that goes to another port of its host by itself asks first, and elsewhere it goes as in a browser. View: `a_page_that_goes_to_another_port_by_itself_waits_for_the_user`, `a_page_of_a_host_leads_elsewhere_and_back`.
 - [x] 2.7 A page outlasts the connection to its host, another pane under its name starts anew, and an address that cannot be read is named. View: `a_page_outlasts_the_connection_to_its_host_but_not_its_pane`, `a_page_ends_with_its_screen_while_others_are_still_to_come`, `a_record_without_an_address_shows_what_it_names`.
 - [x] 2.8 "Try again" asks once, a server that has been asked is left alone, an address can follow a page that has failed, and a covered page has no keyboard. View: `a_page_asks_a_server_that_does_not_answer_again`, `another_page_follows_one_that_has_failed`, `a_page_has_the_keyboard_only_in_the_focused_pane`.
@@ -62,5 +62,21 @@
   | 2. A page that makes its address longer than 16 KB outlives its forward | high | fixed: only an address that is clearly elsewhere lets a page stay (2.5) |
   | 3. A page whose Screen is gone stays as long as another Screen is still to come, and one whose name another pane has got runs on while nobody looks | medium | fixed: a page remembers its Screen, and hidden ones are compared as well (2.7) |
   | 4. The service takes a few addresses that no client reads, such as `http://xn--a.localhost/` | low | accepted: the pane names the address and says that it is none |
+
+  - Second recheck (2026-12-25): the same reviewer, on those corrections after another rebase (d0578a51). 29 targeted tests passed, and it reproduced its findings. Verdict: hold the change. The first two have one cause: the window concluded from one list of forwards after another and from the address that the engine names. So the design was changed instead of the patch before.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. The stop of a forward can be missed between two lists, or count twice in two windows, so that a program opens a forward without the user | high | fixed by the change of the design: each forward has a name, and the word belongs to it (1.4, 2.5) |
+  | 2. An engine that tells late where it is leaves a page running through a stopped forward | high | fixed by it: a page ends with each forward that it may have come through (2.5) |
+  | 3. A page out of view runs on under the ID of a closed pane that another one has got | medium | fixed: 2.7 |
+
+  - Third recheck (2026-12-25): the same reviewer, on the changed design (d0578a51..4626b2c4). 25 targeted tests passed. The names of the forwards and the ends of the pages are right. Its findings concern the user's word, which a pane still kept until there was a forward.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. A pane out of view keeps the word when its forward ends before the page is loaded, and uses it for the next forward | high | fixed by a change of the design: the word counts at the click and for one forward, and no pane keeps it (2.5) |
+  | 2. The word for a page whose pane is closed before anybody has seen it goes to the next pane of that server | high | the same |
+  | 3. Back from a page that waits for its forward takes the word along to the page before | medium | the same |
 
 - [ ] 5.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

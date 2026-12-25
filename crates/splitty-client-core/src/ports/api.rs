@@ -266,6 +266,7 @@ pub(super) async fn mutate(
                 {
                     return Err(Failure::uncertain());
                 }
+                result.forward = Some(id_of(&active));
                 revision.fetch_add(1, Ordering::AcqRel);
                 if let Some(consent) = consent {
                     *consent

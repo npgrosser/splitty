@@ -1,5 +1,5 @@
 //! Page panes in a window, with an engine that only notes what it is told.
-use super::{Opened, LONGEST_WAIT, WISH};
+use super::{Opened, LONGEST_WAIT};
 use crate::web_view::{fake::Document, Go, PageEvent, PageState, FIRST_LOOK};
 use crate::workspace::{
     chrome::view_tests::{click, with_view},
@@ -31,10 +31,13 @@ struct Pane<'a> {
     sent: mpsc::Receiver<WorkerCommand>,
     /// The forwards that the window has asked for and no one has answered.
     open: Vec<WorkerCommand>,
+    /// What the test has not looked at yet.
+    asked: Vec<(u16, ForwardAction)>,
+    opened: Vec<(String, String)>,
     revision: u64,
     generation: u64,
     /// The forwards that the service has told of last.
-    list: Option<String>,
+    known: Option<String>,
 }
 
 fn record(model: &mut WindowWorkspace, revision: u64, address: &str) {
@@ -88,9 +91,11 @@ fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
             view,
             sent,
             open: Vec::new(),
+            asked: Vec::new(),
+            opened: Vec::new(),
             revision: 3,
             generation: 0,
-            list: None,
+            known: None,
         };
         pane.forward("[]");
         run(&mut pane);
@@ -124,13 +129,21 @@ impl Pane<'_> {
     }
 
     fn tells(&mut self, active: Option<&str>) {
-        self.asked();
+        self.receive();
+        self.asked.clear();
+        let list = self.list(active);
         for command in std::mem::take(&mut self.open) {
-            self.answer(&command, None);
+            let Command::ManageForward { request, .. } = command.kind() else {
+                panic!("no forward");
+            };
+            // It can have ended again until there is a list.
+            let forward = list.id(request.key());
+            let name = forward.map_or_else(|| "gone".into(), |id| id.to_string());
+            self.answer(&command, None, &name);
         }
         // It takes a moment until the window has asked for the list as well.
         let was_connecting = self.is_shown("page-connecting");
-        let before = self.list.clone();
+        let before = self.known.clone();
         self.takes(before.as_deref(), ForwardSnapshot::ui_test_loading);
         assert_eq!(self.is_shown("page-connecting"), was_connecting);
         self.lists(active);
@@ -138,20 +151,24 @@ impl Pane<'_> {
 
     /// The service tells of its forwards, whatever it still has to do.
     fn lists(&mut self, active: Option<&str>) {
-        self.list = active.map(str::to_owned);
+        self.known = active.map(str::to_owned);
         self.takes(active, |list| list);
     }
 
     fn takes(&mut self, active: Option<&str>, how: fn(ForwardSnapshot) -> ForwardSnapshot) {
         self.generation += 1;
+        let list = Arc::new(how(self.list(active)));
         self.window.update(|_, cx| {
-            self.view.update(cx, |view, _| {
-                let owner = view.lifecycle_token().unwrap();
-                let list = ForwardSnapshot::ui_test_fixture(owner, self.generation, active, None);
-                assert!(view.ports.accept(Arc::new(how(list.unwrap()))));
-            })
+            self.view
+                .update(cx, |view, _| assert!(view.ports.accept(list)))
         });
         self.draw();
+    }
+
+    fn list(&mut self, active: Option<&str>) -> ForwardSnapshot {
+        let owner = |cx: &App| self.view.read(cx).lifecycle_token().unwrap();
+        let owner = self.window.update(|_, cx| owner(cx));
+        ForwardSnapshot::ui_test_fixture(owner, self.generation, active, None).unwrap()
     }
 
     /// The pane is opened again at `address`.
@@ -211,22 +228,39 @@ impl Pane<'_> {
         self.draw();
     }
 
-    /// The forwards that the window has asked for since the last time.
-    fn asked(&mut self) -> Vec<(u16, ForwardAction)> {
-        let sent = std::iter::from_fn(|| self.sent.try_recv().ok());
-        let mut asked = Vec::new();
-        for command in sent {
-            if let Command::ManageForward { request, .. } = command.kind() {
-                assert_eq!(request.key().target(), "vm1");
-                asked.push((request.key().remote(), request.action()));
-                self.open.push(command);
+    /// Takes what the window has sent.
+    fn receive(&mut self) {
+        while let Ok(command) = self.sent.try_recv() {
+            match command.kind() {
+                Command::ManageForward { request, .. } => {
+                    assert_eq!(request.key().target(), "vm1");
+                    self.asked.push((request.key().remote(), request.action()));
+                    self.open.push(command);
+                }
+                Command::OpenPage { pane, address, .. } => self
+                    .opened
+                    .push((pane.clone(), address.as_str().to_owned())),
+                _ => {}
             }
         }
-        asked
     }
 
-    /// The local service has done what `command` asks for, at port `local`.
-    fn answer(&mut self, command: &WorkerCommand, local: Option<u16>) {
+    /// The forwards that the window has asked for since the last time.
+    fn asked(&mut self) -> Vec<(u16, ForwardAction)> {
+        self.receive();
+        std::mem::take(&mut self.asked)
+    }
+
+    /// The pages that the window has opened since the last time, each with the
+    /// pane that it was opened from.
+    fn opened(&mut self) -> Vec<(String, String)> {
+        self.receive();
+        std::mem::take(&mut self.opened)
+    }
+
+    /// The local service has done what `command` asks for, at port `local`,
+    /// with the forward `name`.
+    fn answer(&mut self, command: &WorkerCommand, local: Option<u16>, name: &str) {
         let Command::ManageForward {
             request_id,
             request,
@@ -238,10 +272,10 @@ impl Pane<'_> {
         let outcome = ForwardOutcome::Succeeded;
         let result =
             ForwardResult::ui_test_fixture(owner, *request_id, request, outcome, None, local);
+        let result = result.unwrap().ui_test_opened(name);
         self.window.update(|window, cx| {
-            self.view.update(cx, |view, cx| {
-                view.forward_result(result.unwrap(), window, cx)
-            })
+            self.view
+                .update(cx, |view, cx| view.forward_result(result, window, cx))
         });
     }
 
@@ -263,6 +297,19 @@ impl Pane<'_> {
         self.draw();
     }
 
+    /// The user looks at the Screen, or at something else.
+    fn looks(&mut self, is_there: bool) {
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, _| {
+                view.destination = match is_there {
+                    true => Destination::Screens,
+                    false => Destination::Settings,
+                }
+            })
+        });
+        self.draw();
+    }
+
     fn is_shown(&mut self, selector: &'static str) -> bool {
         self.window.debug_bounds(selector).is_some()
     }
@@ -278,19 +325,6 @@ impl Pane<'_> {
             let page = view.pages.values().next().unwrap();
             page.field.read(cx).value().to_string()
         })
-    }
-
-    /// The pages that the window has opened since the last time, each with the
-    /// pane that it was opened from.
-    fn opened(&mut self) -> Vec<(String, String)> {
-        let sent = std::iter::from_fn(|| self.sent.try_recv().ok());
-        sent.filter_map(|command| match command.kind() {
-            Command::OpenPage { pane, address, .. } => {
-                Some((pane.clone(), address.as_str().to_owned()))
-            }
-            _ => None,
-        })
-        .collect()
     }
 
     /// Chooses the first entry of the menu that a right click opens at `place`.
@@ -477,10 +511,7 @@ fn a_page_lives_as_long_as_its_forward() {
         assert!(!pane.is_shown("page-waiting"));
 
         // Also where nobody looks.
-        pane.window.update(|_, cx| {
-            pane.view
-                .update(cx, |view, _| view.destination = Destination::Settings)
-        });
+        pane.looks(false);
         pane.forward("[]");
         assert!(Document::all().is_empty());
     });
@@ -575,26 +606,19 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
         });
         step(pane, &|model, _| record(model, 3, SHOP));
 
-        // The pane was closed, and another one has got its name. That counts
-        // also while nobody looks.
-        let shows = |pane: &mut Pane, destination: Destination| {
-            pane.window.update(|_, cx| {
-                pane.view
-                    .update(cx, |view, _| view.destination = destination)
-            });
-        };
-        // The other one can have been opened again as often as this one.
-        for revision in [1, 9] {
+        // The pane was closed, and another one has got its name, which can have
+        // been opened again more often. In sight only a later record of the
+        // same pane leads the page on.
+        for (revision, is_seen) in [(1, true), (9, false)] {
             let address = format!("http://localhost:900{revision}/");
-            shows(pane, Destination::Settings);
+            pane.looks(is_seen);
             pane.step(|model, host| {
                 model.ui_test_reconnecting(host).unwrap();
                 model.ui_test_reached(host).unwrap();
                 record(model, revision, &address);
             });
             assert!(Document::all().is_empty());
-            shows(pane, Destination::Screens);
-            pane.draw();
+            pane.looks(true);
             assert!(pane.is_shown("page-unasked"));
             assert_eq!(pane.field(), address);
             pane.click("page-open-button");
@@ -676,36 +700,62 @@ fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
             assert!(pane.asked().is_empty());
         }
 
-        // The user has closed the page before its forward was there. Nobody
-        // can tell whether it has come and gone since, or is still to come.
+        // It has come and gone, or gone and another one has come, before the
+        // window has heard of it: the page is closed or nobody looks.
+        for (is_closed, forwards) in [
+            (true, "[]".into()),
+            (false, "[]".into()),
+            (true, anew(&active(&[(5173, 5174)]))),
+            (false, anew(&active(&[(5173, 5174)]))),
+        ] {
+            pane.click("page-open-button");
+            assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+            pane.looks(false);
+            if is_closed {
+                pane.close();
+            }
+            for command in std::mem::take(&mut pane.open) {
+                pane.answer(&command, None, "gone");
+            }
+            pane.lists(Some(&forwards));
+            pane.looks(true);
+            assert!(is_closed || pane.is_shown("page-stopped"), "{forwards}");
+            assert!(pane.loaded().is_empty());
+            pane.open_again(SHOP);
+            assert!(pane.is_shown("page-unasked"), "{forwards}");
+            assert!(pane.asked().is_empty());
+            pane.forward("[]");
+        }
+
+        // What the user has opened counts, also where its page is gone.
         pane.click("page-open-button");
-        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
         pane.close();
-        pane.forward("[]");
+        pane.forward(&active(&[(5173, 5174)]));
         pane.open_again(SHOP);
-        assert!(pane.is_shown("page-unasked"));
-        assert!(pane.asked().is_empty());
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
     });
 }
 
 /// A service of an earlier version tells its forwards apart by their ports
-/// alone, so that each page of a program is a question.
+/// alone.
 #[test]
-fn a_service_that_names_no_forward_has_no_word_for_later() {
+fn a_forward_without_a_name_is_known_by_its_ports() {
     with_page(Some("vm1"), SHOP, |pane| {
-        let way = active(&[(5173, 5174)]).replace(r#""id":"5173 to 5174","#, "");
-        assert!(!way.contains("id"));
+        let list = |local| {
+            let named = active(&[(5173, local)]);
+            let list = named.replace(&format!(r#""id":"5173 to {local}","#), "");
+            assert_ne!(list, named);
+            list
+        };
         pane.click("page-open-button");
-        pane.forward(&way);
-        pane.forward(&way);
+        pane.forward(&list(5174));
         assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
-        pane.open_again("http://localhost:5173/admin");
-        assert!(pane.is_shown("page-unasked"));
-        pane.click("page-open-button");
+        pane.open_again(SHOP);
+        pane.forward(&list(5174));
         assert_eq!(pane.loaded().len(), 2);
-        pane.forward("[]");
-        assert!(Document::all().is_empty());
+        pane.forward(&list(6000));
         assert!(pane.is_shown("page-stopped"));
+        assert!(Document::all().is_empty());
     });
 }
 
@@ -773,8 +823,26 @@ fn a_page_that_goes_to_another_port_by_itself_waits_for_the_user() {
         pane.click("page-open-button");
         assert_eq!(pane.asked(), [(9000, ForwardAction::Start)]);
         assert!(pane.is_shown("page-connecting"));
-        pane.forward(&active(&[(5173, 5173), (9000, 9001)]));
+        // The user stays, and the shop gets another forward meanwhile.
+        pane.click("page-back");
+        assert_eq!(pane.field(), SHOP);
+        let shop = anew(&active(&[(5173, 5173)]));
+        pane.forward(&shop.replace(']', &active(&[(9000, 9001)]).replace('[', ",")));
+        assert!(pane.is_shown("page-stopped"), "that was for the login");
+        assert!(Document::all().is_empty());
+        pane.click("page-open-button");
+        assert_eq!(pane.loaded(), [SHOP]);
+        let address = WebUrl::parse("http://localhost:9000/login").unwrap();
+        let by_click = false;
+        pane.happens(PageEvent::Leads { address, by_click });
         assert_eq!(pane.loaded(), [SHOP, "http://localhost:9001/login"]);
+
+        // The question stays, also where the page before it ends.
+        let address = WebUrl::parse("http://localhost:7000/").unwrap();
+        pane.happens(PageEvent::Leads { address, by_click });
+        pane.forward("[]");
+        assert!(Document::all().is_empty());
+        assert!(pane.is_shown("page-unasked"));
     });
 }
 
@@ -1041,7 +1109,7 @@ fn a_window_of_a_hosts_page_opens_at_the_host() {
         ));
         assert_eq!(pane.asked(), [(8080, ForwardAction::Open)]);
         let command = pane.open.pop().unwrap();
-        pane.answer(&command, Some(8082));
+        pane.answer(&command, Some(8082), "docs");
         assert_eq!(
             pane.window.opened_url().as_deref(),
             Some("http://localhost:8082/docs")
@@ -1111,34 +1179,15 @@ fn a_link_in_a_terminal_opens_in_a_pane() {
             .window
             .update(|_, cx| pane.view.read(cx).presence.written(Instant::now()));
         assert!(written.is_none(), "the page need not wait for that line");
-        pane.open_again("http://localhost:3000/");
+        // Its port is forwarded meanwhile.
         assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
-        pane.open_again("http://localhost:3000/next");
-        assert!(pane.is_shown("page-connecting"), "a program goes on there");
-
-        // That was for one pane. It has to come soon, and at this host.
-        pane.close();
         pane.open_again("http://localhost:3000/");
-        assert!(pane.is_shown("page-unasked"));
-        assert!(pane.asked().is_empty());
-        for is_late in [false, true] {
-            pane.close();
-            pane.choose_first(middle);
-            assert_eq!(pane.opened().len(), 1);
-            pane.window.update(|_, cx| {
-                pane.view.update(cx, |view, _| {
-                    let elsewhere = view.lifecycle_token().unwrap().source_id();
-                    let wish = view.page_wishes.last_mut().unwrap();
-                    match is_late {
-                        true => wish.at = wish.at.checked_sub(WISH).unwrap(),
-                        false => wish.host = elsewhere,
-                    }
-                })
-            });
-            pane.open_again("http://localhost:3000/");
-            assert!(pane.is_shown("page-unasked"));
-            assert!(pane.asked().is_empty());
-        }
+        assert!(pane.is_shown("page-connecting"));
+        pane.forward(&active(&[(3000, 3001)]));
+        assert_eq!(pane.loaded(), ["http://localhost:3001/"]);
+        pane.choose_first(middle);
+        assert_eq!(pane.opened().len(), 1);
+        assert!(pane.asked().is_empty(), "it is there");
     });
 }
 
@@ -1201,7 +1250,9 @@ fn a_port_of_the_list_opens_in_a_pane() {
             pane.click("popover-port-3000-action-0");
             let opened = ("p0".to_owned(), "http://localhost:3000/".to_owned());
             assert_eq!(pane.opened(), [opened], "with {focused} in use");
-            assert!(pane.asked().is_empty(), "nothing opens in the browser");
+            // Nothing opens in the browser.
+            assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
+            pane.forward("[]");
         }
         pane.window.update(|_, cx| {
             pane.view.update(cx, |view, _| {

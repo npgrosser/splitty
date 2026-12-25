@@ -307,7 +307,12 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
     // listens there on this computer hears nothing of it. That the app has the
     // page load is no click of the user on where it leads.
     let mut ways = Ways::default();
-    ways.take(Way::new(5173, Ipv4Addr::LOCALHOST.into(), late.port, None));
+    ways.take(Way::new(
+        5173,
+        Ipv4Addr::LOCALHOST.into(),
+        late.port,
+        "late".into(),
+    ));
     let own = Server::start(0);
     let leads = || PageEvent::Leads {
         address: own.address("/docs"),
