@@ -398,7 +398,7 @@ impl OwnedService {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.connect().await,
             Self::Owned { owner, .. } => owner
-                .open_context(None, false, queue::Context::default(), |_| {})
+                .open_context(None, false, queue::Context::default().watched(), |_| {})
                 .await
                 .map(Client::from_owned),
         }

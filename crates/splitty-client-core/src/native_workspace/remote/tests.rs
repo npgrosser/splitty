@@ -1895,6 +1895,63 @@ async fn a_connection_that_has_lasted_is_opened_again_at_once() {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// The local service tells when a host stops to answer. Nothing else changes
+/// until it does again or the connection ends.
+#[tokio::test]
+async fn a_window_shows_which_host_does_not_answer() {
+    use crate::workspace::Silence;
+    use serde_json::json;
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let mut host = admitted(&service, &mut window, "silent.test");
+    let id = host.action.source_id();
+    window.test_bind_remote_client(id, &client);
+    let owner = window.source(id).unwrap().source_token();
+    host.setup = None;
+    host.source = Some(SourceRuntime::new(client, owner));
+    let connection = owner.connection_id();
+    let mut say = async |window: &mut WindowWorkspace, json| {
+        let event = Event::ui_test_json(connection, &json).await.unwrap();
+        host_event(&mut host, window, Box::new(event))
+            .unwrap()
+            .changed
+    };
+    let silent = |silent: bool| json!({"type":"remote.silent","silent":silent});
+    say(
+        &mut window,
+        json!({"type":"remote.ready","target":"silent.test"}),
+    )
+    .await;
+    let welcome = json!({"type":"mux.welcome","capabilities":["workspace-catalog-v1"]});
+    say(&mut window, welcome).await;
+    assert_eq!(window.silence(id), None);
+    assert!(say(&mut window, silent(true)).await);
+    assert!(!say(&mut window, silent(true)).await, "nothing new");
+    assert_eq!(window.presented().silence(id), Some(Silence::Host));
+    assert_eq!(window.silence(window.local_source().source_id()), None);
+    assert_eq!(window.execution_token(id), Some(owner), "it is still there");
+    assert!(say(&mut window, silent(false)).await);
+    assert_eq!(window.silence(id), None);
+
+    // Every host is reached through the service of this machine.
+    say(&mut window, silent(true)).await;
+    assert!(window.set_service_silent(true));
+    assert_eq!(window.silence(id), Some(Silence::Service));
+    assert!(window.set_service_silent(false));
+    // A connection that has ended is no silent one.
+    window.disconnect(id).unwrap();
+    assert_eq!(window.silence(id), None);
+    let mut remotes = Remotes::new(&service);
+    remotes.hosts.push(host);
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// The IDs of the Screens the service lists now.
 #[cfg(not(target_os = "windows"))]
 async fn listed_screens(client: &mut Client) -> Vec<String> {

@@ -594,6 +594,15 @@ impl SourceWorkspace {
         self.models
             .retain(|id, _| catalog.iter().any(|info| info.id.as_str() == id));
     }
+    /// The tab and the pane that the window has chosen in the last picture, as
+    /// far as they are still there.
+    pub(super) fn follow_choices(&mut self, last: &Self) {
+        for (id, screen) in &mut self.models {
+            if let Some(last) = last.models.get(id) {
+                screen.follow_choices(last);
+            }
+        }
+    }
     pub fn is_missing(&self, id: &str) -> bool {
         matches!(&self.policy, CatalogPolicy::Remote { missing, .. } if missing.contains(id))
     }

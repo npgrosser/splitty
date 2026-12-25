@@ -290,6 +290,11 @@ impl Client {
         }
     }
 
+    /// The other end has sent nothing for some seconds although it was asked.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.sender().context().is_silent()
+    }
+
     pub(crate) fn sender(&self) -> Sender {
         match &self.backend {
             #[cfg(not(target_os = "windows"))]

@@ -1889,6 +1889,12 @@ async fn run_service_with_presence(
                         }
                         continue;
                     }
+                    if let (CommandKind::Select { screen, pane }, Some(owner)) = (&command.kind, command.source) {
+                        if let Some(changed) = window.select_tab_while_away(owner, screen, pane) {
+                            if changed { publish_model(&updates,&mut window,&stop).await?; }
+                            continue;
+                        }
+                    }
                     if let Err(error) = validate_worker_command_source(&window, &command) {
                         publish(&updates,rejected_command(command.source,&command.kind,error.to_string()),&stop).await?;
                         if let CommandKind::OpenWindow {window:opened,..} = command.kind {
@@ -2202,7 +2208,8 @@ async fn run_service_with_presence(
             }
             updates.enter(None);
             if let Some(ports)=&ports {ports.revalidate(&window);}
-            let effects=local.reconcile(&mut window)?;
+            let mut effects=local.reconcile(&mut window)?;
+            effects.changed|=window.set_service_silent(local.client.is_silent());
             publish_source_effects(&mut window,effects,&updates,&stop).await?;
             let effects=remotes.reconcile(&mut window)?;
             publish_source_effects(&mut window,effects,&updates,&stop).await?;

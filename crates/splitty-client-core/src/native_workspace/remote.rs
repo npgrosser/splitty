@@ -1369,6 +1369,16 @@ fn host_event(
         host.observation_deadline = Some(Instant::now() + Duration::from_secs(15));
         window.host_mut(&host.action).expect("ready host").catalog = CatalogState::Loading;
     }
+    // The local service says this about its link to the host.
+    let silent = event
+        .json()
+        .filter(|json| MessageType::RemoteSilent.is(json));
+    if let Some(silent) = silent.map(|json| json["silent"] == true) {
+        if let Some(state) = window.host_mut(&host.action) {
+            out.changed = std::mem::replace(&mut state.silent, silent) != silent;
+        }
+        return Ok(out);
+    }
     // Agent events never enter terminal or workspace event handling. Failure
     // revokes only this host's chat, leaving the SSH terminal operational.
     if let Some(json) = event.json().filter(|json| json["type"] == "agent.event") {

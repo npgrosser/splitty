@@ -57,8 +57,8 @@ pub(crate) use window::daemon_version_from_ready;
 pub(crate) use window::tests::remote_terminal_fixture;
 pub use window::{
     CatalogState, HostActionTarget, HostDiagnostic, HostPresentation, HostUpdateOffer,
-    HostUpdatePlan, HostUpdateState, OpenedScreen, OpenedScreenState, SourceEdit, SourceStatus,
-    WindowId, WindowRoute, WindowWorkspace,
+    HostUpdatePlan, HostUpdateState, OpenedScreen, OpenedScreenState, Silence, SourceEdit,
+    SourceStatus, WindowId, WindowRoute, WindowWorkspace,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,6 +755,13 @@ impl ScreenModel {
         self.focused_pane = Some(pane_id.to_owned());
         self.waiting.remove(pane_id);
         changed
+    }
+
+    fn follow_choices(&mut self, last: &Self) {
+        let tabs = last.selected_tabs.values();
+        for pane in tabs.chain(&last.focused_pane) {
+            self.select_tab(pane);
+        }
     }
 
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {

@@ -11,7 +11,7 @@ mod diagnostic;
 mod host;
 mod host_update;
 mod views;
-pub use host::{CatalogState, HostActionTarget, HostDiagnostic, HostPresentation};
+pub use host::{CatalogState, HostActionTarget, HostDiagnostic, HostPresentation, Silence};
 pub(crate) use host_update::daemon_version_from_ready;
 pub use host_update::{HostUpdateOffer, HostUpdatePlan, HostUpdateState};
 pub use views::WindowId;
@@ -101,6 +101,7 @@ pub struct WindowWorkspace {
     next_open_order: u64,
     backend_version: Option<Arc<splitty_transport::budget::Charged<String>>>,
     backend_version_failed: bool,
+    service_silent: bool,
     staged: Arc<Budget>,
     /// The windows of the client; `selected` is that of the one in view.
     windows: views::Windows,
@@ -117,6 +118,7 @@ impl WindowWorkspace {
             next_open_order: 0,
             backend_version: None,
             backend_version_failed: false,
+            service_silent: false,
             windows: views::Windows::default(),
         }
     }
@@ -157,6 +159,17 @@ impl WindowWorkspace {
     }
     pub fn local_source(&self) -> &SourceWorkspace {
         &self.local
+    }
+    /// Who does not answer where Screens of this source are shown.
+    pub fn silence(&self, id: SourceId) -> Option<Silence> {
+        if self.service_silent {
+            return Some(Silence::Service);
+        }
+        let host = self.host(id)?;
+        (host.silent && host.status == SourceStatus::Ready).then_some(Silence::Host)
+    }
+    pub(crate) fn set_service_silent(&mut self, silent: bool) -> bool {
+        std::mem::replace(&mut self.service_silent, silent) != silent
     }
     pub(crate) fn validate_remote_creation_owner(
         &self,
@@ -440,12 +453,12 @@ impl WindowWorkspace {
         route: &TerminalToken,
     ) -> io::Result<()> {
         let source = self
-            .source(screen.source_id())
+            .pictured(screen.source_id())
             .ok_or_else(|| invalid("Terminal source is gone"))?;
-        if !matches!(
-            self.source_status(screen.source_id()),
-            Some(SourceStatus::Ready | SourceStatus::Offline)
-        ) || self.shown_key().as_ref() != Some(screen)
+        if self
+            .source_status(screen.source_id())
+            .is_none_or(|status| status == SourceStatus::Closing)
+            || self.shown_key().as_ref() != Some(screen)
             || source.source_token() != route.source_token()
             || !source.contains_terminal_binding(route)
             || source.screen_for(route.pane_id()) != Some(screen.screen_id())
@@ -468,9 +481,46 @@ impl WindowWorkspace {
     ) -> io::Result<bool> {
         self.validate_terminal_focus(screen, route)?;
         Ok(self
-            .source_mut_raw(screen.source_id())
+            .pictured_mut(screen.source_id())
             .expect("validated source")
             .focus_pane(route.pane_id()))
+    }
+    /// Another tab of the shown Screen while its host is away. That is this
+    /// window's own choice, which goes along to the next connection. None for a
+    /// host that is there and learns of the choice.
+    pub(crate) fn select_tab_while_away(
+        &mut self,
+        owner: SourceToken,
+        screen: &ScreenKey,
+        pane: &str,
+    ) -> Option<bool> {
+        let id = owner.source_id();
+        let shows = self.pictured(id).is_some_and(|s| s.source_token() == owner);
+        if !shows || self.execution_token(id) == Some(owner) {
+            return None;
+        }
+        if self.shown_key().as_ref() != Some(screen) {
+            return Some(false);
+        }
+        self.pictured_mut(id).map(|source| source.select_tab(pane))
+    }
+    /// What the windows show of a source.
+    fn pictured(&self, id: SourceId) -> Option<&SourceWorkspace> {
+        let remote = self.remotes.iter().find(|source| source.id == id);
+        let last = remote.and_then(|source| source.last.as_deref());
+        last.or_else(|| self.source(id))
+    }
+    fn pictured_mut(&mut self, id: SourceId) -> Option<&mut SourceWorkspace> {
+        let keeps = |source: &RemoteSource| source.id == id && source.last.is_some();
+        let Some(at) = self.remotes.iter().position(keeps) else {
+            return self.source_mut_raw(id);
+        };
+        let source = &mut self.remotes[at];
+        let last = source.last.as_deref_mut()?;
+        if let Some(workspace) = &source.workspace {
+            last.follow_references(workspace);
+        }
+        Some(last)
     }
     /// Execution additionally requires a ready source and completed attachment.
     pub fn accepts_terminal(&self, route: &TerminalToken) -> bool {
@@ -545,6 +595,7 @@ impl WindowWorkspace {
                 update_offer: None,
                 update_state: HostUpdateState::Idle,
                 daemon_version: None,
+                silent: false,
             },
             workspace: None,
             last: None,
@@ -624,6 +675,7 @@ impl WindowWorkspace {
             return Err(invalid("host readiness is stale"));
         }
         workspace.ready = true;
+        source.presentation.silent = false;
         source.presentation.status = SourceStatus::Ready;
         source.presentation.progress = None;
         source.presentation.diagnostic = None;
@@ -642,8 +694,16 @@ impl WindowWorkspace {
     /// Every opened Screen of this host is there again. The windows show the new
     /// connection from now on.
     pub(crate) fn show_current(&mut self, id: SourceId) -> bool {
-        let source = self.remotes.iter_mut().find(|source| source.id == id);
-        source.is_some_and(|source| source.last.take().is_some())
+        let Some(source) = self.remotes.iter_mut().find(|source| source.id == id) else {
+            return false;
+        };
+        let Some(last) = source.last.take() else {
+            return false;
+        };
+        if let Some(workspace) = &mut source.workspace {
+            workspace.follow_choices(&last);
+        }
+        true
     }
     /// The model as windows show it. A host that is reached again keeps its
     /// last picture, which accepts no command, until the new one is complete.

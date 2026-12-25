@@ -72,6 +72,15 @@ pub struct HostPresentation {
     pub(crate) update_offer: Option<Arc<Charged<HostUpdateOffer>>>,
     pub(crate) update_state: HostUpdateState,
     pub(crate) daemon_version: Option<Arc<Charged<String>>>,
+    pub(crate) silent: bool,
+}
+/// Who does not answer. The connection is still there, and what was typed
+/// arrives when they do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Silence {
+    /// The service of this machine, through which every host is reached.
+    Service,
+    Host,
 }
 impl HostPresentation {
     /// The version the host's daemon reported when this attempt became ready;

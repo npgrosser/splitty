@@ -1208,6 +1208,82 @@ fn the_last_picture_of_a_host_follows_what_its_user_opens_closes_and_shows() {
     }
 }
 
+/// Looking at another tab needs no host. The choice is still there when the
+/// host is back.
+#[test]
+fn a_tab_that_is_chosen_while_the_host_is_away_stays_chosen() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let id = remote(&mut window, "vm1");
+    catalog(&mut window, id, &["a"]);
+    let key = open(&mut window, id, "a");
+    let show = |window: &mut WindowWorkspace, tabs: &[&str]| {
+        let entry = |pane: &&str| {
+            let session = format!("s-{pane}");
+            ((*pane).to_owned(), json!({"id":pane,"sessionId":session}))
+        };
+        let session = |pane: &&str| {
+            let id = format!("s-{pane}");
+            (id.clone(), json!({"id":id,"status":"running"}))
+        };
+        let event = json!({"type":"mux.screen_snapshot","screen":{"id":"a","revision":1,
+            "root":{"type":"split","id":"split","axis":"horizontal","sizes":[0.5,0.5],"children":[
+                {"type":"slot","id":"left","paneIds":["p0"],"activePaneId":"p0"},
+                {"type":"slot","id":"right","paneIds":tabs[1..],"activePaneId":tabs[1]}]},
+            "panes":tabs.iter().map(entry).collect::<serde_json::Map<_,_>>(),
+            "sessions":tabs.iter().map(session).collect::<serde_json::Map<_,_>>()}});
+        let mut source = window.source_mut(id).unwrap();
+        let connection = source.connection_id();
+        source.apply_snapshot(connection, &event).unwrap();
+    };
+    let shown = |window: &WindowWorkspace| {
+        let shown = window.presented();
+        let source = shown.source(id).unwrap();
+        let panes = source.displayed_panes();
+        (panes, source.focused_pane().unwrap().to_owned())
+    };
+    let tabs = ["p0", "p1", "p2", "p3"];
+    show(&mut window, &tabs);
+    let old = window.source(id).unwrap().source_token();
+    assert_eq!(window.select_tab_while_away(old, &key, "p2"), None);
+
+    window.disconnect(id).unwrap();
+    window.wait_recovery(id).unwrap();
+    assert_eq!(window.select_tab_while_away(old, &key, "p2"), Some(true));
+    let right = |pane: &str| (vec!["p0".to_owned(), pane.to_owned()], pane.to_owned());
+    assert_eq!(shown(&window), right("p2"));
+    window.recover(id).unwrap();
+    let new = reach(&mut window, id);
+    assert_eq!(shown(&window), right("p2"));
+    assert_eq!(window.select_tab_while_away(old, &key, "p3"), Some(true));
+    assert_eq!(window.select_tab_while_away(new, &key, "p1"), None);
+    assert_eq!(shown(&window), right("p3"));
+    let left = window
+        .presented()
+        .source(id)
+        .unwrap()
+        .terminal_token("p0")
+        .unwrap();
+    assert!(window.focus_terminal(&key, &left).unwrap());
+    let both = (right("p3").0, "p0".to_owned());
+    assert_eq!(shown(&window), both);
+    catalog(&mut window, id, &["a"]);
+    show(&mut window, &tabs);
+    assert!(window.show_current(id));
+    assert_eq!(shown(&window), both);
+    assert!(
+        window.focus_terminal(&key, &left).is_err(),
+        "of the old one"
+    );
+
+    // A tab that has ended meanwhile gives way to the one of the host.
+    lose(&mut window, id);
+    reach(&mut window, id);
+    catalog(&mut window, id, &["a"]);
+    show(&mut window, &["p0", "p1", "p2"]);
+    assert!(window.show_current(id));
+    assert_eq!(shown(&window).0, ["p0", "p1"]);
+}
+
 #[test]
 fn a_host_that_is_lost_again_keeps_the_picture_of_its_last_complete_connection() {
     let mut window = WindowWorkspace::new(Uuid::new_v4());
