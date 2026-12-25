@@ -6,7 +6,10 @@ mod tests;
 
 use super::*;
 use crate::web_view::{Content, Go, PageEvent, Site, WebView};
-use crate::workspace::ports::OpenOrigin;
+use crate::workspace::{
+    ports::OpenOrigin,
+    working::{Later, Turning, Wait},
+};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use splitty_client_core::{
     external_links::WebUrl,
@@ -690,13 +693,12 @@ impl Workspace {
                 &[PageAction::Open],
                 cx,
             ),
-            Stage::Connecting => self.page_message(
-                key,
-                "page-connecting",
-                vec![format!("Connecting to {server} on {host}…").into()],
-                &[],
-                cx,
-            ),
+            Stage::Connecting => {
+                let wait = Wait(format!("Connecting to {server} on {host}…").into());
+                let place = div().debug_selector(|| "page-connecting".into());
+                let place = place.relative().size_full().child(wait);
+                place.into_any_element()
+            }
             Stage::NoWay(why) => self.page_message(
                 key,
                 "page-no-way",
@@ -715,10 +717,15 @@ impl Workspace {
                     )
                 } else {
                     let is_waiting = page.wait.is_some();
+                    let shown = if is_waiting {
+                        view.into_any_element()
+                    } else {
+                        running::started(&view, "Loading the page…", cx)
+                    };
                     div()
                         .relative()
                         .size_full()
-                        .child(view)
+                        .child(shown)
                         .when(is_waiting, |place| {
                             let message = self.page_message(
                                 key,
@@ -778,8 +785,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = &self.appearance;
-        let state = page.view.as_ref().map(|view| view.read(cx).page().clone());
-        let state = state.unwrap_or_default();
+        let view = page.view.as_ref().map(|view| view.read(cx));
+        let is_starting = view.is_some_and(WebView::is_starting);
+        let state = view.map(|view| view.page().clone()).unwrap_or_default();
         let has_page = page.shown_view(cx).is_some();
         let button = |name: &'static str,
                       label: &'static str,
@@ -849,6 +857,18 @@ impl Workspace {
                             })),
                     ),
             )
+            .when(state.is_loading && !is_starting && has_page, |bar| {
+                bar.child(Later {
+                    id: "page-loads",
+                    what: div()
+                        .debug_selector(|| "page-loads".into())
+                        .child(Turning {
+                            size: px(BAR_ICON),
+                            color: rgb(colors.muted).into(),
+                        })
+                        .into_any_element(),
+                })
+            })
             .child(button(
                 "page-browse",
                 "Open in browser",

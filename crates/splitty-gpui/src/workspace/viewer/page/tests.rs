@@ -101,6 +101,12 @@ impl Pane<'_> {
         }
     }
 
+    fn passes(&mut self, millis: u64) {
+        let time = Duration::from_millis(millis);
+        self.window.executor().advance_clock(time);
+        self.draw();
+    }
+
     /// The local service has done what it was asked for, and tells which
     /// forwards are active.
     fn forward(&mut self, active: &str) {
@@ -642,7 +648,8 @@ fn another_page_follows_one_that_has_failed() {
     });
 }
 
-/// The first page is covered until it `goes_on`, and later ones are not.
+/// The first page is covered until it `goes_on`, and later ones are not. Each
+/// has a sign that it loads, in its place or in the bar.
 fn first_page(goes_on: impl Fn(&mut Pane, PageState)) {
     const COVER: &str = "web-view-cover";
     let loading = |is_loading| PageState {
@@ -654,11 +661,17 @@ fn first_page(goes_on: impl Fn(&mut Pane, PageState)) {
         for is_first in [true, false] {
             pane.engine().change(loading(true));
             pane.engine().show();
-            pane.draw();
+            pane.passes(200); // What is over sooner has no sign in the bar.
             assert_eq!(pane.is_shown(COVER), is_first);
+            assert_eq!(pane.is_shown("web-view-wait"), is_first);
+            assert_eq!(pane.is_shown("page-loads"), !is_first);
             goes_on(pane, loading(false));
             pane.draw();
             assert!(!pane.is_shown(COVER));
+            assert!(!pane.is_shown("web-view-wait"));
+            pane.engine().change(loading(false));
+            pane.draw();
+            assert!(!pane.is_shown("page-loads"));
         }
     });
 }

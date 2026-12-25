@@ -431,6 +431,14 @@ impl WebView {
         self.focus(window, cx);
     }
 
+    /// Whether it has nothing to show yet.
+    pub(crate) fn is_starting(&self) -> bool {
+        matches!(
+            self.state,
+            State::Starting | State::Running { ready: false, .. }
+        )
+    }
+
     /// Why nothing runs.
     pub(crate) fn failure(&self) -> Option<SharedString> {
         match &self.state {

@@ -8,6 +8,7 @@ mod tests;
 
 use super::*;
 use crate::web_view::{Content, Focused, Look, WebView};
+use crate::workspace::working::Wait;
 
 pub(super) struct Running {
     /// The document that the user chose to run.
@@ -29,6 +30,19 @@ pub(super) fn follow(
         this.use_pane(&pane, window, cx)
     });
     [cx.observe(view, |_, _, cx| cx.notify()), focused]
+}
+
+/// What the engine shows, and a sign until there is something.
+pub(super) fn started(view: &Entity<WebView>, what: &'static str, cx: &App) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(view.clone())
+        .when(view.read(cx).is_starting(), |place| {
+            let wait = div().debug_selector(|| "web-view-wait".into());
+            place.child(wait.absolute().inset_0().child(Wait(what.into())))
+        })
+        .into_any_element()
 }
 
 impl ViewerPane {
@@ -221,7 +235,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let Some(failure) = running.view.read(cx).failure() else {
-            return running.view.clone().into_any_element();
+            return started(&running.view, "Starting the document…", cx);
         };
         let colors = &self.appearance;
         let view = running.view.clone();

@@ -16,6 +16,7 @@
 - [x] 2.6 A page that goes to another port of its host by itself asks first, and elsewhere it goes as in a browser. View: `a_page_that_goes_to_another_port_by_itself_waits_for_the_user`, `a_page_of_a_host_leads_elsewhere_and_back`.
 - [x] 2.7 A page outlasts the connection to its host, another pane under its name starts anew, and an address that cannot be read is named. View: `a_page_outlasts_the_connection_to_its_host_but_not_its_pane`, `a_record_without_an_address_shows_what_it_names`.
 - [x] 2.8 "Try again" asks once, a server that has been asked is left alone, an address can follow a page that has failed, and a covered page has no keyboard. View: `a_page_asks_a_server_that_does_not_answer_again`, `another_page_follows_one_that_has_failed`, `a_page_has_the_keyboard_only_in_the_focused_pane`.
+- [x] 2.9 The window's common sign (`workspace/working.rs`) while a page connects and until it or a running document has something to show, and a small one in the bar while a page after the first one loads. View: a case in `a_page_of_a_host_waits_for_the_user_and_then_for_its_forward`, `the_first_page_appears_once_it_has_loaded`, `a_first_page_that_loads_for_long_appears_before`.
 
 ## 3. Engines
 
