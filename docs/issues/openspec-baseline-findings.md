@@ -862,7 +862,9 @@ that area touches them.
   "Rust tests" (`splitty-client-core`; no update within the 10 s of `next_update`), and
   `pty::session::tests::managed_input_backpressure_does_not_block_revocation_or_stop` in the macOS job
   (`splitty-core`, an assertion after the write loop that must see backpressure within 1 s). Both depend on
-  wall-clock limits on a loaded runner. Not yet investigated.
+  wall-clock limits on a loaded runner. Not yet investigated. On 2026-12-25 six copies of the
+  `splitty-client-core` tests at once each lost up to 13 tests that attach to a real service in this way, most of
+  them in `native_workspace::source::tests`. Alone, 11 runs in a row passed.
 - Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
   `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
   66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,
