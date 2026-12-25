@@ -719,6 +719,11 @@ that area touches them.
   `an_exit_while_no_daemon_runs_reaches_the_next_daemon` (`tests/daemon_lifecycle.rs`) gave up waiting for "the
   final output and the exit code". The test file alone then passed all 42 tests, and three repeats of the test
   passed. Seen again on 2026-12-24 with every processor busy, in 1 of 25 repeats. Not investigated.
+- Seen on 2026-12-25 on a busy machine, one or two tests in about every third run of `splitty-server --lib`: tests
+  that stop a port forward and then expect its port to be free at once (`forwards_are_opened_listed_and_stopped`,
+  `a_forward_whose_ssh_ends_is_rebuilt_on_its_port`, `stop_during_rebuild_waits_for_setup_and_port_release`,
+  `framed_manual_forward_preserves_paused_metadata_and_conflicting_listener`). Not looked into: another test of the
+  same process can start a program just then, which holds a copy of the listener until it runs.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three
