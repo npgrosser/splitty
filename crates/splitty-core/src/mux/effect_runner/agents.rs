@@ -51,17 +51,28 @@ fn search_paths(path: &std::ffi::OsStr, home: Option<&Path>, mac: bool) -> Vec<P
     paths
 }
 
+fn own_search_paths() -> Vec<PathBuf> {
+    search_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        dirs::home_dir().as_deref(),
+        cfg!(target_os = "macos"),
+    )
+}
+
+/// The `PATH` for a CLI that is started without a shell. A '#!/usr/bin/env
+/// node' shim must find its interpreter even from the app bundle.
+pub fn agent_path() -> Option<String> {
+    let paths = std::env::join_paths(own_search_paths()).ok()?;
+    paths.into_string().ok()
+}
+
 fn installed() -> &'static [(AgentCli, PathBuf)] {
     static CACHE: OnceLock<Vec<(AgentCli, PathBuf)>> = OnceLock::new();
     CACHE.get_or_init(|| {
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Vec::new();
         }
-        discover(&search_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-            dirs::home_dir().as_deref(),
-            cfg!(target_os = "macos"),
-        ))
+        discover(&own_search_paths())
     })
 }
 
@@ -110,17 +121,8 @@ fn configure_at(
         .into();
     #[cfg(target_os = "macos")]
     {
-        // A '#!/usr/bin/env node' shim must be able to find its interpreter
-        // even in a tab started from the app bundle, without sourcing a shell.
-        let paths = search_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-            dirs::home_dir().as_deref(),
-            true,
-        );
-        let path = std::env::join_paths(paths)
-            .ok()
-            .and_then(|v| v.into_string().ok())
-            .ok_or_else(|| PtyError::SpawnFailed("invalid agent PATH".into()))?;
+        let path =
+            agent_path().ok_or_else(|| PtyError::SpawnFailed("invalid agent PATH".into()))?;
         opts.extra_env.retain(|entry| !entry.starts_with("PATH="));
         opts.extra_env.push(format!("PATH={path}"));
     }

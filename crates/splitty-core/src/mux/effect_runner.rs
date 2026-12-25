@@ -4,9 +4,12 @@
 //! It processes all effects in order, collecting errors without aborting early.
 
 mod agents;
-pub use agents::{installed_agent_path, installed_agents};
+mod claude_plugin;
+pub use agents::{agent_path, installed_agent_path, installed_agents};
+pub use claude_plugin::claude_plugin_dir;
 use std::sync::Arc;
 
+use crate::config::HomeConfig;
 use crate::pty::{Backend, CreateSessionOpts, PtyError, SessionHandle};
 
 use super::Effect;
@@ -28,6 +31,7 @@ pub struct EffectRunner {
     /// Callers hold this from dispatch through spawn announcements and nudges.
     pub publication: tokio::sync::Mutex<()>,
     pty_backend: Arc<dyn Backend>,
+    settings: Option<Arc<std::sync::RwLock<HomeConfig>>>,
 }
 
 /// Errors that can occur during effect execution.
@@ -82,7 +86,20 @@ impl EffectRunner {
         Self {
             pty_backend,
             publication: tokio::sync::Mutex::new(()),
+            settings: None,
         }
+    }
+
+    pub fn with_settings(mut self, settings: Arc<std::sync::RwLock<HomeConfig>>) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    fn agents(&self) -> bool {
+        let on = |settings: &Arc<std::sync::RwLock<HomeConfig>>| {
+            settings.read().map_or(true, |s| s.agents.enabled)
+        };
+        self.settings.as_ref().is_none_or(on)
     }
 
     /// Extract the store's Screen `screen_id`, for `mux.extract_template` and
@@ -170,6 +187,7 @@ impl EffectRunner {
                 if !env.control_socket.is_empty() {
                     extra_env.push(format!("{socket_key}={}", env.control_socket));
                 }
+                extra_env.extend(claude_plugin::variable(self.agents()));
                 self.pty_backend
                     .create_program(
                         CreateSessionOpts {
@@ -212,6 +230,7 @@ impl EffectRunner {
                 if !env.control_socket.is_empty() {
                     extra_env.push(format!("SPLITTY_SOCK={}", env.control_socket));
                 }
+                extra_env.extend(claude_plugin::variable(self.agents()));
 
                 let mut opts = CreateSessionOpts {
                     id: session_id.to_string(),
@@ -495,6 +514,16 @@ mod tests {
         let shell = runner.extract_template(screen, "Saved".into(), "").unwrap();
         assert!(shell.panes["pane"].command.is_empty());
         assert!(shell.panes["pane"].restore_mode.is_empty());
+    }
+
+    #[test]
+    fn the_plugin_for_agents_follows_the_current_settings() {
+        let settings = Arc::new(std::sync::RwLock::new(HomeConfig::default()));
+        let runner =
+            EffectRunner::new(Arc::new(MockBackend::new())).with_settings(settings.clone());
+        assert!(runner.agents());
+        settings.write().unwrap().agents.enabled = false;
+        assert!(!runner.agents());
     }
 
     #[tokio::test]

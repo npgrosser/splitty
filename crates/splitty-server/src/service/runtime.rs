@@ -193,12 +193,12 @@ fn assemble(
 
     let mux_store = Arc::new(mux_store);
 
-    // Create effect runner for mux-driven PTY lifecycle
-    let effect_runner = Arc::new(splitty_core::mux::effect_runner::EffectRunner::new(
-        pty_manager.clone() as Arc<dyn splitty_core::pty::Backend>,
-    ));
-
     let config = Arc::new(RwLock::new(config));
+    // Create effect runner for mux-driven PTY lifecycle
+    let effect_runner = splitty_core::mux::effect_runner::EffectRunner::new(
+        pty_manager.clone() as Arc<dyn splitty_core::pty::Backend>
+    );
+    let effect_runner = Arc::new(effect_runner.with_settings(config.clone()));
     let hub = Arc::new(hub.with_settings(config.clone()));
     let port_watch = client_session::ports::PortWatch::new(dispatcher.backend().clone())
         .with_catalog(
