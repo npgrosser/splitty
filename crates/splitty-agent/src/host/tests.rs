@@ -1432,8 +1432,10 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
         let (resume, paused) = oneshot::channel();
         tx.send(Request::Suspend(paused)).await.unwrap();
         resume.send(()).unwrap();
+        // The processes come with a second frame, and macOS knows of none here.
+        let awaited = if cfg!(target_os = "linux") { 2 } else { 1 };
         let mut back = 0;
-        while back < 2 {
+        while back < awaited {
             updates.changed().await.unwrap();
             let frame = updates.borrow_and_update();
             if frame.resume_sequence == Some(1) {
