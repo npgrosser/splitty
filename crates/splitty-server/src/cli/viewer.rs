@@ -34,11 +34,18 @@ pub fn resolve(path: &Path) -> Result<String, CliError> {
         .map_err(|_| CliError::Usage("The path must be valid UTF-8".into()))
 }
 
-/// The web address that `splitty open` was given in place of a path.
+/// The web address that `splitty open` was given in place of a path. A port of
+/// this machine is one without `http://` too.
 pub fn web_address(path: &Path) -> Option<String> {
-    let (scheme, rest) = path.to_str()?.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    matches!(scheme.as_str(), "http" | "https").then(|| format!("{scheme}://{rest}"))
+    let path = path.to_str()?;
+    if let Some((scheme, rest)) = path.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        return matches!(scheme.as_str(), "http" | "https").then(|| format!("{scheme}://{rest}"));
+    }
+    let (_, port) = path.split(['/', '?', '#']).next()?.rsplit_once(':')?;
+    port.parse::<u16>().ok()?;
+    let address = format!("http://{path}");
+    page_of_this_machine(&address).is_some().then_some(address)
 }
 
 /// A checked `splitty open`: the op and the screen it goes to.
@@ -162,7 +169,28 @@ mod tests {
                 "source": {"kind": "page", "address": "http://localhost:5173/admin?tab=2"},
             })
         );
-        for path in ["PLAN.md", "file:///etc/passwd", "http:/localhost", "a://b"] {
+        for path in [
+            "localhost:5173",
+            "127.0.0.1:80/a?b",
+            "[::1]:3000",
+            "shop.localhost:1#a",
+        ] {
+            let address = web_address(Path::new(path));
+            assert_eq!(address, Some(format!("http://{path}")), "{path}");
+        }
+        for path in [
+            "PLAN.md",
+            "file:///etc/passwd",
+            "http:/localhost",
+            "a://b",
+            "localhost",
+            "localhost/a:1",
+            "localhost:",
+            "localhost:a",
+            "notes:12",
+            "example.com:80",
+            "./localhost:5173",
+        ] {
             assert_eq!(web_address(Path::new(path)), None, "{path}");
         }
         for elsewhere in ["https://example.com/", "http://192.168.0.1:5173/"] {
