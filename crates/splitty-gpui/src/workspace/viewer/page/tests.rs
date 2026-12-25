@@ -110,6 +110,10 @@ impl Pane<'_> {
     /// The local service has done what it was asked for, and tells which
     /// forwards are active.
     fn forward(&mut self, active: &str) {
+        self.tells(Some(active));
+    }
+
+    fn tells(&mut self, active: Option<&str>) {
         self.generation += 1;
         self.asked();
         for command in std::mem::take(&mut self.open) {
@@ -119,7 +123,7 @@ impl Pane<'_> {
             self.view.update(cx, |view, _| {
                 let owner = view.lifecycle_token().unwrap();
                 let snapshot =
-                    ForwardSnapshot::ui_test_fixture(owner, self.generation, Some(active), None);
+                    ForwardSnapshot::ui_test_fixture(owner, self.generation, active, None);
                 assert!(view.ports.accept(Arc::new(snapshot.unwrap())));
             })
         });
@@ -190,6 +194,24 @@ impl Pane<'_> {
                 view.forward_result(result.unwrap(), window, cx)
             })
         });
+    }
+
+    /// Whether the page itself has the keyboard.
+    fn has_keyboard(&mut self) -> bool {
+        self.window.update(|window, cx| {
+            let page = self.view.read(cx).pages.values().next().unwrap();
+            let view = page.view.as_ref().unwrap().read(cx);
+            view.has_keyboard(window, cx)
+        })
+    }
+
+    /// The user chooses a pane.
+    fn choose(&mut self, pane: &str) {
+        self.window.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.select(pane, window, cx))
+        });
+        self.draw();
     }
 
     fn is_shown(&mut self, selector: &'static str) -> bool {
@@ -359,6 +381,10 @@ fn a_page_lives_as_long_as_its_forward() {
         assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
         assert!(pane.asked().is_empty());
 
+        // A service that does not tell of its forwards has not ended them.
+        pane.tells(None);
+        assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
+
         // The wait for its server ends with it.
         pane.happens(PageEvent::Answers(false));
         assert!(pane.is_shown("page-waiting"));
@@ -518,9 +544,11 @@ fn a_page_that_goes_to_another_port_by_itself_waits_for_the_user() {
         pane.click("page-back");
         assert!(pane.is_shown("page-unasked"), "nothing was shown before");
         pane.engine().show();
-        pane.draw();
+        pane.choose("p1");
+        assert!(!pane.has_keyboard(), "the question covers it");
         pane.click("page-back");
         assert!(!pane.is_shown("page-unasked"));
+        assert!(pane.has_keyboard());
         assert_eq!(pane.field(), SHOP);
         assert!(pane.engine().steps.borrow().is_empty(), "it is still there");
 
@@ -798,38 +826,18 @@ fn a_page_has_the_keyboard_only_in_the_focused_pane() {
     with_page(None, SHOP, |pane| {
         pane.engine().show();
         pane.draw();
-        let has_keyboard = |pane: &mut Pane| {
-            pane.window.update(|window, cx| {
-                let view = pane.view.read(cx);
-                let page = view.pages.values().next().unwrap();
-                page.view
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .has_keyboard(window, cx)
-            })
-        };
-        assert!(!has_keyboard(pane), "the terminal has it");
-        pane.window.update(|window, cx| {
-            pane.view
-                .update(cx, |view, cx| view.select("p1", window, cx))
-        });
-        pane.draw();
-        assert!(has_keyboard(pane));
+        assert!(!pane.has_keyboard(), "the terminal has it");
+        pane.choose("p1");
+        assert!(pane.has_keyboard());
         for answers in [false, true] {
             pane.happens(PageEvent::Answers(answers));
             pane.draw();
-            assert_eq!(has_keyboard(pane), answers, "nobody types into it blindly");
+            assert_eq!(pane.has_keyboard(), answers, "nobody types into it blindly");
         }
         pane.click("page-address");
-        assert!(!has_keyboard(pane));
-        pane.window.update(|window, cx| {
-            pane.view.update(cx, |view, cx| {
-                view.select("p0", window, cx);
-            })
-        });
-        pane.draw();
-        assert!(!has_keyboard(pane));
+        assert!(!pane.has_keyboard());
+        pane.choose("p0");
+        assert!(!pane.has_keyboard());
     });
 }
 
