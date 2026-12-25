@@ -11,6 +11,7 @@
 - A document that is opened or shown again comes to the front of its group in the window that has its Screen. The keyboard goes along only if it was in the pane that the document covers.
 - A document does not cover a pane that somebody writes in, a terminal it does not come from, or a document under review. It waits behind, and its tab has a mark until it was in front.
 - A document that is closed or moved away brings the terminal it was opened from back to the front of the group, instead of the group's first tab. So does the answer to a review.
+- The menu for a new tab with another shell or an agent works while a document is in front of the group's terminal.
 - Two mistakes on the way: a window learned that a process waits for a review on a host only with a later change of the Screen, and a review that was asked for before the window had read the file claimed that the document had changed since.
 
 Out of scope: where a window places the documents that its own menus open.

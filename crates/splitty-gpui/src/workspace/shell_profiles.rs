@@ -53,6 +53,9 @@ fn agent_name(cli: AgentCli) -> &'static str {
 struct ProfileSource {
     route: TerminalToken,
     slot: LayoutKey,
+    /// What the group showed when the menu was opened: the terminal, or a
+    /// document in front of it.
+    shown: String,
 }
 
 #[cfg(all(test, feature = "ui-test-support"))]
@@ -214,6 +217,40 @@ mod view_tests {
                     .is_none())
             });
             window.simulate_keystrokes("escape");
+            // A document in front of the terminal leaves it the menu.
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    let model = workspace.model.as_mut().unwrap();
+                    let mut source = model.source_mut(owner.source_id()).unwrap();
+                    let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                        "id":"work","revision":3,
+                        "root":{"type":"split","id":"split","axis":"horizontal",
+                            "sizes":[1,1],"children":[
+                                {"type":"slot","id":"left","paneIds":["p0","v0"]},
+                                {"type":"slot","id":"right","paneIds":["p1"],"activePaneId":"p1"}
+                            ]},
+                        "panes":{"p0":{"id":"p0","sessionId":"s0"},
+                                 "p1":{"id":"p1","sessionId":"s1"},
+                                 "v0":{"id":"v0","role":"viewer","viewer":{
+                                    "source":{"kind":"file","path":"/plan.md"},
+                                    "originPaneId":"p0","revision":1}}},
+                        "sessions":{"s0":{"id":"s0","status":"running"},
+                                    "s1":{"id":"s1","status":"running"}}
+                    }});
+                    source.apply_snapshot(connection, &event).unwrap();
+                    source.select_tab("v0");
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            let arrow = window.debug_bounds("shell-profile-trigger-left").unwrap();
+            click(window, arrow.center());
+            window.update(|_, cx| {
+                let picker = view.read(cx).profile_picker.as_ref().unwrap();
+                assert_eq!(picker.source.route.pane_id(), "p0");
+            });
+            window.simulate_keystrokes("escape");
+            window.update(|_, cx| assert!(view.read(cx).profile_picker.is_none()));
             window.simulate_resize(size(px(520.), px(380.)));
             window.update(|window, cx| window.draw(cx).clear(cx));
             let right_arrow = window.debug_bounds("shell-profile-trigger-right").unwrap();
@@ -262,7 +299,7 @@ impl ProfilePicker {
 }
 
 fn source_matches_slot(screen: &ScreenModel, source: &ProfileSource, slot: &LayoutNode) -> bool {
-    screen.selected_pane(slot) == Some(source.route.pane_id())
+    screen.slot_terminal(slot) == Some(source.route.pane_id())
         && screen.session_for(source.route.pane_id()) == Some(source.route.session_id())
 }
 
@@ -344,8 +381,9 @@ impl Workspace {
             picker.source.slot.node_id() == slot
                 && picker.source.slot.screen().screen_id() == target.screen_id.as_str()
                 && picker.source.route.source_token() == target.source_token()
-                && picker.source.route.pane_id() == target.pane_id.as_str()
-                && picker.source.route.session_id() == target.session_id.as_str()
+                && picker.source.shown == target.pane_id.as_str()
+                && (picker.source.shown != picker.source.route.pane_id()
+                    || picker.source.route.session_id() == target.session_id.as_str())
         }) {
             let from_key = self
                 .profile_picker
@@ -389,15 +427,17 @@ impl Workspace {
         let Some(source_slot @ LayoutNode::Slot { .. }) = presented_slot_by_id(model, slot) else {
             return;
         };
-        if model
-            .shown()
-            .and_then(|shown| shown.selected_pane(source_slot))
-            != Some(pane)
-        {
+        let shown = model.shown();
+        if shown.and_then(|shown| shown.selected_pane(source_slot)) != Some(pane) {
             return;
         }
-        let Some(route) = model.terminal_token(pane) else {
-            self.status = "Shell profile source is still starting".into();
+        let terminal = shown.and_then(|shown| shown.slot_terminal(source_slot));
+        let Some(route) = terminal.and_then(|terminal| model.terminal_token(terminal)) else {
+            self.status = if self.is_viewer_pane(pane) {
+                "This group has no terminal that a new one could start from".into()
+            } else {
+                "Shell profile source is still starting".into()
+            };
             cx.notify();
             return;
         };
@@ -431,6 +471,7 @@ impl Workspace {
             source: ProfileSource {
                 route,
                 slot: model.screen_key(screen).layout_key(slot),
+                shown: pane.to_owned(),
             },
             selected,
             confirmation: None,
@@ -956,6 +997,7 @@ mod tests {
         let source = ProfileSource {
             route,
             slot: workspace.screen_key("screen").layout_key("float-slot"),
+            shown: ids.pane_id.clone(),
         };
         let slot = presented_slot_in(
             screen.presentation_root(),

@@ -15,6 +15,8 @@
 - [x] 2.4 `splitty-gpui`: the mark of a waiting document on its tab and in the drawer, the way back after a review, and the version that a review is about when it was asked for before the first read.
 - [x] 2.5 Unit (`arrivals`, `presence`, `refresh`); in-process (`native_workspace/source.rs` with the embedded service): the whole way of a document, beside a line that is written and after it; view tests: the mark and the click that takes it away, a review that is answered, a review before the first read.
 
+- [x] 2.6 `workspace/shell_profiles.rs`: the menu for a new tab with a shell or an agent starts from the terminal behind a document. Unit (`arrivals`) for the terminal of a group, view test beside the one of the menu.
+
 ## 3. Documents
 
 - [x] 3.1 `docs/files-and-editors.md`, `docs/architecture.md`, `docs/guide.md`, `docs/install.md`, `cli/agent_guide.md`, `openspec/open-decisions.md` (ODT-1 to ODT-3), `docs/issues/openspec-baseline-findings.md` (the review before the first read is fixed).
@@ -52,4 +54,4 @@
   - Recheck of these four (2026-12-25): the same reviewer, revision 1d21c722. 11 is solved, and what 4, 9 and 10 describe too. Two sequences beside them were wrong, both reproduced: an answer that was kept during a refresh acted later on a document that had been chosen or put under review again (high), and a new review whose first look came together with a failed read lost the version on display (medium).
   - Decision of the lead: an answer is no longer kept. It acts at once, as a tab that the user chooses does, and only for the review it belongs to. That takes away the list and with it both ways to act too late. The version on display counts for a review that was asked for meanwhile. The sequences of the reviewer are tests now, so no further recheck.
   - Accepted: where a connection has no room at the moment of the answer, the window shows the terminal and the service hears of it with the next choice of a tab. The same holds for a tab that the user chooses.
-- [ ] 4.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.
+- [x] 4.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

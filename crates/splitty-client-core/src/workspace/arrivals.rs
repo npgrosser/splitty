@@ -292,6 +292,54 @@ mod tests {
         serde_json::to_value(next).unwrap()
     }
 
+    /// The menu for a new tab with another shell or an agent needs a terminal to
+    /// start from.
+    #[test]
+    fn a_group_with_a_document_in_front_has_the_terminal_behind_it() {
+        fn terminal<'a>(model: &'a ScreenModel, pane: &str) -> Option<&'a str> {
+            let slot = find_slot(model.snapshot().unwrap(), pane).unwrap();
+            model.slot_terminal(slot)
+        }
+        let changed = |model: &ScreenModel, change: &dyn Fn(&mut ScreenState)| {
+            let mut screen = model.server_snapshot().unwrap().clone();
+            screen.revision += 1;
+            change(&mut screen);
+            serde_json::to_value(screen).unwrap()
+        };
+        let mut model = window();
+        assert_eq!(terminal(&model, "a"), Some("a"));
+        let starting = changed(&model, &|screen| {
+            screen.panes.get_mut(&"a".into()).unwrap().session_id = None;
+        });
+        let ready = model.server_snapshot().unwrap().clone();
+        arrive(&mut model, starting, &[]);
+        assert_eq!(terminal(&model, "a"), None, "not another one instead");
+        let ready = ScreenState {
+            revision: ready.revision + 2,
+            ..ready
+        };
+        arrive(&mut model, serde_json::to_value(ready).unwrap(), &[]);
+
+        let notes = open(&mut model, "c", "/notes.md", &[]);
+        let from_a = changed(&model, &|screen| {
+            let notes = screen.panes.get_mut(&notes.as_str().into()).unwrap();
+            notes.viewer.as_mut().unwrap().origin_pane_id = Some("a".into());
+        });
+        arrive(&mut model, from_a, &[]);
+        assert_eq!(terminal(&model, &notes), Some("c"), "of its own group");
+
+        model.select_tab("b");
+        let plan = open(&mut model, "b", "/plan.md", &[]);
+        assert_eq!(terminal(&model, "a"), Some("b"), "where it was opened from");
+        let closed = after(&model, json!({"type": "close_pane", "paneId": "b"}));
+        arrive(&mut model, closed, &[]);
+        model.select_tab(&plan);
+        assert_eq!(terminal(&model, "a"), Some("a"));
+        let alone = after(&model, json!({"type": "float_pane", "paneId": plan}));
+        arrive(&mut model, alone, &[]);
+        assert_eq!(terminal(&model, &plan), None);
+    }
+
     #[test]
     fn the_keyboard_stays_in_the_group_whose_pane_was_closed() {
         let mut model = window();

@@ -675,6 +675,25 @@ impl ScreenModel {
     }
 
     /// Return this window's active tab for a canonical slot node.
+    /// The terminal of a group that its menu acts on: the one in front, or the
+    /// one behind a document, before others the one it was opened from.
+    pub fn slot_terminal<'a>(&'a self, slot: &'a LayoutNode) -> Option<&'a str> {
+        let LayoutNode::Slot { pane_ids, .. } = slot else {
+            return None;
+        };
+        let shown = self.selected_pane(slot)?;
+        let pane = self.snapshot()?.panes.get(&PaneId::from(shown))?;
+        let origin = pane
+            .viewer
+            .as_ref()
+            .and_then(|it| it.origin_pane_id.as_ref());
+        let origin = origin.filter(|origin| pane_ids.contains(origin));
+        let behind = origin.into_iter().chain(pane_ids).map(PaneId::as_str);
+        std::iter::once(shown)
+            .chain(behind.filter(|_| pane.viewer.is_some()))
+            .find(|pane| self.session_for(pane).is_some())
+    }
+
     pub fn selected_pane<'a>(&'a self, slot: &'a LayoutNode) -> Option<&'a str> {
         let LayoutNode::Slot {
             id,

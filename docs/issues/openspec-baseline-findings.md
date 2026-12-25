@@ -635,6 +635,9 @@ that area touches them.
 
 ## Flaky tests
 
+- `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
+  full run under load (2026-12-25): the job counted as exited, and its logs did not have its output yet. It did not
+  fail in 136 repeats, 96 of them eight at a time. Not investigated.
 - Two test runs of `splitty-server` at the same time on one machine, as from two checkouts, take each other's
   ports (2026-12-24): `free_port` hands out the same ones from 20000 on in every process. Seen in
   `stop_during_rebuild_waits_for_setup_and_port_release` (address in use) and
