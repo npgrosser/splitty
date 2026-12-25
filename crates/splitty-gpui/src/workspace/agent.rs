@@ -161,6 +161,9 @@ const STEADY: Duration = Duration::from_secs(1);
 /// Whoever has looked at the terminal for this long, without a complete chat,
 /// keeps it.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// An answer of the overview can be from before this terminal was there. The
+/// host looks again every second.
+const FREE: Duration = Duration::from_secs(2);
 /// After this the next chat out of sight has its turn.
 const TURN: Duration = Duration::from_secs(5);
 /// With so many chats in a window, no more are loaded before they are wanted.
@@ -172,7 +175,7 @@ pub(super) enum Start {
     #[default]
     None,
     /// There is none, so the next one starts in sight of this window.
-    Free,
+    Free { since: std::time::Instant },
     /// It has just appeared.
     New {
         /// It may print something and end.
@@ -286,17 +289,22 @@ impl Workspace {
                     }
                 });
             }
-            // Such an agent is there because of what was typed before.
-            let starts = matches!(view.agent_start, Start::None | Start::Free)
-                && row.is_some_and(|r| r.fresh == Some(true));
+            let now = cx.background_executor().now();
+            // An agent that has just started is there because of what was typed
+            // before. An older host does not say so, but the window has seen it.
+            let starts = match (&view.agent_start, row.map(|r| r.fresh)) {
+                (Start::None | Start::Free { .. }, Some(Some(fresh))) => fresh,
+                (Start::Free { since }, Some(None)) => now.duration_since(*since) >= FREE,
+                _ => false,
+            };
             let used = !starts && view.terminal.read(cx).used();
             let next = match (&view.agent_start, running) {
                 (Start::Moved, Some(true)) => Start::Settled,
                 (Start::Moved, _) => continue,
                 (Start::Settled, _) if view.show_agent => continue,
                 _ if view.show_agent => Start::Settled,
-                (Start::Free, Some(false)) | (_, None) => continue,
-                (_, Some(false)) => Start::Free,
+                (Start::Free { .. }, Some(false)) | (_, None) => continue,
+                (_, Some(false)) => Start::Free { since: now },
                 (Start::Opening, _) => Start::Settled,
                 (Start::Settled, _) => continue,
                 (Start::Preparing { .. }, _) => match &view.agent {
@@ -330,10 +338,10 @@ impl Workspace {
                         }
                     }
                 }
-                (Start::None | Start::Free, _) => {
+                (Start::None | Start::Free { .. }, _) => {
                     let key = key.clone();
                     Start::New {
-                        brief: matches!(view.agent_start, Start::Free),
+                        brief: matches!(view.agent_start, Start::Free { .. }),
                         _wait: cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(STEADY).await;
                             let _ = this.update(cx, |this, cx| {

@@ -2598,6 +2598,43 @@ fn a_terminal_that_was_used_makes_way_only_for_an_agent_that_starts() {
     }
 }
 
+/// An older host does not say whether an agent has just started. There the
+/// window has to have seen the terminal without one for a while.
+#[test]
+fn an_agent_of_an_older_host_opens_its_chat_too_when_it_starts() {
+    for free in [0, 3000] {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, agent_model());
+            update(window, &view, |w, _, cx| {
+                w.tab_prefs.agent_chat = Some(true);
+                w.fixture_no_agents(cx);
+            });
+            pass(window, free);
+            assert_eq!(inputs(&press(window, &mut receiver, "x")).len(), 1);
+            update(window, &view, |w, _, cx| {
+                w.fixture_running_on(&["p0"], None, cx)
+            });
+            pass(window, 1000);
+            pass(window, 0);
+            let (panel, terminal) = chat_of(window, &view, "p0");
+            assert_eq!(panel.is_some(), free > 0, "free for {free} ms");
+            let Some(panel) = panel else {
+                return;
+            };
+            Cli::default().paint(window, &terminal);
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let _ = p.fixture_chat(window, cx);
+                    p.frame_fixture(found, window, cx);
+                });
+            });
+            pass(window, 100);
+            pass(window, 0);
+            assert!(window.debug_bounds("agent-panel").is_some());
+        });
+    }
+}
+
 /// What is typed next belongs to the message.
 fn continue_typing(
     window: &mut VisualTestContext,

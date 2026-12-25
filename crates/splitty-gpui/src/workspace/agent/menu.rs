@@ -886,6 +886,16 @@ impl Workspace {
         fresh: bool,
         cx: &mut Context<Self>,
     ) {
+        self.fixture_running_on(panes, Some(fresh), cx);
+    }
+
+    /// None for a host that does not say whether the agents have just started.
+    pub(in crate::workspace) fn fixture_running_on(
+        &mut self,
+        panes: &[&str],
+        fresh: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         let mut sources = HashMap::<SourceToken, Vec<Row>>::new();
         for view in self.panes.values() {
             let rows = sources.entry(view.route.source_token()).or_default();
@@ -897,7 +907,7 @@ impl Workspace {
                 shown: None,
                 compare: false,
                 interactive: true,
-                fresh: Some(fresh),
+                fresh,
                 process: Some(fixture_process(123)),
                 backend: "claude".into(),
                 session: None,

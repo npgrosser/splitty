@@ -40,6 +40,7 @@
 - [x] 2.22 A new conversation has one name, the first that its process shows at Enter or during the wait. In-process (`workspace/command_tests.rs`): `a_message_for_a_new_conversation_takes_its_first_name_only` (seven orders of names, each at Enter and during the wait, and a second name right behind Enter), and a second name in `a_draft_for_a_new_conversation_tells_when_another_one_is_there`.
 - [x] 2.23 `Terminal::screen` gives nothing while output is missing. A message waits for it, and one that has begun goes on unless that takes longer than 4 s. In-process (the same file): `a_message_outlasts_the_output_that_its_terminal_lacks`, `a_host_gets_the_text_of_a_terminal_that_has_all_its_output`, and a message that is taken back in `text_from_elsewhere_stays_in_the_terminal`. In `terminal.rs`: `a_part_of_the_screen_stays_in_its_place_while_output_is_missing`.
 - [x] 2.24 What the user enters into the terminal inside a chat goes to the question that the screen shows in the same step, or into the composer. In-process (the same file): `what_is_entered_for_a_question_that_may_be_over_is_in_the_composer` (Enter, an arrow, composed text, a paste, a picture, a letter that comes with the change itself, a list in the place of the composer, and a terminal that the user has chosen), and two more ways in `a_question_that_has_just_been_answered_gets_no_key`.
+- [x] 2.27 An agent that the user starts on an older host opens its chat by itself, as before this change, once the window has seen the terminal without one for two seconds. In-process: `an_agent_of_an_older_host_opens_its_chat_too_when_it_starts`.
 - [x] 2.25 Another process, another conversation and a list of sessions stop a waiting message also while its chat is checked. In-process: extend `what_speaks_against_a_message_that_waits_does_so_for_good`.
 - [x] 2.26 Drafts of two conversations with a name never mix, and a joined draft stays where it is. In-process (the same file): `drafts_of_two_conversations_never_mix` (words, an image, both, nothing, an image in the place of another), `messages_of_two_conversations_come_back_to_their_own`, `words_for_a_nameless_conversation_stay_where_they_joined_others`.
 
@@ -67,7 +68,10 @@
   | Four chats at rest, quiet / working agents | 2.4 / 2.9 | 2.6 / 3.1 |
   | Processor time to load all four once | 0.07 s | 0.14 s |
   | All four complete after a wake | 0.01 s | 0.08 s |
-- [ ] 5.3 Trial in the real window, recorded here: a start on Windows with a kept Screen, two chats side by side and a hidden tab, and on Linux with an SSH host.
+- [x] 5.3 Trial in the real window, recorded here: a start on Windows with a kept Screen, two chats side by side and a hidden tab, and on Linux with an SSH host. Release builds, with stand-in agents.
+  - Windows with the service in WSL, a kept Screen with four agents: the window appeared with both terminals complete, and 0.6 s later both chats took their places at once. The chat of a hidden tab was complete in the first picture after the click. A question came up in the chat, and the answer reached the agent. A draft went along when its Screen moved to a new window, and was finished and sent there.
+  - Linux with an SSH host, seven cases: a message typed on the return with the tab left at once, tabs switched wildly after Enter, a connection that stands still, a question while the chat rests, one that comes and goes meanwhile, and a draft in a resting chat. Each message arrived once and at its agent. The same seven with a host of version 0.7.7.
+  - Found on the way and corrected: on a host of 0.7.7 an agent that was started by hand kept its terminal (2.27).
 
 ## 6. Completion
 

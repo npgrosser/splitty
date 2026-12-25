@@ -47,7 +47,7 @@ One folder that nobody can search therefore keeps every conversation without a r
 
 The panel is created without being shown (`Start::Preparing`). It takes the place of the terminal when it is complete: `history_read`, the conversation identified or given up after 2 s, and the input line found or known to be missing. The last condition keeps a question from opening inside the chat just after the switch. A new conversation is complete without a history.
 
-Whoever uses the terminal keeps it: a key, a paste, a mouse press, a selection or scrolling since the terminal was attached. The discovery of an agent does not reset that, because the first answer of the overview can be from before anybody asked about this terminal. Only an agent that has just started (`fresh`) does, since what was typed has started it. 15 s without a complete chat keep the terminal too, which leaves time for a slow or remote host. Then the user has the last word until the agent ends, as after going back by hand. Turning the setting off ends a preparation. While a chat is on its way the bar above the terminal is left out, so that the pane changes once.
+Whoever uses the terminal keeps it: a key, a paste, a mouse press, a selection or scrolling since the terminal was attached. The discovery of an agent does not reset that, because the first answer of the overview can be from before anybody asked about this terminal. Only an agent that has just started (`fresh`) does, since what was typed has started it. An older host does not tell. There the window has to have seen the terminal without an agent for two seconds, twice as long as its host takes for a new answer. 15 s without a complete chat keep the terminal too, which leaves time for a slow or remote host. Then the user has the last word until the agent ends, as after going back by hand. Turning the setting off ends a preparation. While a chat is on its way the bar above the terminal is left out, so that the pane changes once.
 
 A panel gets the title and the status of its terminal with its creation, in both ways of opening. A quiet terminal does not report them again, and without them the host could identify the wrong conversation.
 
@@ -174,7 +174,7 @@ The slide from one Screen to the next draws the terminals of the Screen that lea
 | Desktop | Host | Result |
 | --- | --- | --- |
 | new | new | as described |
-| new | older, with a resume sequence | Preparation, rest and return work. An empty history counts as read after 2 s, "Starting…" does not appear, and an agent proves itself for a second. Without `fresh` the command that starts an agent counts as use of the terminal, so its chat does not open by itself. Without `process` and `age` a waiting message goes out only as long as the new conversation has no name, and a new conversation returns without its page |
+| new | older, with a resume sequence | Preparation, rest and return work. An empty history counts as read after 2 s, "Starting…" does not appear, and an agent proves itself for a second. Without `fresh` an agent opens its chat by itself if the window has seen the terminal without one for two seconds. A command that is typed sooner counts as use of the terminal. Without `process` and `age` a waiting message goes out only as long as the new conversation has no name, and a new conversation returns without its page |
 | new | older, without a resume sequence | Its open chats stay awake |
 | older | new | The desktop ignores the new fields (`history_read`, `process` and `age` of a frame, `fresh` and `process` of a row) |
 
