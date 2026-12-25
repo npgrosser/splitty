@@ -408,52 +408,64 @@ pub(crate) fn get_home_metadata() -> Payload<Value> {
 }
 
 pub(crate) async fn patch_home_settings(state: &ServiceState, partial: Value) -> Reply {
-    change_home_settings(state, |path, detection| {
+    change_home_settings(state, move |path, detection| {
         splitty_core::config::update_at_with(path, partial, detection)
     })
+    .await
 }
 
 /// Makes one change of the stored settings after the other, from reading them
 /// to telling the clients. Otherwise two at once would each save what they had
-/// read, and one of them would be undone.
-fn change_home_settings(
+/// read, and one of them would be undone. All of it runs where it can wait for
+/// the storage, and to its end when the caller goes away.
+async fn change_home_settings(
     state: &ServiceState,
     change: impl FnOnce(
-        &std::path::Path,
-        &splitty_core::shell_profiles::DetectionResult,
-    )
-        -> Result<splitty_core::config::HomeConfig, splitty_core::config::ConfigError>,
+            &std::path::Path,
+            &splitty_core::shell_profiles::DetectionResult,
+        )
+            -> Result<splitty_core::config::HomeConfig, splitty_core::config::ConfigError>
+        + Send
+        + 'static,
 ) -> Reply {
     static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // One detection serves the whole update: each one searches `PATH`, which
-    // in WSL holds the Windows directories and takes a noticeable time.
-    let detection = splitty_core::shell_profiles::detect_shell_profiles(
-        &splitty_core::shell_profiles::DetectionEnvironment::current(),
-    );
-    let _changing = CHANGING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match change(&state.config_path, &detection) {
-        Ok(updated) => {
-            apply_home_settings(state, updated.clone(), &detection);
-            state.client_state.broadcast_events(
-                &[splitty_core::protocol::ServerEvent::settings_changed(
-                    serde_json::to_value(&updated).unwrap_or(json!({})),
-                )],
-                None,
-            );
-            Payload(serde_json::to_value(&updated).unwrap_or(json!({}))).into_reply()
-        }
-        Err(splitty_core::config::ConfigError::InvalidField { field, message }) => (
+    let state = state.clone();
+    let changed = tokio::task::spawn_blocking(move || {
+        // One detection serves the whole update: each one searches `PATH`, which
+        // in WSL holds the Windows directories and takes a noticeable time.
+        let detection = splitty_core::shell_profiles::detect_shell_profiles(
+            &splitty_core::shell_profiles::DetectionEnvironment::current(),
+        );
+        let _changing = CHANGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let updated = change(&state.config_path, &detection)?;
+        apply_home_settings(&state, updated.clone(), &detection);
+        let settings = serde_json::to_value(&updated).unwrap_or(json!({}));
+        state.client_state.broadcast_events(
+            &[splitty_core::protocol::ServerEvent::settings_changed(
+                settings.clone(),
+            )],
+            None,
+        );
+        Ok(settings)
+    });
+    let failed = |error: String| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Payload(json!({"error": error})),
+        )
+            .into_reply()
+    };
+    match changed.await {
+        Ok(Ok(settings)) => Payload(settings).into_reply(),
+        Ok(Err(splitty_core::config::ConfigError::InvalidField { field, message })) => (
             StatusCode::BAD_REQUEST,
             Payload(json!({"error": message, "field": field})),
         )
             .into_reply(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Payload(json!({"error": e.to_string()})),
-        )
-            .into_reply(),
+        Ok(Err(error)) => failed(error.to_string()),
+        Err(error) => failed(error.to_string()),
     }
 }
 

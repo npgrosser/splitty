@@ -1031,8 +1031,8 @@ async fn settings_metadata_and_rejection_match_http_and_native() {
 }
 
 /// Clients that change different settings at the same time undo nothing of each
-/// other.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// other, and one that takes long holds up nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changes_of_the_settings_at_the_same_time_are_all_kept() {
     let dir = tempfile::tempdir().expect("dir");
     let state = Arc::new(state(ADDR, dir.path()));
@@ -1064,6 +1064,57 @@ async fn changes_of_the_settings_at_the_same_time_are_all_kept() {
             assert_eq!(config.terminal.font_size, size);
         }
     }
+
+    // The storage does not answer the next one, whose caller goes away. The
+    // one behind it waits, and both have more to occupy than there are workers.
+    let mut client =
+        Socket::Native(crate::client_session::connect(state.client_state.clone()).expect("client"));
+    let path = state.service.config_path.clone();
+    let stored = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let change = |body: Value| {
+        let state = state.clone();
+        tokio::spawn(
+            async move { native(&state, Operation::HomeUpdate, json!({"body":body})).await },
+        )
+    };
+    let first = change(json!({"viewer":{"runHtml":true}}));
+    // Opens as soon as the change reads the settings.
+    let mut storage = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let second = change(json!({"terminal":{"fontSize":30}}));
+    std::thread::sleep(Duration::from_millis(200));
+    let (done, others) = std::sync::mpsc::channel();
+    let other = state.clone();
+    tokio::spawn(async move {
+        let (status, _) = native(&other, Operation::HomeGet, json!({})).await;
+        done.send(status).unwrap();
+    });
+    let others = others.recv_timeout(Duration::from_secs(5));
+    let is_waiting = !second.is_finished();
+    first.abort();
+    std::io::Write::write_all(&mut storage, &stored).unwrap();
+    drop(storage);
+    assert_eq!(others, Ok(StatusCode::OK), "other work goes on");
+    assert!(is_waiting);
+    assert_eq!(second.await.unwrap().0, StatusCode::OK);
+    let stored = splitty_core::config::load_from(&path);
+    for config in [&stored, &*state.config.read().unwrap()] {
+        assert!(config.viewer.run_html && config.terminal.font_size == 30);
+    }
+    // The clients hear of them in the order in which they were saved.
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        let event = tokio::time::timeout(WAIT, next(&mut client)).await;
+        let event = json_of(event.expect("both are told"));
+        if event["type"] == "settings.changed" {
+            let settings = &event["settings"];
+            let size = settings["terminal"]["fontSize"].as_u64().unwrap();
+            told.push((settings["viewer"]["runHtml"] == true, size));
+        }
+    }
+    assert_eq!(told, [(true, 19), (true, 30)]);
+    client.close().await.expect("close");
 }
 
 #[tokio::test]
