@@ -201,19 +201,12 @@ impl ClaudeBackend {
             let known = own.as_ref().ok().map(PathBuf::as_path);
             if child.is_none()
                 && !known.is_some_and(|path| head(path).messages)
-                && let Some(found) = earlier_messages(&root, &root_id)
+                && let Some(found) = earlier_messages(&root, &root_id)?
             {
                 return use_it(found);
             }
-            let path = own.map_err(|e| match job(&root, &root_id) {
-                // It has a past, only nobody can tell where.
-                Some(state) if !state["movedFromSessionId"].is_null() && e.is_unrecorded() => {
-                    Error::unavailable("claude")
-                }
-                _ => e,
-            })?;
             use_it(Found {
-                path,
+                path: own?,
                 own: true,
                 until: None,
             })
@@ -231,18 +224,35 @@ impl ClaudeBackend {
     }
 }
 
-/// What Claude's supervisor keeps about a background session.
-fn job(root: &Path, id: &str) -> Option<Value> {
-    uuid::Uuid::parse_str(id).ok()?;
-    let path = root.join("jobs").join(id.get(..8)?).join("state.json");
-    let state: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    (state["sessionId"] == id).then_some(state)
+/// What Claude's supervisor keeps about a background session. None where it
+/// surely keeps nothing: what cannot be read could tell of a past.
+fn job(root: &Path, id: &str) -> Result<Option<Value>> {
+    let unreadable = || Error::unavailable("claude");
+    let Some(name) = id.get(..8).filter(|_| uuid::Uuid::parse_str(id).is_ok()) else {
+        return Ok(None);
+    };
+    let path = root.join("jobs").join(name).join("state.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        // A link can lead nowhere.
+        Err(e)
+            if e.kind() == ErrorKind::NotFound
+                && !path.ancestors().take(3).any(Path::is_symlink) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err(unreadable()),
+    };
+    let state: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    // Another session can begin with the same characters.
+    let own = state["sessionId"].as_str().ok_or_else(unreadable)? == id;
+    Ok(own.then_some(state))
 }
 
 /// The task of a background session. Claude's own list shows it until the
 /// session has a name.
 fn intent(root: &Path, id: &str) -> Option<String> {
-    let state = job(root, id)?;
+    let state = job(root, id).ok()??;
     let text = state["displayIntent"]
         .as_str()
         .or(state["intent"].as_str())?;
@@ -311,8 +321,9 @@ fn head(path: &Path) -> Head {
     let mut line = Vec::new();
     loop {
         line.clear();
-        if !matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
-            head.messages = reader.get_ref().limit() == 0;
+        let read = reader.read_until(b'\n', &mut line);
+        if !matches!(read, Ok(1..)) {
+            head.messages = read.is_err() || reader.get_ref().limit() == 0;
             return head;
         }
         let Some(row) = parse_row(&line) else {
@@ -372,7 +383,7 @@ impl<'a> Origins<'a> {
     /// compaction that came along stays in the transcript. Without a time, a
     /// copy cannot be told from what its origin did next.
     fn origin(&self) -> Option<(String, OffsetDateTime)> {
-        let moved = job(self.root, &self.id).and_then(|state| {
+        let moved = job(self.root, &self.id).ok().flatten().and_then(|state| {
             let from = state["movedFromSessionId"].as_str()?.to_owned();
             Some((from, time_of(&state["createdAt"])?))
         });
@@ -393,7 +404,11 @@ impl Iterator for Origins<'_> {
             self.left -= 1;
             let (id, until) = self.origin()?;
             self.until = Some(until);
-            let path = find_transcript(&self.root.join("projects"), &id, None).ok();
+            let path = match find_transcript(&self.root.join("projects"), &id, None) {
+                // What was before cannot stand for what nobody can reach.
+                Err(e) if !e.is_unrecorded() => return None,
+                found => found.ok(),
+            };
             self.head = path.as_deref().map(head).unwrap_or_default();
             self.id = id;
             if let Some(path) = path.filter(|_| self.head.reaches(until)) {
@@ -409,16 +424,22 @@ impl Iterator for Origins<'_> {
 }
 
 /// Moving a session to the background gives it a new ID, but no messages
-/// until its next prompt. Until then it shows the history it came from.
-fn earlier_messages(root: &Path, id: &str) -> Option<Found> {
+/// until its next prompt. Until then it shows the history it came from. None
+/// where there surely is none, and an error where nobody can tell or find it.
+fn earlier_messages(root: &Path, id: &str) -> Result<Option<Found>> {
     let own = find_transcript(&root.join("projects"), id, None);
     let head = own.map(|path| head(&path)).unwrap_or_default();
-    let (path, until) = Origins::new(root, id, head, None).next()?;
-    Some(Found {
-        path,
-        own: false,
-        until: Some(until),
-    })
+    if let Some((path, until)) = Origins::new(root, id, head, None).next() {
+        return Ok(Some(Found {
+            path,
+            own: false,
+            until: Some(until),
+        }));
+    }
+    match job(root, id)? {
+        Some(state) if !state["movedFromSessionId"].is_null() => Err(Error::unavailable("claude")),
+        _ => Ok(None),
+    }
 }
 
 /// Complete a page with the messages before a compaction, as long as the

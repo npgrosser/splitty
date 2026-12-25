@@ -50,7 +50,9 @@ refreshing:
   read in the phase `summary`. All other thinking stays out.
 - A torn line in a transcript is skipped. The upstream reader rejects the file.
 - `Error::is_unrecorded` tells a conversation that surely has no transcript yet
-  from one whose transcript the Claude or Antigravity adapter cannot reach.
+  from one whose transcript the Claude or Antigravity adapter cannot reach. A
+  Claude job state that cannot be read counts as out of reach too, because it
+  could name an earlier session.
 - The observed effort and model follow `/effort` and `/model` as soon as Claude
   records their result.
 - The Antigravity adapter reads its metadata cache into memory before parsing.

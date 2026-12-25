@@ -1522,6 +1522,80 @@ async fn a_history_out_of_reach_makes_no_conversation_new() {
         assert_eq!(frame.entries.len(), entries, "{case}");
         assert_eq!(frame.problem.is_some(), problem, "{case}");
     }
+    // Its state says where a session was before. Who cannot read it does not
+    // know that there was nothing.
+    let (origin, first) = (
+        "729ba819-79e1-4ac4-a08b-42859a11e99b",
+        "44ccc99d-3001-4ad3-8800-6a576bf56ec9",
+    );
+    for (state, blank, entries) in [
+        ("of a session that stayed", true, 0),
+        ("of another session", true, 0),
+        ("of a moved one", false, 1),
+        ("out of reach", false, 0),
+        ("behind a link that leads nowhere", false, 0),
+        ("in a folder that leads nowhere", false, 0),
+        ("torn", false, 0),
+        ("of nobody", false, 0),
+        ("torn, beside settings", false, 0),
+        ("of a moved one whose own history is out of reach", false, 0),
+        ("of one moved twice, beside a lost project", false, 0),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, projects) = (home.path().join("jobs"), home.path().join("projects"));
+        let history = |id: &str| projects.join(format!("example/{id}.jsonl"));
+        let file = |id: &str| jobs.join(&id[..8]).join("state.json");
+        let write = |id: &str, from: Option<&str>| {
+            let state = serde_json::json!({"sessionId":id,"movedFromSessionId":from,
+                "createdAt":"2026-01-02T00:00:00Z"});
+            fs::write(file(id), state.to_string()).unwrap();
+        };
+        fs::create_dir_all(projects.join("example")).unwrap();
+        for id in [id, origin] {
+            fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        }
+        fs::write(history(origin), format!("{line}\n")).unwrap();
+        match state {
+            "of a session that stayed" => write(id, None),
+            "of another session" => {
+                write(origin, Some(id));
+                fs::rename(file(origin), file(id)).unwrap();
+            }
+            "of a moved one" => write(id, Some(origin)),
+            "out of reach" => symlink("state.json", file(id)).unwrap(),
+            "behind a link that leads nowhere" => symlink("gone", file(id)).unwrap(),
+            "in a folder that leads nowhere" => {
+                fs::remove_dir_all(&jobs).unwrap();
+                symlink("gone", &jobs).unwrap();
+            }
+            "of nobody" => fs::write(file(id), "{}").unwrap(),
+            "of a moved one whose own history is out of reach" => {
+                write(id, Some(origin));
+                fs::create_dir(history(id)).unwrap();
+            }
+            "of one moved twice, beside a lost project" => {
+                write(id, Some(origin));
+                write(origin, Some(first));
+                fs::rename(history(origin), history(first)).unwrap();
+                symlink("gone", projects.join("other")).unwrap();
+            }
+            torn => {
+                fs::write(file(id), format!("{{\"sessionId\":\"{id}\",")).unwrap();
+                if torn.ends_with("settings") {
+                    fs::write(history(id), format!("{title}\n")).unwrap();
+                }
+            }
+        }
+        let mut listed = session("claude", id);
+        listed.can_read = false;
+        let mut options = libagentctl::ClaudeOptions::default();
+        options.config_dir = Some(home.path().to_owned());
+        let frame = read(Arc::new(ClaudeBackend::new(options)), listed).await;
+        assert_eq!(frame.age, blank.then_some(Age::Blank), "a state {state}");
+        assert_eq!(frame.entries.len(), entries, "a state {state}");
+        let problem = !blank && entries == 0;
+        assert_eq!(frame.problem.is_some(), problem, "a state {state}");
+    }
     for (leads, blank) in [(None, true), (Some("gone"), false), (Some("brain"), false)] {
         let home = tempfile::tempdir().unwrap();
         if let Some(leads) = leads {
