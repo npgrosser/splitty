@@ -1324,33 +1324,38 @@ impl Panel {
         })
     }
 
-    fn header(&self, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
-        let owner = self.owner.clone();
-        let route = self.route.clone();
+    /// The buttons that only a chat has lose their words first, so that the
+    /// switch keeps its place in most panes when it is used.
+    fn header(&self, session: Option<&Session>, cx: &mut Context<Self>) -> Fitting {
+        Fitting::new(2, |words| self.header_with(words, session, cx))
+    }
+
+    fn header_with(&self, words: u8, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
         let own = self.frame.target.as_ref().is_some_and(|t| t.automatic());
-        let mut head = agent_header(
+        let head = agent_header(
             self.provider(),
             self.state(session, cx),
             session.map(|s| (s, own)),
             self.launch,
             self.host.as_deref(),
-            self.compact,
+            words == 0,
             cx,
         );
+        let mut buttons = row().flex_none().gap_2();
         if self.stage() == Stage::Chat && matches!(self.cli(), Some("claude" | "codex" | "agy")) {
-            head = head.child(
+            buttons = buttons.child(
                 icon_button("sessions", IconName::List, "Show the sessions of this CLI")
-                    .when(!self.compact, |b| b.label("Sessions"))
+                    .when(words > 1, |b| b.label("Sessions"))
                     .debug_selector(|| "agent-sessions".into())
                     .disabled(self.locked())
                     .on_click(cx.listener(|this, _, window, cx| this.open_sessions(window, cx))),
             );
         }
         if !self.frame.entries.is_empty() {
-            head = head
+            buttons = buttons
                 .child(
                     icon_button("prompts", IconName::MessagesSquare, "Recent prompts")
-                        .when(!self.compact, |b| b.label("Prompts"))
+                        .when(words > 1, |b| b.label("Prompts"))
                         .debug_selector(|| "agent-prompts".into())
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.prompts {
@@ -1380,14 +1385,15 @@ impl Panel {
         }
         let chosen =
             self.frame.target.as_ref().is_some_and(|t| !t.automatic()) && self.subagent().is_none();
-        head.when(chosen, |head| {
-            head.child(
+        let buttons = buttons.when(chosen, |buttons| {
+            buttons.child(
                 icon_button("change", IconName::ArrowLeftRight, "Show another history")
                     .disabled(self.locked())
                     .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
             )
-        })
-        .child(mode_switch(owner, &route, true, self.compact, cx))
+        });
+        let owner = self.owner.clone();
+        head.child(buttons.child(mode_switch(owner, &self.route, true, words > 0, cx)))
     }
 
     /// The agent needs more than a message. Its own dialog is right below.
@@ -1874,11 +1880,10 @@ fn lifetime(s: &Session) -> Option<(bool, &'static str)> {
 }
 
 /// Only a session that outlives its tab is worth a word in the bar.
-fn lifetime_badge(tip: &'static str, cx: &App) -> impl IntoElement {
+fn lifetime_badge(tip: &'static str, cx: &App) -> Stateful<Div> {
     caption(cx)
         .id("agent-lifetime")
         .debug_selector(|| "agent-keeps-running".into())
-        .flex_none()
         .px_1p5()
         .rounded_md()
         .border_1()
@@ -1890,7 +1895,8 @@ fn lifetime_badge(tip: &'static str, cx: &App) -> impl IntoElement {
 }
 
 // Shared geometry keeps the switch in place across both surfaces.
-/// `session` comes with whether it was found in this terminal.
+/// `session` comes with whether it was found in this terminal. A `compact` bar
+/// shortens what does not fit beside its buttons.
 pub(super) fn agent_header(
     backend: Option<&str>,
     state: Option<(String, Hsla)>,
@@ -1915,8 +1921,9 @@ pub(super) fn agent_header(
     if let Some(host) = host {
         head = head.child(
             caption(cx)
-                .max_w(chrome_rems(156.))
-                .truncate()
+                .debug_selector(|| "agent-host".into())
+                // The drawer names it as well, so it gives way first.
+                .when(compact, |host| host.flex_shrink(10_000.).truncate())
                 .child(format!("SSH · {}", hosts::display(host))),
         );
     }
@@ -1937,13 +1944,14 @@ pub(super) fn agent_header(
         head.child(
             caption(cx)
                 .text_color(cx.theme().danger)
-                .flex_none()
+                .when(compact, |launch| launch.truncate())
                 .child("YOLO launch"),
         )
     })
     .child(
         div()
-            .flex_none()
+            .debug_selector(|| "agent-title".into())
+            .when(compact, |title| title.truncate())
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .child(title),
@@ -1967,7 +1975,6 @@ pub(super) fn agent_header(
                     gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                 })
             })
-            .flex_none()
             .gap_1p5()
             .child(
                 div()
@@ -1976,18 +1983,28 @@ pub(super) fn agent_header(
                     .size(chrome_rems(6.))
                     .bg(color),
             )
-            .child(caption(cx).text_color(text).child(label))
+            .child(
+                caption(cx)
+                    .text_color(text)
+                    .when(compact, |label| label.truncate())
+                    .child(label),
+            )
     }))
-    .children(goes_on.map(|tip| lifetime_badge(tip, cx)))
+    .children(goes_on.map(|tip| lifetime_badge(tip, cx).when(compact, |badge| badge.truncate())))
     .child(
-        caption(cx).min_w_0().flex_1().truncate().child(
-            session
-                // The tab has the name of what its terminal shows.
-                .filter(|(_, own)| !own && !compact)
-                .and_then(|(s, _)| session_name(s))
-                .unwrap_or_default()
-                .to_owned(),
-        ),
+        // Whatever is left, so that a long name takes no word from a button.
+        caption(cx)
+            .flex_grow(1.)
+            .flex_basis(px(0.))
+            .truncate()
+            .child(
+                session
+                    // The tab has the name of what its terminal shows.
+                    .filter(|(_, own)| !own && !compact)
+                    .and_then(|(s, _)| session_name(s))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
     )
 }
 

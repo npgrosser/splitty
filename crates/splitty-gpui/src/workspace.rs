@@ -7249,13 +7249,7 @@ impl Workspace {
                             model.is_some_and(|m| m.session_ready(view.route.session_id()));
                         let blank = !attached && view.terminal.read(cx).bytes == 0;
                         if ready && interactive && self.agent_current(&view.route) {
-                            let compact = chrome::compact_group_actions(
-                                self.slot_bounds
-                                    .get(&slot_key)
-                                    .map(|bounds| bounds.size.width),
-                                chrome_scale,
-                            );
-                            if let Some(strip) = self.agent_strip(view, compact, cx) {
+                            if let Some(strip) = self.agent_strip(view, cx) {
                                 slot = slot.child(strip);
                             }
                         }

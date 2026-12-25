@@ -409,9 +409,8 @@ impl Workspace {
     pub(in crate::workspace) fn agent_strip(
         &self,
         view: &PaneView,
-        compact: bool,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<impl IntoElement> {
         // No bar for an instant, before the chat and beside `claude --version`.
         let soon = match view.agent_start {
             Start::Opening | Start::New { brief: true, .. } => true,
@@ -432,26 +431,30 @@ impl Workspace {
         let state = strip_state(row, status.as_ref(), cx);
         let session = row.and_then(|r| r.session.as_ref());
         let own = row.is_some_and(|r| r.tab.link.is_none());
-        Some(
+        let source = self.model_for_source(view.route.source_token().source_id());
+        let host = source.and_then(SourceWorkspace::target);
+        let owner = cx.entity().downgrade();
+        Some(Fitting::new(1, |words| {
+            let session = session.map(|s| (s, own));
+            let backend = Some(backend);
             chat::agent_header(
-                Some(backend),
-                state,
-                session.map(|s| (s, own)),
+                backend,
+                state.clone(),
+                session,
                 launch,
-                self.model_for_source(view.route.source_token().source_id())
-                    .and_then(SourceWorkspace::target),
-                compact,
+                host,
+                words == 0,
                 cx,
             )
             .debug_selector(|| "agent-strip".into())
             .child(mode_switch(
-                cx.entity().downgrade(),
+                owner.clone(),
                 &view.route,
                 false,
-                compact,
+                words > 0,
                 cx,
-            )),
-        )
+            ))
+        }))
     }
 
     fn current_agent_row(

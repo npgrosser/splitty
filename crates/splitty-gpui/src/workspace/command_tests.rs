@@ -5,7 +5,7 @@ use crate::workspace::{
 };
 use crate::workspace::{ScreenKey, Workspace};
 use gpui_kit::{
-    point, px, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
+    point, px, size, ClipboardItem, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers,
     VisualTestContext,
 };
 use splitty_client_core::agent::{Age, Frame, Shown};
@@ -4371,6 +4371,70 @@ fn a_drag_lays_out_only_the_messages_in_sight() {
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-body-m0").is_some());
         assert_eq!(place(window), before, "nothing jumps");
+    });
+}
+
+/// The switch between a chat and its terminal is there in a pane of any width.
+/// The buttons lose their words before anything beside them is shortened.
+#[test]
+fn the_bar_of_an_agent_fits_into_its_pane() {
+    use splitty_client_core::agent::Hub;
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut model = model(tabs(&["own"], "own"), no_floats(), &["own"], "own");
+        let (hub, _host) = Hub::start_remote(|_| Ok(()));
+        let host = "build-server.example";
+        let (screen, route) = model.ui_test_remote_agent_fixture(host, 39, hub).unwrap();
+        model.select(model.lifecycle_token(), &screen).unwrap();
+        let _worker = setup(window, &view, model);
+        window.executor().allow_parking();
+        update(window, &view, |w, _, cx| {
+            w.drawer_visible = false;
+            w.fixture_running(&[route.pane_id()], false, cx);
+            w.fixture_conversation("test", cx);
+        });
+        // In how many forms the buttons appear from a wide pane to a narrow one.
+        let forms = |window: &mut VisualTestContext, bar, parts: &[&'static str]| {
+            let mut seen = Vec::new();
+            for width in (301..=1401).rev().step_by(20) {
+                window.simulate_resize(size(px(width as f32), px(600.)));
+                window.run_until_parked();
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                let mut bounds = |part| window.debug_bounds(part);
+                let (bar, switch) = (bounds(bar).unwrap(), bounds("agent-mode").unwrap());
+                assert!(bar.left() <= switch.left(), "{width}: {switch:?}");
+                assert!(switch.right() <= bar.right(), "{width}: {switch:?}");
+                let prompts = bounds("agent-prompts").map(|b| b.size.width);
+                let parts = parts.iter().map(|part| bounds(part).unwrap().size.width);
+                seen.push(((switch.size.width, prompts), parts.collect::<Vec<_>>()));
+            }
+            let (whole, shortest) = (seen[0].1.clone(), seen.last().unwrap().0);
+            for (buttons, parts) in &seen {
+                assert!(*parts == whole || *buttons == shortest, "{seen:?}");
+            }
+            seen.dedup_by_key(|(buttons, _)| *buttons);
+            seen.len()
+        };
+        let mut parts = vec!["agent-host", "agent-title"];
+        assert_eq!(forms(window, "agent-strip", &parts), 2);
+
+        super::chrome::view_tests::click(window, "agent-toggle");
+        pass(window, 0);
+        let (panel, _) = chat_of(window, &view, route.pane_id());
+        window.update(|window, cx| {
+            panel.unwrap().update(cx, |p, cx| {
+                p.fixture_chat(window, cx);
+                let background = |frame: &mut Frame| {
+                    frame.foreground = Some("claude".into());
+                    let ext = &mut frame.sessions[0].ext;
+                    ext.insert("kind".into(), "background".into());
+                };
+                p.frame_fixture(background, window, cx);
+            })
+        });
+        parts.extend(["agent-state-Ready", "agent-keeps-running"]);
+        // The switch keeps its words longer than the other buttons.
+        assert_eq!(forms(window, "agent-panel", &parts), 3);
     });
 }
 

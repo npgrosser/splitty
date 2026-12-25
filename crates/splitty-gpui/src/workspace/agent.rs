@@ -1,6 +1,7 @@
 //! An alternative surface for a live terminal. Its subscription and
 //! terminal entity remain owned by PaneView in both modes.
 mod chat;
+mod fitting;
 mod live;
 mod media;
 mod menu;
@@ -16,6 +17,7 @@ use agentctl_protocol::{
     StateSource, Status,
 };
 pub(super) use chat::backend_name;
+use fitting::Fitting;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -100,15 +102,15 @@ fn mode_switch(
     owner: WeakEntity<Workspace>,
     route: &TerminalToken,
     chat: bool,
-    compact: bool,
+    words: bool,
     cx: &App,
-) -> ButtonGroup {
+) -> Div {
     let button = |show_agent: bool, label: &'static str, icon: IconName| {
         let route = route.clone();
         let owner = owner.clone();
         Button::new(label)
             .icon(Icon::new(icon))
-            .when(!compact, |b| b.label(label))
+            .when(words, |b| b.label(label))
             .accessibility_label(format!("Show {label}"))
             .when(show_agent != chat, |b| {
                 b.tooltip(agent_tooltip(
@@ -143,13 +145,13 @@ fn mode_switch(
                 })
             })
     };
-    ButtonGroup::new(SharedString::from(format!(
-        "agent-mode-{}",
-        route.pane_key()
-    )))
-    .small()
-    .child(button(false, "Terminal", IconName::Terminal))
-    .child(button(true, "Chat", IconName::MessageSquare))
+    let id = SharedString::from(format!("agent-mode-{}", route.pane_key()));
+    let group = ButtonGroup::new(id)
+        .small()
+        .child(button(false, "Terminal", IconName::Terminal))
+        .child(button(true, "Chat", IconName::MessageSquare));
+    let switch = div().flex_none().debug_selector(|| "agent-mode".into());
+    switch.child(group)
 }
 
 /// How long an agent has to be gone before the terminal comes back: an update
