@@ -19,6 +19,7 @@ struct Words {
     draft_for: Option<Address>,
     new_in: Option<worker::Identity>,
     text: SharedString,
+    carried: Option<(Address, (SharedString, Vec<String>))>,
     drafts: HashMap<Address, SharedString>,
     doubtful: HashSet<Address>,
     media: media::Media,
@@ -78,6 +79,7 @@ impl Panel {
             draft_for: self.draft_for.take(),
             new_in: self.new_in.take(),
             text: self.draft.read(cx).value(),
+            carried: self.carried.take(),
             drafts: std::mem::take(&mut self.drafts),
             doubtful: std::mem::take(&mut self.doubtful),
             media: std::mem::take(&mut self.media),
@@ -93,6 +95,7 @@ impl Panel {
         };
         self.draft_for = words.draft_for;
         self.new_in = words.new_in;
+        self.carried = words.carried;
         self.drafts = words.drafts;
         self.doubtful = words.doubtful;
         self.media = words.media;
@@ -108,6 +111,22 @@ impl Panel {
         if words.picked.is_some() {
             self.choose(words.picked, cx);
         }
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+impl Panel {
+    /// Out of a window and into the next.
+    pub(in crate::workspace) fn fixture_moves(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = Moved {
+            words: Some(self.pack(window, cx)),
+            ..Moved::default()
+        };
+        self.unpack(moved, window, cx);
     }
 }
 
