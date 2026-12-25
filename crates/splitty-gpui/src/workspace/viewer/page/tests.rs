@@ -6,13 +6,16 @@ use crate::workspace::{
     command_tests::{model, no_floats, setup, side_by_side},
     hosts::HostGroupTarget,
     popover::{PopoverAnchor, PopoverKind},
+    ports::OpenOrigin,
     Command, Destination, WorkerCommand, Workspace,
 };
 use gpui_kit::{point, px, App, Entity, Modifiers, MouseButton, Pixels, Point, VisualTestContext};
 use splitty_client_core::{
     external_links::WebUrl,
     pages::{Home, Next},
-    ports::{ForwardAction, ForwardOutcome, ForwardResult, ForwardSnapshot},
+    ports::{
+        ForwardAction, ForwardOutcome, ForwardRequest, ForwardResult, ForwardSnapshot, MappingKey,
+    },
     workspace::{SourceId, WindowWorkspace},
 };
 use std::{
@@ -261,6 +264,16 @@ impl Pane<'_> {
     /// The local service has done what `command` asks for, at port `local`,
     /// with the forward `name`.
     fn answer(&mut self, command: &WorkerCommand, local: Option<u16>, name: &str) {
+        self.ends(command, ForwardOutcome::Succeeded, local, Some(name));
+    }
+
+    fn ends(
+        &mut self,
+        command: &WorkerCommand,
+        outcome: ForwardOutcome,
+        local: Option<u16>,
+        name: Option<&str>,
+    ) {
         let Command::ManageForward {
             request_id,
             request,
@@ -269,10 +282,13 @@ impl Pane<'_> {
             panic!("no forward");
         };
         let owner = command.source_token().unwrap();
-        let outcome = ForwardOutcome::Succeeded;
+        let reason = (outcome != ForwardOutcome::Succeeded).then(|| "it is so".into());
         let result =
-            ForwardResult::ui_test_fixture(owner, *request_id, request, outcome, None, local);
-        let result = result.unwrap().ui_test_opened(name);
+            ForwardResult::ui_test_fixture(owner, *request_id, request, outcome, reason, local);
+        let mut result = result.unwrap();
+        if let Some(name) = name {
+            result = result.ui_test_opened(name);
+        }
         self.window.update(|window, cx| {
             self.view
                 .update(cx, |view, cx| view.forward_result(result, window, cx))
@@ -733,6 +749,106 @@ fn a_program_has_to_ask_again_once_the_forward_of_its_port_has_ended() {
         pane.forward(&active(&[(5173, 5174)]));
         pane.open_again(SHOP);
         assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+    });
+}
+
+/// page-panes, Pages That Programs Open: only the opening of a page is a word
+/// for pages, and it counts also while the port is forwarded for the browser.
+#[test]
+fn a_forward_for_the_browser_is_no_word_for_a_page() {
+    for is_wanted in [false, true] {
+        with_page(Some("vm1"), SHOP, |pane| {
+            pane.click("page-open-browser-button");
+            assert_eq!(pane.asked(), [(5173, ForwardAction::Open)]);
+            if is_wanted {
+                pane.click("page-open-button");
+                assert!(pane.asked().is_empty(), "one is under way");
+                assert!(pane.is_shown("page-connecting"));
+            }
+            pane.forward(&active(&[(5173, 5174)]));
+            assert_eq!(pane.is_shown("page-unasked"), !is_wanted);
+            assert_eq!(pane.loaded().len(), usize::from(is_wanted));
+        });
+    }
+}
+
+/// The user opens a page while its port gets rid of what was saved for it.
+#[test]
+fn a_page_gets_its_forward_after_another_action_for_its_port() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, cx| {
+                let port = MappingKey::new("vm1", 5173).unwrap();
+                view.submit_forward(ForwardRequest::forget(port), OpenOrigin::Hosts, cx)
+            })
+        });
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Forget)]);
+        pane.click("page-open-button");
+        assert!(pane.asked().is_empty());
+        pane.forward("[]");
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+        assert!(pane.is_shown("page-connecting"));
+        pane.forward(&active(&[(5173, 5174)]));
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+    });
+}
+
+/// A forward that does not come has a reason, whether the user has opened the
+/// page in its pane or elsewhere. One that has come counts, though something
+/// else has gone wrong with it, as soon as the window can list it.
+#[test]
+fn a_page_says_why_it_has_no_forward() {
+    with_page(Some("vm1"), "http://localhost:3000/", |pane| {
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, cx| {
+                let model = view.model.as_ref().unwrap();
+                let host = model.shown_key().unwrap().source_id();
+                let terminal = view.page_opener(host).unwrap();
+                view.open_page(&terminal, WebUrl::parse(SHOP).unwrap(), cx);
+            })
+        });
+        pane.open_again(SHOP);
+        assert!(pane.is_shown("page-connecting"));
+        let name = Some("5173 to 5174");
+        for (outcome, name) in [
+            (ForwardOutcome::Failed, None),
+            (ForwardOutcome::Uncertain, None),
+            (ForwardOutcome::Partial, name),
+        ] {
+            assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+            let command = pane.open.remove(0);
+            pane.ends(&command, outcome, None, name);
+            for (list, how) in [
+                (Some("[]"), ForwardSnapshot::ui_test_loading as fn(_) -> _),
+                (None, |list| list),
+            ] {
+                pane.takes(list, how);
+                assert_eq!(pane.is_shown("page-no-way"), name.is_none());
+                assert_eq!(pane.is_shown("page-connecting"), name.is_some());
+            }
+            if name.is_none() {
+                pane.click("page-try-button");
+            }
+        }
+        pane.lists(Some(&active(&[(5173, 5174)])));
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+    });
+}
+
+/// The user has opened a page through a forward that is down, and it ends.
+#[test]
+fn a_page_that_waits_for_a_forward_ends_with_it() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        let way = active(&[(5173, 5174)]);
+        pane.forward(&way.replace("up", "down"));
+        pane.click("page-open-button");
+        assert!(pane.asked().is_empty(), "it is there");
+        assert!(pane.is_shown("page-connecting"));
+        pane.forward("[]");
+        assert!(pane.is_shown("page-stopped"));
+        pane.forward(&anew(&way));
+        assert!(pane.is_shown("page-stopped"));
+        assert!(pane.loaded().is_empty());
     });
 }
 

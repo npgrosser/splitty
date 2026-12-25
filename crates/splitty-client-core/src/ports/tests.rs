@@ -181,10 +181,35 @@ mod api_cases {
             .await;
             assert_eq!(result.outcome(), expected);
             assert!(result.eligible_open().is_none());
+            assert!(result.forward().is_none());
             if status == 409 {
                 assert!(result.reason().unwrap().contains("local_port_conflict"));
             }
         }
+    }
+    #[tokio::test]
+    async fn an_answer_names_its_forward_as_the_list_does() {
+        let named = ACTIVE.replacen('{', r#"{"id":"one","#, 1);
+        let mut names = Vec::new();
+        for active in [ACTIVE, &named] {
+            let key = MappingKey::new("vm1", 3000).unwrap();
+            let result = run(
+                vec![(200, active.into(), false)],
+                vec![(
+                    "forward.open",
+                    json!({"body":{"target":"vm1","port":3000,"preserveRestore":true}}),
+                )],
+                ForwardRequest::start(key, None, false, None).unwrap(),
+                None,
+            )
+            .await;
+            assert_eq!(result.outcome(), ForwardOutcome::Succeeded);
+            let listed = serde_json::from_str::<ActiveForward>(active).unwrap();
+            assert_eq!(result.forward(), Some(&id_of(&listed)));
+            names.push(result.forward().cloned().unwrap());
+        }
+        assert_eq!(names[1], "one".into());
+        assert_ne!(names[0], names[1]);
     }
     #[tokio::test]
     async fn remember_failure_preserves_live_mapping_and_unsaved_diagnostic() {

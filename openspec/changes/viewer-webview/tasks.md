@@ -38,7 +38,7 @@
 
 ## 5. Completion
 
-- [ ] 5.1 Independent review by a non-builder from a different model family, with the lead's decisions and one recheck of confirmed blockers.
+- [x] 5.1 Independent review by a non-builder from a different model family, with the lead's decisions and one recheck of confirmed blockers.
   - Review (2026-12-25): GPT-6.3 Astra, effort high, of another model family than the builder. Revision a5b2b074. It read the change, ran 36 targeted tests, which passed, and wrote its own view and unit tests in a copy. It also had the version before read and keep a stored page. Verdict: hold the change. The engines were not at hand.
 
   | Finding | Severity | Decision |
@@ -78,5 +78,14 @@
   | 1. A pane out of view keeps the word when its forward ends before the page is loaded, and uses it for the next forward | high | fixed by a change of the design: the word counts at the click and for one forward, and no pane keeps it (2.5) |
   | 2. The word for a page whose pane is closed before anybody has seen it goes to the next pane of that server | high | the same |
   | 3. Back from a page that waits for its forward takes the word along to the page before | medium | the same |
+
+  - Last recheck (2026-12-25): the same reviewer, on the user's word only (38fccb5e..79d708a7). 40 targeted tests and four of its six own probes passed. Its earlier sequences and a variant of each load nothing and open no forward any more. Verdict: nothing serious is left.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. A click on a page while its port's saved entry is being removed or saved goes nowhere, and the pane says that the forward has ended | medium | fixed: the forward is opened after that action |
+  | 2. A page that is opened while another request for its port remembers the forward, and only that fails, says for a moment that the host cannot be reached | low | fixed: the forward counts as soon as it is there |
+
+  - Every rule for the user's word and for the end of a page was broken on purpose, once each. The tests notice all of them; cases that none had noticed got one.
 
 - [ ] 5.2 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

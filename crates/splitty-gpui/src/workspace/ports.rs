@@ -59,6 +59,12 @@ impl PortFeedback {
     pub(super) fn outcome(&self) -> ForwardOutcome {
         self.outcome
     }
+
+    /// Whether this list of forwards is from after the action.
+    fn is_shown_by(&self, list: &ForwardSnapshot) -> bool {
+        let is_new = !list.is_loading() && list.active_error().is_none();
+        is_new && list.generation() > self.settle_after
+    }
 }
 
 #[derive(Clone)]
@@ -123,13 +129,10 @@ impl PortsView {
         {
             return false;
         }
-        let generation = snapshot.generation();
-        let is_new = !snapshot.is_loading() && snapshot.active_error().is_none();
-        self.snapshot = Some(snapshot);
         self.feedback.retain(|_, feedback| {
-            let is_shown = is_new && generation > feedback.settle_after;
-            feedback.outcome != ForwardOutcome::Succeeded || !is_shown
+            feedback.outcome != ForwardOutcome::Succeeded || !feedback.is_shown_by(&snapshot)
         });
+        self.snapshot = Some(snapshot);
         true
     }
     pub(super) fn rows(&self, model: Option<&WindowWorkspace>) -> Vec<ForwardRow> {
@@ -189,11 +192,17 @@ impl PortsView {
     /// Whether the forward of a port is on its way for a page that the user has
     /// opened, until the list of forwards shows it.
     pub(super) fn opens_page(&self, key: &MappingKey) -> bool {
-        let is_coming = |feedback: &PortFeedback| {
-            let outcomes = [ForwardOutcome::Pending, ForwardOutcome::Succeeded];
-            feedback.for_page && outcomes.contains(&feedback.outcome)
+        let is_shown = |feedback: &PortFeedback| {
+            let list = self.snapshot.as_ref();
+            list.is_some_and(|list| feedback.is_shown_by(list))
         };
-        self.feedback.get(key).is_some_and(is_coming)
+        let is_coming = |feedback: &&PortFeedback| match feedback.outcome {
+            ForwardOutcome::Pending => true,
+            ForwardOutcome::Succeeded | ForwardOutcome::Partial => !is_shown(feedback),
+            _ => false,
+        };
+        let feedback = self.feedback.get(key).filter(is_coming);
+        feedback.is_some_and(|feedback| feedback.for_page)
     }
 
     /// Why the last action for a port has not succeeded.
@@ -1654,9 +1663,12 @@ impl Workspace {
                 })
             };
         }
+        let mut needs_forward = false;
         if let Some(feedback) = self.ports.feedback.get_mut(result.key()) {
             if feedback.for_page {
                 super::viewer::allow_pages_through(result.forward(), cx);
+                let opens = [ForwardAction::Start, ForwardAction::Open];
+                needs_forward = !opens.contains(&result.action());
             }
             feedback.outcome = result.outcome();
             feedback.reason = result.reason().map(str::to_owned);
@@ -1699,6 +1711,13 @@ impl Workspace {
                     input.update(cx, |input, cx| input.set_disabled(false, cx));
                 }
             }
+        }
+        // The user has opened a page while something else happened to its port.
+        if let Some(request) = needs_forward
+            .then(|| ForwardRequest::start(result.key().clone(), None, false, None))
+            .and_then(Result::ok)
+        {
+            self.submit_forward(request, OpenOrigin::Pane, cx);
         }
         cx.notify();
     }
