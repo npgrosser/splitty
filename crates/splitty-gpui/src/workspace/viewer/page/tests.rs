@@ -413,6 +413,14 @@ fn a_page_of_a_host_waits_for_the_user_and_then_for_its_forward() {
         pane.open_again("http://localhost:9000/");
         assert!(pane.is_shown("page-unasked"));
         assert!(pane.asked().is_empty());
+        // So is a server elsewhere, once.
+        pane.open_again("https://example.com/one");
+        assert!(pane.is_shown("page-unasked"));
+        pane.click("page-open-button");
+        pane.open_again("https://example.com/two");
+        let last = pane.loaded().split_off(2);
+        assert_eq!(last, ["https://example.com/one", "https://example.com/two"]);
+        assert!(pane.asked().is_empty());
     });
 }
 
