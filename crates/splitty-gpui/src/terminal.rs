@@ -1,10 +1,12 @@
 //! Native terminal presentation. The service owns the PTY; Ghostty owns VT state.
+mod connection;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod keyboard_tests;
 mod links;
 mod scrollbar;
 mod search;
 mod snapshot;
+pub(crate) use connection::Refused;
 pub(crate) use links::LinkOrigin;
 use splitty_client_core::external_links::WebUrl;
 
@@ -865,6 +867,8 @@ pub struct Terminal {
     /// Complete, but the user is still busy with what is shown.
     replacement: Option<Box<snapshot::Staged>>,
     commands: Box<dyn Fn(Command) -> std::result::Result<(), String>>,
+    link: connection::Link,
+    dims: bool,
     command_error: Option<String>,
     focus: FocusHandle,
     pane_bounds: Bounds<Pixels>,
@@ -977,6 +981,8 @@ impl Terminal {
             snapshot: None,
             replacement: None,
             commands: Box::new(commands),
+            link: connection::Link::default(),
+            dims: false,
             command_error: None,
             focus: cx.focus_handle(),
             pane_bounds: Bounds::default(),
@@ -1181,6 +1187,12 @@ impl Terminal {
         (&self.face, self.metrics.font_size)
     }
 
+    /// What it shows, up to date or not.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(crate) fn ui_test_screen(&mut self) -> Option<crate::terminal_engine::Screen> {
+        self.engine.as_mut()?.screen().ok()
+    }
+
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(crate) fn ui_test_colors(&self) -> TerminalColors {
         self.colors
@@ -1257,6 +1269,7 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8], replay: bool, cx: &mut Context<Self>) {
+        self.start_over(cx);
         let answered = self.feed_replacement(bytes, replay, cx);
         self.bytes += bytes.len();
         let started = Instant::now();
@@ -1526,6 +1539,10 @@ impl Terminal {
 
     fn send(&mut self, command: Command) -> bool {
         let is_input = matches!(&command, Command::Input { .. });
+        // The size goes to the next connection, which has to know it.
+        if self.link == connection::Link::Lost || is_input && self.is_away() {
+            return false;
+        }
         let action = match &command {
             Command::Input { .. } => "Input",
             Command::Resize(..) => "Resize",
@@ -1838,6 +1855,9 @@ impl Terminal {
     /// The user has entered this here, or in a view that shows this terminal.
     fn entered(&mut self, entered: Entered, cx: &mut Context<Self>) {
         self.used = true;
+        if self.refuses_input(cx) {
+            return;
+        }
         if self.inset.is_some() {
             cx.emit(entered);
         } else {
@@ -2063,6 +2083,10 @@ impl Terminal {
             }
         }
         if crate::keys::belongs_to_system(key, crate::keys::platform(cx)) {
+            return;
+        }
+        if self.refuses_input(cx) {
+            cx.stop_propagation();
             return;
         }
         let result = self.current_mut().map(|engine| {
@@ -3803,6 +3827,16 @@ impl Render for Terminal {
                 )
                 .size_full(),
             )
+            .when(self.dims && self.is_away(), |terminal| {
+                let sheet = Hsla::from(rgb(self.colors.background)).opacity(0.45);
+                terminal.child(
+                    div()
+                        .debug_selector(|| "terminal-dimmed".into())
+                        .absolute()
+                        .inset_0()
+                        .bg(sheet),
+                )
+            })
             .when_some(scrollbar, |view, scrollbar| view.child(scrollbar))
             .when_some(scroll_bottom, |view, control| view.child(control))
             .when_some(size_badge, |view, badge| view.child(badge))
@@ -3892,6 +3926,9 @@ impl EntityInputHandler for Terminal {
             return;
         }
         self.composition.clear();
+        if self.refuses_input(cx) {
+            return;
+        }
         let result = self.engine.as_mut().map(Engine::scroll_bottom);
         self.operation(result);
         self.links.cancel();
@@ -4000,8 +4037,8 @@ mod paste_tests {
 #[cfg(all(test, feature = "ui-test-support"))]
 mod presentation_tests {
     use super::{
-        grid_shift, inset_shift, links, Command, LinkOrigin, Marked, PtyGrid, Size, SizeMarker,
-        Terminal, TerminalPresentation,
+        grid_shift, inset_shift, links, Command, LinkOrigin, Marked, PtyGrid, Refused, Size,
+        SizeMarker, Terminal, TerminalPresentation,
     };
     use crate::terminal_engine::{Engine, LinkHit, LinkKind, LinkRun};
     use gpui_kit::{
@@ -4009,7 +4046,11 @@ mod presentation_tests {
         MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, ScrollSource,
         TestAppContext, TouchPhase, VisualTestContext, Window,
     };
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
 
     struct Fixture {
         terminal: Entity<Terminal>,
@@ -4229,6 +4270,140 @@ mod presentation_tests {
                 &commands.borrow()[sent..],
                 [Command::Input { bytes, .. }] if bytes == b"\x1b[1;18R"
             ));
+        });
+    }
+
+    /// The picture of a lost connection stays until the next one has sent the
+    /// whole state. Nothing that is typed meanwhile goes anywhere.
+    #[test]
+    fn a_terminal_keeps_its_picture_and_takes_no_input_until_its_host_is_back() {
+        with_view(|window, view, commands| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            let refused = Rc::new(Cell::new(0));
+            let count = refused.clone();
+            let _refusals = window.update(|_, cx| {
+                cx.subscribe(&terminal, move |_, _: &Refused, _| {
+                    count.set(count.get() + 1);
+                })
+            });
+            let cursor = |window: &mut VisualTestContext| {
+                window.update(|_, cx| {
+                    terminal.update(cx, |terminal, _| {
+                        let cursor = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                        (cursor.col, cursor.row)
+                    })
+                })
+            };
+            let last = cursor(window);
+            let sent = commands.borrow().len();
+            window.update(|_, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    // A state that was on its way never gets complete.
+                    terminal.begin_snapshot(80, 24, false, true);
+                    terminal.lose(cx);
+                    assert!(!terminal.up_to_date());
+                    assert!(!terminal.type_text("typed by a chat", false));
+                    terminal.report_size();
+                });
+            });
+            window.simulate_keystrokes("a enter ctrl-c");
+            window.simulate_input("text");
+            assert_eq!(
+                commands.borrow().len(),
+                sent,
+                "nothing goes to the lost host"
+            );
+            assert_eq!(cursor(window), last);
+            let typed = refused.get();
+            assert!(typed >= 4, "the window learns of each attempt: {typed}");
+
+            let next = Rc::new(RefCell::new(Vec::new()));
+            let new = next.clone();
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    let commands = move |command| {
+                        new.borrow_mut().push(command);
+                        Ok(())
+                    };
+                    terminal.rejoin(commands, cx);
+                    assert!(!terminal.up_to_date());
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                matches!(next.borrow()[..], [Command::Resize(..)]),
+                "the new connection learns the size"
+            );
+            window.simulate_keystrokes("b");
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.begin_snapshot(80, 24, true, false);
+                    terminal.snapshot_chunk(b"the state of now");
+                    assert!(!terminal.up_to_date());
+                    let shown = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                    assert_eq!((shown.col, shown.row), last, "half a state is not shown");
+                    terminal.finish_snapshot(window, cx);
+                    assert!(terminal.up_to_date());
+                });
+            });
+            assert_eq!(cursor(window), (16, 0));
+            assert_eq!(commands.borrow().len(), sent);
+            assert_eq!(next.borrow().len(), 1);
+            window.simulate_keystrokes("enter");
+            assert!(matches!(next.borrow()[1..], [Command::Input { .. }]));
+            assert_eq!(refused.get(), typed + 1);
+        });
+    }
+
+    /// Whoever reads in the history of a terminal keeps the place. What the
+    /// host sends after the return is shown at the end of that.
+    #[test]
+    fn the_state_after_a_reconnect_waits_for_a_reader() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.feed(&b"history\r\n".repeat(200), false, cx);
+                    terminal.engine.as_mut().unwrap().scroll(5).unwrap();
+                    terminal.lose(cx);
+                    terminal.rejoin(|_| Ok(()), cx);
+                    terminal.begin_snapshot(80, 24, true, false);
+                    terminal.snapshot_chunk(b"new");
+                    terminal.finish_snapshot(window, cx);
+                    assert_eq!(terminal.scrollback().unwrap().behind(), 5);
+                    // A chat reads the current state all the same.
+                    assert!(terminal.up_to_date());
+                    assert_eq!(terminal.screen().unwrap().rows[0], "new");
+                    terminal.engine.as_mut().unwrap().scroll(-5).unwrap();
+                    terminal.redraw(cx);
+                });
+                window.draw(cx).clear(cx);
+                terminal.update(cx, |terminal, _| {
+                    assert!(terminal.replacement.is_none());
+                    let cursor = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                    assert_eq!((cursor.col, cursor.row), (3, 0));
+                });
+            });
+        });
+    }
+
+    /// An older host repeats its history as output, which must not follow the
+    /// last picture.
+    #[test]
+    fn a_history_sent_as_output_replaces_the_picture_of_the_lost_connection() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            window.update(|_, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.lose(cx);
+                    terminal.rejoin(|_| Ok(()), cx);
+                    terminal.feed(b"history ", true, cx);
+                    terminal.feed(b"again", true, cx);
+                    let screen = terminal.screen().unwrap();
+                    assert_eq!(screen.rows[0], "history again");
+                    assert!(terminal.up_to_date());
+                });
+            });
         });
     }
 

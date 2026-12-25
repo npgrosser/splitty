@@ -1064,8 +1064,13 @@ fn a_blocked_pane_on_a_host_screen_not_opened_marks_that_screen_and_the_host_gro
             "showing a mark connects and opens nothing"
         );
 
-        // A host that is not connected shows no status.
-        model.disconnect(host).unwrap();
+        // The marks of a host that may come back at any moment stay. One that
+        // is given up shows no status.
+        model.ui_test_reconnecting(host).unwrap();
+        let lost = Box::new(model.clone());
+        deliver(window, &view, Some(Update::Workspace(lost)));
+        window.update(|_, cx| assert!(view.read(cx).source_blocked(host)));
+        model.ui_test_offline(host).unwrap();
         deliver(window, &view, Some(Update::Workspace(Box::new(model))));
         window.update(|_, cx| {
             let workspace = view.read(cx);

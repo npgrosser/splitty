@@ -1,0 +1,213 @@
+//! What a window says where it does not reach a host: a sign over the content
+//! of a Screen, which keeps its place. Most losses end before anybody has to
+//! know about them.
+use super::drawer_ports::{self, HostIndicator};
+use super::*;
+use splitty_client_core::workspace::{OpenedScreenState, Silence, SourceStatus};
+
+/// A loss that is over sooner goes without a word, unless somebody types.
+const PATIENCE: Duration = Duration::from_millis(500);
+
+/// A host whose Screens show what was there before.
+pub(super) struct Away {
+    told: bool,
+    _patience: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Sign {
+    Missing,
+    Reconnecting,
+    Offline,
+    /// The host is there, but what it has cannot be read.
+    Unread,
+    Silent(Silence),
+}
+
+impl Workspace {
+    /// Follow which hosts are away, and which terminals still show what was
+    /// there before.
+    pub(super) fn follow_hosts(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        let mut lost = HashMap::new();
+        for host in model.hosts() {
+            let id = host.action_target().source_id();
+            let open = model.source(id).is_some_and(|s| !s.screens().is_empty());
+            if open && model.execution_token(id).is_none() {
+                lost.insert(id, host.status() == SourceStatus::Offline);
+            }
+        }
+        for view in self.panes.values() {
+            let owner = view.route.source_token();
+            let id = owner.source_id();
+            let away = model.host(id).is_some() && model.execution_token(id) != Some(owner);
+            if away && !view.terminal.read(cx).is_away() {
+                view.terminal.update(cx, |terminal, cx| terminal.lose(cx));
+            }
+        }
+        let shown = self.current_screen_key().map(|key| key.source_id());
+        let behind = self.visible.iter().any(|pane| {
+            let view = self.panes.get(pane);
+            view.is_some_and(|view| view.terminal.read(cx).is_away())
+        });
+        self.away
+            .retain(|id, _| lost.contains_key(id) || behind && shown == Some(*id));
+        for (id, offline) in lost {
+            let away = self.away.entry(id).or_insert_with(|| Away {
+                told: false,
+                _patience: Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PATIENCE).await;
+                    let _ = this.update(cx, |this, cx| this.tell_away(id, cx));
+                })),
+            });
+            away.told |= offline;
+        }
+        for view in self.panes.values() {
+            let away = self.away.get(&view.route.source_token().source_id());
+            let told = away.is_some_and(|away| away.told);
+            if view.terminal.read(cx).dims() != told {
+                let terminal = &view.terminal;
+                terminal.update(cx, |terminal, cx| terminal.set_dims(told, cx));
+            }
+        }
+    }
+
+    /// The host was lost a moment ago, and nobody has been told yet.
+    pub(super) fn is_quietly_away(&self, id: SourceId) -> bool {
+        self.away.get(&id).is_some_and(|away| !away.told)
+    }
+
+    /// The connection of a host as the drawer shows it.
+    pub(super) fn host_indicator(&self, model: &WindowWorkspace, id: SourceId) -> HostIndicator {
+        match drawer_ports::host_indicator(model.host(id)) {
+            HostIndicator::Reconnecting if self.is_quietly_away(id) => HostIndicator::Connected,
+            indicator => indicator,
+        }
+    }
+
+    /// Say that a host is away: after a moment, or at once when something that
+    /// was typed did not arrive.
+    pub(super) fn tell_away(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        let away = self.away.entry(id).or_insert(Away {
+            told: false,
+            _patience: None,
+        });
+        if !std::mem::replace(&mut away.told, true) {
+            self.follow_hosts(cx);
+            cx.notify();
+        }
+    }
+
+    fn host_sign(&self) -> Option<Sign> {
+        let model = self.model.as_ref()?;
+        let key = self.current_screen_key()?;
+        let id = key.source_id();
+        if let Some(silence) = model.silence(id) {
+            return Some(Sign::Silent(silence));
+        }
+        let host = model.host(id)?;
+        let opened = model.opened().into_iter().find(|entry| entry.key() == &key);
+        match host.status() {
+            SourceStatus::Closing => None,
+            SourceStatus::Offline => Some(Sign::Offline),
+            SourceStatus::Ready if host.can_retry_catalog() => Some(Sign::Unread),
+            _ if opened?.state() == OpenedScreenState::Missing => Some(Sign::Missing),
+            _ => (self.away.get(&id)?.told).then_some(Sign::Reconnecting),
+        }
+    }
+
+    /// Whether the shown Screen has no content and waits for none.
+    pub(super) fn waits_for_nothing(&self) -> bool {
+        matches!(self.host_sign(), Some(Sign::Offline | Sign::Unread))
+    }
+
+    /// The sign lies below the tabs and lets everything through to what is
+    /// under it, but for its button.
+    pub(super) fn render_host_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sign = self.host_sign()?;
+        let id = self.current_screen_key()?.source_id();
+        let host = self.model.as_ref()?.host(id);
+        let name = host.map(|host| hosts::display(host.action_target().target()));
+        let name = name.unwrap_or_default();
+        let words = match sign {
+            Sign::Missing => "This Screen is missing on its host. Detach it from Screens.".into(),
+            Sign::Reconnecting => format!("Reconnecting to {name}…"),
+            Sign::Offline => format!("{name} is offline"),
+            Sign::Unread => format!("The Screens of {name} could not be read"),
+            Sign::Silent(Silence::Host) => format!("{name} does not answer"),
+            Sign::Silent(Silence::Service) => "The terminal service does not answer".into(),
+        };
+        let reason = host.and_then(|host| match sign {
+            Sign::Offline => host.diagnostic(),
+            Sign::Unread => host.catalog_error(),
+            _ => None,
+        });
+        let reason = reason.map(|reason| hosts::display(reason.message()));
+        let retry = host.and_then(|host| match sign {
+            Sign::Offline => Some(("Reconnect", host.can_retry(), host.action_target())),
+            Sign::Unread => Some(("Try again", true, host.action_target())),
+            _ => None,
+        });
+        let retry = retry.map(|(label, enabled, target)| (label, enabled, target.clone()));
+        let waits = matches!(sign, Sign::Reconnecting | Sign::Silent(_));
+        let color = rgb(self.appearance.secondary);
+        let sign = menu_style::panel(&self.appearance)
+            .debug_selector(|| "host-sign".into())
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .max_w_full()
+            .px(chrome_rems(12.))
+            .py(chrome_rems(5.))
+            .when(waits, |sign| {
+                sign.child(working::Turning {
+                    size: px(14.),
+                    color: color.into(),
+                })
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(words))
+                    .children(reason.map(|reason| {
+                        div()
+                            .truncate()
+                            .max_w(chrome_rems(420.))
+                            .text_size(chrome_rems(11.))
+                            .text_color(color)
+                            .child(reason)
+                    })),
+            )
+            .children(retry.map(|(label, enabled, target)| {
+                Button::new("host-sign-retry")
+                    .debug_selector(|| "host-sign-retry".into())
+                    .focus_ring(focus_visible(cx))
+                    .xsmall()
+                    .h(chrome_rems(24.))
+                    .label(label)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.host_action(hosts::HostAction::Retry(target.clone()), cx);
+                    }))
+            }));
+        let place = div()
+            .absolute()
+            .top(chrome_rems(self.appearance.tab_height + 8.))
+            .left_0()
+            .right_0()
+            .px(chrome_rems(12.))
+            .flex()
+            .justify_center();
+        let shown = Animation::new(Duration::from_millis(150));
+        let sign = sign.with_animation("host-sign-in", shown, |sign, shown| sign.opacity(shown));
+        Some(place.child(sign).into_any_element())
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests;

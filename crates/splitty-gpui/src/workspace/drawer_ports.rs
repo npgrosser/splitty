@@ -109,7 +109,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let source = group.source_id();
-        let indicator = host_indicator(self.model.as_ref().and_then(|model| model.host(source)));
+        let model = self.model.as_ref();
+        let indicator = model.map_or(HostIndicator::Idle, |m| self.host_indicator(m, source));
         let muted: Hsla = rgb(self.appearance.muted).into();
         let available = self.drawer_host_actions_available();
         let anchor: SharedString = format!("host-{source}").into();

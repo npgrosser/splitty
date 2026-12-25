@@ -5975,6 +5975,11 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         assert!(window.debug_bounds("shell-profile-trigger-slot").is_none());
         assert!(inputs(&press(window, &mut worker, &toggle)).is_empty());
         assert!(window.debug_bounds("agent-panel").is_none());
+        update(window, &view, |workspace, _, cx| {
+            let view = &workspace.panes[&replacement.pane_key()];
+            view.terminal
+                .update(cx, |terminal, cx| terminal.attached(cx));
+        });
         let sent = press(window, &mut worker, "x");
         assert_eq!(inputs(&sent), [b"x".to_vec()]);
         assert!(sent.iter().any(|command| {

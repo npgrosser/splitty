@@ -3187,7 +3187,8 @@ impl Workspace {
                 };
                 let card_muted: Hsla = rgb(on_card(self.appearance.muted)).into();
                 let unreachable = remote
-                    && super::drawer_ports::host_indicator(window_model.host(key.source_id()))
+                    && self
+                        .host_indicator(window_model, key.source_id())
                         .unreachable();
                 let editing = self
                     .rename
@@ -3252,7 +3253,7 @@ impl Workspace {
                     splitty_client_core::workspace::OpenedScreenState::Loading => Some("Loading"),
                     splitty_client_core::workspace::OpenedScreenState::Missing => Some("Missing"),
                     splitty_client_core::workspace::OpenedScreenState::Reconnecting => {
-                        Some("Reconnecting…")
+                        (!self.is_quietly_away(key.source_id())).then_some("Reconnecting…")
                     }
                     splitty_client_core::workspace::OpenedScreenState::Offline => Some("Offline"),
                 };

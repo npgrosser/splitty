@@ -14,6 +14,7 @@ mod empty_page;
 mod file_transfer;
 mod floating;
 mod host_drag;
+mod host_sign;
 mod host_update;
 mod hosts;
 #[cfg(all(test, feature = "ui-test-support"))]
@@ -959,10 +960,8 @@ struct PaneView {
     route: TerminalToken,
     capture: ResizeCapture,
     terminal: Entity<Terminal>,
-    _link_subscription: Subscription,
-    _menu_subscription: Subscription,
-    _paste_subscription: Subscription,
-    _drop_subscription: Subscription,
+    /// They act in the name of `route`.
+    _subscriptions: [Subscription; 5],
     pending_resize: Arc<Mutex<Option<PendingResize>>>,
     marker: bool,
     tail: String,
@@ -1423,6 +1422,8 @@ pub struct Workspace {
     _settings_subscription: Subscription,
     agents: agent::Agents,
     panes: HashMap<PaneKey, PaneView>,
+    /// The hosts whose Screens show what was there before.
+    away: HashMap<SourceId, host_sign::Away>,
     /// The window this view is, among the windows of the application.
     window_id: WindowId,
     /// Whether the window held a Screen since it opened or last emptied.
@@ -2056,6 +2057,7 @@ impl Workspace {
             _settings_subscription: settings_subscription,
             agents: Default::default(),
             panes: HashMap::new(),
+            away: HashMap::new(),
             window_id,
             held_screens: false,
             commands,
@@ -3857,28 +3859,8 @@ impl Workspace {
             screen,
             route_generation: generation,
         };
-        if let Some(view) = self.panes.get_mut(&key) {
-            if view.route == route {
-                if view.capture != capture {
-                    let pending_resize = Arc::new(Mutex::new(None));
-                    let commands = workspace_terminal_commands(
-                        self.commands.clone(),
-                        capture.clone(),
-                        pending_resize.clone(),
-                        self.smoke_terminal_inputs.clone(),
-                        self.smoke_last_input_pane.clone(),
-                    );
-                    view.terminal.update(cx, |terminal, cx| {
-                        terminal.replace_commands(commands);
-                        terminal.invalidate_size_report(cx);
-                    });
-                    view.capture = capture;
-                    view.pending_resize = pending_resize;
-                }
-                return;
-            }
-            view.terminal
-                .update(cx, |terminal, _| terminal.cancel_pointer());
+        if self.panes.get(&key).is_some_and(|v| v.capture == capture) {
+            return;
         }
         let pending_resize = Arc::new(Mutex::new(None));
         let commands = workspace_terminal_commands(
@@ -3888,6 +3870,32 @@ impl Workspace {
             self.smoke_terminal_inputs.clone(),
             self.smoke_last_input_pane.clone(),
         );
+        if let Some(view) = self.panes.get_mut(&key) {
+            if view.route.session_id() == route.session_id() {
+                if view.route == route {
+                    view.terminal.update(cx, |terminal, cx| {
+                        terminal.replace_commands(commands);
+                        terminal.invalidate_size_report(cx);
+                    });
+                } else {
+                    // The same terminal on another connection of its host.
+                    view.terminal
+                        .update(cx, |terminal, cx| terminal.rejoin(commands, cx));
+                    view._subscriptions =
+                        Self::subscribe_terminal(&view.terminal, &route, window, cx);
+                    view.agent_route = Uuid::new_v4().to_string();
+                    view.agent_start = agent::Start::default();
+                    view.route = route.clone();
+                }
+                view.capture = capture;
+                view.pending_resize = pending_resize;
+                let terminal = view.terminal.clone();
+                self.apply_known_pty_size(&route, &terminal, cx);
+                return;
+            }
+            view.terminal
+                .update(cx, |terminal, _| terminal.cancel_pointer());
+        }
         let colors = self.appearance.terminal;
         let terminal_font = self.terminal_font();
         let terminal_scale = self.appearance.zoom.terminal_scale(terminal_font.size);
@@ -3910,42 +3918,7 @@ impl Workspace {
             }
         };
         self.apply_known_pty_size(&route, &terminal, cx);
-        let link_route = route.clone();
-        let link_subscription = cx.subscribe(
-            &terminal,
-            move |this, _, event: &terminal::LinkEvent, cx| {
-                let terminal::LinkEvent::RemoteLoopback(url) = event;
-                this.remote_link(link_route.clone(), url.clone(), cx);
-            },
-        );
-        let menu_route = route.clone();
-        let menu_subscription = cx.subscribe_in(
-            &terminal,
-            window,
-            move |this, terminal, request: &terminal::ContextMenuRequest, window, cx| {
-                this.open_terminal_menu(
-                    menu_route.clone(),
-                    terminal.clone(),
-                    request.clone(),
-                    window,
-                    cx,
-                );
-            },
-        );
-        let paste_route = route.clone();
-        let paste_subscription = cx.subscribe(
-            &terminal,
-            move |this, terminal, event: &terminal::FilePaste, cx| {
-                this.paste_files_into_terminal(paste_route.clone(), terminal, event.0.clone(), cx);
-            },
-        );
-        let drop_route = route.clone();
-        let drop_subscription = cx.subscribe(
-            &terminal,
-            move |this, terminal, event: &terminal::FileDrop, cx| {
-                this.drop_files_into_terminal(drop_route.clone(), terminal, event.0.clone(), cx);
-            },
-        );
+        let subscriptions = Self::subscribe_terminal(&terminal, &route, window, cx);
         let scroll_to_bottom = self.scroll_to_bottom;
         let clipboard_writes = self.clipboard_writes;
         let terminal_opacity = self.appearance.terminal_opacity;
@@ -3981,16 +3954,56 @@ impl Workspace {
                 route,
                 capture,
                 terminal,
-                _link_subscription: link_subscription,
-                _menu_subscription: menu_subscription,
-                _paste_subscription: paste_subscription,
-                _drop_subscription: drop_subscription,
+                _subscriptions: subscriptions,
                 pending_resize,
                 marker: false,
                 tail: String::new(),
             },
         );
     }
+    /// What the window does when something happens in a terminal, in the name
+    /// of its present route.
+    fn subscribe_terminal(
+        terminal: &Entity<Terminal>,
+        route: &TerminalToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 5] {
+        let owned = route.clone();
+        let link = cx.subscribe(terminal, move |this, _, event: &terminal::LinkEvent, cx| {
+            let terminal::LinkEvent::RemoteLoopback(url) = event;
+            this.remote_link(owned.clone(), url.clone(), cx);
+        });
+        let owned = route.clone();
+        let menu = cx.subscribe_in(
+            terminal,
+            window,
+            move |this, terminal, request: &terminal::ContextMenuRequest, window, cx| {
+                let (terminal, request) = (terminal.clone(), request.clone());
+                this.open_terminal_menu(owned.clone(), terminal, request, window, cx);
+            },
+        );
+        let owned = route.clone();
+        let paste = cx.subscribe(
+            terminal,
+            move |this, terminal, event: &terminal::FilePaste, cx| {
+                this.paste_files_into_terminal(owned.clone(), terminal, event.0.clone(), cx);
+            },
+        );
+        let owned = route.clone();
+        let drop = cx.subscribe(
+            terminal,
+            move |this, terminal, event: &terminal::FileDrop, cx| {
+                this.drop_files_into_terminal(owned.clone(), terminal, event.0.clone(), cx);
+            },
+        );
+        let host = route.source_token().source_id();
+        let refused = cx.subscribe(terminal, move |this, _, _: &terminal::Refused, cx| {
+            this.tell_away(host, cx);
+        });
+        [link, menu, paste, drop, refused]
+    }
+
     fn reconcile(
         &mut self,
         window_model: WindowWorkspace,
@@ -4168,7 +4181,8 @@ impl Workspace {
         let mut left = Vec::new();
         self.panes.retain(|pane, view| {
             let retained = *pane == view.route.pane_key()
-                && window_model.contains_terminal_binding(&view.route);
+                && (window_model.contains_terminal_binding(&view.route)
+                    || window_model.successor(&view.route).is_some());
             if !retained {
                 let chat = view.leave(window, cx);
                 left.push((
@@ -4320,6 +4334,7 @@ impl Workspace {
         self.host_update_reconcile(window, cx);
         self.flush_scheme();
         self.sync_visible(cx);
+        self.follow_hosts(cx);
         self.open_agent_tabs(window, cx);
         self.show_moved_agents(window, cx);
         if self.destination == Destination::Screens
@@ -5241,6 +5256,7 @@ impl Workspace {
                     self.host_management_result(result, window, cx);
                 }
                 Update::Viewer(update) => self.viewer_update(update, cx),
+                Update::InputRefused { source } => self.tell_away(source.source_id(), cx),
                 Update::ReviewAnswered(answer) => self.review_answered(answer, cx),
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
                 Update::ViewerReview(update) => self.viewer_reviewed(update, window, cx),
@@ -5489,6 +5505,7 @@ impl Workspace {
                         .collect::<Vec<_>>();
                     for (terminal_view, visible) in views {
                         terminal_view.update(cx, |terminal, cx| {
+                            terminal.attached(cx);
                             if terminal.engine_ready() {
                                 terminal.status = "Attached".into();
                             }
@@ -5603,6 +5620,9 @@ impl Workspace {
             }
         }
         self.expire_file_notices(cx);
+        if !self.away.is_empty() {
+            self.follow_hosts(cx);
+        }
         self.sync_viewers(cx);
         self.sync_pages(window, cx);
         self.sync_web_looks(cx);
@@ -7948,6 +7968,7 @@ impl Render for Workspace {
             );
         let mut content = div().flex().flex_1().min_h_0().min_w_0();
         let mut main_content = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -7955,39 +7976,6 @@ impl Render for Workspace {
             .min_h_0()
             .ml(chrome_rems(reserved_width));
         if let Some(model) = self.selected_model() {
-            if self.is_remote_selected() {
-                if let Some(key) = self.current_screen_key() {
-                    if let Some(entry) = self.model.as_ref().and_then(|model| {
-                        model.opened().into_iter().find(|entry| entry.key() == &key)
-                    }) {
-                        let message = match entry.state() {
-                            splitty_client_core::workspace::OpenedScreenState::Ready => None,
-                            splitty_client_core::workspace::OpenedScreenState::Loading => {
-                                Some("Opening remote Screen…")
-                            }
-                            splitty_client_core::workspace::OpenedScreenState::Missing => {
-                                Some("This Screen is missing on its host. Detach it from Screens.")
-                            }
-                            splitty_client_core::workspace::OpenedScreenState::Reconnecting => {
-                                Some("Reconnecting to the host… Terminal input is paused, and the picture is the last one received.")
-                            }
-                            splitty_client_core::workspace::OpenedScreenState::Offline => Some(
-                                "Host offline. Terminal input is unavailable until reconnection.",
-                            ),
-                        };
-                        if let Some(message) = message {
-                            main_content = main_content.child(
-                                div()
-                                    .px_4()
-                                    .py_2()
-                                    .bg(cx.theme().muted)
-                                    .text_color(cx.theme().foreground)
-                                    .child(message),
-                            );
-                        }
-                    }
-                }
-            }
             if let Some(preview) = self
                 .selected_model()
                 .filter(|_| !self.is_remote_selected())
@@ -8182,9 +8170,11 @@ impl Render for Workspace {
                     );
                 }
             } else {
-                let wait = working::Wait("Loading the Screen…".into());
-                main_content = main_content.child(div().relative().flex_1().child(wait));
+                let waits = !self.waits_for_nothing();
+                let wait = waits.then(|| working::Wait("Loading the Screen…".into()));
+                main_content = main_content.child(div().relative().flex_1().children(wait));
             }
+            main_content = main_content.children(self.render_host_sign(cx));
         } else if self.model.as_ref().is_some_and(|window| {
             window.opened().is_empty() && window.local_source().catalog_initialized()
         }) {

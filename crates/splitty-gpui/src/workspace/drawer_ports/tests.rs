@@ -567,6 +567,15 @@ fn a_reconnecting_hosts_screens_say_so_and_an_offline_hosts_say_offline() {
             })
         });
         draw(window);
+        assert!(
+            !state(window, "Reconnecting…"),
+            "most losses end within a moment"
+        );
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        window.run_until_parked();
+        draw(window);
         assert!(state(window, "Reconnecting…"));
         assert!(!state(window, "Offline"));
 

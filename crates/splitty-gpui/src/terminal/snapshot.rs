@@ -42,12 +42,16 @@ impl Terminal {
     /// just been attached.
     pub(crate) fn up_to_date(&self) -> bool {
         let stage = self.snapshot.as_ref();
-        self.current().is_some() && !stage.is_some_and(|s| s.skipped || s.initial)
+        let lacks = stage.is_some_and(|stage| stage.skipped || stage.initial);
+        self.current().is_some() && !lacks && !self.is_away()
     }
 
     pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool, skipped: bool) {
-        // One that still waits to be shown leaves its reason behind.
-        let skipped = skipped || self.replacement.is_some();
+        // One that still waits to be shown leaves its reason behind. The first
+        // one of another connection replaces the last picture.
+        let rejoins = self.is_away();
+        let initial = initial && !rejoins;
+        let skipped = skipped || rejoins || self.replacement.is_some();
         self.snapshot = match self.stage(Size { cols, rows }, initial, skipped) {
             Ok(stage) => Some(stage),
             Err(error) => {
@@ -76,6 +80,7 @@ impl Terminal {
 
     pub(crate) fn finish_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(stage) = self.snapshot.take() {
+            self.link = connection::Link::Live;
             self.replacement = Some(stage);
             self.settle_replacement(window, cx);
             // Whoever reads `current` learns it, shown or not.

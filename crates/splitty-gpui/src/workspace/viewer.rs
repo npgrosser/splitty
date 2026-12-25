@@ -95,6 +95,22 @@ pub(super) struct ViewerPane {
     running: Option<running::Running>,
 }
 impl ViewerPane {
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn fixture_text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
+    /// The same document on another connection of its host. It is read again
+    /// and changes only if the file has. The lost one answers nothing more.
+    fn rejoin(&mut self, source: SourceToken) {
+        self.source = source;
+        self.reading = false;
+        self.last_read = None;
+        self.asked = None;
+        self.reviewing = None;
+        self.answering = None;
+    }
+
     fn new(source: SourceToken) -> Self {
         Self {
             source,
@@ -387,6 +403,16 @@ impl Workspace {
                 }
             }
         }
+        if let Some(model) = &self.model {
+            for (key, entry) in &mut self.viewers {
+                let source = model.source(key.source_id());
+                let there = source.filter(|s| s.screen_for(key.pane_id()).is_some());
+                let now = there.map(SourceWorkspace::source_token);
+                if let Some(now) = now.filter(|now| *now != entry.source) {
+                    entry.rejoin(now);
+                }
+            }
+        }
         // A pane that left the window takes its document with it.
         let known: Vec<_> = self.viewers.keys().cloned().collect();
         for key in known {
@@ -408,9 +434,6 @@ impl Workspace {
                 .viewers
                 .entry(key.clone())
                 .or_insert_with(|| ViewerPane::new(source));
-            if entry.source != source {
-                *entry = ViewerPane::new(source);
-            }
             let waited = entry.last_read.map(|at| now.saturating_duration_since(at));
             let wanted = match waited {
                 None => true,
