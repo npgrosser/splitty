@@ -584,8 +584,6 @@ struct Pending {
 
 /// Allowed difference between the clocks of this machine and the agent's.
 const CLOCKS: Duration = Duration::from_secs(5);
-/// How long a finished agent may take to record a message.
-const RECORDED: Duration = Duration::from_secs(8);
 /// How long a delivered message keeps its host busy at most.
 const CONFIRMED: Duration = Duration::from_secs(60);
 
@@ -1680,11 +1678,10 @@ impl Panel {
         .detach();
     }
 
-    /// The CLI took the message. If its record never appears here, it belongs
-    /// to a conversation that the terminal no longer shows.
+    /// The CLI took the message, which stays until its record appears. One that
+    /// waits there gets a different label, and later one that nothing has
+    /// confirmed.
     fn expire(&self, id: String, sent: Instant, cx: &mut Context<Self>) {
-        // A message that waits gets a different label, and later one that
-        // nothing has confirmed.
         let waits = chat::QUEUED + Duration::from_millis(50);
         for (after, unconfirmed) in [(waits, false), (CONFIRMED, true)] {
             let id = id.clone();
@@ -1700,27 +1697,6 @@ impl Panel {
             })
             .detach();
         }
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(RECORDED).await;
-            let done = this.update(cx, |this, cx| {
-                let Some(at) = this.pending.iter().position(|p| p.entry.id == id) else {
-                    return true;
-                };
-                // Only a history that was read can say that it is not there.
-                let read = !this.checks() && this.loaded() && this.frame.problem.is_none();
-                let readable = read && this.frame.selected().is_some_and(|s| s.can_read);
-                if this.active() || this.stage() != Stage::Chat || !readable {
-                    return false;
-                }
-                this.pending.remove(at);
-                cx.notify();
-                true
-            });
-            if done.unwrap_or(true) {
-                break;
-            }
-        })
-        .detach();
     }
 
     /// A placeholder until the CLI has recorded the first message, and while

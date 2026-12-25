@@ -3001,19 +3001,34 @@ fn a_chat_that_returns_sends_only_after_the_check() {
 }
 
 /// No history shows a message whose conversation nobody knows, or whose history
-/// cannot be read. Its host is not needed for ever because of that.
+/// cannot be read, and one that can may lack it. The message stays, and its
+/// host is not needed for ever because of it.
 #[test]
 fn a_chat_rests_although_nothing_confirms_its_message() {
-    for known in [false, true] {
+    for history in ["unknown", "not readable", "without it"] {
         with_view(|window, view| {
             window.update(|_, cx| cx.set_reduce_motion(true));
             let mut chat = Chat::open(window, &view);
-            chat.answer(window, |frame| {
-                if known {
-                    frame.problem = Some("History unavailable".into());
-                } else {
+            let says_hi = |frame: &mut Frame, id: &str| {
+                let mut entry = agentctl_protocol::Entry::new(
+                    id,
+                    frame.sessions[0].address.clone(),
+                    agentctl_protocol::Author::new(agentctl_protocol::AuthorKind::Human, true),
+                    "hi",
+                );
+                entry.role = Some(agentctl_protocol::ConversationRole::User);
+                frame.entries.push(entry);
+            };
+            chat.answer(window, |frame| match history {
+                "unknown" => {
                     nameless(frame);
                     frame.shown = Some(Shown::Unclear);
+                }
+                "not readable" => frame.problem = Some("History unavailable".into()),
+                _ => {
+                    found(frame);
+                    // The same words from before are not this message.
+                    says_hi(frame, "early");
                 }
             });
             pass(window, 2100);
@@ -3022,7 +3037,7 @@ fn a_chat_rests_although_nothing_confirms_its_message() {
             assert_eq!(chat.cli.sent, ["hi"]);
             let unconfirmed = |window: &mut VisualTestContext| {
                 let says = "agent-message-Sent, but the history has not confirmed it";
-                assert!(window.debug_bounds("agent-pending").is_some(), "{known}");
+                assert!(window.debug_bounds("agent-pending").is_some(), "{history}");
                 window.debug_bounds(says).is_some()
             };
             assert!(!unconfirmed(window));
@@ -3039,15 +3054,7 @@ fn a_chat_rests_although_nothing_confirms_its_message() {
             chat.answer(window, |frame| {
                 found(frame);
                 frame.problem = None;
-                let mut entry = agentctl_protocol::Entry::new(
-                    "late",
-                    frame.sessions[0].address.clone(),
-                    agentctl_protocol::Author::new(agentctl_protocol::AuthorKind::Human, true),
-                    "hi",
-                );
-                entry.role = Some(agentctl_protocol::ConversationRole::User);
-                entry.at = Some("2100-01-01T00:00:00Z".into());
-                frame.entries.push(entry);
+                says_hi(frame, "late");
             });
             assert!(window.debug_bounds("agent-pending").is_none());
         });
