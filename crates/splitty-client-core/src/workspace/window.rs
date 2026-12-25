@@ -445,6 +445,12 @@ impl WindowWorkspace {
         self.source(route.source_token().source_id())
             .is_some_and(|source| source.contains_terminal_binding(route))
     }
+    /// The same terminal on a later connection of its host.
+    pub fn successor(&self, route: &TerminalToken) -> Option<TerminalToken> {
+        let source = self.source(route.source_token().source_id())?;
+        let next = source.terminal_token(route.pane_id())?;
+        (next != *route && next.session_id() == route.session_id()).then_some(next)
+    }
     /// Validate a displayed retained terminal for local presentation intent. This
     /// deliberately grants no input, transport, or structural command authority.
     pub fn validate_terminal_focus(
@@ -710,6 +716,14 @@ impl WindowWorkspace {
     pub(crate) fn presented(&self) -> Self {
         let mut shown = self.clone();
         for source in &mut shown.remotes {
+            // Whether a lost host is opened again shows once its connection
+            // is cleaned up. Until then it does not count as given up.
+            let state = &mut source.presentation;
+            let ends = state.status == SourceStatus::Offline && !state.retry_available;
+            let picture = source.workspace.as_ref().filter(|w| w.shows_a_screen());
+            if ends && state.update_state == HostUpdateState::Idle && picture.is_some() {
+                state.status = SourceStatus::Reconnecting;
+            }
             let Some(mut last) = source.last.take() else {
                 continue;
             };
@@ -729,6 +743,16 @@ impl WindowWorkspace {
     /// Release failed setup admission only after its retained future and owned
     /// cleanup have finished. A Closing entry remains reserved until finish_close.
     pub fn finish_attempt(&mut self, id: SourceId) -> io::Result<()> {
+        let source = self.attempt_finished(id)?;
+        source.presentation.retry_available = true;
+        // Nobody tells any more what its programs do.
+        let last = source.last.as_deref_mut();
+        for workspace in source.workspace.iter_mut().chain(last) {
+            workspace.clear_program_status();
+        }
+        Ok(())
+    }
+    fn attempt_finished(&mut self, id: SourceId) -> io::Result<&mut RemoteSource> {
         let source = self
             .remotes
             .iter_mut()
@@ -738,8 +762,7 @@ impl WindowWorkspace {
             return Err(invalid("host setup has not failed"));
         }
         source.opening = false;
-        source.presentation.retry_available = true;
-        Ok(())
+        Ok(source)
     }
     /// Revoke execution while retaining the last observed presentation.
     pub fn disconnect(&mut self, id: SourceId) -> io::Result<()> {
@@ -757,7 +780,6 @@ impl WindowWorkspace {
             workspace.ready = false;
             workspace.remote_creation_lost();
             workspace.clear_port_observation();
-            workspace.clear_program_status();
         }
         Ok(())
     }
@@ -768,12 +790,7 @@ impl WindowWorkspace {
     /// A recovery wait owns demand, but no preparation slot. Only the runtime
     /// calls this after observing cleanup of the preceding attempt.
     pub(crate) fn wait_recovery(&mut self, id: SourceId) -> io::Result<()> {
-        self.finish_attempt(id)?;
-        let source = self
-            .remotes
-            .iter_mut()
-            .find(|source| source.id == id)
-            .unwrap();
+        let source = self.attempt_finished(id)?;
         source.presentation.status = SourceStatus::Reconnecting;
         source.presentation.retry_available = false;
         Ok(())

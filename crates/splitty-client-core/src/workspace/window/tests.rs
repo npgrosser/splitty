@@ -1179,6 +1179,33 @@ fn a_host_that_is_reached_again_keeps_its_last_picture_until_the_new_one_is_comp
     assert!(!window.show_current(id), "there is nothing left to replace");
 }
 
+/// While a host may come back at any moment, nothing on its Screens changes,
+/// and neither do the signs of what its programs did.
+#[test]
+fn a_lost_host_is_offline_only_once_it_is_given_up() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let (id, _) = host_with(&mut window, &["a"]);
+    let working = json!({"type":"program_status.changed","sessionId":"s-a","paneId":"p-a",
+        "screenId":"a","status":{"program":"claude-code","state":"working","updatedAt":1}});
+    assert!(window.ui_test_program_status(id, &working).unwrap());
+    let seen = |window: &WindowWorkspace| {
+        let shown = window.presented();
+        let status = shown.source(id).unwrap().pane_program_status("p-a");
+        (shown.source_status(id).unwrap(), status.is_some())
+    };
+    assert_eq!(seen(&window), (SourceStatus::Ready, true));
+    window.disconnect(id).unwrap();
+    assert_eq!(seen(&window), (SourceStatus::Reconnecting, true));
+    window.wait_recovery(id).unwrap();
+    window.recover(id).unwrap();
+    assert_eq!(seen(&window), (SourceStatus::Reconnecting, true));
+    reach(&mut window, id);
+    assert_eq!(seen(&window), (SourceStatus::Reconnecting, true));
+    window.disconnect(id).unwrap();
+    window.finish_attempt(id).unwrap();
+    assert_eq!(seen(&window), (SourceStatus::Offline, false));
+}
+
 #[test]
 fn the_last_picture_of_a_host_follows_what_its_user_opens_closes_and_shows() {
     let mut window = WindowWorkspace::new(Uuid::new_v4());

@@ -346,12 +346,17 @@ impl WindowWorkspace {
         Ok(keys)
     }
 
-    /// What the worker does for another window of the client.
-    #[doc(hidden)]
     /// The host's connection dropped and is being opened again.
+    #[doc(hidden)]
     pub fn ui_test_reconnecting(&mut self, id: SourceId) -> io::Result<()> {
         self.disconnect(id)?;
         self.wait_recovery(id)
+    }
+    /// A host that is being opened again was not reached.
+    #[doc(hidden)]
+    pub fn ui_test_offline(&mut self, id: SourceId) -> io::Result<()> {
+        self.disconnect(id)?;
+        self.finish_attempt(id)
     }
     /// A lost host is connected again. Its Screens have not arrived yet.
     #[doc(hidden)]
@@ -367,6 +372,74 @@ impl WindowWorkspace {
         }
         Ok(owner)
     }
+    /// The Screens of a host that is connected again, each with the panes that
+    /// it has now, see `ui_test_tabs`.
+    #[doc(hidden)]
+    pub fn ui_test_returned(
+        &mut self,
+        id: SourceId,
+        screens: &[(&str, &[&str])],
+    ) -> io::Result<()> {
+        let ids: Vec<_> = screens.iter().map(|(screen, _)| *screen).collect();
+        self.ui_test_remote_catalog(id, &ids)?;
+        for (screen, panes) in screens {
+            self.ui_test_tabs(id, screen, panes)?;
+        }
+        self.screens_complete(id)
+    }
+    fn screens_complete(&mut self, id: SourceId) -> io::Result<()> {
+        let action = self.host(id).map(|host| host.action_target().clone());
+        let host = action.and_then(|action| self.host_mut(&action));
+        host.ok_or_else(|| invalid("fixture host missing"))?.catalog = CatalogState::Ready;
+        self.show_current(id);
+        Ok(())
+    }
+    /// One tab group with a running terminal per pane: on the session `s-<pane>`
+    /// or the one that is named after it, as in `p0=s-other`.
+    #[doc(hidden)]
+    pub fn ui_test_tabs(&mut self, id: SourceId, screen: &str, panes: &[&str]) -> io::Result<()> {
+        let source = self.source_mut(id);
+        let mut source = source.ok_or_else(|| invalid("fixture source missing"))?;
+        let connection = source.connection_id();
+        let named = panes.iter().map(|pane| match pane.split_once('=') {
+            Some((pane, session)) => (pane.to_owned(), session.to_owned()),
+            None => ((*pane).to_owned(), format!("s-{pane}")),
+        });
+        let named: Vec<(String, String)> = named.collect();
+        let ids: Vec<_> = named.iter().map(|(pane, _)| pane).collect();
+        let entry = |(pane, session): &(String, String)| {
+            let entry = json!({"id": pane, "sessionId": session});
+            (pane.clone(), entry)
+        };
+        let entries: serde_json::Map<_, _> = named.iter().map(entry).collect();
+        let running = |(_, session): &(String, String)| {
+            let entry = json!({"id": session, "status": "running"});
+            (session.clone(), entry)
+        };
+        let sessions: serde_json::Map<_, _> = named.iter().map(running).collect();
+        source.apply_snapshot(
+            connection,
+            &json!({"type":"mux.screen_snapshot","screen":{
+                "id":screen,"revision":3,
+                "root":{"type":"slot","id":format!("slot-{screen}"),
+                    "paneIds":ids,"activePaneId":ids.first()},
+                "panes":entries,"sessions":sessions
+            }}),
+        )?;
+        for (_, session) in &named {
+            source.attach_with_pid(connection, session, None);
+        }
+        Ok(())
+    }
+    #[doc(hidden)]
+    pub fn ui_test_silent(&mut self, id: SourceId, silent: bool) {
+        let action = self.host(id).map(|host| host.action_target().clone());
+        if let Some(host) = action.and_then(|action| self.host_mut(&action)) {
+            host.silent = silent;
+        }
+    }
+    /// What the worker does for another window of the client.
+    #[doc(hidden)]
     pub fn ui_test_open_window(&mut self, id: WindowId) -> io::Result<()> {
         self.open_window(id)
     }
@@ -542,10 +615,25 @@ impl WindowWorkspace {
         target: &str,
     ) -> io::Result<(ScreenKey, TerminalToken)> {
         let (key, terminal) = self.ui_test_remote_terminal_fixture(target)?;
-        let id = terminal.source_token().source_id();
-        let connection = terminal.source_token().connection_id();
+        self.viewer_beside_a_terminal(terminal.source_token().source_id())?;
+        Ok((key, terminal))
+    }
+
+    /// The same Screen once its host is connected again.
+    #[doc(hidden)]
+    pub fn ui_test_viewer_returned(&mut self, id: SourceId) -> io::Result<()> {
+        self.ui_test_remote_catalog(id, &["work"])?;
+        self.viewer_beside_a_terminal(id)?;
+        self.screens_complete(id)
+    }
+
+    fn viewer_beside_a_terminal(&mut self, id: SourceId) -> io::Result<()> {
+        let mut source = self
+            .source_mut(id)
+            .ok_or_else(|| invalid("remote fixture source missing"))?;
+        let connection = source.connection_id();
         let event = json!({"type":"mux.screen_snapshot","screen":{
-            "id":"work","revision":2,
+            "id":"work","revision":4,
             "root":{"type":"slot","id":"slot","paneIds":["p0","v1"],"activePaneId":"p0"},
             "panes":{
                 "p0":{"id":"p0","sessionId":"s-p0"},
@@ -556,9 +644,7 @@ impl WindowWorkspace {
             },
             "sessions":{"s-p0":{"id":"s-p0","status":"running"}}
         }});
-        self.source_mut(id)
-            .ok_or_else(|| invalid("remote fixture source missing"))?
-            .apply_snapshot(connection, &event)?;
-        Ok((key, terminal))
+        source.apply_snapshot(connection, &event)?;
+        Ok(())
     }
 }

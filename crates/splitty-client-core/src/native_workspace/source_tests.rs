@@ -141,15 +141,22 @@ async fn foreign_source_envelopes_cannot_create_split_select_input_or_enqueue_se
         .unwrap();
     let mut output = Vec::new();
     let mut rejected = 0;
+    let mut refused = 0;
     let mut zoom_rejected = false;
     let mut settings_rejected = false;
-    while rejected < 6
+    // The focus is the window's own matter and leaves nothing behind.
+    while rejected < 3
+        || refused < 2
         || !zoom_rejected
         || !settings_rejected
         || !output.windows(12).any(|part| part == b"SOURCE_ALIVE")
     {
         match next(&mut updates).await {
             Update::Status(reason) if reason.contains("source connection") => rejected += 1,
+            Update::InputRefused { source } => {
+                assert_ne!(source, foreign_owner);
+                refused += 1;
+            }
             Update::SettingsWrite(result) if result.request_id() == settings_request => {
                 assert!(matches!(
                     result.outcome(),

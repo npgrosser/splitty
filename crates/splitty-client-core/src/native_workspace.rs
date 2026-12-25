@@ -562,6 +562,10 @@ pub enum Update {
     /// The SSH questions the local service waits on, in full, whenever they
     /// change; empty once they cannot be read any more.
     SshPrompts(Arc<Vec<SshPrompt>>),
+    /// Something typed met a connection that has just ended.
+    InputRefused {
+        source: SourceToken,
+    },
     /// The answer to a `ReadViewer`.
     Viewer(ViewerUpdate),
     /// The answer to an `AnswerReview`.
@@ -670,6 +674,27 @@ fn validate_command_target(model: &SourceWorkspace, command: &CommandKind) -> st
         _ => {}
     }
     Ok(())
+}
+
+/// What is left of a command whose connection has just ended. What a window
+/// sends by itself goes out again on the next one.
+fn outdated_command(
+    source: Option<SourceToken>,
+    command: &CommandKind,
+    reason: String,
+) -> Option<Update> {
+    match command {
+        CommandKind::Input { route, .. } => Some(Update::InputRefused {
+            source: route.source_token(),
+        }),
+        CommandKind::ResizePane { .. }
+        | CommandKind::TakeOverSize { .. }
+        | CommandKind::Visible { .. }
+        | CommandKind::Focus { .. }
+        | CommandKind::ReadViewer { .. }
+        | CommandKind::AnchorViewer { .. } => None,
+        _ => Some(rejected_command(source, command, reason)),
+    }
 }
 
 fn rejected_command(source: Option<SourceToken>, command: &CommandKind, reason: String) -> Update {
@@ -1885,7 +1910,7 @@ async fn run_service_with_presence(
                             .and_then(|()| window.focus_terminal(screen, route));
                         match result {
                             Ok(_) => publish_model(&updates,&mut window,&stop).await?,
-                            Err(error) => publish(&updates,rejected_command(command.source,&command.kind,error.to_string()),&stop).await?,
+                            Err(error) => if let Some(update) = outdated_command(command.source,&command.kind,error.to_string()) { publish(&updates,update,&stop).await?; },
                         }
                         continue;
                     }
@@ -1896,7 +1921,7 @@ async fn run_service_with_presence(
                         }
                     }
                     if let Err(error) = validate_worker_command_source(&window, &command) {
-                        publish(&updates,rejected_command(command.source,&command.kind,error.to_string()),&stop).await?;
+                        if let Some(update) = outdated_command(command.source,&command.kind,error.to_string()) { publish(&updates,update,&stop).await?; }
                         if let CommandKind::OpenWindow {window:opened,..} = command.kind {
                             publish_to(&updates,opened,Update::WindowClosed {window:opened},&stop).await?;
                         }
