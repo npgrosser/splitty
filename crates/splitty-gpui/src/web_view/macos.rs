@@ -266,6 +266,13 @@ impl Shown {
         }
     }
 
+    /// Takes over what holds for the page, which stays.
+    pub(super) fn set_site(&self, site: &Site) {
+        if let Delegate::Page(guide) = &self.delegate {
+            guide.set_site(site);
+        }
+    }
+
     pub(super) fn go(&self, to: Go) {
         let failed = match &self.delegate {
             Delegate::Page(guide) => guide.failed_request(),

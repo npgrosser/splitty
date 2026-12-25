@@ -44,6 +44,8 @@ pub(super) struct Visit {
     site: RefCell<Site>,
     /// Where it goes or has gone last, and whether nothing has answered there.
     target: RefCell<String>,
+    /// Where it wanted to go last and may not.
+    refused: RefCell<Option<String>>,
     has_failed: Cell<bool>,
     is_loading: Cell<bool>,
     pub(super) reports: Reports,
@@ -54,6 +56,7 @@ impl Visit {
         Self {
             target: RefCell::new(site.address.as_str().to_owned()),
             site: RefCell::new(site),
+            refused: RefCell::default(),
             has_failed: Cell::new(false),
             is_loading: Cell::new(false),
             reports,
@@ -67,6 +70,10 @@ impl Visit {
 
     pub(super) fn replace(&self, site: &Site) {
         self.target.replace(site.address.as_str().to_owned());
+        self.set_site(site);
+    }
+
+    pub(super) fn set_site(&self, site: &Site) {
         self.site.replace(site.clone());
     }
 
@@ -124,6 +131,7 @@ impl Shown {
     pub(super) fn follow_page(&self, visit: &Rc<Visit>) -> WinResult<()> {
         self.set_up_page()?;
         self.follow_loading(visit)?;
+        self.answer_what_is_refused(visit)?;
         self.refuse_what_leaves(visit)
     }
 
@@ -159,9 +167,16 @@ impl Shown {
                     let address = text(|value| args.Uri(value)).unwrap_or_default();
                     let next = known.site.borrow().home.next(&address);
                     if next != Next::Load {
+                        known.refused.replace(Some(address));
                         args.SetCancel(true)?;
                         if let Next::Host(address) = next {
-                            known.event(PageEvent::Leads(address));
+                            // The engine counts what the app has it load as the
+                            // user's own, and with it where that leads on.
+                            let (mut is_users, mut is_redirected) = Default::default();
+                            args.IsUserInitiated(&mut is_users)?;
+                            args.IsRedirected(&mut is_redirected)?;
+                            let by_click = is_users.as_bool() && !is_redirected.as_bool();
+                            known.event(PageEvent::Leads { address, by_click });
                         }
                         return Ok(());
                     }
@@ -240,6 +255,42 @@ impl Shown {
             engine.add_DocumentTitleChanged(
                 &DocumentTitleChangedEventHandler::create(Box::new(move |engine, _| {
                     engine.map_or(Ok(()), |engine| known.report(&engine))
+                })),
+                &mut token,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The engine asks a server for a page already while the app decides about
+    /// it, and with the page's cookies. So whatever listens at an address that
+    /// the app has refused would still hear of it.
+    fn answer_what_is_refused(&self, visit: &Rc<Visit>) -> WinResult<()> {
+        let mut token = 0;
+        // SAFETY: called on the engine's thread.
+        unsafe {
+            let engine = self.surface.engine.cast::<ICoreWebView2_22>()?;
+            engine.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                ::windows::core::w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+            )?;
+            let known = visit.clone();
+            let environment = engine.Environment()?;
+            engine.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let address = text(|value| args.Request()?.Uri(value))?;
+                    let mut refused = known.refused.borrow_mut();
+                    if refused.take_if(|refused| *refused == address).is_none() {
+                        return Ok(());
+                    }
+                    args.SetResponse(&environment.CreateWebResourceResponse(
+                        None,
+                        204,
+                        ::windows::core::w!("No Content"),
+                        ::windows::core::w!(""),
+                    )?)
                 })),
                 &mut token,
             )?;

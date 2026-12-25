@@ -115,8 +115,10 @@ pub(crate) enum PageEvent {
     Changed,
     /// Its server has answered, or has not.
     Answers(bool),
-    /// It goes to an address of its host that this way does not lead to.
-    Leads(WebUrl),
+    /// It goes to an address of its host that no way leads to at present. The
+    /// user may have clicked there; else it goes there by itself, or that is
+    /// not known.
+    Leads { address: WebUrl, by_click: bool },
     /// The user has clicked what asks for a window of its own.
     AsksForWindow(String),
     /// It wanted to save a file, which it may not.
@@ -388,6 +390,24 @@ impl WebView {
         &self.page
     }
 
+    /// Where the engine has loaded the page from, or is to.
+    pub(crate) fn address(&self) -> &str {
+        match &self.content {
+            Content::Page(site) if self.page.address.is_empty() => site.address.as_str(),
+            _ => &self.page.address,
+        }
+    }
+
+    /// Lets a page stay as it is, though the ways to its host are others now.
+    pub(crate) fn set_home(&mut self, home: Home) {
+        if let Content::Page(site) = &mut self.content {
+            site.home = home;
+            if let State::Running { page, .. } = &self.state {
+                page.set_site(site);
+            }
+        }
+    }
+
     pub(crate) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         if self.look == look {
             return;
@@ -401,11 +421,10 @@ impl WebView {
 
     /// Runs the document, or loads the page, from its beginning.
     pub(crate) fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Content::Page(site) = &mut self.content {
-            // Where the user had come to.
-            if let Some(address) = WebUrl::parse(&self.page.address) {
-                site.address = address;
-            }
+        // Where the user had come to.
+        let address = WebUrl::parse(self.address());
+        if let (Content::Page(site), Some(address)) = (&mut self.content, address) {
+            site.address = address;
             self.page = PageState::default();
         }
         self.start(window, cx);

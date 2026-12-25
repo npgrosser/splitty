@@ -626,6 +626,13 @@ impl Shown {
         }
     }
 
+    /// Takes over what holds for the page, which stays.
+    pub(super) fn set_site(&self, site: &Site) {
+        if let Shows::Page(visit) = &self.surface.shows {
+            visit.set_site(site);
+        }
+    }
+
     pub(super) fn go(&self, to: Go) {
         let (engine, shows) = (&self.surface.engine, &self.surface.shows);
         // SAFETY: called on the engine's thread, like all of it.

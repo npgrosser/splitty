@@ -166,7 +166,7 @@ impl Workspace {
     /// leaves the keyboard with the window.
     pub(in crate::workspace) fn settle_web_keyboard(&self, window: &mut Window, cx: &mut App) {
         let Some(view) = self.focused_web_view(cx) else {
-            return;
+            return self.take_keyboard_from_covered_page(window, cx);
         };
         if self.uses_keys(cx) {
             if view.read(cx).has_keyboard(window, cx) {

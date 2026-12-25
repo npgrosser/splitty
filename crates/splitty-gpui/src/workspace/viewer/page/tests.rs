@@ -8,12 +8,12 @@ use crate::workspace::{
     popover::{PopoverAnchor, PopoverKind},
     Command, Destination, WorkerCommand, Workspace,
 };
-use gpui_kit::{point, px, Entity, Modifiers, MouseButton, Pixels, Point, VisualTestContext};
+use gpui_kit::{point, px, App, Entity, Modifiers, MouseButton, Pixels, Point, VisualTestContext};
 use splitty_client_core::{
     external_links::WebUrl,
-    pages::Home,
+    pages::{Home, Next},
     ports::{ForwardAction, ForwardOutcome, ForwardResult, ForwardSnapshot},
-    workspace::WindowWorkspace,
+    workspace::{SourceId, WindowWorkspace},
 };
 use std::{
     rc::Rc,
@@ -331,57 +331,125 @@ fn a_page_of_a_host_waits_for_the_user_and_then_for_its_forward() {
     });
 }
 
-/// page-panes, The Address Belongs To The Pane's Machine: the page follows its
-/// forward, and has another one opened only when it needs its server.
+/// page-panes, The Address Belongs To The Pane's Machine (The forward is
+/// stopped): from then on anything can listen at its local port.
 #[test]
-fn a_page_moves_with_its_forward_and_stays_without_it() {
+fn a_page_lives_as_long_as_its_forward() {
     with_page(Some("vm1"), SHOP, |pane| {
         pane.click("page-open-button");
-        pane.forward(&active(&[(5173, 5173)]));
+        let way = active(&[(5173, 5173)]);
+        pane.forward(&way);
         pane.engine().show();
         pane.engine()
             .change(state("http://localhost:5173/cart", ""));
         pane.draw();
         pane.asked();
 
-        pane.forward("[]");
-        assert_eq!(pane.loaded(), [SHOP], "it stays");
-        assert!(pane.asked().is_empty());
+        // It is built anew on the same port.
+        pane.forward(&way.replace("up", "down"));
+        assert_eq!(pane.loaded(), [SHOP]);
+        // Another one has taken its place.
         pane.forward(&active(&[(5173, 6000)]));
-        assert_eq!(pane.loaded(), [SHOP, "http://localhost:6000/cart"]);
+        assert_eq!(pane.loaded(), ["http://localhost:6000/cart"]);
+        assert!(pane.asked().is_empty());
 
         pane.forward("[]");
-        pane.happens(PageEvent::Answers(false));
-        pane.let_wait_pass();
+        assert!(Document::all().is_empty());
+        assert!(pane.is_shown("page-stopped"));
+        assert!(pane.asked().is_empty(), "the user has stopped it");
+        pane.open_again(SHOP);
+        assert!(pane.is_shown("page-stopped"), "and a program is not enough");
+        assert!(pane.asked().is_empty());
+        pane.click("page-open-button");
         assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
-        pane.let_wait_pass();
-        assert!(pane.asked().is_empty(), "once");
         pane.forward("[]");
-        assert!(pane.asked().is_empty(), "also where that has not helped");
-        pane.click("page-try-button");
-        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+        assert!(
+            pane.asked().is_empty(),
+            "once, also where it has not helped"
+        );
+        pane.forward(&way);
+        assert_eq!(pane.loaded(), [SHOP]);
+
+        // Also where nobody looks.
+        pane.window.update(|_, cx| {
+            pane.view
+                .update(cx, |view, _| view.destination = Destination::Settings)
+        });
+        pane.forward("[]");
+        assert!(Document::all().is_empty());
     });
 }
 
-/// page-panes, The Address Belongs To The Pane's Machine: a page stays while its
-/// host is away, and goes with its pane.
+/// What the page has come from before is no longer at hand either.
+#[test]
+fn a_page_does_not_go_back_through_a_forward_that_has_ended() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        let address = WebUrl::parse("http://localhost:8080/docs").unwrap();
+        let by_click = true;
+        pane.happens(PageEvent::Leads { address, by_click });
+        pane.forward(&active(&[(5173, 5173), (8080, 8080)]));
+        pane.engine()
+            .change(state("http://localhost:8080/docs", "The docs"));
+        pane.draw();
+        let next = |pane: &mut Pane| {
+            let site = pane.engine().site.borrow().clone().unwrap();
+            site.home.next(SHOP)
+        };
+        assert_eq!(next(pane), Next::Load);
+        pane.forward(&active(&[(8080, 8080)]));
+        assert_eq!(next(pane), Next::Host(WebUrl::parse(SHOP).unwrap()));
+        assert_eq!(pane.loaded().len(), 2, "the docs stay");
+        assert_eq!(pane.field(), "http://localhost:8080/docs");
+    });
+}
+
+/// page-panes, Page Controls (The host comes back): a page stays while its host
+/// is away, and goes with its pane.
 #[test]
 fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
     with_page(Some("vm1"), SHOP, |pane| {
         pane.click("page-open-button");
         pane.forward(&active(&[(5173, 5173)]));
-        pane.engine().show();
-        pane.draw();
+        let engine = pane.engine();
+        let step = |pane: &mut Pane, step: &dyn Fn(&mut WindowWorkspace, SourceId)| {
+            pane.window.update(|_, cx| {
+                pane.view.update(cx, |view, cx| {
+                    let model = view.model.as_mut().unwrap();
+                    let host = model.shown_key().unwrap().source_id();
+                    step(model, host);
+                    cx.notify();
+                })
+            });
+            pane.draw();
+            assert!(Rc::ptr_eq(&pane.engine(), &engine));
+            assert_eq!(pane.loaded(), [SHOP]);
+            assert!(pane.asked().is_empty());
+        };
+        step(pane, &|model, host| {
+            model.ui_test_reconnecting(host).unwrap()
+        });
+        step(pane, &|model, host| {
+            model.ui_test_reached(host).unwrap();
+        });
+        step(pane, &|model, _| record(model, 3, SHOP));
+
+        // The pane was closed, and another one has got its name.
         pane.window.update(|_, cx| {
             pane.view.update(cx, |view, cx| {
                 let model = view.model.as_mut().unwrap();
                 let host = model.shown_key().unwrap().source_id();
                 model.ui_test_reconnecting(host).unwrap();
+                model.ui_test_reached(host).unwrap();
+                record(model, 1, "http://localhost:9000/");
                 cx.notify();
             })
         });
         pane.draw();
-        assert_eq!(pane.loaded(), [SHOP]);
+        assert!(Document::all().is_empty());
+        assert!(pane.is_shown("page-unasked"));
+        assert_eq!(pane.field(), "http://localhost:9000/");
     });
     with_page(None, SHOP, |pane| {
         pane.window.update(|_, cx| {
@@ -408,6 +476,83 @@ fn a_page_outlasts_the_connection_to_its_host_but_not_its_pane() {
     });
 }
 
+/// page-panes, Page Panes: an address that no client could open.
+#[test]
+fn a_record_without_an_address_shows_what_it_names() {
+    with_page(None, "http://localhost:99999/", |pane| {
+        assert!(pane.is_shown("page-no-address"));
+        assert!(Document::all().is_empty());
+        pane.open_again(SHOP);
+        assert!(!pane.is_shown("page-no-address"));
+        assert_eq!(pane.loaded(), [SHOP]);
+    });
+}
+
+/// page-panes, Pages That Programs Open (A page goes on by itself).
+#[test]
+fn a_page_that_goes_to_another_port_by_itself_waits_for_the_user() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        pane.engine().change(state(SHOP, "The shop"));
+        pane.asked();
+        let leads = |pane: &mut Pane| {
+            let address = WebUrl::parse("http://localhost:9000/login").unwrap();
+            let by_click = false;
+            pane.happens(PageEvent::Leads { address, by_click });
+            assert!(pane.is_shown("page-unasked"));
+            assert_eq!(pane.field(), "http://localhost:9000/login");
+            assert!(pane.asked().is_empty());
+        };
+        leads(pane);
+        pane.click("page-back");
+        assert!(!pane.is_shown("page-unasked"));
+        assert_eq!(pane.field(), SHOP);
+        assert!(pane.engine().steps.borrow().is_empty(), "it is still there");
+
+        leads(pane);
+        pane.click("page-open-button");
+        assert_eq!(pane.asked(), [(9000, ForwardAction::Start)]);
+        assert!(pane.is_shown("page-connecting"));
+        pane.forward(&active(&[(5173, 5173), (9000, 9001)]));
+        assert_eq!(pane.loaded(), [SHOP, "http://localhost:9001/login"]);
+    });
+}
+
+/// page-panes, Pages That Programs Open (A login elsewhere): where a page goes
+/// from there is its own affair, as in a browser.
+#[test]
+fn a_page_of_a_host_leads_elsewhere_and_back() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5174)]));
+        pane.asked();
+        for (address, named) in [
+            (
+                "https://accounts.example.com/login",
+                "https://accounts.example.com/login",
+            ),
+            (
+                "http://localhost:5174/callback?code=1",
+                "http://localhost:5173/callback?code=1",
+            ),
+        ] {
+            pane.engine().change(state(address, ""));
+            pane.engine().show();
+            pane.draw();
+            assert_eq!(pane.field(), named);
+            let has_page = |view: &Workspace, cx: &App| {
+                let page = view.pages.values().next().unwrap();
+                page.shown_view(cx).is_some()
+            };
+            let has_page = pane.window.update(|_, cx| has_page(pane.view.read(cx), cx));
+            assert!(has_page, "{address}");
+        }
+        assert!(pane.asked().is_empty());
+        assert_eq!(pane.loaded().len(), 1);
+    });
+}
+
 /// page-panes, The Address Belongs To The Pane's Machine (A link to another
 /// service of the host).
 #[test]
@@ -418,8 +563,9 @@ fn a_link_to_another_port_of_the_host_gets_a_forward_of_its_own() {
         pane.engine().show();
         pane.asked();
 
-        let docs = WebUrl::parse("http://localhost:8080/docs").unwrap();
-        pane.happens(PageEvent::Leads(docs));
+        let address = WebUrl::parse("http://localhost:8080/docs").unwrap();
+        let by_click = true;
+        pane.happens(PageEvent::Leads { address, by_click });
         assert_eq!(pane.asked(), [(8080, ForwardAction::Start)]);
         // The page that it leaves can still change.
         pane.engine().change(state(SHOP, "The shop"));
@@ -456,10 +602,39 @@ fn a_page_asks_a_server_that_does_not_answer_again() {
             });
             assert_eq!(next, Duration::from_secs(wait));
         }
+        // The user does not want to wait, and once more is once.
+        pane.click("page-try-button");
+        pane.draw();
+        assert_eq!(pane.engine().steps.borrow().len(), 5);
+        // A server that takes its time is left alone.
+        pane.engine().change(PageState {
+            is_loading: true,
+            ..state(SHOP, "")
+        });
+        pane.draw();
+        pane.let_wait_pass();
+        assert_eq!(pane.engine().steps.borrow().len(), 5);
         pane.happens(PageEvent::Answers(true));
         assert!(!pane.is_shown("page-waiting"));
         pane.draw();
-        assert_eq!(pane.engine().steps.borrow().len(), 4);
+        assert_eq!(pane.engine().steps.borrow().len(), 5);
+    });
+}
+
+/// An address that the user enters is loaded also where the page before it has
+/// ended.
+#[test]
+fn another_page_follows_one_that_has_failed() {
+    with_page(None, SHOP, |pane| {
+        pane.engine().stop("The page has ended unexpectedly.");
+        pane.draw();
+        assert!(pane.is_shown("page-failed"));
+        pane.click("page-address");
+        pane.window.simulate_input("9000");
+        pane.window.simulate_keystrokes("enter");
+        pane.draw();
+        assert!(!pane.is_shown("page-failed"));
+        assert_eq!(pane.loaded(), ["http://localhost:9000/"]);
     });
 }
 
@@ -620,6 +795,11 @@ fn a_page_has_the_keyboard_only_in_the_focused_pane() {
         });
         pane.draw();
         assert!(has_keyboard(pane));
+        for answers in [false, true] {
+            pane.happens(PageEvent::Answers(answers));
+            pane.draw();
+            assert_eq!(has_keyboard(pane), answers, "nobody types into it blindly");
+        }
         pane.click("page-address");
         assert!(!has_keyboard(pane));
         pane.window.update(|window, cx| {

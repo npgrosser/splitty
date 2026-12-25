@@ -3,27 +3,43 @@
 <title>{}</title>
 <p>A development server's page. It runs what the server tells it.</p>
 <script>
-const report = {version: VERSION, login: document.cookie, refused: [], got: []};
+const report = {version: VERSION, login: document.cookie, refused: {}, silent: [], got: []};
 const say = () => { document.title = JSON.stringify(report); };
 const live = new WebSocket(`ws://${location.host}/live`);
 live.onopen = () => { report.live = true; say(); };
 live.onmessage = message => eval(message.data);
-const devices = navigator.mediaDevices;
 const attempts = {
-  camera: () => devices.getUserMedia({video: true}),
-  microphone: () => devices.getUserMedia({audio: true}),
-  screen: () => devices.getDisplayMedia(),
+  camera: () => navigator.mediaDevices.getUserMedia({video: true}),
+  microphone: () => navigator.mediaDevices.getUserMedia({audio: true}),
+  screen: () => navigator.mediaDevices.getDisplayMedia(),
   place: () => new Promise((yes, no) => navigator.geolocation.getCurrentPosition(yes, no)),
-  notices: async () => { if (await Notification.requestPermission() !== 'granted') throw 0; },
+  notices: async () => {
+    const answer = await Notification.requestPermission();
+    if (answer !== 'granted') throw new Error(answer);
+  },
   clipboard: () => navigator.clipboard.readText(),
+  // An engine has a place for what an app hands its pages. There is nothing.
+  app: async () => {
+    const handlers = Object.keys(window.webkit?.messageHandlers ?? {});
+    const objects = window.chrome?.webview?.hostObjects;
+    const found = handlers[0] ?? await objects?.app ?? await objects?.app?.name;
+    if (found == null) throw new Error('nothing');
+    return found;
+  },
 };
 (async () => {
   // Without a click of the user no window is asked for.
   open('/window');
   for (const name in attempts) {
-    const late = new Promise((_, no) => setTimeout(no, 3000));
-    const is_refused = await Promise.race([attempts[name](), late]).then(() => false, () => true);
-    report[is_refused ? 'refused' : 'got'].push(name);
+    const late = new Promise(yes => setTimeout(yes, 3000, 'late'));
+    const attempt = (async () => attempts[name]())();
+    const end = await Promise.race([late, attempt.then(
+      it => `got ${it}`,
+      error => ({why: error?.name === 'Error' ? error.message : error?.name ?? `code ${error?.code}`}),
+    )]);
+    if (end === 'late') report.silent.push(name);
+    else if (end.why) report.refused[name] = end.why;
+    else report.got.push(`${name}: ${end}`);
   }
   report.done = true;
   say();

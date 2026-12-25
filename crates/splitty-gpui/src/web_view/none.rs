@@ -27,6 +27,10 @@ impl Shown {
         match *self {}
     }
 
+    pub(super) fn set_site(&self, _: &Site) {
+        match *self {}
+    }
+
     pub(super) fn go(&self, _: Go) {
         match *self {}
     }

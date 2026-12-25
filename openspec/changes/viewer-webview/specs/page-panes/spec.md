@@ -7,7 +7,7 @@ A page pane shows a web page in the desktop app, above all the running applicati
 ## ADDED Requirements
 
 ### Requirement: Page Panes
-A page pane SHALL be a viewer pane (see `viewer-panes`) whose record names a page: a `text` source without `format` whose `page` is `true` and whose `text` is the page's address. `open_viewer` SHALL name a page with the source `{"kind": "page", "address": <address>}`, and the server SHALL title the pane with the address's host, port and path and give it the working directory of its origin, the terminal pane that it was opened from. The address MUST be an absolute `http` or `https` URL with a host, without user name and password, at most 4,096 bytes long and free of whitespace, backslashes, control characters and the invisible formatting characters that a file's path must not have. The server SHALL reject an op with another address atomically and SHALL keep the address of a page in snapshots. It SHALL announce `viewer-pages-v1` in `mux.welcome.capabilities`. A client SHALL open a page pane only on a server that announced it.
+A page pane SHALL be a viewer pane (see `viewer-panes`) whose record names a page: a `text` source without `format` whose `page` is `true` and whose `text` is the page's address. `open_viewer` SHALL name a page with the source `{"kind": "page", "address": <address>}`, and the server SHALL title the pane with the address's host, port and path and give it the working directory of its origin, the terminal pane that it was opened from. The address MUST be an absolute `http` or `https` URL whose host is a name of ASCII letters, digits, `-`, `_` and `.` or an IP address, with a port from 1 to 65535 or none, without user name and password, at most 4,096 bytes long and free of whitespace, backslashes, control characters and the invisible formatting characters that a file's path must not have. The server SHALL reject an op with another address atomically. It SHALL keep the address of a page in the snapshots for windows, and SHALL leave it out of the control API's answers, where the title names the page (see `access-control`, Viewer Documents Stay With Their Connection). It SHALL announce `viewer-pages-v1` in `mux.welcome.capabilities`. A client SHALL open a page pane only on a server that announced it. Where a record names an address that the client cannot read, the pane SHALL say so and load nothing.
 
 Without `newPaneId`, an op whose address a page pane of the screen already names SHALL be handled as for a file that is shown already (see `viewer-panes`, Reopening A File), and the window SHALL load the page again from that address.
 
@@ -23,10 +23,16 @@ Without `newPaneId`, an op whose address a page pane of the screen already names
 - **WHEN** a window of an earlier version shows a screen with a page pane
 - **THEN** the pane shows the address as text, and the rest of the screen works
 
-### Requirement: The Address Belongs To The Pane's Machine
-In a page pane, an address whose host is `localhost` or a name below it, a loopback address or the unspecified address SHALL mean the machine of the pane's server, in the record, in the pane's address field and in every message. For a pane of a host the window SHALL load such a page through the host's forward of that port, from the address and port where the forward listens on the window's computer, with protocol, path, query, fragment and a name below `localhost` unchanged. Without a forward it SHALL open one first. When that forward gets another local port, the window SHALL load the page through it anew. When the forward ends, the page SHALL stay as it is, and the window SHALL open another one only once the page needs its server again.
+#### Scenario: An address with a token
+- **WHEN** a pane shows the page `http://localhost:8888/lab?token=abc` and a process in another pane sends `GET /api/mux/state` over the owner control socket
+- **THEN** the answer holds the pane with the title `localhost:8888/lab` and without the address
 
-When a page of a host navigates to another port of `localhost`, the window SHALL NOT load it from its own machine but as a page of that port of the host.
+### Requirement: The Address Belongs To The Pane's Machine
+In a page pane, an address whose host is `localhost` or a name below it, a loopback address or the unspecified address SHALL mean the machine of the pane's server, in the record, in the pane's address field and in every message. For a pane of a host the window SHALL load such a page through the host's forward of that port, from the address and port where the forward listens on the window's computer, with protocol, path, query and fragment unchanged, and also a name below `localhost` where the forward listens on `localhost`. Without a forward it SHALL open one first.
+
+While that forward is built anew on its local port, the page SHALL stay as it is. When the forward has ended, anything can listen at its local port. The window SHALL then end each page that has come through it, also one out of view, and SHALL request nothing more from there for the pane. If the host's port has another forward by then, the window SHALL load the page through that one. Otherwise the pane SHALL say that the port is no longer forwarded, and SHALL load the page again only at the user's word.
+
+When a page of a host navigates to another port of `localhost`, the window SHALL NOT request it from its own machine, and SHALL treat it as a page of that port of the host.
 
 #### Scenario: A page of a host
 - **WHEN** a pane of host `vm1` shows the page `http://localhost:5173/admin` and `vm1` has no forward of port 5173
@@ -38,7 +44,11 @@ When a page of a host navigates to another port of `localhost`, the window SHALL
 
 #### Scenario: A link to another service of the host
 - **WHEN** the page links to `http://localhost:8080/docs` and the user follows the link
-- **THEN** the pane shows `/docs` of port 8080 of `vm1`, whatever listens on port 8080 of the user's computer
+- **THEN** the pane shows `/docs` of port 8080 of `vm1`, and whatever listens on port 8080 of the user's computer gets no request
+
+#### Scenario: The forward is stopped
+- **WHEN** the user stops the forward of port 5173, whose local port was 5174, and another program then listens on port 5174
+- **THEN** the page has ended, this program gets no request and no cookie of the page, and the pane offers to open the page again
 
 ### Requirement: Opening A Page
 Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, an address of `localhost` or another of the machine's own that an agent names in its chat, and a port in the list of the host whose screen is in view. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back.
@@ -50,7 +60,9 @@ The user can enter another `http` or `https` address in the pane. The record kee
 - **THEN** the page becomes the active tab of `p1`'s slot and is loaded at once
 
 ### Requirement: Pages That Programs Open
-A page that a program of a host has opened SHALL NOT be loaded, and no forward opened for it, before the user has asked for it in the pane. That answer SHALL hold for the same port of the same host until the app ends, as SHALL the user's own opening of a page there. A page that a program on the window's own computer opens SHALL be loaded at once.
+A page that a program of a host has opened SHALL NOT be loaded, and no forward opened for it, before the user has asked for it in the pane. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead. The answer SHALL hold for the same port of the same host until the app ends or a forward of that port that a page has come through is stopped, as SHALL the user's own opening of a page there.
+
+A page that has been loaded MAY go to addresses elsewhere as in a browser, and come back. A page that a program on the window's own computer opens SHALL be loaded at once.
 
 #### Scenario: An agent on a host shows its application
 - **WHEN** an agent on host `vm1` runs `splitty open http://localhost:5173` for the first time
@@ -60,20 +72,32 @@ A page that a program of a host has opened SHALL NOT be loaded, and no forward o
 - **WHEN** the user has opened that page and the agent opens `http://localhost:5173/admin`
 - **THEN** the page is loaded without a question
 
+#### Scenario: A page goes on by itself
+- **WHEN** the page of port 5173 redirects to `http://localhost:9000/login`, which the user has never opened
+- **THEN** the pane names that address, no port is forwarded and nothing is requested there until the user chooses to open the page or to go back
+
+#### Scenario: A login elsewhere
+- **WHEN** a page of `vm1` leads to `https://accounts.example.com` and from there back to its own port
+- **THEN** the pane shows both without a question
+
 ### Requirement: Waiting For The Server
-When the address of a page cannot be reached, the pane SHALL say so and SHALL try again while it is in view, at first after one second and at most every five seconds, until the page is loaded or the user enters another address. A page that has been loaded SHALL stay when its server is no longer reachable.
+When the address of a page cannot be reached, the pane SHALL say so and SHALL try again while it is in view, at first after one second and at most every five seconds, until the page is loaded or the user enters another address. It SHALL leave a server alone that has been asked and has not answered yet. A page that has been loaded SHALL stay when its server is no longer reachable.
 
 #### Scenario: Opened before the server listens
 - **WHEN** a page is opened two seconds before its development server listens
 - **THEN** the pane first says that the address does not answer, and shows the page without the user's help once the server listens
 
 ### Requirement: Page Controls
-A page pane SHALL offer to go back and forward, to load the page again, to enter an address, and to open the page's current address in the system browser. A page SHALL load when its pane is first shown, SHALL keep its state while the pane is hidden, and SHALL end with its pane.
+A page pane SHALL offer to go back and forward, to load the page again, to enter an address, and to open the page's current address in the system browser. A page SHALL load when its pane is first shown, SHALL keep its state while the pane is hidden and while its host is away, and SHALL end with its pane.
 
 On a system without a web engine the pane SHALL show the address and offer to open it in the system browser, and SHALL load nothing.
 
 #### Scenario: Hidden and shown again
 - **WHEN** the user has filled in half of a form in a page, looks at another tab and returns
+- **THEN** the form is as it was
+
+#### Scenario: The host comes back
+- **WHEN** the connection to the host of that page is lost for a while, and returns with the forward
 - **THEN** the form is as it was
 
 #### Scenario: Linux

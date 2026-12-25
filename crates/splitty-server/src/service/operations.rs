@@ -686,6 +686,17 @@ fn without_annotations(screen: &mut mux::ScreenState) {
     }
 }
 
+/// The address of a page is for windows, which load the page from it. It can
+/// hold a login, so these answers name the page by its title (`page-panes`).
+fn without_page_addresses(screen: &mut mux::ScreenState) {
+    let viewers = screen.panes.values_mut();
+    for viewer in viewers.filter_map(|pane| pane.viewer.as_mut()) {
+        if let mux::ViewerSource::Text { text, .. } = &mut viewer.source {
+            text.clear();
+        }
+    }
+}
+
 /// Each session's root program status record as `programStatus`
 /// (`program-status`): these replies carry it, the workspace state and its
 /// snapshots do not.
@@ -715,6 +726,7 @@ pub(crate) async fn get_mux_state(state: &ServiceState) -> Payload<Value> {
     for screen in ws.screens.values_mut() {
         without_scratchpads(screen);
         without_annotations(screen);
+        without_page_addresses(screen);
     }
     let mut ws = serde_json::to_value(&ws).unwrap_or(json!({}));
     if let Some(screens) = ws.get_mut("screens").and_then(Value::as_object_mut) {
@@ -732,6 +744,7 @@ pub(crate) async fn get_mux_screen(state: &ServiceState, id: String) -> Reply {
             let mut screen = screen.without_viewer_texts();
             without_scratchpads(&mut screen);
             without_annotations(&mut screen);
+            without_page_addresses(&mut screen);
             let mut screen = serde_json::to_value(&screen).unwrap_or(json!({}));
             with_program_status(state, &mut screen);
             Payload(screen).into_reply()

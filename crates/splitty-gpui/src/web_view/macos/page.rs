@@ -282,7 +282,10 @@ impl Guide {
                         true
                     }
                     Next::Host(address) => {
-                        self.event(PageEvent::Leads(address));
+                        // The engine names a click that a script has made like
+                        // one of the user.
+                        let by_click = false;
+                        self.event(PageEvent::Leads { address, by_click });
                         false
                     }
                     Next::Refuse => false,
@@ -296,11 +299,14 @@ impl Guide {
 
     /// Takes over another page, and returns the request for it.
     pub(super) fn replace(&self, site: &Site) -> Option<Retained<NSURLRequest>> {
-        let visit = self.ivars();
         let address = site.address.as_str();
-        visit.target.replace(address.to_owned());
-        visit.site.replace(site.clone());
+        self.ivars().target.replace(address.to_owned());
+        self.set_site(site);
         request_for(address)
+    }
+
+    pub(super) fn set_site(&self, site: &Site) {
+        self.ivars().site.replace(site.clone());
     }
 
     /// The request for what has not answered, if that is what is shown.

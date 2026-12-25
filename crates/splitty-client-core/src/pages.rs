@@ -45,10 +45,68 @@ impl Way {
     /// Whether an address of this computer leads through it.
     fn is_used_by(&self, url: &Url) -> bool {
         let is_host = url.host_str().is_some_and(|host| {
-            host == self.host || self.host == "localhost" && is_below_localhost(host)
+            host == self.host || is_localhost(&self.host) && is_below_localhost(host)
         });
         is_host && url.port_or_known_default() == Some(self.local)
     }
+}
+
+/// The ways to its host's ports that a pane has used, the latest last, each
+/// with whether its forward is still there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ways(Vec<(Way, bool)>);
+
+impl FromIterator<Way> for Ways {
+    fn from_iter<I: IntoIterator<Item = Way>>(ways: I) -> Self {
+        Self(ways.into_iter().map(|way| (way, true)).collect())
+    }
+}
+
+impl Ways {
+    /// The pane goes through `way` from now on.
+    pub fn take(&mut self, way: Way) {
+        self.0.retain(|(used, _)| *used != way);
+        self.0.push((way, true));
+    }
+
+    /// Notes which forwards are still there, and returns the host's ports of
+    /// those that have ended. Anything can listen at their local ports now.
+    pub fn note_ended(&mut self, is_there: impl Fn(&Way) -> bool) -> Vec<u16> {
+        let ways = self.0.iter_mut();
+        let ended = ways.filter(|(way, is_open)| *is_open && !is_there(way));
+        ended
+            .map(|(way, is_open)| {
+                *is_open = false;
+                way.port
+            })
+            .collect()
+    }
+
+    /// Whether the forward that the pane has used last for the host's `port`
+    /// has ended.
+    pub fn has_ended(&self, port: u16) -> bool {
+        self.latest(port).is_some_and(|(_, is_open)| !is_open)
+    }
+
+    fn latest(&self, port: u16) -> Option<&(Way, bool)> {
+        self.0.iter().rev().find(|(way, _)| way.port == port)
+    }
+
+    /// The way that an address of this computer leads through.
+    fn of(&self, url: &Url) -> Option<&Way> {
+        let mut ways = self.0.iter().rev().map(|(way, _)| way);
+        ways.find(|way| way.is_used_by(url))
+    }
+
+    /// Whether `way` still leads to the host, and is the latest to its port.
+    fn is_open(&self, way: &Way) -> bool {
+        matches!(self.latest(way.port), Some((latest, true)) if latest == way)
+    }
+}
+
+/// Whether it is how this computer's browsers name the computer itself.
+fn is_localhost(host: &str) -> bool {
+    matches!(host, "localhost" | "[::1]")
 }
 
 /// Whether it is a name like `shop.localhost`. Every system leads it to itself,
@@ -57,10 +115,11 @@ fn is_below_localhost(host: &str) -> bool {
     host.ends_with(".localhost")
 }
 
-/// The same address at another host and port.
+/// The same address at another host and port. A name below `localhost` stays,
+/// unless `host` is an address that the name does not lead to.
 fn at(address: &WebUrl, host: &str, port: u16) -> Option<WebUrl> {
     let mut url = Url::parse(address.as_str()).ok()?;
-    if host != "localhost" || !url.host_str().is_some_and(is_below_localhost) {
+    if !is_localhost(host) || !url.host_str().is_some_and(is_below_localhost) {
         url.set_host(Some(host)).ok()?;
     }
     url.set_port(Some(port)).ok()?;
@@ -78,13 +137,16 @@ pub fn own_port(address: &WebUrl) -> Option<u16> {
 /// for each protocol.
 pub fn server(address: &WebUrl) -> String {
     let port = address.port_or_known_default().unwrap_or_default();
-    let host = match own_port(address) {
-        Some(_) => None,
-        None => Url::parse(address.as_str())
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned)),
-    };
-    format!("{}:{port}", host.as_deref().unwrap_or("localhost"))
+    let url = Url::parse(address.as_str()).ok();
+    match url.as_ref().and_then(Url::host_str) {
+        Some(host) if own_port(address).is_none() => format!("{host}:{port}"),
+        _ => own_server(port),
+    }
+}
+
+/// The name that [`server`] has for a port of the pane's own machine.
+pub fn own_server(port: u16) -> String {
+    format!("localhost:{port}")
 }
 
 /// The machine whose `localhost` the page of a pane means.
@@ -92,8 +154,8 @@ pub fn server(address: &WebUrl) -> String {
 pub enum Home {
     /// The window's own computer.
     Here,
-    /// A host, with the ways that the pane has used, the latest last.
-    Host(Vec<Way>),
+    /// A host, with the ways that the pane has used.
+    Host(Ways),
 }
 
 /// What a window does with an address that a page goes to.
@@ -101,7 +163,7 @@ pub enum Home {
 pub enum Next {
     /// The engine loads it.
     Load,
-    /// It is the host's, and no way that is in use leads there.
+    /// It is the host's, and no way that the pane has used leads there now.
     Host(WebUrl),
     /// No page has it.
     Refuse,
@@ -116,12 +178,13 @@ impl Home {
         if !matches!(url.scheme(), "http" | "https") {
             return Next::Refuse;
         }
-        let way = self.way(&url);
-        if way.is_some_and(|way| self.is_in_use(way)) {
+        let Self::Host(ways) = self else {
             return Next::Load;
-        }
+        };
+        let way = ways.of(&url);
         // Any other port of `localhost` would be one of the user's computer.
-        if way.is_none() && (*self == Self::Here || !is_own_machine(&url)) {
+        let is_elsewhere = way.is_none() && !is_own_machine(&url);
+        if is_elsewhere || way.is_some_and(|way| ways.is_open(way)) {
             return Next::Load;
         }
         match WebUrl::parse(url.as_str()) {
@@ -137,28 +200,11 @@ impl Home {
     pub fn address(&self, address: &str) -> Option<WebUrl> {
         let address = WebUrl::parse(address)?;
         let url = Url::parse(address.as_str()).ok()?;
-        Some(match self.way(&url) {
-            Some(way) => way.there(&address),
-            None => address,
-        })
-    }
-
-    fn ways(&self) -> impl Iterator<Item = &Way> {
-        let ways: &[Way] = match self {
-            Self::Here => &[],
-            Self::Host(ways) => ways,
+        let way = match self {
+            Self::Here => None,
+            Self::Host(ways) => ways.of(&url),
         };
-        ways.iter().rev()
-    }
-
-    /// The way that an address of this computer leads through.
-    fn way(&self, url: &Url) -> Option<&Way> {
-        self.ways().find(|way| way.is_used_by(url))
-    }
-
-    /// Whether no later way leads to the same port of the host.
-    fn is_in_use(&self, way: &Way) -> bool {
-        self.ways().find(|other| other.port == way.port) == Some(way)
+        Some(way.map_or_else(|| address.clone(), |way| way.there(&address)))
     }
 }
 
@@ -220,6 +266,11 @@ mod tests {
             ),
             ("::1", "http://localhost:5173/", "http://[::1]:5174/"),
             (
+                "::1",
+                "https://shop.localhost:5173/a?b#c",
+                "https://shop.localhost:5174/a?b#c",
+            ),
+            (
                 "192.168.0.7",
                 "http://localhost:5173/a",
                 "http://192.168.0.7:5174/a",
@@ -254,7 +305,7 @@ mod tests {
     /// service of the host); access-control, Pages Get Nothing Of Splitty.
     #[test]
     fn a_page_of_a_host_never_goes_to_a_port_of_this_computer() {
-        let host = Home::Host(vec![way(5173, "127.0.0.1", 5174)]);
+        let host = Home::Host(Ways::from_iter([way(5173, "127.0.0.1", 5174)]));
         for (address, next) in [
             ("http://localhost:5174/next", Next::Load),
             ("http://shop.localhost:5174/", Next::Load),
@@ -282,7 +333,7 @@ mod tests {
             assert_eq!(host.next(address), next, "{address}");
         }
         assert_eq!(
-            Home::Host(Vec::new()).next("http://localhost:5174/"),
+            Home::Host(Ways::default()).next("http://localhost:5174/"),
             Next::Host(url("http://localhost:5174/"))
         );
         assert_eq!(Home::Here.next("http://localhost:8080/"), Next::Load);
@@ -303,18 +354,52 @@ mod tests {
     fn a_page_goes_back_to_where_it_came_from() {
         let shop = way(5173, "127.0.0.1", 5174);
         let docs = way(8080, "127.0.0.1", 8080);
-        let host = Home::Host(vec![shop.clone(), docs.clone()]);
+        let mut ways = Ways::from_iter([shop, docs]);
+        let host = Home::Host(ways.clone());
         assert_eq!(host.next("http://localhost:5174/cart"), Next::Load);
         assert_eq!(
             host.address("http://localhost:5174/cart"),
             Some(url("http://localhost:5173/cart"))
         );
-        let host = Home::Host(vec![shop, docs, way(5173, "127.0.0.1", 6000)]);
+        ways.take(way(5173, "127.0.0.1", 6000));
+        let host = Home::Host(ways);
         assert_eq!(
             host.next("http://localhost:5174/cart"),
             Next::Host(url("http://localhost:5173/cart"))
         );
         assert_eq!(host.next("http://localhost:6000/cart"), Next::Load);
+    }
+
+    /// page-panes, The Address Belongs To The Pane's Machine (The forward is
+    /// stopped).
+    #[test]
+    fn a_way_that_has_ended_leads_nowhere_until_it_is_taken_again() {
+        let shop = way(5173, "127.0.0.1", 5174);
+        let docs = way(8080, "192.168.0.7", 8080);
+        let mut ways = Ways::from_iter([shop.clone(), docs.clone()]);
+        assert!(ways.note_ended(|_| true).is_empty());
+        assert_eq!(ways.note_ended(|way| *way == docs), [5173]);
+        assert!(ways.note_ended(|way| *way == docs).is_empty(), "known");
+        assert_eq!((ways.has_ended(5173), ways.has_ended(8080)), (true, false));
+        let host = Home::Host(ways.clone());
+        for (here, there) in [
+            ("http://localhost:5174/cart", "http://localhost:5173/cart"),
+            ("http://a.localhost:5174/", "http://a.localhost:5173/"),
+        ] {
+            assert_eq!(host.next(here), Next::Host(url(there)));
+            assert_eq!(host.address(here), Some(url(there)), "the pane names it");
+        }
+        assert_eq!(host.next("http://192.168.0.7:8080/"), Next::Load);
+        assert_eq!(ways.note_ended(|_| false), [8080]);
+        assert_eq!(
+            Home::Host(ways.clone()).next("http://192.168.0.7:8080/"),
+            Next::Host(url("http://localhost:8080/"))
+        );
+
+        ways.take(shop);
+        assert!(!ways.has_ended(5173));
+        let host = Home::Host(ways);
+        assert_eq!(host.next("http://localhost:5174/cart"), Next::Load);
     }
 
     /// page-panes, Pages That Programs Open: what one answer holds for.

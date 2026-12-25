@@ -353,6 +353,20 @@ impl WindowWorkspace {
         self.disconnect(id)?;
         self.wait_recovery(id)
     }
+    /// A lost host is connected again. Its Screens have not arrived yet.
+    #[doc(hidden)]
+    pub fn ui_test_reached(&mut self, id: SourceId) -> io::Result<SourceToken> {
+        self.recover(id)?;
+        self.bind_remote_parts(id, Uuid::new_v4(), ConnectionBudget::default())?;
+        let source = self.source(id);
+        let owner = source.ok_or_else(|| invalid("fixture source missing"))?;
+        let owner = owner.source_token();
+        self.confirm_ready(owner)?;
+        if let Some(mut source) = self.source_mut(id) {
+            source.set_catalog_supported(true);
+        }
+        Ok(owner)
+    }
     pub fn ui_test_open_window(&mut self, id: WindowId) -> io::Result<()> {
         self.open_window(id)
     }

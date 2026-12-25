@@ -680,7 +680,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, stream-agent-text SAT-7 (provisional, tbd). A long answer that was read while it was written stays unfolded when it is recorded. The alternative is to fold it like any other long message.
 - 2026-12-25, viewer-webview PAGE-1 (provisional, tbd). A page pane's address field takes any `http` and `https` address, and `splitty open` only one of the machine itself. The alternatives are only `localhost` everywhere, which breaks logins that lead elsewhere and back, or any address for programs too.
 
-- 2026-12-25, viewer-webview PAGE-2 (provisional, tbd). A page that a program on a host opens is loaded after the user's click, once for each port while the app runs. The alternatives are a click at each opening, or none.
+- 2026-12-25, viewer-webview PAGE-2 (provisional, tbd). A page that a program on a host opens is loaded after the user's click, once for each port while the app runs and nobody stops its forward. A page that goes to another port of its host by itself needs one as well. The alternatives are a click at each opening, or none.
 
 - 2026-12-25, viewer-webview PAGE-3 (provisional, tbd). Each host has a lasting store of cookies and logins of its own. The alternative is a store that is empty at each start.
 

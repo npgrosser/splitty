@@ -108,7 +108,8 @@ async fn open_viewer_answers_its_pane_and_shows_the_same_file_there_again() {
 
 /// control-api, Workspace and Screen Queries (Viewer text omitted), and
 /// access-control, Viewer Documents Stay With Their Connection (A process in
-/// a pane reads the workspace): the record without the selected text.
+/// a pane reads the workspace): the record without the selected text, and a
+/// page without what its address holds beyond its title.
 #[tokio::test]
 async fn the_control_api_leaves_out_the_text_a_viewer_shows() {
     let dir = tempfile::tempdir().expect("dir");
@@ -122,8 +123,20 @@ async fn the_control_api_leaves_out_the_text_a_viewer_shows() {
             "source": {"kind": "text", "title": "Selection from claude", "text": "the selected answer"},
         }),
     );
+    open_viewer(
+        &state,
+        json!({
+            "type": "open_viewer", "paneId": "p1", "newPaneId": "v2",
+            "source": {"kind": "page", "address": "http://localhost:8888/lab?token=secret#login"},
+        }),
+    );
     let record = json!({
         "source": {"kind": "text", "title": "Selection from claude"},
+        "originPaneId": "p1",
+        "revision": 1,
+    });
+    let page = json!({
+        "source": {"kind": "text", "title": "localhost:8888/lab", "page": true},
         "originPaneId": "p1",
         "revision": 1,
     });
@@ -141,12 +154,19 @@ async fn the_control_api_leaves_out_the_text_a_viewer_shows() {
             workspace["screens"]["s1"]["panes"]["v1"]["viewer"], record,
             "{channel}"
         );
+        assert_eq!(
+            workspace["screens"]["s1"]["panes"]["v2"]["viewer"], page,
+            "{channel}"
+        );
         assert!(!workspace.to_string().contains("the selected answer"));
+        assert!(!workspace.to_string().contains("secret"));
 
         let (code, screen) = exchange(&app, api("GET", "/api/mux/screen/s1", None)).await;
         assert_eq!(code, StatusCode::OK, "{channel}: {screen}");
         assert_eq!(screen["panes"]["v1"]["viewer"], record, "{channel}");
+        assert_eq!(screen["panes"]["v2"]["viewer"], page, "{channel}");
         assert!(!screen.to_string().contains("the selected answer"));
+        assert!(!screen.to_string().contains("secret"));
     }
     assert_eq!(
         state.mux_store.viewer_source(&PaneId::from("v1")),

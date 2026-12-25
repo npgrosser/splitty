@@ -7,6 +7,7 @@
 use super::state::{TextFormat, ViewerSource, VIEWER_PATH_LIMIT, VIEWER_TITLE_LIMIT};
 use super::validate::is_invisible;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The host with its port, and what follows it, of an address over HTTP.
 fn parts(address: &str) -> Option<(&str, &str)> {
@@ -17,12 +18,39 @@ fn parts(address: &str) -> Option<(&str, &str)> {
     Some(rest.split_at(end))
 }
 
+/// The name or number of a host, and its port.
+fn name_and_port(host: &str) -> (&str, Option<&str>) {
+    match host.rfind(':').filter(|_| !host.ends_with(']')) {
+        Some(at) => (&host[..at], Some(&host[at + 1..])),
+        None => (host, None),
+    }
+}
+
+/// Whether `host` is a name or an IP address, with a port or without one.
+fn is_host(host: &str) -> bool {
+    let (name, port) = name_and_port(host);
+    let is_number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_port = |port: &str| is_number(port) && port.parse::<u16>().is_ok_and(|port| port > 0);
+    if !port.is_none_or(is_port) {
+        return false;
+    }
+    if let Some(name) = name.strip_prefix('[') {
+        let number = name.strip_suffix(']');
+        return number.is_some_and(|number| number.parse::<Ipv6Addr>().is_ok());
+    }
+    let is_letter = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    // Browsers read a name that ends in a number as an address.
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let is_named = !last.is_empty() && !is_number(last) && !last.starts_with("0x");
+    name.chars().all(is_letter) && (is_named || name.parse::<Ipv4Addr>().is_ok())
+}
+
 /// Whether a page pane may name `address`: absolute, over `http` or `https`,
-/// without user name and password, at most [`VIEWER_PATH_LIMIT`] bytes long,
-/// and without spaces, backslashes, control characters and invisible
-/// formatting characters.
+/// with the name or IP address of a host, without user name and password, at
+/// most [`VIEWER_PATH_LIMIT`] bytes long, and without spaces, backslashes,
+/// control characters and invisible formatting characters.
 pub fn page_address_is_valid(address: &str) -> bool {
-    parts(address).is_some_and(|(host, _)| !host.is_empty() && !host.contains('@'))
+    parts(address).is_some_and(|(host, _)| is_host(host))
         && address.len() <= VIEWER_PATH_LIMIT
         && !address
             .chars()
@@ -34,14 +62,12 @@ pub fn page_address_is_valid(address: &str) -> bool {
 /// tell its sites apart by it.
 pub fn page_of_this_machine(address: &str) -> Option<String> {
     let (host, rest) = parts(address).filter(|_| page_address_is_valid(address))?;
-    let (name, port) = match host.rfind(':').filter(|_| !host.ends_with(']')) {
-        Some(at) => host.split_at(at),
-        None => (host, ""),
-    };
+    let (name, _) = name_and_port(host);
+    let port = &host[name.len()..];
     let name = name.to_ascii_lowercase();
     let number = name.trim_start_matches('[').trim_end_matches(']');
     let is_own_number = number
-        .parse::<std::net::IpAddr>()
+        .parse::<IpAddr>()
         .is_ok_and(|address| address.is_loopback() || address.is_unspecified());
     let name = if is_own_number { "localhost" } else { &name };
     let scheme = &address[..address.len() - host.len() - rest.len()];
@@ -152,6 +178,8 @@ mod tests {
             "https://localhost",
             "http://[::1]:8080/a?b=c#d",
             "https://example.com/a%20b?mail=me@example.com",
+            "http://my_shop.dev-1:65535",
+            "http://192.168.0.1/",
         ] {
             assert!(page_address_is_valid(address), "{address}");
         }
@@ -164,6 +192,20 @@ mod tests {
             "javascript:alert(1)",
             "http://",
             "http:///path",
+            "https://:80/",
+            "http://localhost:99999/",
+            "http://localhost:0/",
+            "http://localhost:+80/",
+            "http://localhost:",
+            "http://localhost:port/",
+            "http://localhost:80:80/",
+            "http://[nobody]/",
+            "http://[::1/",
+            "http://::1/",
+            "http://1.2.3.4.5/",
+            "http://256.0.0.1/",
+            "http://0x7f000001/",
+            "http://localhos%74/",
             "http://user:secret@localhost/",
             "http://localhost\\@example.com/",
             "http://localhost/a b",

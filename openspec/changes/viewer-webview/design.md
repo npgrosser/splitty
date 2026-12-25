@@ -33,9 +33,13 @@ In the record a page is a `text` document whose text is its address, marked with
 
 The address in the record, in the pane's field and in messages is the one that holds on the pane's machine. The window translates it. On this computer nothing changes. For a host, a loopback address with port P becomes `http://localhost:<L>` with the local port L of the host's forward of P, and the window opens that forward first if needed. Every address that the page reports goes the other way.
 
-A page of a host that navigates to another port of `localhost` means the host again, so the window stops the navigation, opens a forward for that port and goes there. Requests of a page to other ports are beyond the window: they reach the computer that the window runs on, as in the system browser. They work where the port is forwarded under its own number, which is what a forward tries first.
+A page of a host that navigates to another port of `localhost` means the host again, so the window stops the navigation, opens a forward for that port and goes there. WebView2 asks a server for a page already while the app decides, so there the window answers the refused request itself. Requests of a page to other ports are beyond the window: they reach the computer that the window runs on, as in the system browser. They work where the port is forwarded under its own number, which is what a forward tries first.
 
-A forward that is built anew after a reconnect can get another port. The pane then loads the page from there.
+### A page lives as long as its forward
+
+Once a forward has ended, any program can listen at its local port, and a page or a reload would hand it the cookies of the host. So a pane remembers the forwards that its pages have come through (`Ways`), and compares them with those of the service on each change, also while nobody looks. Where one has ended, the page ends with it, and the engine may not go back to an address of that forward either. A forward that is only built anew keeps its local port reserved, and the page does not notice. The user stops a forward on purpose, so that also takes back the word for its port. Another forward of the same port in its place carries the page on.
+
+The alternative was to keep the page and to look for its way only when it needs the server. But the scripts of a page ask at any time, and the window does not hear of it.
 
 ### One engine module, two sets of rules
 
@@ -59,9 +63,11 @@ Cookies do not know ports, and everything a window shows of its hosts lives on `
 
 A page of a host runs on the user's computer, in an engine that can reach what a browser there can reach. In the system browser a click stands before that. A program on a host could otherwise start one at any time with `splitty open`. The pane therefore names the address and loads it after a click. The answer holds for this host and port while the app runs. A page that the user opens needs no further question. Neither does one that a program on this computer opens, since that program could start the browser itself.
 
+A page can lead to another port of its host by itself. That opens a forward, and the port may be of somebody else on that host, so it asks as well. A click of the user on a link is an answer. WebView2 tells a click from a script. It also counts whatever the app has it load as the user's own, so a redirect is none. WKWebView names a click that a script has made like a real one, so on macOS each new port asks. Elsewhere in the web a page goes as in a browser, or no login through another site would work.
+
 ### The page waits for its server
 
-Development servers start slowly and restart often. A page that cannot be reached is no error for the user to handle: the pane says that the address does not answer and tries again, after one second at first and every five seconds later, as long as it is in view. A page that has loaded stays as it is when its server goes, since its own script notices that and reloads.
+Development servers start slowly and restart often. A page that cannot be reached is no error for the user to handle: the pane says that the address does not answer and tries again, after one second at first and every five seconds later, as long as it is in view. It does not repeat a request that is still open: the first page of a development server can take long. A page that has loaded stays as it is when its server goes, since its own script notices that and reloads.
 
 ### No engine
 
@@ -78,7 +84,7 @@ On Linux the pane shows the address and "Open in browser". Opening stays the use
 ## Provisional decisions
 
 - **PAGE-1** (provisional, tbd): the address field takes any `http` and `https` address, `splitty open` only those of `localhost`. Alternatives: only `localhost` everywhere, which breaks logins that lead elsewhere and back; or any address for programs too.
-- **PAGE-2** (provisional, tbd): what a program on a host opens is loaded after a click, once for each port while the app runs. Alternatives: at each opening, or never.
+- **PAGE-2** (provisional, tbd): what a program on a host opens is loaded after a click, once for each port while the app runs and nobody stops its forward. A page that goes to another port by itself needs one as well. Alternatives: at each opening, or never.
 - **PAGE-3** (provisional, tbd): each host has a lasting store of cookies and logins of its own. Alternative: a store that is empty at each start.
 - **PAGE-4** (provisional, tbd): links that ask for a new window open in the system browser. Alternative: another tab in the pane's group.
 - **PAGE-5** (provisional, tbd): the engine does not ask a service whether an address is known to be harmful. Alternative: the engine's own check, which sends addresses to its maker.
