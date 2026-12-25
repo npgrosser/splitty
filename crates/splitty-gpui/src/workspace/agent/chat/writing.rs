@@ -15,18 +15,25 @@ pub(super) fn entry(writing: &Writing, s: &Session) -> Entry {
     entry
 }
 
-/// The entry of `next` that has taken the place of this message.
-fn successor<'a>(writing: &Writing, before: &Frame, next: &'a Frame) -> Option<&'a Entry> {
+/// The new entries of `next` that have taken the place of this message or of
+/// its beginning: a CLI can record each block of the text on its own.
+fn successors<'a>(writing: &Writing, before: &Frame, next: &'a Frame) -> Vec<&'a Entry> {
     let old = |entry: &Entry| before.entries.iter().any(|e| e.id == entry.id);
-    let text = writing.text.trim();
-    let mut new = next.entries.iter().filter(|e| !old(e) && !prompt(e));
-    new.find(|e| {
-        let recorded = e.text.trim();
-        e.id == writing.id
-            || recorded.starts_with(text)
-            || (writing.cut && recorded.contains(text))
-            || (!recorded.is_empty() && text.starts_with(recorded))
-    })
+    let mut left = writing.text.trim();
+    let mut takes = |entry: &&Entry| {
+        let recorded = entry.text.trim();
+        if entry.id == writing.id
+            || recorded.starts_with(left)
+            || (writing.cut && recorded.contains(left))
+        {
+            return !std::mem::take(&mut left).is_empty();
+        }
+        let rest = left.strip_prefix(recorded).filter(|_| !recorded.is_empty());
+        left = rest.unwrap_or(left).trim_start();
+        rest.is_some()
+    };
+    let new = next.entries.iter().filter(|e| !old(e) && !prompt(e));
+    new.filter(|entry| takes(entry)).collect()
 }
 
 impl Panel {
@@ -35,16 +42,19 @@ impl Panel {
     pub(in crate::workspace::agent) fn record_writing(&mut self, next: &Frame) {
         let mut texts = self.texts.borrow_mut();
         for writing in &self.frame.writing {
-            if next.writing.iter().any(|w| w.id == writing.id) {
+            let same = |w: &&Writing| w.id == writing.id;
+            let now = next.writing.iter().find(same);
+            if now.is_some_and(|now| now.text.starts_with(&writing.text)) {
                 continue;
             }
-            let Some(entry) = successor(writing, &self.frame, next) else {
-                continue;
-            };
-            if let Some(text) = texts.remove(&writing.id) {
-                texts.insert(entry.id.clone(), text);
+            let successors = successors(writing, &self.frame, next);
+            if let Some(first) = successors.first() {
+                if let Some(text) = texts.remove(&writing.id) {
+                    texts.insert(first.id.clone(), text);
+                }
             }
-            self.expanded.insert(entry.id.clone());
+            let ids = successors.iter().map(|entry| entry.id.clone());
+            self.expanded.extend(ids);
         }
         let entries = next.entries.iter().map(|e| &e.id);
         let shown: HashSet<_> = entries.chain(next.writing.iter().map(|w| &w.id)).collect();
@@ -54,7 +64,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{entry, successor, Frame, Writing};
+    use super::{entry, successors, Frame, Writing};
     use agentctl_protocol::{Address, Session, SessionState, Status};
 
     #[test]
@@ -77,19 +87,21 @@ mod tests {
         };
         let before = entries(&[("old", "One.\nTwo.")]);
         let next = entries(&[("old", "One.\nTwo."), ("new", "One.\nTwo.\nThree.")]);
-        let follows = |writing: &Writing, next: &Frame| {
-            let entry = successor(writing, &before, next);
-            entry.map(|entry| entry.id.clone())
+        let follow = |writing: &Writing, next: &Frame| {
+            let entries = successors(writing, &before, next).into_iter();
+            entries.map(|entry| entry.id.clone()).collect::<Vec<_>>()
         };
-        let new = Some("new".to_owned());
-        assert_eq!(follows(&writing("w", "One.\nTwo.\n", false), &next), new);
-        assert_eq!(follows(&writing("w", "Three.", false), &next), None);
-        assert_eq!(follows(&writing("w", "Three.", true), &next), new);
-        assert_eq!(follows(&writing("new", "Unlike", false), &next), new);
-        assert_eq!(follows(&writing("w", "One.\n", false), &before), None);
-        // Only the first block of the message is there.
-        let more = writing("w", "One.\nTwo.\nThree.And so on", false);
-        assert_eq!(follows(&more, &next), new);
+        let none: [&str; 0] = [];
+        assert_eq!(follow(&writing("w", "One.\nTwo.\n", false), &next), ["new"]);
+        assert_eq!(follow(&writing("w", "Three.", false), &next), none);
+        assert_eq!(follow(&writing("w", "Three.", true), &next), ["new"]);
+        assert_eq!(follow(&writing("new", "Unlike", false), &next), ["new"]);
+        assert_eq!(follow(&writing("w", "One.\n", false), &before), none);
+        // Blocks of one message, the last one not recorded yet.
+        let more = writing("w", "One.\nTwo.\nThree.And so on\nThe end", false);
+        assert_eq!(follow(&more, &next), ["new"]);
+        let blocks = [("new", "One.\nTwo.\nThree."), ("two", "And so on")];
+        assert_eq!(follow(&more, &entries(&blocks)), ["new", "two"]);
         assert_eq!(entry(&writing("w", "End", true), &session).text, "…\n\nEnd");
     }
 }
@@ -212,6 +224,25 @@ mod view_tests {
             assert!(window.debug_bounds("agent-ellipsis-r").is_none());
             click(window, "agent-latest");
             assert!(at_end(window));
+
+            // The first block of a message is recorded, the second goes on.
+            let block = lines(80);
+            writes(window, &panel, &format!("{block}Second block"));
+            let both = body(window, "agent-body-w");
+            host(window, &panel, |frame| {
+                let mut first = entry(&frame.writing[0], &frame.sessions[0]);
+                first.id = "b1".into();
+                first.text = block.trim_end().into();
+                first.at = Some("2099-01-01T12:00:03Z".into());
+                frame.entries.push(first);
+                frame.writing[0].text = "Second block".into();
+            });
+            assert!(window.debug_bounds("agent-ellipsis-b1").is_none());
+            let first = body(window, "agent-body-b1");
+            assert!(first.size.height > both.size.height - px(60.));
+            assert!(at_end(window));
+            records(window, &panel, "b2");
+            assert!(window.debug_bounds("agent-ellipsis-b1").is_none());
 
             // The next conversation begins with an answer of the agent.
             host(window, &panel, |frame| frame.entries.clear());
