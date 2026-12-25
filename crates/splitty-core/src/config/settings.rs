@@ -357,7 +357,7 @@ impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            open_in_chat: false,
+            open_in_chat: true,
             show_limits: true,
         }
     }
@@ -1618,10 +1618,12 @@ mod tests {
         // A configuration from before the section keeps the integration.
         fs::write(&path, "[terminal]\ntheme = \"dark\"\n").unwrap();
         assert_eq!(load_from(&path).agents, AgentSettings::default());
-        assert!(AgentSettings::default().enabled);
+        assert!(AgentSettings::default().enabled && AgentSettings::default().open_in_chat);
         // One with the section and without the limits shows them.
         fs::write(&path, "[agents]\nopen_in_chat = false\n").unwrap();
         assert!(load_from(&path).agents.show_limits);
+        // Who has the chat off keeps it off.
+        assert!(!load_from(&path).agents.open_in_chat);
 
         let partial = serde_json::json!({"agents": {"enabled": false}});
         assert!(!update_at(&path, partial).unwrap().agents.enabled);
