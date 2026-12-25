@@ -44,6 +44,15 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   cursor in front of them can go along: one above a message whose first 128 bytes have more rows than the line
   shows, and a folded paste, whose mark counts as the echo of any pasted message. A hint of the CLI could be
   told from a draft by its dim color, which `Screen` does not carry.
+- **A window that loses its stream to the service of its own machine ends that service** (2026-12-24,
+  `calm-remote-reconnect`, read in the code). The stream can end while the service is alive, for example over a
+  full queue or a frame that cannot be read. `crates/splitty-client-core/src/native_workspace.rs` then stops with
+  "Local connection closed", and `finish_owned_run` closes the service with every Screen that is not kept. Open a
+  new stream to the service instead and keep the picture meanwhile, as for a host that returns. Check with a test
+  in the process that ends only the stream.
+- **A service of the own machine that has ended comes back only with a restart of the app** (2026-12-24,
+  `calm-remote-reconnect`, seen on Windows). The window says so and names the reason, but offers no way on. One
+  button could start it again and bring back the kept Screens, as `--resume-desktop` does for a new app.
 - **A second Enter can meet what a command has opened** (2026-12-25, `calm-remote-reconnect`, with a simulated
   CLI). After a command such as `/model` the chat presses Enter up to three times, 900 ms apart, while the line
   still shows the command, since a completion menu can take the first one (`enter` in
