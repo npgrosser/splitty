@@ -8,6 +8,12 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[HTML files run by default](changes/html-runs-by-default/design.md) HRD-1 to HRD-4 and HRD-7** (2026-12-25, provisional, tbd):
+  - **HRD-1:** an HTML file runs its scripts in the isolated engine as soon as it is in sight, also one of a host, with a setting that is on. It takes the place of VSH-1, the click for each document in each pane. Alternatives: the setting off by default, or only files of this computer.
+  - **HRD-2:** eight documents run by themselves in a window, and the one out of sight for longest makes room and loses its state. Alternatives: another number, or ending each one that leaves the sight.
+  - **HRD-3:** a document with open annotations or a waiting review starts in the rendered view, and comments cover the page, which goes on behind it. Alternative: comments beside the running page, without passages.
+  - **HRD-4:** a new version of a running file is shown after half a second without a change, or five where its `</html>` is missing. Alternative: every version at once, with the steps of a write in sight.
+  - **HRD-7:** a selection in rendered HTML is a passage only where its place in the source is certain. Alternatives: no passages in rendered HTML, or the likely place.
 - **[Documents as tabs](changes/open-documents-as-tabs/proposal.md) ODT-1 to ODT-3** (2026-12-25, provisional, tbd):
   - **ODT-1:** a document that a program shows waits behind a pane that somebody writes in, for 5 seconds after the last character or until Enter. Alternatives: always in front, or never while the terminal has the keyboard.
   - **ODT-2:** it comes in front of another document that somebody reads, unless a process waits for the review of that one. Alternative: it waits with a mark there too.
@@ -32,8 +38,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **CRS-10:** where nobody can tell the conversation, a message goes out if the chat had said so before its Enter. Alternative: such a chat takes no messages.
   - **CRS-11:** a message that comes back while the composer has a draft of another conversation goes to the draft of its own one, with a notice. Alternative: it joins the words in sight.
   - **CRS-12:** what is entered for a question that is over, or that the terminal cannot show at the moment, goes into the composer and is not sent. Alternative: the terminal gets it.
-- **`viewer-sandboxed-html` VSH-1 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
-  - **VSH-1:** the choice to run a document's scripts is kept in memory, for one document in one pane. Alternative: remember it with the pane.
+- **`viewer-sandboxed-html` VSH-2 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
   - **VSH-2:** a running document may write to the clipboard at a click in it. Alternative: never, which breaks the copy buttons of many documents.
   - **VSH-3:** links in a running document do nothing. Alternative: open one after a confirmation that shows the full address.
   - **VSH-4:** Linux offers no running documents. Alternatives: an own Chromium as a download, or handing the file to the system browser.
