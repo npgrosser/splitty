@@ -6,6 +6,7 @@
 - [x] 1.4 `Frame::process` and `Frame::age` (`blank`, `own`, earlier, left out where nobody can tell), `Row::process`. The early frame keeps the `problem` of the page that it carries over.
 - [x] 1.5 Unit (`a_conversation_is_as_old_as_its_first_record`): the age from the first record or the creation, with a page that does not reach the beginning and a transcript without messages. In-process (`host/tests.rs`, extend `the_title_of_a_codex_terminal_links_and_follows_its_thread` and `agy_presence_before_history_follows_first_and_later_entries_without_sends`): process and age in the frames, a conversation without a transcript is blank, and a failed read is still known as failed after a wake.
 - [x] 1.6 A history that cannot be reached is a problem and leaves the age open. The Claude and Antigravity adapters of `vendor/agentctl` tell it from one that does not exist (`Error::is_unrecorded`). What was read counts, whatever the list of sessions says. In-process (`host/tests.rs`, `a_history_out_of_reach_makes_no_conversation_new`): folders and files out of reach, links that lead nowhere, a home without projects, a session that was moved from another one, and a list that is behind.
+- [x] 1.7 The state that Claude Code keeps about a background session, which names the session before it, is either not there or cannot be read. The second one is a problem and leaves the age open, and so does an earlier session out of reach. In-process (extend `a_history_out_of_reach_makes_no_conversation_new`): a state out of reach, behind a link or in a folder that leads nowhere, torn, of nobody, torn beside a transcript with settings only, of another session, and moves whose transcripts are out of reach.
 
 ## 2. Chat (`crates/splitty-gpui/src/workspace/agent`)
 
@@ -36,6 +37,11 @@
 - [x] 2.19 A question gets the keyboard only after a look at the screen in the same step, and the composer has it back with the change that ends the question. In-process (the same file, `a_question_that_has_just_been_answered_gets_no_key`): on a return, in a chat that stayed awake, out of sight, in sight, and while its host still reports it.
 - [x] 2.20 A message that the terminal has received stays in the chat until its record appears. In-process: extend `a_chat_rests_although_nothing_confirms_its_message` with a history that is read and does not have it.
 - [x] 2.21 The choice of the terminal goes along to another window, and nothing is sent from there by itself. In-process (`workspace/windows_tests.rs`): `a_chosen_terminal_changes_windows_without_its_chat` (once and twice), and `a_chat_changes_windows_with_what_is_written_in_it` with an image that is being stored and a message whose typing has begun.
+- [x] 2.22 A new conversation has one name, the first that its process shows at Enter or during the wait. In-process (`workspace/command_tests.rs`): `a_message_for_a_new_conversation_takes_its_first_name_only` (seven orders of names, each at Enter and during the wait, and a second name right behind Enter), and a second name in `a_draft_for_a_new_conversation_tells_when_another_one_is_there`.
+- [x] 2.23 `Terminal::screen` gives nothing while output is missing. A message waits for it, and one that has begun goes on unless that takes longer than 4 s. In-process (the same file): `a_message_outlasts_the_output_that_its_terminal_lacks`, `a_host_gets_the_text_of_a_terminal_that_has_all_its_output`, and a message that is taken back in `text_from_elsewhere_stays_in_the_terminal`. In `terminal.rs`: `a_part_of_the_screen_stays_in_its_place_while_output_is_missing`.
+- [x] 2.24 What the user enters into the terminal inside a chat goes to the question that the screen shows in the same step, or into the composer. In-process (the same file): `what_is_entered_for_a_question_that_may_be_over_is_in_the_composer` (Enter, an arrow, composed text, a paste, a picture, a letter that comes with the change itself, a list in the place of the composer, and a terminal that the user has chosen), and two more ways in `a_question_that_has_just_been_answered_gets_no_key`.
+- [x] 2.25 Another process, another conversation and a list of sessions stop a waiting message also while its chat is checked. In-process: extend `what_speaks_against_a_message_that_waits_does_so_for_good`.
+- [x] 2.26 Drafts of two conversations with a name never mix, and a joined draft stays where it is. In-process (the same file): `drafts_of_two_conversations_never_mix` (words, an image, both, nothing), `messages_of_two_conversations_come_back_to_their_own`, `words_for_a_nameless_conversation_stay_where_they_joined_others`.
 
 ## 3. Window
 
@@ -51,7 +57,7 @@
 
 ## 5. Documentation and trial
 
-- [x] 5.1 `docs/architecture.md` (Agent session view), `docs/agent-sessions.md`, `docs/protocol.ts` (the new fields), `openspec/open-decisions.md` (CRS-1 to CRS-10).
+- [x] 5.1 `docs/architecture.md` (Agent session view), `docs/agent-sessions.md`, `docs/protocol.ts` (the new fields), `openspec/open-decisions.md` (CRS-1 to CRS-12).
 - [x] 5.2 Processor time of the host for chats out of sight, with stand-in agents in a temporary home. Awake is how a chat stayed before once it had been opened. Release build on Linux, four chats, 20 s each, in % of one core and with the CLIs that the host asks:
 
   | | 1.8 MB for each history, one short record per second | 10 MB, four records per second |
@@ -96,5 +102,19 @@
 
   - Decision of the lead: one way out instead of another patch. Text used to wait in the composer and images in the message, with a check each. Now both leave the composer at once with one ticket, and one check decides, also directly before the typing. The keyboard follows only what is on the screen at that moment. An empty history needs proof, a message stays until its record appears, and the choice of the terminal goes along to another window.
   - The trial in the real window (5.3) showed that a narrow pane cuts off the switch between chat and terminal: 3.4.
-  - The probes of the recheck are regression tests now, except for the accepted point, together with the cases that they led to. The second recheck covers the delivery, the keyboard, unreadable histories and unconfirmed messages. It is open.
+  - The probes of the recheck are regression tests now, except for the accepted point, together with the cases that they led to. The second recheck covers the delivery, the keyboard, unreadable histories and unconfirmed messages.
+  - Recheck 2 (2026-12-25): the same reviewer, revision d5e24476. All 21 targeted regression tests passed. It wrote ten more view tests and one for the host, again with a simulated CLI and synthetic histories. Verdict: changes required, five findings, all reproduced. Of the six earlier findings, 2 is fixed, and 6 in the reported sequence. The others have gaps that these findings name.
+
+  | Finding | Severity | Decision |
+  | --- | --- | --- |
+  | 1. A message for a new conversation goes to a second one when the first name is gone before its history was read | critical | fixed: 2.22 |
+  | 2. A terminal that lacks output takes keys and images, and an image outlasts another process during the check | critical | fixed: 2.23, 2.24, 2.25 |
+  | A report of a question that is out of date, above the prompt of a shell | part of 2 | accepted: the user sees the terminal itself and types into it, as without a chat |
+  | 3. A message that comes back takes the draft and the image of another conversation along | high | fixed: 2.26 |
+  | 4. A state that cannot be read counts as none, so that a moved session looks new | high | fixed: 1.7 |
+  | 5. While the agent works, a message without a record says "Waiting for its turn" beyond the minute, and the 33rd one replaces the oldest | medium | accepted: while the agent works this is true, and the minute counts once it rests. The bound of 32 stays. The design and the guide say so |
+
+  - Decision of the lead: the causes and not the sequences. A new conversation has one name. The terminal is asked for its present screen, by every key as well. Drafts of two named conversations never mix. What cannot be read is not taken for what is not there. The one way out with one ticket and one check stays, and so do CRS-9, CRS-10 and **Edit** below a waiting message.
+  - Found while correcting: messages of two conversations that come back at once, where the composer is for the one on display. A message whose new conversation nobody has read yet, which would be out of reach in a draft of its own and therefore stays in sight. A list of sessions during the check, which stops a message as well.
+  - The probes are regression tests now, except for the accepted points, together with the cases next to them. A recheck of these corrections is open.
 - [ ] 6.2 Full check before merge as listed in AGENTS.md: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

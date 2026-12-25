@@ -19,17 +19,19 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **AL-4:** the plan has the short name from the answer about the limits. Alternative: a second Claude process that knows the tier and whose answer names the account.
   - **AL-5:** the quotas of Antigravity for models of other providers are left out. Alternative: show them in the details.
   - **AL-6:** the setting is called `agents.showLimits`. Alternative: another name, settled before a release because it is stored in the user's configuration.
-- **[Chat ready when shown](changes/chat-ready-when-shown/design.md) CRS-1 to CRS-10** (2026-12-24 and 2026-12-25, provisional, tbd):
+- **[Chat ready when shown](changes/chat-ready-when-shown/design.md) CRS-1 to CRS-12** (2026-12-24 and 2026-12-25, provisional, tbd):
   - **CRS-1:** a chat that opens by itself takes the place of its terminal when it is complete. Whoever types, clicks or scrolls in the terminal before that keeps it until the agent ends, and so does a wait of 15 s. Alternative: the chat takes its place whenever it is complete.
   - **CRS-2:** Enter in a chat that returns into sight counts at once and sends after the host has confirmed the conversation, for at most 60 s and only to the one its user saw. Alternative: the composer is locked until then.
   - **CRS-3:** up to twelve chats in a window are prepared out of sight, one at a time per host. Alternatives: only on display, or all of them.
   - **CRS-4:** a chat out of sight rests, so what the agent wrote meanwhile appears a moment after the return. Alternative: keep it awake at the cost of processor time.
   - **CRS-5:** an empty history of an older host counts as read after 2 s. Alternative: never say that it is empty.
-  - **CRS-6:** a waiting message follows a new conversation to its name only if the process is the same and no record is there. Everything else gives it back with a notice, on older hosts every name does. Alternative: every name gives it back.
+  - **CRS-6:** a waiting message follows a new conversation to its first name only if the process is the same and no record is there. Everything else gives it back with a notice, on older hosts every name does. Alternative: every name gives it back.
   - **CRS-7:** a chat changes windows with what is written in it, and a waiting message ends there with a notice. Alternative: the message waits on in the other window.
-  - **CRS-8:** a delivered message that nothing confirms keeps its chat awake for 60 s and says from then on that it is not confirmed. Alternative: it disappears after that time.
+  - **CRS-8:** a delivered message that nothing confirms keeps its chat awake for 60 s and says from then on that it is not confirmed, unless the agent works. A chat keeps 32 of them. Alternative: it disappears after that time.
   - **CRS-9:** a project folder that cannot be searched leaves the age of every conversation without a record open, so a message written during its start comes back. Alternative: such a folder counts as empty.
   - **CRS-10:** where nobody can tell the conversation, a message goes out if the chat had said so before its Enter. Alternative: such a chat takes no messages.
+  - **CRS-11:** a message that comes back while the composer has a draft of another conversation goes to the draft of its own one, with a notice. Alternative: it joins the words in sight.
+  - **CRS-12:** what is entered for a question that is over, or that the terminal cannot show at the moment, goes into the composer and is not sent. Alternative: the terminal gets it.
 - **`viewer-sandboxed-html` VSH-1 to VSH-5** (2026-12-24, provisional, tbd; running HTML documents, recorded in the change's design):
   - **VSH-1:** the choice to run a document's scripts is kept in memory, for one document in one pane. Alternative: remember it with the pane.
   - **VSH-2:** a running document may write to the clipboard at a click in it. Alternative: never, which breaks the copy buttons of many documents.
