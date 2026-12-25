@@ -82,7 +82,8 @@ pub(super) fn ask(connection: Uuid, request: Uuid, cx: &mut App) {
     cx.default_global::<HtmlOff>().ask(connection, request);
 }
 
-pub(super) fn answer(result: &SettingsWriteResult, cx: &mut App) {
+/// Also for a window that has closed since.
+pub(crate) fn answer(result: &SettingsWriteResult, cx: &mut App) {
     // The service has seen everything else, and may have saved it.
     let was_sent = result.generation() > 0
         || !matches!(result.outcome(), SettingsWriteOutcome::Rejected { .. });

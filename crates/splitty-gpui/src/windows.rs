@@ -375,7 +375,10 @@ impl Windows {
         });
         let Some((handle, workspace)) = entry else {
             // A window that is gone reads nothing; what it was sent is dropped,
-            // but for the state of all windows.
+            // but for the state of all windows and what they wait for together.
+            if let Some(Update::SettingsWrite(result)) = &first {
+                crate::workspace::settings_answered(result, cx);
+            }
             Self::keep(own.shared, cx);
             return (false, usize::from(first.is_some()));
         };

@@ -60,6 +60,7 @@
   | 2 | Blocker: a caption that the rendering leaves out and a script that it shows made the texts equal by chance | no passages in a document with text that the rendering may show and the source reading leaves out (4.3) |
   | 3 | Blocker: a window that opened between "off" and the next settings ran a file, since the choice belonged to the first window | "off" belongs to the app (4.1) |
   | 3 | A change of the settings that waited for the storage could hold up the whole service together with another one | changes run beside the workers of the service, in the same order (4.5) |
+  | 4 | A window that closed while its switch was pressed: its change was refused, nobody took the answer, and "off" held until the next connection | the answer counts also without its window (`html_files_that_were_turned_off_run_in_no_window`) |
 
-  Still open: the recheck of the third corrections.
+  Fourth one, of the third corrections only: both hold in the original probes and 15 variations, no blocker, and the finding above. The reviewer's own probe for it passes with the correction.
 - [ ] 6.5 After the recheck (they passed on the state that goes into it): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p splitty-gpui --features ui-test-support`, `openspec validate --specs`.

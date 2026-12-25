@@ -1347,6 +1347,20 @@ fn html_files_that_were_turned_off_run_in_no_window() {
         told(&mut app, &both, 4, false);
         told(&mut app, &both, 5, true);
         assert_eq!(running(&mut app), 2);
+        // Its window closes before the change is sent, and the answer finds
+        // none any more.
+        let off = run_html(&mut app, &mut commands, SECOND, false);
+        model.ui_test_close_window(SECOND, WindowId::FIRST).unwrap();
+        deliver(&mut app, &both[1..], &|| Update::WindowClosed {
+            window: SECOND,
+        });
+        model_for(&mut app, &model, WindowId::FIRST);
+        assert!(view(&mut app, SECOND).is_none());
+        assert_eq!(running(&mut app), 0);
+        let refused = SettingsWriteOutcome::Rejected { reason: reason() };
+        answered(&mut app, SECOND, off, 0, refused);
+        told(&mut app, &both[..1], 5, true);
+        assert_eq!(running(&mut app), 1);
         // Nothing takes the change any more, so there is none.
         drop(commands);
         let first = view(&mut app, WindowId::FIRST).unwrap();
@@ -1354,10 +1368,7 @@ fn html_files_that_were_turned_off_run_in_no_window() {
             let settings = first.read(cx).settings.clone();
             settings.update(cx, |settings, cx| settings.ui_test_run_html(false, cx));
         });
-        assert_eq!(running(&mut app), 2);
-        for id in both {
-            let view = view(&mut app, id).unwrap();
-            app.update(|cx| view.update(cx, |view, _| view.viewers.clear()));
-        }
+        assert_eq!(running(&mut app), 1);
+        app.update(|cx| first.update(cx, |view, _| view.viewers.clear()));
     }
 }

@@ -98,6 +98,7 @@ pub(crate) use self::agent::Moved as MovedChat;
 use self::drawer::{ScreenDrag, WheelNavigation, WheelTarget};
 use self::floating::{FloatGesture, FloatGestureKind};
 use self::hosts::{HostKey, HostsView};
+pub(crate) use self::html_off::answer as settings_answered;
 use self::ports::PortsView;
 use self::screen_drag::{RowSlot, ScreenDragSession};
 use self::screen_motion::{ScreenMotion, ScreenProjection};
