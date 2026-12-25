@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Viewer panes show a file of the server's machine, or a text such as a terminal selection, inside a window next to the terminal it came from: Markdown and HTML rendered without running or loading anything, other text with highlighting, and images. A process in a pane opens one with `splitty open <file>`, the window reads the document over its own connection, so it works the same on a host, and a shown file follows its changes.
+Viewer panes show a file of the server's machine, or a text such as a terminal selection, inside a window next to the terminal it came from: Markdown and HTML rendered without running or loading anything, an HTML file as itself where the system has a web engine that can cut it off from everything else, other text with highlighting, and images. A process in a pane opens one with `splitty open <file>`, the window reads the document over its own connection, so it works the same on a host, and a shown file follows its changes.
 
 ## Requirements
 

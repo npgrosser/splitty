@@ -286,9 +286,16 @@ not tried in a running window either.
 
 ## Running HTML documents
 
-**Run scripts** in the bar of a viewer pane shows an HTML file in the system's web
-engine, on Windows (WebView2) and macOS (WKWebView). [Architecture](architecture.md#viewer-panes)
-explains the design, `access-control` and `viewer-panes` the guarantees.
+An HTML file runs in its viewer pane in the system's web engine, on Windows (WebView2)
+and macOS (WKWebView), as soon as it is in sight (`viewer.runHtml`).
+[Architecture](architecture.md#viewer-panes) explains the design, `access-control` and
+`viewer-panes` the guarantees.
+
+- `Workspace::sync_running` (`workspace/viewer/running.rs`) decides before each frame
+  what starts, what makes room and what is covered by the rendered view.
+- The rendered view leaves when the engine has painted. On Windows
+  `web_view/windows/document.rs` hears that from the engine's `firstPaint`; on macOS the
+  end of the load counts, which can show an empty pane for a moment.
 
 - `web_view.rs` owns the running document and the app's side of focus and keys.
   `web_view/policy.rs` says what a document may do, `windows.rs` and `macos.rs`
@@ -304,11 +311,12 @@ explains the design, `access-control` and `viewer-panes` the guarantees.
   arguments from each. Change an `Engine`'s folder together with its arguments.
 - macOS: WebRTC is turned off by a switch that WebKit does not document. A
   version without it runs no document and says so.
-- Limits: nothing on Linux. A document cannot be annotated while it runs. A
+- Limits: nothing on Linux. A document cannot be annotated while it runs, so
+  comments show the rendered view. That one marks a passage of HTML only where its
+  place in the source is certain. A
   screen reader does not see into it on Windows, and a document always hears
   `none` at the end of a drag there. On macOS nothing can be dragged within a
-  document, a file input opens no dialog, the context menu has no Cut, and a new
-  version of the document starts at its top.
+  document, a file input opens no dialog, and the context menu has no Cut.
 - Not verified by hand: macOS. CI runs the engine test there, which shows that a
   document stays isolated.
 

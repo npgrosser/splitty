@@ -135,7 +135,7 @@ model {
     gpui_app -> splitty.client_core.client_root 'Use the public native client API'
     gpui_document -> splitty.client_core.client_root 'Form a source-scoped annotation draft'
     gpui_keys -> splitty.client_core.keymap 'Hold the effective keymap and look up key combinations'
-    gpui_workspace -> gpui_web_view 'Run an HTML document in its viewer pane when the user asks, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
+    gpui_workspace -> gpui_web_view 'Run HTML documents in their viewer panes, behind the rendered view until they have painted, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
     gpui_workspace -> splitty.client_core.client_pages 'Load a host\'s page through its forward and show the address at the host'
     gpui_web_view -> gpui_keys 'Read the effective keymap'
     gpui_web_view -> splitty.client_core.client_pages 'Decide where a page may go'

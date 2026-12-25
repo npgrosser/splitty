@@ -200,7 +200,7 @@ Ideen und Features, nicht fest eingeplant, aber vorsortiert. Ausgearbeitete Vorh
 
 **117** Diffs des Repositorys eines Panes im Viewer (Working Tree, Index, gegen einen Commit), mit Annotationen pro Seite und Zeile und demselben Review an ein Terminal wie in 111. Der Server ruft dafür nur lesende `git`-Befehle mit festen Argumenten auf und schaltet Repository-Einstellungen ab, die Befehle ausführen könnten.
 
-**118** führt HTML-Dokumente auf Wunsch mit ihren Skripten in der Viewer-Pane aus, unter Windows und macOS in der Web-Engine des Systems (WebView2, WKWebView). Das Dokument erreicht weder Netz noch Dateien noch Splitty, und es gibt keinen Nachrichtenkanal. Offen ist Linux: Dort kann GPUI keine fremde Ansicht einbetten, und eine eigene Engine wäre über 200 MB groß.
+**118** führt HTML-Dokumente mit ihren Skripten in der Viewer-Pane aus, unter Windows und macOS in der Web-Engine des Systems (WebView2, WKWebView). Das Dokument erreicht weder Netz noch Dateien noch Splitty, und es gibt keinen Nachrichtenkanal. Seit `html-runs-by-default` geschieht das ohne Klick, abschaltbar in den Einstellungen; für Kommentare kommt die gerenderte Ansicht nach vorn. Offen ist Linux: Dort kann GPUI keine fremde Ansicht einbetten, und eine eigene Engine wäre über 200 MB groß.
 
 **119** zeigt Webseiten in einem Pane, vor allem die eines Dev-Servers, unter Windows und macOS in der Web-Engine des Systems und mit deren eigenem Hot Reload. `localhost` meint den Rechner des Panes; bei einem SSH-Host lädt das Fenster die Seite über dessen Port-Weiterleitung. Was ein Programm auf einem Host öffnet, wartet auf einen Klick. Offen ist Linux wie bei 118. Das Öffnen weitergeleiteter Ports im Systembrowser bleibt vorhanden.
 

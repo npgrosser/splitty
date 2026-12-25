@@ -107,21 +107,23 @@ operations use their assigned connection role.
 ## Desktop app
 
 The app draws its own interface without a browser engine: nothing a host or a
-program in a pane sends is run as UI code. Scripts run only in an HTML document
-that the user has run, apart from the interface (see below).
+program in a pane sends is run as UI code. Scripts run only in HTML files and
+web pages that a pane shows, apart from the interface (see below).
 
 - **Viewer panes** render Markdown and HTML as text and layout only: no
   scripts, nothing loaded, and their links open nothing
   (`crates/splitty-gpui/src/workspace/viewer.rs`).
-- **Running documents**: on Windows and macOS the user can run the scripts of an
-  HTML file in its viewer pane, for that file in that pane and until it is
-  closed or replaced. It runs in the system's web engine, in processes of its
+- **Running documents**: on Windows and macOS an HTML file runs with its scripts
+  as soon as its viewer pane is in sight. No click stands before that, so any
+  program that can write an HTML file and call `splitty open`, on this computer
+  or on a connected host, can run scripts there. The setting **Run HTML files**
+  brings the click back. The document runs in the system's web engine, in processes of its
   own, without network, windows, devices or any way to the app, whatever its
   content asks for. One policy (`crates/splitty-gpui/src/web_view/policy.rs`)
   is sent as the document's headers, and each engine (`windows.rs`, `macos.rs`
   beside it) refuses the same again. `crates/splitty-gpui/tests/web_view.rs`
   runs a hostile document in the real engine against listeners on the host.
-  What remains: a document can show anything in its pane, may put text on the
+  What remains: a document can use the processor, can show anything in its pane, may put text on the
   clipboard when the user clicks in it, reads files that the user picks for it
   (on Windows only), and relies on the engine, which the system updates.
 - **Links in terminals** open only as bounded absolute `http(s)` URLs, and only

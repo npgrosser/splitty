@@ -32,7 +32,7 @@ From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, 
 
 ```sh
 splitty open PLAN.md              # rendered Markdown, switchable to its source
-splitty open report.html          # rendered HTML, on Windows and macOS with its scripts if you want
+splitty open report.html          # the page itself; on Linux rendered without its scripts
 splitty open src/main.rs          # source with syntax highlighting
 splitty open --split build.log    # beside the terminal instead of in front of it
 ```
@@ -43,9 +43,11 @@ To read beside the terminal, drag the tab to one of its sides or use `--split`. 
 
 **An image** is fitted into its pane. Click it to open it over the window: the wheel zooms at the pointer, dragging moves the image, a click switches between the whole image and its details, and `Esc` closes it. `+`, `-` and `0` work as well. The large image follows changes to its file too.
 
-Rendered documents run no scripts and load nothing. In the app their links open nothing.
+Rendered documents run no scripts and load nothing. Their links open nothing.
 
-**HTML with scripts**, for example a report with interactive charts, can run in its pane on Windows and macOS: choose **Run scripts** in the pane's bar, and **Stop scripts** to go back. It runs in the system's web engine and follows changes to its file, keeping its scroll position. The document reaches nothing outside itself: no network, no windows, nothing of Splitty and no files except those that you pick for it. Its links do nothing. So it has to bring everything along, with scripts and styles inline and images as `data:` URLs. What it stores is gone when it stops. Only run it when you want to: each file starts without scripts, in each pane and after each start of the app. On Windows this needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), version 144 or later, which Windows 11 and current versions of Windows 10 include and keep up to date.
+**HTML files**, for example a report with interactive charts, run in their pane on Windows and macOS, in the system's web engine. A document starts when its pane is first in sight, does not take the keyboard from you, and follows changes to its file once they are complete, keeping its scroll position. It reaches nothing outside itself: no network, no windows, nothing of Splitty and no files except those that you pick for it. Its links do nothing. So it has to bring everything along, with scripts and styles inline and images as `data:` URLs. What it stores is gone when it stops.
+
+**Stop scripts** in the pane's bar shows the rendered text instead, **Run scripts** starts the document again, and **Source** shows its text. At most eight documents run by themselves in a window; the one that you have not looked at for longest stops for the next one and starts from its beginning when you come back. To run a document only when you ask for it, turn off **Run HTML files** in the Workspace section of the Settings. Any program that can open a file in Splitty can show such a document, also one on a connected host. On Windows this needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), version 144 or later, which Windows 11 and current versions of Windows 10 include and keep up to date. On Linux HTML files are always rendered without scripts.
 
 **A terminal selection** opens the same way: select text in a terminal, for example a long answer of an agent, right-click and choose **Open Selection in Viewer**. The pane keeps the selected text, on a daemon also through a restart; processes in panes cannot read it through `splitty`.
 
@@ -72,7 +74,7 @@ On Linux the pane shows the address and opens it in your browser.
 
 ## Review a document
 
-**Comments** in the viewer pane's bar opens its annotation panel. Select a passage, rendered or as source, and write a remark or a question in the panel; **Suggest change** adds a replacement for the passage (empty it to suggest deleting the passage), and **Comment only** takes it away again. `Ctrl+Enter` (`Cmd+Enter` on macOS) saves. Without a selection, the comment is a general comment on the whole document.
+**Comments** in the viewer pane's bar opens its annotation panel. Select a passage, rendered or as source, and write a remark or a question in the panel; **Suggest change** adds a replacement for the passage (empty it to suggest deleting the passage), and **Comment only** takes it away again. `Ctrl+Enter` (`Cmd+Enter` on macOS) saves. Without a selection, the comment is a general comment on the whole document. An HTML page that runs is covered by its rendered text meanwhile; **Show page** leads back to it as you left it. If the words that you select occur more than once in the HTML file, select a few more. In a large file, or one that Splitty cannot match with its rendered text word for word, choose the lines under **Source** instead.
 
 The panel lists each annotation with its number, its lines and its thread of replies, the open ones first and the resolved ones after them. Choosing an entry, or a marked passage in the document, selects its thread. When the file changes, annotations find their passage again by its text; a reworded passage is marked as changed where it most likely is now, and one that is gone stays in the list, marked as not found. **Move to selection** gives an annotation the passage selected in the document. **Resolve** keeps an annotation with its thread but leaves it out of reviews and marks; **Reopen** brings it back. **Hide marks** hides the marks in the document, except for the annotation chosen in the list; **Mark resolved too** marks the resolved ones as well. Both change only what this window shows. Annotations are kept with the pane, also on a daemon through a restart.
 

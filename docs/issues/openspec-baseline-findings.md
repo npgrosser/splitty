@@ -782,8 +782,14 @@ that area touches them.
   that stop a port forward and then expect its port to be free at once (`forwards_are_opened_listed_and_stopped`,
   `a_forward_whose_ssh_ends_is_rebuilt_on_its_port`, `stop_during_rebuild_waits_for_setup_and_port_release`,
   `framed_manual_forward_preserves_paused_metadata_and_conflicting_listener`,
-  `forward_preference_storage_failure_does_not_claim_stop_or_leave_uncommitted_opening`). Not looked into: another
+  `forward_preference_storage_failure_does_not_claim_stop_or_leave_uncommitted_opening`, and once in a full run
+  `ipv6_occupation_blocks_saved_open_and_supervisor_rebuild_without_moving`). Not looked into: another
   test of the same process can start a program just then, which holds a copy of the listener until it runs.
+- Seen on 2026-12-25 in one full run under load: `local_screens_keep_live_sessions_through_switch_rename_close_and_reopen`
+  (`splitty-client-core`) waited too long for the workspace ("workspace condition before timeout"). Three runs of it
+  alone and two of the crate's whole suite passed. Not investigated.
+- Seen on 2026-12-25 under heavy load: `a_page_asks_a_server_that_does_not_answer_again` (`splitty-gpui`, view tests).
+  It compares with the real time, so it fails when a draw takes longer than the wait of a second that it expects.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three

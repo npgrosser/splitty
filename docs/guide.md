@@ -69,8 +69,8 @@ displayed commands** only after reading the exact command list.
 - **Viewer panes.** `splitty open PLAN.md` shows a file as a tab of the
   terminal, Markdown and HTML rendered, and follows its changes, so an agent
   can show you its plan or report. Drag the tab to a side to read it beside
-  the terminal. On Windows and macOS, **Run scripts** in the pane makes an
-  HTML report interactive.
+  the terminal. On Windows and macOS an HTML report runs with its scripts,
+  cut off from the network and your files.
 - **Web pages.** `splitty open http://localhost:5173` shows a development server's
   page in a pane, with its hot reload, also from an SSH host (Windows and macOS).
 - **Status.** A program can report whether it works, waits for you or is
