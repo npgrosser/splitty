@@ -12,8 +12,11 @@ use worker::{Age, Identity};
 /// Nobody expects a message to go out this long after Enter.
 const LIMIT: Duration = Duration::from_secs(60);
 const RECHECK: Duration = Duration::from_millis(50);
-const CHANGED: &str =
-    "Not sent. The conversation in the terminal has changed. Check it and press Enter again.";
+const CHANGED: &str = "Not sent. The conversation in the terminal has changed.";
+/// That goes on so where the message is in the composer.
+const AGAIN: &str = "Check it and press Enter again.";
+/// Any reason goes on so where it is not.
+const ELSEWHERE: &str = "The message is a draft in its own conversation.";
 const UNCLEAR: &str = "Not sent. Splitty cannot tell which conversation this is. \
      Press Enter again if it is the right one.";
 const LATE: &str = "Not sent. The terminal was not ready within a minute.";
@@ -461,8 +464,14 @@ impl Panel {
         true
     }
 
-    /// This message and those behind it are in the composer again, whatever is
-    /// on display by now.
+    /// What the composer holds: its words, and how many pictures.
+    fn held(&self, cx: &App) -> (SharedString, usize) {
+        (self.draft.read(cx).value(), self.draft_images().len())
+    }
+
+    /// This message and those behind it are drafts again. The composer takes
+    /// those of the conversation on display, and others only while it is empty.
+    /// The rest goes in front of the draft of its own conversation.
     pub(super) fn bring_back(
         &mut self,
         at: usize,
@@ -470,18 +479,33 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for p in self.pending.split_off(at).into_iter().rev() {
-            if !p.ticket.written {
-                continue;
+        let mut elsewhere = false;
+        let mut back = self.pending.split_off(at);
+        back.reverse();
+        // The composer is for those of the conversation on display first.
+        back.sort_by_key(|p| self.draft_for.as_ref() != Some(p.own()));
+        for p in back.into_iter().filter(|p| p.ticket.written) {
+            let own = p.own().clone();
+            let here = self.draft_for.as_ref() == Some(&own);
+            let held = Some((own.clone(), self.held(cx)));
+            let alone = !self.has_words(cx) || self.carried == held;
+            // In a new one there may be nothing to go back to.
+            let away = !here && !alone && p.entry.session.id() != NEW;
+            let (place, doubtful) = (away.then(|| own.clone()), p.ticket.doubtful);
+            self.give_back(place, p.entry.text, p.photos, doubtful, window, cx);
+            if !here && !away {
+                self.carried = alone.then(|| (own, self.held(cx)));
             }
-            let (own, doubtful) = (p.entry.session, p.ticket.doubtful);
-            self.give_back(None, p.entry.text, p.photos, doubtful, window, cx);
-            if self.draft_for.as_ref() != Some(&own) {
-                self.carried = Some((own, self.draft.read(cx).value()));
-            }
+            elsewhere |= away;
         }
-        if why.is_some() {
-            self.problem = why;
+        let then = match why.as_deref() {
+            _ if elsewhere => Some(ELSEWHERE),
+            Some(CHANGED) => Some(AGAIN),
+            _ => None,
+        };
+        let notice = why.as_deref().into_iter().chain(then).collect::<Vec<_>>();
+        if !notice.is_empty() {
+            self.problem = Some(notice.join(" ").into());
         }
         cx.notify();
     }
@@ -528,8 +552,8 @@ impl Panel {
     pub(super) fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let frame = self.frame.clone();
         let notice = self.settle_in(&frame, window, cx);
-        if notice.is_some() && notice != self.problem.as_deref() {
-            self.problem = notice.map(Into::into);
+        if notice.is_some() && notice != self.problem {
+            self.problem = notice;
             cx.notify();
         }
     }
@@ -541,14 +565,14 @@ impl Panel {
         next: &Frame,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<&'static str> {
+    ) -> Option<SharedString> {
         self.name_new(next);
         // The host may still find another one. A start is known anyway.
         if !next.ready && self.starting.is_none() && self.draft_for.is_some() {
             return None;
         }
         // Words that go along are as unsent as before.
-        let unsent = (self.problem.as_deref() == Some(CHANGED)).then_some(CHANGED);
+        let unsent = self.problem.clone().filter(|p| p.starts_with(CHANGED));
         let Some(place) = self.place(next) else {
             return unsent;
         };
@@ -561,8 +585,8 @@ impl Panel {
         }
         // Words that went along are back with their own first, unless they are
         // other ones by now.
-        if let Some((own, words)) = self.carried.take() {
-            if words == self.draft.read(cx).value() {
+        if let Some((own, held)) = self.carried.take() {
+            if held == self.held(cx) {
                 self.carry(&own, window, cx);
             }
         }
@@ -602,9 +626,11 @@ impl Panel {
         }
         // A subagent takes no message.
         if words && new && !next.selected().is_some_and(worker::is_subagent) {
+            // Beside others they stay where they are now.
+            let joins = self.drafts.contains_key(&place) || self.media.count(&place) > 0;
             self.carry(&place, window, cx);
-            self.carried = Some((old, self.draft.read(cx).value()));
-            return unsent.or(Some(ANOTHER));
+            self.carried = (!joins).then(|| (old, self.held(cx)));
+            return unsent.or(Some(ANOTHER.into()));
         }
         self.select_draft(&place, window, cx);
         None

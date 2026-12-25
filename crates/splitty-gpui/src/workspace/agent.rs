@@ -682,8 +682,9 @@ pub(super) struct Panel {
     draft_for: Option<Address>,
     /// The process of the new conversation that the composer belonged to.
     new_in: Option<worker::Identity>,
-    /// Where the words in the composer were written, if these went along.
-    carried: Option<(Address, SharedString)>,
+    /// Where the words in the composer were written, if they went along, and
+    /// what it held then, with the number of its pictures.
+    carried: Option<(Address, (SharedString, usize))>,
     /// What was on display when each subagent was opened. None stands for the
     /// conversation that the host found in the terminal.
     opened_from: HashMap<Address, Option<Address>>,
@@ -1025,8 +1026,8 @@ impl Panel {
             self.problem.take_if(|_| left.is_some());
             self.expanded.clear();
         }
-        if let Some(notice) = notice {
-            self.problem = Some(notice.into());
+        if notice.is_some() {
+            self.problem = notice;
         }
         self.sync_images(&next);
         self.texts

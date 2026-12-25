@@ -3784,6 +3784,214 @@ fn messages_that_wait_keep_their_order() {
     }
 }
 
+/// A message that comes back while another conversation is on display joins no
+/// draft there. It is in front of the draft of its own one, as the notice says.
+/// Only an empty composer takes it, so that it stays in sight.
+#[test]
+fn drafts_of_two_conversations_never_mix() {
+    let own: Answer = |frame| {
+        called(frame, "test");
+        found(frame);
+    };
+    let picture = |window: &mut VisualTestContext| {
+        copy_picture(window);
+        window.simulate_keystrokes("secondary-v");
+        pass(window, 0);
+    };
+    // The draft of the other one: its words, and whether it has a picture.
+    for (there, pictured) in [("bb", false), ("", true), ("bb", true), ("", false)] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let case = format!("{there:?}, a picture: {pictured}");
+            let mut chat = Chat::open(window, &view);
+            let shows_picture =
+                |window: &mut VisualTestContext| window.debug_bounds("agent-draft-image").is_some();
+            chat.answer(window, another);
+            if pictured {
+                picture(window);
+            }
+            window.simulate_keystrokes("secondary-a backspace");
+            if !there.is_empty() {
+                window.simulate_keystrokes("b b");
+            }
+            chat.answer(window, own);
+            assert_eq!(
+                (chat.text(window), shows_picture(window)),
+                (String::new(), false)
+            );
+            chat.answer(window, unread(own));
+            window.simulate_keystrokes("o n e enter t w o enter n e x t");
+            chat.run(window);
+            chat.answer(window, another);
+            chat.run(window);
+            assert!(chat.cli.keys.is_empty() && chat.unsent(window), "{case}");
+            let free = there.is_empty() && !pictured;
+            let elsewhere = chat.notice(window).contains("draft");
+            assert_eq!(elsewhere, !free, "{case}: {}", chat.notice(window));
+            assert_eq!(
+                chat.text(window),
+                if free { "one\n\ntwo" } else { there },
+                "{case}"
+            );
+            assert_eq!(shows_picture(window), pictured, "{case}");
+            chat.answer(window, own);
+            let back = if free {
+                "next\n\none\n\ntwo"
+            } else {
+                "one\n\ntwo\n\nnext"
+            };
+            assert_eq!(chat.text(window), back, "{case}");
+            assert!(!shows_picture(window), "{case}");
+            window.simulate_keystrokes("enter");
+            chat.run(window);
+            assert_eq!(chat.cli.sent, [back], "{case}");
+            chat.answer(window, another);
+            assert_eq!(chat.text(window), there, "{case}");
+            assert_eq!(shows_picture(window), pictured, "{case}");
+        });
+    }
+    // Its own pictures go with a message, and one that was added elsewhere
+    // stays there with the words.
+    for added in [false, true] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            let pictures = |window: &mut VisualTestContext, chat: &Chat| {
+                let shown = window.debug_bounds("agent-draft-image").is_some();
+                (chat.text(window), shown)
+            };
+            if !added {
+                chat.answer(window, another);
+                window.simulate_keystrokes("b b");
+                chat.answer(window, own);
+            }
+            chat.answer(window, unread(own));
+            if !added {
+                picture(window);
+            }
+            window.simulate_keystrokes("a a enter");
+            chat.run(window);
+            chat.answer(window, another);
+            chat.run(window);
+            if added {
+                assert_eq!(pictures(window, &chat), ("aa".into(), false));
+                picture(window);
+                window.simulate_keystrokes("secondary-a backspace a a");
+                assert_eq!(pictures(window, &chat), ("aa".into(), true));
+                chat.answer(window, own);
+                assert_eq!(pictures(window, &chat), (String::new(), false));
+            } else {
+                assert_eq!(pictures(window, &chat), ("bb".into(), false));
+                chat.answer(window, own);
+                assert_eq!(pictures(window, &chat), ("[Image #1] aa".into(), true));
+            }
+        });
+    }
+}
+
+/// The composer is for the conversation on display, also when messages of two
+/// come back at once.
+#[test]
+fn messages_of_two_conversations_come_back_to_their_own() {
+    let own: Answer = |frame| {
+        called(frame, "test");
+        found(frame);
+    };
+    for back_at in ["the first", "the second"] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, unread(own));
+            window.simulate_keystrokes("o n e enter");
+            chat.answer(window, unread(another));
+            window.simulate_keystrokes("t w o enter");
+            let (here, there) = match back_at {
+                "the first" => {
+                    chat.answer(window, unread(own));
+                    ("one", "two")
+                }
+                _ => ("two", "one"),
+            };
+            chat.run(window);
+            assert_eq!(chat.text(window), here, "{back_at}");
+            assert!(chat.notice(window).contains("draft"), "{back_at}");
+            let other = if here == "one" { another } else { own };
+            chat.answer(window, other);
+            assert_eq!(chat.text(window), there, "{back_at}");
+            assert!(chat.cli.keys.is_empty(), "{back_at}");
+        });
+    }
+    // One whose new conversation turns out to be an earlier one belongs there.
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        chat.answer(window, nameless);
+        window.simulate_keystrokes("o n");
+        chat.answer(window, unread(found));
+        window.simulate_keystrokes("e enter");
+        for (answer, text) in [(found as Answer, "one"), (another, ""), (own, "one")] {
+            chat.answer(window, answer);
+            chat.run(window);
+            assert_eq!(chat.text(window), text);
+        }
+        assert!(chat.cli.keys.is_empty());
+    });
+}
+
+/// Nobody can go back to a new conversation without a name. What was written
+/// for it joins the draft in sight, and then stays with that one. Alone in the
+/// composer it goes back when nothing has a name again.
+#[test]
+fn words_for_a_nameless_conversation_stay_where_they_joined_others() {
+    for waits in [false, true] {
+        for there in ["", "bb", "a picture"] {
+            with_view(|window, view| {
+                let case = format!("a message: {waits}, beside {there:?}");
+                let mut chat = Chat::open(window, &view);
+                chat.answer(window, of_another_agent);
+                match there {
+                    "" => {}
+                    "bb" => window.simulate_keystrokes("b b"),
+                    _ => {
+                        copy_picture(window);
+                        window.simulate_keystrokes("secondary-v");
+                        pass(window, 0);
+                        window.simulate_keystrokes("secondary-a backspace");
+                    }
+                }
+                chat.answer(window, nameless);
+                if waits {
+                    update(window, &view, |w, _, cx| w.fixture_new(cx));
+                    chat.leave(window, &view);
+                    chat.come_back(window, &view);
+                }
+                window.simulate_keystrokes(if waits { "n o enter" } else { "n o" });
+                chat.run(window);
+                chat.answer(window, of_another_agent);
+                chat.run(window);
+                assert!(!chat.notice(window).is_empty(), "{case}");
+                let joined = match (there, waits) {
+                    // What waited was written before anything in sight.
+                    ("bb", true) => "no\n\nbb",
+                    ("bb", false) => "bb\n\nno",
+                    _ => "no",
+                };
+                assert_eq!(chat.text(window), joined, "{case}");
+                chat.answer(window, nameless);
+                let (back, left) = match there {
+                    "" => ("no", ""),
+                    _ => ("", joined),
+                };
+                assert_eq!(chat.text(window), back, "{case}");
+                window.simulate_keystrokes("secondary-a backspace");
+                chat.answer(window, of_another_agent);
+                assert_eq!(chat.text(window), left, "{case}");
+                let picture = window.debug_bounds("agent-draft-image").is_some();
+                assert_eq!(picture, there == "a picture", "{case}");
+                assert!(chat.cli.keys.is_empty(), "{case}");
+            });
+        }
+    }
+}
+
 /// With a hint in its line, the terminal gets a key before the text. What
 /// changes in that moment counts as well. A text that has begun is completed.
 #[test]
