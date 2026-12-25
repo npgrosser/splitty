@@ -8,6 +8,10 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Documents as tabs](changes/open-documents-as-tabs/proposal.md) ODT-1 to ODT-3** (2026-12-25, provisional, tbd):
+  - **ODT-1:** a document that a program shows waits behind a pane that somebody writes in, for 5 seconds after the last character or until Enter. Alternatives: always in front, or never while the terminal has the keyboard.
+  - **ODT-2:** it comes in front of another document that somebody reads, unless a process waits for the review of that one. Alternative: it waits with a mark there too.
+  - **ODT-3:** the answer to a review brings the terminal back at once. Alternative: the document stays until its tab is closed.
 - **[Agent limits](changes/agent-limits/design.md) AL-1 to AL-6** (2026-12-24, provisional, tbd):
   - **AL-1:** the usage limits of Codex come from its running service and its session records. Alternative: a `codex app-server` of its own for each query.
   - **AL-2:** coming back to a chat counts like opening it, once its pane has been in view for a second. Alternative: only opening the chat asks for the limits.
