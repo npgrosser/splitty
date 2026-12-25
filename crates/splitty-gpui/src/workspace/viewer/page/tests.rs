@@ -589,6 +589,7 @@ fn a_page_of_a_host_leads_elsewhere_and_back() {
             };
             let has_page = pane.window.update(|_, cx| has_page(pane.view.read(cx), cx));
             assert!(has_page, "{address}");
+            assert!(!pane.is_shown("page-unasked"), "{address} is there");
         }
         assert!(pane.asked().is_empty());
         assert_eq!(pane.loaded().len(), 1);
