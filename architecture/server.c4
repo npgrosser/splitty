@@ -162,6 +162,7 @@ model {
     control -> splitty.core.config 'config_dir_override, ensure_private_dir'
     cli -> splitty.core.daemon 'read_info, is_running'
     cli -> splitty.core.ids 'JobId for request identifiers'
+    cli -> splitty.core.mux 'Tell a page of this machine from another address'
     cli -> splitty.core.pty 'Available CLI directory and OS-native PATH composition for agent exec; the replay filter for attach; pty::testing in tests'
     cli -> native 'Native endpoint validation, fixed-incarnation API and session attachment'
     cli -> service 'Enumerated native mux state query'

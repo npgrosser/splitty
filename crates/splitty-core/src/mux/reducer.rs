@@ -896,6 +896,14 @@ pub fn reduce_screen(
     Ok((new_state, effects))
 }
 
+/// The folder a pane is known to be in: its own, else its session's.
+fn folder_of(state: &ScreenState, pane_id: &PaneId) -> Option<String> {
+    let pane = state.panes.get(pane_id)?;
+    let session = pane.session_id.as_ref();
+    let session = session.and_then(|session| state.sessions.get(session));
+    pane.cwd.clone().or_else(|| session?.cwd.clone())
+}
+
 /// Register a terminal pane and its session, with the source pane's launch defaults.
 fn create_terminal_pane(
     state: &mut ScreenState,
@@ -913,11 +921,7 @@ fn create_terminal_pane(
         .and_then(|session_id| state.sessions.get(session_id));
     let inherited_profile_id = source_session.and_then(|session| session.shell_profile_id.clone());
     let inherited_shell = source_session.and_then(|session| session.shell.clone());
-    let inherited_cwd = state
-        .panes
-        .get(pane_id)
-        .and_then(|pane| pane.cwd.clone())
-        .or_else(|| source_session.and_then(|session| session.cwd.clone()));
+    let inherited_cwd = folder_of(state, pane_id);
     let explicit_profile = shell_profile_id.is_some();
     let shell_profile_id = shell_profile_id.or(inherited_profile_id);
     let shell = if explicit_profile {
@@ -1188,7 +1192,13 @@ fn reduce_open_viewer(
     let new_pane_id = new_pane_id.unwrap_or_else(|| PaneId::from(hex_id("viewer")));
     let (title, cwd) = match &source {
         ViewerSource::File { path } => (file_name(path).to_string(), Some(parent_dir(path))),
-        ViewerSource::Text { title, .. } => (title.clone(), cwd),
+        // A page has no folder. What is opened from it starts where the
+        // terminal is.
+        ViewerSource::Text { title, page, .. } => {
+            let origin = origin_pane_id.as_ref().filter(|_| *page);
+            let folder = cwd.or_else(|| folder_of(&state, origin?));
+            (title.clone(), folder)
+        }
     };
     let split = match placement {
         ViewerPlacement::Right => Some((Axis::Horizontal, false)),
@@ -5955,9 +5965,16 @@ mod tests {
 
     /// workspace-model, Split Session Inheritance (Split of a viewer pane): a
     /// split or a tab of a viewer starts in its directory with the default
-    /// profile, not with the profile of the terminal it came from.
+    /// profile, not with the profile of the terminal it came from. A page is in
+    /// the directory of that terminal.
     #[test]
     fn a_split_or_tab_of_a_viewer_starts_in_its_directory_with_the_default_profile() {
+        for (source, directory) in [(file(PLAN), "/home/me/app"), (page(PAGE), "/elsewhere")] {
+            viewer_gives_a_new_terminal(source, directory);
+        }
+    }
+
+    fn viewer_gives_a_new_terminal(source: serde_json::Value, directory: &str) {
         let mut state = single_pane_screen();
         if let Some(session) = state.sessions.get_mut(&SessionId::from("s1")) {
             session.shell_profile_id = Some("shell-zsh".into());
@@ -5966,9 +5983,7 @@ mod tests {
         }
         let (state, _) = reduce_screen(
             state,
-            open_viewer(
-                serde_json::json!({"paneId": "p1", "newPaneId": "v1", "source": file(PLAN)}),
-            ),
+            open_viewer(serde_json::json!({"paneId": "p1", "newPaneId": "v1", "source": source})),
         )
         .expect("opened");
         for op in [
@@ -5995,14 +6010,14 @@ mod tests {
                 panic!("one spawn: {effects:?}");
             };
             assert_eq!(pane_id, &PaneId::from("p2"));
-            assert_eq!(cwd.as_deref(), Some("/home/me/app"));
+            assert_eq!(cwd.as_deref(), Some(directory));
             assert_eq!(shell_profile_id, &None, "the default profile");
             assert_eq!(shell, &None);
             let pane = &next.panes[&PaneId::from("p2")];
             assert_eq!(pane.role, Some(PaneRole::Terminal));
             assert_eq!(pane.viewer, None);
             let session = &next.sessions[pane.session_id.as_ref().expect("session")];
-            assert_eq!(session.cwd.as_deref(), Some("/home/me/app"));
+            assert_eq!(session.cwd.as_deref(), Some(directory));
         }
     }
 

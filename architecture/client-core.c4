@@ -98,6 +98,10 @@ model {
     client_ports -> api_stream 'Decode bounded existing forwarding contracts and retain independent requests'
     client_ports -> owned_service 'Own mapping and passive setup/request/cleanup carriers'
     client_ports -> external_links 'Rewrite admitted HTTP(S) development URLs to verified localhost mappings'
+    client_ports -> client_pages 'Give a page the address of its host\'s forward'
+    client_pages -> external_links 'Take only validated addresses and tell those of the own machine'
+    client_pages -> splitty.core.native_api 'Name a loopback address as a browser needs it'
+    native_workspace -> external_links 'Carry the validated address of a page to open'
     client_ports -> splitty.core.native_api 'Use existing LocalHub forwarding operations and response bounds'
     client_ports -> splitty.remote.ssh 'Validate canonical mapping targets before effects'
     client_ports -> splitty.transport.budget 'Charge retained replies and bounded admitted request allocations'
@@ -126,6 +130,11 @@ model {
     client_annotations = component 'client_annotations' {
       description 'Passage targets of selections, the server\'s anchors as passages of the shown document, and how the server\'s review is handed to a terminal or a waiting process.'
       metadata { module 'splitty_client_core::annotations' }
+    }
+
+    client_pages = component 'client_pages' {
+      description 'Addresses of the web pages in panes: localhost as the machine of the pane, the way of a host\'s page through its forward to this computer and back, and where a page may lead.'
+      metadata { module 'splitty_client_core::pages' }
     }
 
     external_links = component 'external_links' {

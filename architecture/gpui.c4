@@ -48,7 +48,7 @@ model {
     }
 
     gpui_web_view = component 'gpui_web_view' {
-      description 'An HTML document with its scripts running in the system\'s web engine, embedded beneath the window\'s own content: WebView2 on Windows, WKWebView on macOS, none on Linux. One policy says what a document may do, and each engine refuses the rest once more. The document has an address of its own that the app answers from memory; the app hands it nothing and hears nothing from it but that it shows or has ended. The app\'s command keys stay the app\'s while a document has the keyboard.'
+      description 'The system\'s web engine, embedded beneath the window\'s own content: WebView2 on Windows, WKWebView on macOS, none on Linux. It shows an HTML document with its scripts running, or a web page of a server. One policy says what a document may do, and each engine refuses the rest once more. The document has an address of its own that the app answers from memory; the app hands it nothing and hears nothing from it but that it shows or has ended. A page is loaded from its server, in an engine process apart from the documents and with stores of its machine\'s pages, and gets no window, file, device or program; the app hears its address, its title and whether its server answers. The app\'s command keys stay the app\'s while one of them has the keyboard.'
       metadata { module 'splitty_gpui::web_view' }
     }
 
@@ -135,8 +135,11 @@ model {
     gpui_app -> splitty.client_core.client_root 'Use the public native client API'
     gpui_document -> splitty.client_core.client_root 'Form a source-scoped annotation draft'
     gpui_keys -> splitty.client_core.keymap 'Hold the effective keymap and look up key combinations'
-    gpui_workspace -> gpui_web_view 'Run an HTML document in its viewer pane when the user asks, hand it new versions, the theme and the zoom, and reserve the keys of each new keymap'
+    gpui_workspace -> gpui_web_view 'Run an HTML document in its viewer pane when the user asks, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
+    gpui_workspace -> splitty.client_core.client_pages 'Load a host\'s page through its forward and show the address at the host'
     gpui_web_view -> gpui_keys 'Read the effective keymap'
+    gpui_web_view -> splitty.client_core.client_pages 'Decide where a page may go'
+    gpui_web_view -> splitty.client_core.external_links 'Hold the validated address of a page'
     gpui_web_view -> splitty.client_core.keymap 'Tell the app\'s commands from those of a terminal'
     gpui_main -> splitty.client_core.keymap 'List the default keys in the help text'
     terminal -> gpui_keys 'Look up the find, clipboard and scroll keys'
