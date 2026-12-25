@@ -3,11 +3,13 @@
 //! read again when it changes. Nothing in it is run, loaded or followed, unless
 //! the user has the scripts of an HTML document run ([`running`]).
 mod notes;
+mod page;
 mod running;
 mod syntax;
 use super::picture::{natural, Shows, Viewer};
 use super::*;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
+pub(super) use page::PagePane;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::ViewerSource;
 
@@ -342,6 +344,10 @@ impl Workspace {
                     else {
                         continue;
                     };
+                    if record.source.page_address().is_some() {
+                        // The window loads it instead of reading it.
+                        continue;
+                    }
                     let key = model.pane_key(&pane);
                     live.insert(key.clone());
                     if ready && self.destination == Destination::Screens {
@@ -724,8 +730,15 @@ impl Workspace {
         let Some(key) = self.selected_model().map(|model| model.pane_key(pane)) else {
             return div().into_any_element();
         };
-        let name = self
-            .viewer_source(pane)
+        let source = self.viewer_source(pane);
+        if source
+            .as_ref()
+            .and_then(ViewerSource::page_address)
+            .is_some()
+        {
+            return self.render_page(&key, cx);
+        }
+        let name = source
             .map(|source| describe(&source).name)
             .unwrap_or_default();
         let entry = self.viewers.get(&key);

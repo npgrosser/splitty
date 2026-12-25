@@ -7,13 +7,28 @@
 mod tests;
 
 use super::*;
-use crate::web_view::{Focused, Look, WebView};
+use crate::web_view::{Content, Focused, Look, WebView};
 
 pub(super) struct Running {
     /// The document that the user chose to run.
     name: String,
     view: Entity<WebView>,
     _events: [Subscription; 2],
+}
+
+/// Has the window follow what a pane shows of the engine. A click in it gives
+/// it the keyboard, and with it its pane the focus.
+pub(super) fn follow(
+    pane: &PaneKey,
+    view: &Entity<WebView>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> [Subscription; 2] {
+    let pane = pane.clone();
+    let focused = cx.subscribe_in(view, window, move |this, _, _: &Focused, window, cx| {
+        this.use_pane(&pane, window, cx)
+    });
+    [cx.observe(view, |_, _, cx| cx.notify()), focused]
 }
 
 impl ViewerPane {
@@ -43,7 +58,8 @@ impl ViewerPane {
 }
 
 impl Workspace {
-    fn document_look(&self) -> Look {
+    /// How documents and pages look where they say nothing about it.
+    pub(super) fn web_look(&self) -> Look {
         Look {
             dark: self.appearance.scheme == ColorScheme::Dark,
             background: rgb(self.appearance.surface).into(),
@@ -55,7 +71,7 @@ impl Workspace {
         let name = self
             .viewer_source(key.pane_id())
             .map(|source| describe(&source).name);
-        let look = self.document_look();
+        let look = self.web_look();
         let Some(entry) = self.viewers.get_mut(key) else {
             return;
         };
@@ -68,34 +84,21 @@ impl Workspace {
         let (Some(name), Some(text)) = (name, entry.runnable()) else {
             return;
         };
-        let view = cx.new(|cx| WebView::new(text, look, window, cx));
-        let pane = key.clone();
+        let view = cx.new(|cx| WebView::new(Content::Document(text), look, window, cx));
         entry.show_source = false;
         entry.running = Some(Running {
             name,
-            _events: [
-                cx.observe(&view, |_, _, cx| cx.notify()),
-                // A click in the document gives it the keyboard, and with it
-                // its pane the focus.
-                cx.subscribe_in(&view, window, move |this, _, _: &Focused, window, cx| {
-                    let is_unfocused = this.selected_model().is_some_and(|model| {
-                        model.pane_key(pane.pane_id()) == pane
-                            && model.focused_pane() != Some(pane.pane_id())
-                    });
-                    if is_unfocused {
-                        this.select(pane.pane_id(), window, cx);
-                    }
-                }),
-            ],
+            _events: follow(key, &view, window, cx),
             view,
         });
         // Whoever has it run wants to use it.
         self.select(key.pane_id(), window, cx);
     }
 
-    /// Lets running documents follow the theme and the zoom.
-    pub(in crate::workspace) fn sync_running_documents(&self, cx: &mut Context<Self>) {
-        let look = self.document_look();
+    /// Lets running documents and pages follow the theme and the zoom.
+    pub(in crate::workspace) fn sync_web_looks(&self, cx: &mut Context<Self>) {
+        let look = self.web_look();
+        self.sync_page_looks(look, cx);
         for running in self
             .viewers
             .values()
@@ -110,19 +113,34 @@ impl Workspace {
         self.viewers.get(&model.pane_key(model.focused_pane()?))
     }
 
-    /// Gives the keyboard to the running document of the focused pane, if it
-    /// shows one.
-    pub(in crate::workspace) fn focus_running_document(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
+    /// Makes a pane the focused one because something in it got the keyboard.
+    pub(super) fn use_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = key.pane_id();
+        let is_unfocused = self.selected_model().is_some_and(|model| {
+            model.pane_key(pane) == *key && model.focused_pane() != Some(pane)
+        });
+        if is_unfocused {
+            self.select(pane, window, cx);
+        }
+    }
+
+    /// The running document or the page that the focused pane shows.
+    fn focused_web_view(&self, cx: &App) -> Option<Entity<WebView>> {
         let running = self.focused_viewer().and_then(ViewerPane::shown_running);
-        let Some(running) = running.filter(|running| running.view.read(cx).failure().is_none())
-        else {
+        running
+            .map(|running| &running.view)
+            .filter(|view| view.read(cx).failure().is_none())
+            .or_else(|| self.focused_page_view(cx))
+            .cloned()
+    }
+
+    /// Gives the keyboard to the running document or the page of the focused
+    /// pane, if it shows one.
+    pub(in crate::workspace) fn focus_web_view(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(view) = self.focused_web_view(cx) else {
             return false;
         };
-        running.view.update(cx, |view, cx| view.focus(window, cx));
+        view.update(cx, |view, cx| view.focus(window, cx));
         true
     }
 
@@ -142,20 +160,20 @@ impl Workspace {
             || cx.has_active_drag()
     }
 
-    /// Keeps the keyboard from a running document while the window uses the
-    /// keys itself, since a document sees them first. Otherwise the document of
-    /// the focused pane has it, also after a click beside it, which leaves the
-    /// keyboard with the window.
-    pub(in crate::workspace) fn settle_document_keyboard(&self, window: &mut Window, cx: &mut App) {
-        let Some(running) = self.focused_viewer().and_then(ViewerPane::shown_running) else {
+    /// Keeps the keyboard from a running document or a page while the window
+    /// uses the keys itself, since the engine sees them first. Otherwise the
+    /// one in the focused pane has it, also after a click beside it, which
+    /// leaves the keyboard with the window.
+    pub(in crate::workspace) fn settle_web_keyboard(&self, window: &mut Window, cx: &mut App) {
+        let Some(view) = self.focused_web_view(cx) else {
             return;
         };
         if self.uses_keys(cx) {
-            if running.view.read(cx).has_keyboard(window, cx) {
+            if view.read(cx).has_keyboard(window, cx) {
                 self.focus.focus(window, cx);
             }
         } else if self.focus.is_focused(window) {
-            self.focus_running_document(window, cx);
+            self.focus_web_view(window, cx);
         }
     }
 

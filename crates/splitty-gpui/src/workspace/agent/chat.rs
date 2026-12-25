@@ -419,7 +419,14 @@ impl Panel {
             } else {
                 self.markdown(text, &e.id, cx).into_any_element()
             };
-            body = body.child(text::selectable(&e.id, full, "Copy message", content));
+            let pages = Some((self.owner.clone(), self.route.clone()));
+            body = body.child(text::selectable(
+                &e.id,
+                full,
+                "Copy message",
+                content,
+                pages,
+            ));
         }
         if long {
             // Keep the affordance outside selectable text. An ellipsis in
@@ -636,6 +643,7 @@ impl Panel {
             text.to_owned().into(),
             "Copy",
             text::plain(shown.to_owned()),
+            None,
         );
         row()
             .items_start()

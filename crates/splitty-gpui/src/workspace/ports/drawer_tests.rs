@@ -323,7 +323,7 @@ fn drawer_open_rejects_wrong_mapping_and_terminal_override_and_reports_failures_
                     let request = if override_terminal {
                         ForwardRequest::open_link(
                             key.clone(),
-                            terminal.clone(),
+                            Some(terminal.clone()),
                             WebUrl::parse("http://localhost:3000/").unwrap(),
                         )
                         .unwrap()

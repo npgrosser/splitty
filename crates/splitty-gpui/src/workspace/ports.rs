@@ -64,20 +64,22 @@ pub(super) enum OpenOrigin {
     Hosts,
     Terminal(TerminalToken),
     Drawer(HostGroupTarget),
+    /// The page of this pane.
+    Page(PaneKey),
 }
 
 impl OpenOrigin {
     fn notice_label(&self) -> Option<&'static str> {
         match self {
             Self::Hosts => None,
-            Self::Terminal(_) => Some("Development link"),
+            Self::Terminal(_) | Self::Page(_) => Some("Development link"),
             Self::Drawer(_) => Some("Port opening"),
         }
     }
     fn closed_notice(&self) -> Option<&'static str> {
         match self {
             Self::Hosts => None,
-            Self::Terminal(_) => Some("Development link closed before it opened"),
+            Self::Terminal(_) | Self::Page(_) => Some("Development link closed before it opened"),
             Self::Drawer(_) => Some("Port opening canceled because its host group closed"),
         }
     }
@@ -96,7 +98,7 @@ impl PortsView {
                 .as_ref()
                 .is_none_or(|snapshot| snapshot.is_available())
     }
-    fn set_owner(&mut self, owner: SourceToken) {
+    pub(super) fn set_owner(&mut self, owner: SourceToken) {
         if self.owner == Some(owner) {
             return;
         }
@@ -176,6 +178,17 @@ impl PortsView {
         self.feedback
             .get(key)
             .is_some_and(|value| value.outcome == ForwardOutcome::Pending)
+    }
+
+    /// Why the last action for a port has not succeeded.
+    pub(super) fn failure(&self, key: &MappingKey) -> Option<String> {
+        let feedback = self.feedback.get(key)?;
+        let is_failed = !matches!(
+            feedback.outcome,
+            ForwardOutcome::Pending | ForwardOutcome::Succeeded
+        );
+        let reason = feedback.reason.clone();
+        is_failed.then(|| reason.unwrap_or_else(|| "the port could not be forwarded".into()))
     }
 
     fn cancel_open_for_key(&mut self, key: &MappingKey) -> Option<Uuid> {
@@ -1279,6 +1292,7 @@ impl Workspace {
             .filter_map(|(id, origin)| match origin {
                 OpenOrigin::Terminal(terminal) if !model.accepts_terminal(terminal) => Some(*id),
                 OpenOrigin::Drawer(group) if !group.is_current(model) => Some(*id),
+                OpenOrigin::Page(pane) if !self.has_page(pane) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -1572,6 +1586,7 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|model| group.is_current(model))
                 }
+                Some(OpenOrigin::Page(pane)) => handle.terminal().is_none() && self.has_page(pane),
                 Some(OpenOrigin::Terminal(terminal)) => {
                     handle.terminal() == Some(terminal)
                         && self
@@ -1685,7 +1700,7 @@ impl Workspace {
         let Ok(key) = MappingKey::new(target, remote) else {
             return;
         };
-        let Ok(request) = ForwardRequest::open_link(key, terminal.clone(), url) else {
+        let Ok(request) = ForwardRequest::open_link(key, Some(terminal.clone()), url) else {
             return;
         };
         self.submit_forward(request, OpenOrigin::Terminal(terminal), cx);

@@ -351,15 +351,7 @@ impl Workspace {
     ) {
         match event {
             // Who writes about a document uses its pane.
-            InputEvent::Focus => {
-                let is_unfocused = self.selected_model().is_some_and(|model| {
-                    model.pane_key(key.pane_id()) == *key
-                        && model.focused_pane() != Some(key.pane_id())
-                });
-                if is_unfocused {
-                    self.select(key.pane_id(), window, cx);
-                }
-            }
+            InputEvent::Focus => self.use_pane(key, window, cx),
             // Enter adds a line; with Ctrl or Cmd it sends.
             InputEvent::PressEnter {
                 secondary: true, ..

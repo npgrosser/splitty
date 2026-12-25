@@ -10,7 +10,7 @@ use gpui_kit::{
         text::{TextView, TextViewState, TextViewStyle},
     },
 };
-use splitty_client_core::external_links::WebUrl;
+use splitty_client_core::external_links::{local_addresses, WebUrl};
 
 pub(super) fn plain(text: impl Into<SharedString>) -> impl IntoElement {
     SelectableText::new("plain", text)
@@ -206,11 +206,15 @@ impl Panel {
     }
 }
 
+/// The addresses of one message that its menu offers at most.
+const OFFERED_PAGES: usize = 3;
+
 pub(super) fn selectable(
     key: &str,
     full: SharedString,
     copy_label: &'static str,
     content: impl IntoElement + 'static,
+    pages: Option<(WeakEntity<Workspace>, TerminalToken)>,
 ) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("body-{key}")))
@@ -224,6 +228,24 @@ pub(super) fn selectable(
             // handler runs. Keep precisely the passage the menu opened on.
             let selected = TextSelection::selected_text(window, cx);
             let full = full.clone();
+            let opener = pages.clone().filter(|(owner, pane)| {
+                let owner = owner.upgrade();
+                owner.is_some_and(|owner| owner.read(cx).shows_pages(pane))
+            });
+            let named = opener.into_iter().flat_map(|opener| {
+                let addresses = local_addresses(&full).into_iter().take(OFFERED_PAGES);
+                addresses.map(move |address| (opener.clone(), address))
+            });
+            let menu = named.fold(menu, |menu, ((owner, pane), address)| {
+                let name = address.as_str().trim_end_matches('/');
+                let name = name.trim_start_matches("http://");
+                let label = format!("Open {} in Pane", excerpt(name, 60));
+                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |workspace, cx| {
+                        workspace.open_page(&pane, address.clone(), cx)
+                    });
+                }))
+            });
             menu.when(!selected.is_empty(), |menu| {
                 menu.item(
                     PopupMenuItem::new("Copy")

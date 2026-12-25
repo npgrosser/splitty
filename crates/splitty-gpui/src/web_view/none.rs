@@ -5,23 +5,29 @@ use std::future::{ready, Ready};
 pub(super) const AVAILABLE: bool = false;
 
 /// None exists here.
-pub(super) enum Page {}
+pub(super) enum Shown {}
 
 pub(super) fn open(
     _: &Window,
-    _: Arc<str>,
+    _: Content,
     _: Look,
     _: Reports,
-) -> Ready<Result<Page, SharedString>> {
-    ready(Err("This system shows no running documents.".into()))
+) -> Ready<Result<Shown, SharedString>> {
+    ready(Err(
+        "This system shows neither running documents nor web pages.".into(),
+    ))
 }
 
-impl Page {
+impl Shown {
     pub(super) fn attach(&self, _: &mut Window, _: &mut App) -> Result<NativeView, SharedString> {
         match *self {}
     }
 
-    pub(super) fn load(&self, _: &Arc<str>) {
+    pub(super) fn load(&self, _: &Content) {
+        match *self {}
+    }
+
+    pub(super) fn go(&self, _: Go) {
         match *self {}
     }
 

@@ -1,22 +1,14 @@
-//! The document in WebView2, which draws into a visual of the window.
+//! WebView2, which draws into a visual of the window.
 //!
-//! What keeps the document to itself, besides its headers:
-//! - every request goes to [`Served::answer`], which knows only the document;
-//! - every navigation, window, download, dialog, permission and other program
-//!   the document asks for is refused by an event handler;
-//! - what the user drags in the document stays in it ([`Drag`]);
-//! - WebRTC, which no event reports, is taken out of the document, and the
-//!   engine lets it out through a proxy only;
-//! - the engine's proxy and name service lead nowhere, for whatever is left,
-//!   such as the engine's own services;
-//! - it runs in private mode, with the bridges between a page and an app off.
+//! [`document`] and [`page`] say what each of the two may load and do. What is
+//! the same for both is here: the engine's place in the window, its focus and
+//! keys, and what the user drags in it, which stays in it ([`Drag`]).
+mod document;
 mod drag;
+mod page;
 
-use self::drag::Drag;
-use super::{
-    policy::{headers, is_own_address, is_part_of_document, may_load, REMOVE_INTERFACES},
-    *,
-};
+use self::{document::Served, drag::Drag, page::Visit};
+use super::*;
 use ::windows::{
     core::{Interface, Result as WinResult, HRESULT, HSTRING, PCWSTR, PWSTR},
     Win32::{
@@ -36,6 +28,7 @@ use gpui_platform_windows::{CompositedView, ViewHost, ViewMouse};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     future::Future,
     ptr::NonNull,
     rc::{Rc, Weak},
@@ -46,52 +39,37 @@ use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 
 pub(super) const AVAILABLE: bool = true;
 
-/// No server listens on port 1, and `<-loopback>` sends the host's own
-/// addresses there too. The other switches keep WebRTC from going past the
-/// proxy and turn off the engine's services that would otherwise try.
-const ENGINE_ARGUMENTS: &str = concat!(
-    "--proxy-server=http://127.0.0.1:1 ",
-    "--proxy-bypass-list=<-loopback> ",
-    "--host-resolver-rules=\"MAP * ~NOTFOUND\" ",
-    "--webrtc-ip-handling-policy=disable_non_proxied_udp ",
-    "--disable-background-networking ",
-    "--disable-component-update ",
-    "--disable-domain-reliability ",
-    "--disable-sync ",
-    "--no-pings ",
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
-);
-
-/// The engine shares its folder between the app's processes, which must then
-/// give the same arguments: another set of them needs another name. A test is
-/// another program, which the engine does not let in beside a running app.
-const FOLDER: &str = if cfg!(test) {
-    "document-engine-test"
-} else {
-    "document-engine-1"
-};
-
 const HRESULT_FILE_NOT_FOUND: HRESULT = HRESULT(0x80070002u32 as i32);
 const HRESULT_INVALID_STATE: HRESULT = HRESULT(0x8007139Fu32 as i32);
 
+/// An engine process apart from the others. Those that share a folder must be
+/// given the same arguments, also by another process of the app: another set of
+/// them needs another name.
+struct Engine {
+    folder: &'static str,
+    arguments: &'static str,
+}
+
 thread_local! {
-    static ENVIRONMENT: RefCell<Option<ICoreWebView2Environment10>> = const { RefCell::new(None) };
+    /// The engines that run, by their folder.
+    static ENVIRONMENTS: RefCell<HashMap<&'static str, ICoreWebView2Environment10>> =
+        RefCell::default();
 }
 
 fn explain(error: ::windows::core::Error) -> SharedString {
     match error.code() {
         HRESULT_FILE_NOT_FOUND => {
-            "The Microsoft Edge WebView2 Runtime is not installed. Install it to run documents."
+            "The Microsoft Edge WebView2 Runtime is not installed. Install it to see this here."
                 .into()
         }
         // The folder is in use with other arguments.
         HRESULT_INVALID_STATE => {
-            "Another version of Splitty is running documents. Stop them there to run this one."
+            "Another version of Splitty uses the web engine. Close documents and pages there first."
                 .into()
         }
-        // It lacks something that a document is held back with.
+        // It lacks something that a document or a page is held back with.
         E_NOINTERFACE => {
-            "The Microsoft Edge WebView2 Runtime is too old. Update it to run documents.".into()
+            "The Microsoft Edge WebView2 Runtime is too old. Update it to see this here.".into()
         }
         _ => format!("The web engine did not start: {error}").into(),
     }
@@ -102,19 +80,25 @@ async fn result_of<T>(receiver: oneshot::Receiver<WinResult<T>>) -> WinResult<T>
     receiver.await.unwrap_or_else(|_| Err(E_FAIL.into()))
 }
 
-async fn environment() -> WinResult<ICoreWebView2Environment10> {
-    if let Some(environment) = ENVIRONMENT.with_borrow(Clone::clone) {
+async fn environment(engine: &Engine) -> WinResult<ICoreWebView2Environment10> {
+    if let Some(environment) = ENVIRONMENTS.with_borrow(|known| known.get(engine.folder).cloned()) {
         return Ok(environment);
     }
     let folder = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("com.splitty.app")
-        .join(FOLDER);
+        // A test is another program, which the engine does not let in beside a
+        // running app.
+        .join(if cfg!(test) {
+            format!("{}-test", engine.folder)
+        } else {
+            engine.folder.to_owned()
+        });
     let options = CoreWebView2EnvironmentOptions::default();
     // SAFETY: the options are not shared with the engine yet.
     unsafe {
-        options.set_additional_browser_arguments(ENGINE_ARGUMENTS.into());
+        options.set_additional_browser_arguments(engine.arguments.into());
         options.set_are_browser_extensions_enabled(false);
         // Crash reports stay on this computer.
         options.set_is_custom_crash_reporting_enabled(true);
@@ -142,13 +126,15 @@ async fn environment() -> WinResult<ICoreWebView2Environment10> {
         )?;
     }
     let environment: ICoreWebView2Environment10 = result_of(receiver).await?;
-    ENVIRONMENT.set(Some(environment.clone()));
+    ENVIRONMENTS.with_borrow_mut(|known| known.insert(engine.folder, environment.clone()));
     Ok(environment)
 }
 
+/// `profile` names the store of what is shown. Without one it keeps nothing.
 async fn controller(
     environment: &ICoreWebView2Environment10,
     parent: HWND,
+    profile: Option<&str>,
 ) -> WinResult<ICoreWebView2CompositionController> {
     let (sender, receiver) = oneshot::channel();
     let created = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
@@ -168,51 +154,14 @@ async fn controller(
     // SAFETY: the window is alive, and this is its thread.
     unsafe {
         let options = environment.CreateCoreWebView2ControllerOptions()?;
-        options.SetIsInPrivateModeEnabled(true)?;
+        options.SetIsInPrivateModeEnabled(profile.is_none())?;
+        if let Some(profile) = profile {
+            options.SetProfileName(&HSTRING::from(profile))?;
+        }
         environment
             .CreateCoreWebView2CompositionControllerWithOptions(parent, &options, &created)?;
     }
     result_of(receiver).await
-}
-
-/// What the engine's event handlers know of the document.
-struct Served {
-    /// The document's own address. The name is one that no name service may
-    /// resolve (RFC 6761), and random, so documents share no origin.
-    address: String,
-    document: RefCell<Arc<str>>,
-    environment: ICoreWebView2Environment10,
-    reports: Reports,
-}
-
-impl Served {
-    /// The answer to a request: the document for its own address, and an empty
-    /// refusal for any other.
-    fn answer(&self, address: &str) -> WinResult<ICoreWebView2WebResourceResponse> {
-        let own = is_own_address(address, &self.address);
-        let (status, reason) = if own { (200, "OK") } else { (403, "Forbidden") };
-        let mut content: Option<IStream> = None;
-        let mut lines = String::new();
-        if own {
-            // SAFETY: the stream copies the text.
-            content = unsafe { SHCreateMemStream(Some(self.document.borrow().as_bytes())) };
-            for (name, value) in headers() {
-                lines.push_str(name);
-                lines.push_str(": ");
-                lines.push_str(value);
-                lines.push_str("\r\n");
-            }
-        }
-        // SAFETY: called on the environment's thread.
-        unsafe {
-            self.environment.CreateWebResourceResponse(
-                content.as_ref(),
-                status,
-                &HSTRING::from(reason),
-                &HSTRING::from(lines.trim_end()),
-            )
-        }
-    }
 }
 
 /// Reads a string that an engine's getter returns.
@@ -222,17 +171,47 @@ fn text(get: impl FnOnce(*mut PWSTR) -> WinResult<()>) -> WinResult<String> {
     Ok(take_pwstr(value))
 }
 
-/// The document, as the window embeds it.
+/// What the engine shows, and what its event handlers know of it.
+enum Shows {
+    Document(Rc<Served>),
+    Page(Rc<Visit>),
+}
+
+impl Shows {
+    fn engine(content: &Content) -> &'static Engine {
+        match content {
+            Content::Document(_) => &document::ENGINE,
+            Content::Page(_) => &page::ENGINE,
+        }
+    }
+
+    fn reports(&self) -> &Reports {
+        match self {
+            Self::Document(served) => &served.reports,
+            Self::Page(visit) => &visit.reports,
+        }
+    }
+
+    /// Where the engine loads it from.
+    fn address(&self) -> String {
+        match self {
+            Self::Document(served) => served.address.clone(),
+            Self::Page(visit) => visit.address(),
+        }
+    }
+}
+
+/// What the engine shows, as the window embeds it.
 struct Surface {
     controller: ICoreWebView2Controller,
     composition: ICoreWebView2CompositionController5,
     engine: ICoreWebView2,
-    served: Rc<Served>,
+    shows: Shows,
     host: RefCell<Option<ViewHost>>,
     drag: RefCell<Option<Rc<Drag>>>,
-    /// Whether the window shows any of the document.
+    /// Whether the window shows any of it.
     visible: Cell<bool>,
-    /// Whether the document has been loaded.
+    /// Whether it has been loaded.
     started: Cell<bool>,
 }
 
@@ -241,18 +220,22 @@ impl Surface {
         self.host.borrow().clone()
     }
 
-    fn show_document(&self) {
-        let address = HSTRING::from(self.served.address.as_str());
+    /// Loads it from its address.
+    fn load(&self) {
+        let address = HSTRING::from(self.shows.address());
         if unsafe { self.engine.Navigate(&address) }.is_err() {
-            let why = Report::Stopped("The document could not be loaded.");
-            let _ = self.served.reports.send(why);
+            let why = match self.shows {
+                Shows::Document(_) => "The document could not be loaded.",
+                Shows::Page(_) => "The page could not be loaded.",
+            };
+            let _ = self.shows.reports().send(Report::Stopped(why));
         }
     }
 
     /// Takes over what the user has begun to drag.
     fn begin_drag(&self, args: &ICoreWebView2DragStartingEventArgs) -> WinResult<()> {
-        // A document can take its time until it lets something be dragged. By
-        // then the user may have let go of it, or the window hidden it.
+        // It can take its time until something can be dragged. By then the user
+        // may have let go of it, or the window hidden it.
         let is_held = unsafe { GetKeyState(VK_LBUTTON.0.into()) } < 0;
         if is_held && self.visible.get() {
             let mut window = HWND::default();
@@ -345,7 +328,7 @@ impl CompositedView for Surface {
         }
         // It may measure itself while it loads, so it waited for its place.
         if visible && !self.started.replace(true) {
-            self.show_document();
+            self.load();
         }
     }
 
@@ -386,27 +369,27 @@ impl CompositedView for Surface {
     }
 }
 
-/// A document in the engine. Dropping it ends the document.
-pub(super) struct Page {
+/// A document or a page in the engine. Dropping it ends it.
+pub(super) struct Shown {
     /// What [`NativeView::new`] takes a pointer to.
     view: Rc<dyn CompositedView>,
     surface: Rc<Surface>,
 }
 
-impl Drop for Page {
+impl Drop for Shown {
     fn drop(&mut self) {
         // The handlers go with the engine. A script that never ends does not
-        // keep it, since the document runs in a process of its own.
+        // keep it, since it runs in a process of its own.
         let _ = unsafe { self.surface.controller.Close() };
     }
 }
 
 pub(super) fn open(
     window: &Window,
-    document: Arc<str>,
+    content: Content,
     look: Look,
     reports: Reports,
-) -> impl Future<Output = Result<Page, SharedString>> + 'static {
+) -> impl Future<Output = Result<Shown, SharedString>> + 'static {
     let parent = HasWindowHandle::window_handle(window)
         .ok()
         .and_then(|handle| match handle.as_raw() {
@@ -415,29 +398,43 @@ pub(super) fn open(
         });
     async move {
         let parent = parent.ok_or("The window has no handle for the web engine.")?;
-        let environment = environment().await.map_err(explain)?;
-        let composition = match controller(&environment, parent).await {
+        let engine = Shows::engine(&content);
+        let environment = environment(engine).await.map_err(explain)?;
+        let profile = match &content {
+            Content::Document(_) => None,
+            Content::Page(site) => {
+                Some(uuid::Uuid::from_bytes(site.store_id()).simple().to_string())
+            }
+        };
+        let composition = match controller(&environment, parent, profile.as_deref()).await {
             Ok(composition) => composition,
             Err(error) => {
                 // The engine may have ended meanwhile: start over next time.
-                ENVIRONMENT.set(None);
+                forget(engine);
                 return Err(explain(error));
             }
         };
-        let page = Page::new(environment, composition, document, reports).map_err(explain)?;
-        page.set_look(look);
-        // The document starts with its place in the window, and must not do so
-        // before the script is there.
-        page.remove_interfaces().await.map_err(explain)?;
-        Ok(page)
+        let shown = Shown::new(environment, composition, content, reports).map_err(explain)?;
+        shown.set_look(look);
+        if let Shows::Document(_) = shown.surface.shows {
+            // It starts with its place in the window, and must not do so before
+            // the script is there.
+            shown.remove_interfaces().await.map_err(explain)?;
+        }
+        Ok(shown)
     }
 }
 
-impl Page {
+/// Has the engine started anew for what is shown next.
+fn forget(engine: &Engine) {
+    ENVIRONMENTS.with_borrow_mut(|known| known.remove(engine.folder));
+}
+
+impl Shown {
     fn new(
         environment: ICoreWebView2Environment10,
         composition: ICoreWebView2CompositionController,
-        document: Arc<str>,
+        content: Content,
         reports: Reports,
     ) -> WinResult<Self> {
         let controller: ICoreWebView2Controller = composition.cast()?;
@@ -445,180 +442,39 @@ impl Page {
             engine: unsafe { controller.CoreWebView2() }?,
             controller,
             composition: composition.cast()?,
-            served: Rc::new(Served {
-                address: format!("https://{}.invalid/", uuid::Uuid::new_v4().simple()),
-                document: RefCell::new(document),
-                environment,
-                reports,
-            }),
+            shows: match content {
+                Content::Document(document) => {
+                    Shows::Document(Rc::new(Served::new(document, environment, reports)))
+                }
+                Content::Page(site) => Shows::Page(Rc::new(Visit::new(site, reports))),
+            },
             host: RefCell::default(),
             drag: RefCell::default(),
             visible: Cell::new(true),
             started: Cell::new(false),
         });
-        let page = Self {
+        let shown = Self {
             view: surface.clone(),
             surface,
         };
-        page.surface.show(false);
-        page.close_settings()?;
-        page.refuse_requests()?;
-        page.follow_input()?;
-        page.follow_process()?;
-        Ok(page)
-    }
-
-    /// Turns off what a document has no use for, and what the engine offers
-    /// besides showing it.
-    fn close_settings(&self) -> WinResult<()> {
+        shown.surface.show(false);
+        // SAFETY: called on the engine's thread, like all of it.
         unsafe {
-            let controller = self.surface.controller.cast::<ICoreWebView2Controller4>()?;
-            // The window says how large and how dense the document is.
+            let controller = shown
+                .surface
+                .controller
+                .cast::<ICoreWebView2Controller4>()?;
+            // The window says how large and how dense it is.
             controller.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)?;
             controller.SetShouldDetectMonitorScaleChanges(false)?;
-
-            let settings = self.surface.engine.Settings()?;
-            settings.SetAreHostObjectsAllowed(false)?;
-            settings.SetIsWebMessageEnabled(false)?;
-            settings.SetAreDevToolsEnabled(false)?;
-            settings.SetAreDefaultScriptDialogsEnabled(false)?;
-            settings.SetIsStatusBarEnabled(false)?;
-            settings.SetIsBuiltInErrorPageEnabled(false)?;
-            let settings = settings.cast::<ICoreWebView2Settings8>()?;
-            settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
-            settings.SetIsPasswordAutosaveEnabled(false)?;
-            settings.SetIsGeneralAutofillEnabled(false)?;
-            settings.SetIsSwipeNavigationEnabled(false)?;
-            // It would ask a service about addresses.
-            settings.SetIsReputationCheckingRequired(false)?;
         }
-        Ok(())
-    }
-
-    /// Whatever a handler cannot find out, it refuses: one that fails instead
-    /// lets the engine go on.
-    fn refuse_requests(&self) -> WinResult<()> {
-        let mut token = 0;
-        let Surface { engine, served, .. } = &*self.surface;
-        unsafe {
-            let known = served.clone();
-            engine
-                .cast::<ICoreWebView2_22>()?
-                .AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    ::windows::core::w!("*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                )?;
-            engine.add_WebResourceRequested(
-                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let address = text(|value| args.Request()?.Uri(value)).unwrap_or_default();
-                    args.SetResponse(&known.answer(&address)?)
-                })),
-                &mut token,
-            )?;
-
-            let own = served.address.clone();
-            let surface = Rc::downgrade(&self.surface);
-            engine.add_NavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let mut kind = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
-                    let _ = args
-                        .cast::<ICoreWebView2NavigationStartingEventArgs3>()
-                        .and_then(|args| args.NavigationKind(&mut kind));
-                    let again = kind != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
-                    let allowed = text(|value| args.Uri(value))
-                        .is_ok_and(|address| may_load(&address, &own, again));
-                    // What is dragged belongs to the document as it was.
-                    if let Some(surface) = surface.upgrade().filter(|_| allowed) {
-                        surface.cancel_drag();
-                    }
-                    args.SetCancel(!allowed)
-                })),
-                &mut token,
-            )?;
-            engine.add_FrameNavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(|_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let allowed = text(|value| args.Uri(value))
-                        .is_ok_and(|address| is_part_of_document(&address));
-                    args.SetCancel(!allowed)
-                })),
-                &mut token,
-            )?;
-            engine.add_NewWindowRequested(
-                &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    // Handled without a window: there is none.
-                    args.SetHandled(true)
-                })),
-                &mut token,
-            )?;
-            engine.add_PermissionRequested(
-                &PermissionRequestedEventHandler::create(Box::new(|_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
-                })),
-                &mut token,
-            )?;
-            engine
-                .cast::<ICoreWebView2_27>()?
-                .add_ScreenCaptureStarting(
-                    &ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        args.SetCancel(true)?;
-                        args.SetHandled(true)
-                    })),
-                    &mut token,
-                )?;
-            engine.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
-                &DownloadStartingEventHandler::create(Box::new(|_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    args.SetCancel(true)?;
-                    args.SetHandled(true)
-                })),
-                &mut token,
-            )?;
-            engine
-                .cast::<ICoreWebView2_18>()?
-                .add_LaunchingExternalUriScheme(
-                    &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        args.SetCancel(true)
-                    })),
-                    &mut token,
-                )?;
-            engine
-                .cast::<ICoreWebView2_11>()?
-                .add_ContextMenuRequested(
-                    &ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        let left = args
-                            .MenuItems()
-                            .and_then(|entries| keep_editing_entries(&entries));
-                        args.SetHandled(left.unwrap_or(0) == 0)
-                    })),
-                    &mut token,
-                )?;
+        match &shown.surface.shows {
+            Shows::Document(served) => shown.confine_document(served)?,
+            Shows::Page(visit) => shown.follow_page(visit)?,
         }
-        Ok(())
-    }
-
-    async fn remove_interfaces(&self) -> WinResult<()> {
-        let (sender, receiver) = oneshot::channel();
-        let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
-            move |result, _| {
-                let _ = sender.send(result);
-                Ok(())
-            },
-        ));
-        unsafe {
-            self.surface
-                .engine
-                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(REMOVE_INTERFACES), &added)?;
-        }
-        result_of(receiver).await
+        shown.follow_input()?;
+        shown.follow_process()?;
+        Ok(shown)
     }
 
     /// Ties the engine's focus, keys and cursor to the window.
@@ -704,33 +560,26 @@ impl Page {
 
     fn follow_process(&self) -> WinResult<()> {
         let mut token = 0;
-        let Surface { engine, served, .. } = &*self.surface;
+        let reports = self.surface.shows.reports().clone();
+        let (engine, ended) = match self.surface.shows {
+            Shows::Document(_) => (&document::ENGINE, "The document has ended unexpectedly."),
+            Shows::Page(_) => (&page::ENGINE, "The page has ended unexpectedly."),
+        };
         unsafe {
-            let reports = served.reports.clone();
-            engine.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                    let _ = reports.send(Report::Ready);
-                    Ok(())
-                })),
-                &mut token,
-            )?;
-            let reports = served.reports.clone();
-            engine.add_ProcessFailed(
+            self.surface.engine.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut kind = Default::default();
                     args.ProcessFailedKind(&mut kind)?;
                     let why = match kind {
                         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-                            ENVIRONMENT.set(None);
+                            forget(engine);
                             "The web engine has ended."
                         }
-                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                            "The document has ended unexpectedly."
-                        }
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => ended,
                         // The engine starts its other processes again by
-                        // itself. A document that does not respond may be busy,
-                        // and ending it is the user's choice.
+                        // itself. What does not respond may be busy, and ending
+                        // it is the user's choice.
                         _ => return Ok(()),
                     };
                     let _ = reports.send(Report::Stopped(why));
@@ -742,7 +591,7 @@ impl Page {
         Ok(())
     }
 
-    /// Puts the document into the window, where the returned view is painted.
+    /// Puts it into the window, where the returned view is painted.
     pub(super) fn attach(
         &self,
         window: &mut Window,
@@ -751,19 +600,45 @@ impl Page {
         // SAFETY: the pointer is to an `Rc<dyn CompositedView>`, which the
         // window clones before this returns, and no other window has the view.
         unsafe { NativeView::new(NonNull::from(&self.view).cast(), window, cx) }
-            .map_err(|error| format!("The document cannot be shown here: {error}").into())
+            .map_err(|error| format!("This cannot be shown here: {error}").into())
     }
 
-    pub(super) fn load(&self, document: &Arc<str>) {
+    /// Shows another version of the document, or another page.
+    pub(super) fn load(&self, content: &Content) {
         let surface = &self.surface;
-        if *surface.served.document.borrow() == *document {
-            return;
+        match (&surface.shows, content) {
+            (Shows::Document(served), Content::Document(document)) => {
+                if served.replace(document)
+                    && surface.started.get()
+                    // Loading it again keeps the reading position.
+                    && unsafe { surface.engine.Reload() }.is_err()
+                {
+                    surface.load();
+                }
+            }
+            (Shows::Page(visit), Content::Page(site)) => {
+                visit.replace(site);
+                if surface.started.get() {
+                    surface.load();
+                }
+            }
+            _ => {}
         }
-        surface.served.document.replace(document.clone());
-        // Loading it again keeps the reading position.
-        if surface.started.get() && unsafe { surface.engine.Reload() }.is_err() {
-            surface.show_document();
-        }
+    }
+
+    pub(super) fn go(&self, to: Go) {
+        let (engine, shows) = (&self.surface.engine, &self.surface.shows);
+        // SAFETY: called on the engine's thread, like all of it.
+        let _ = unsafe {
+            match (to, shows) {
+                (Go::Back, _) => engine.GoBack(),
+                (Go::Forward, _) => engine.GoForward(),
+                (Go::Again, Shows::Page(visit)) if visit.has_failed() => {
+                    engine.Navigate(&HSTRING::from(visit.address()))
+                }
+                (Go::Again, _) => engine.Reload(),
+            }
+        };
     }
 
     #[cfg(test)]
@@ -787,40 +662,34 @@ impl Page {
             let _ = engine
                 .cast::<ICoreWebView2_13>()
                 .and_then(|engine| engine.Profile()?.SetPreferredColorScheme(scheme));
-            let _ = engine.CallDevToolsProtocolMethod(
-                ::windows::core::w!("Emulation.setEmulatedMedia"),
-                &HSTRING::from(media),
-                None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
-            );
+            if let Shows::Document(_) = self.surface.shows {
+                let _ = engine.CallDevToolsProtocolMethod(
+                    ::windows::core::w!("Emulation.setEmulatedMedia"),
+                    &HSTRING::from(media),
+                    None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
+                );
+            }
         }
     }
 }
 
-/// Leaves of the engine's menu what concerns the document's text, and returns
-/// how many entries that are.
-fn keep_editing_entries(entries: &ICoreWebView2ContextMenuItemCollection) -> WinResult<u32> {
-    const KEPT: [&str; 7] = [
-        "undo",
-        "redo",
-        "cut",
-        "copy",
-        "paste",
-        "pasteAsPlainText",
-        "selectAll",
-    ];
+/// Leaves of the engine's menu the entries that are `kept`, and returns how many
+/// that are.
+fn keep_entries(entries: &ICoreWebView2ContextMenuItemCollection, kept: &[&str]) -> WinResult<u32> {
+    // SAFETY: called on the engine's thread, with an entry of the menu.
     unsafe {
         let mut count = 0;
         entries.Count(&mut count)?;
-        let mut kept = 0;
+        let mut left = 0;
         for index in (0..count).rev() {
             let entry = entries.GetValueAtIndex(index)?;
             let name = text(|value| entry.Name(value))?;
-            if KEPT.contains(&name.as_str()) {
-                kept += 1;
+            if kept.contains(&name.as_str()) {
+                left += 1;
             } else {
                 entries.RemoveValueAtIndex(index)?;
             }
         }
-        Ok(kept)
+        Ok(left)
     }
 }

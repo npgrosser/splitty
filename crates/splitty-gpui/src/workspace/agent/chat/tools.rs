@@ -218,6 +218,7 @@ impl Panel {
                                 full.clone(),
                                 "Copy detail",
                                 text::plain(full),
+                                None,
                             )),
                     ),
             );

@@ -1,13 +1,25 @@
-//! A document that runs in the system's web engine, shown inside the window.
+//! The system's web engine, shown inside the window.
 //!
 //! The engine is WebView2 on Windows and WKWebView on macOS. It composites
-//! beneath the window's own content, so menus and dialogs stay in front of the
-//! document. The document's scripts run, and reach nothing but the document: no
-//! address exists for them but its own, the app hands them nothing, and it
-//! listens to nothing they say. The document may do what [`policy`] says, and
-//! each engine refuses the rest once more by itself.
+//! beneath the window's own content, so menus and dialogs stay in front of what
+//! it shows. That is one of two things, with rules and processes of its own:
+//!
+//! - A document. Its scripts run, and reach nothing but the document: no address
+//!   exists for them but its own. It may do what [`policy`] says, and each engine
+//!   refuses the rest once more by itself.
+//! - A web page. It is loaded from its address as in a browser, and stays in its
+//!   place: it gets no window, file, device or program.
+//!
+//! The app hands neither of them anything. Of a page it hears its address, its
+//! title, whether its server answers, and what the user has clicked that leads
+//! out of it.
 use gpui_kit::{prelude::*, *};
-use splitty_client_core::keymap::{Category, Chord, Command};
+use sha2::{Digest, Sha256};
+use splitty_client_core::{
+    external_links::WebUrl,
+    keymap::{Category, Chord, Command},
+    pages::Home,
+};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::mpsc;
 
@@ -45,17 +57,106 @@ use none as engine;
 #[cfg(all(target_os = "windows", not(all(test, feature = "ui-test-support"))))]
 use windows as engine;
 
-/// How a document looks where it says nothing about it.
+/// What the engine shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Content {
+    Document(Arc<str>),
+    Page(Site),
+}
+
+/// A web page, and what holds for it because of the machine it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Site {
+    /// Where the engine loads it from.
+    pub address: WebUrl,
+    pub home: Home,
+    /// Names the store of its cookies and logins. Pages of one machine share it.
+    pub store: SharedString,
+}
+
+impl Site {
+    /// The store's name for the engine, which takes few characters in one.
+    #[cfg_attr(
+        any(
+            not(any(target_os = "macos", target_os = "windows")),
+            all(test, feature = "ui-test-support")
+        ),
+        expect(dead_code, reason = "this build has no engine that stores")
+    )]
+    fn store_id(&self) -> [u8; 16] {
+        let digest = Sha256::digest(self.store.as_bytes());
+        std::array::from_fn(|index| digest[index])
+    }
+}
+
+/// What a page shows at present.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PageState {
+    /// Where the engine has loaded it from.
+    pub address: String,
+    pub title: String,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub is_loading: bool,
+}
+
+/// What happens in a page that its pane has to know.
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(test, feature = "ui-test-support")
+    )),
+    expect(dead_code, reason = "this build has no engine to report")
+)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PageEvent {
+    /// Its [`PageState`] is another one.
+    Changed,
+    /// Its server has answered, or has not.
+    Answers(bool),
+    /// It goes to an address of its host that this way does not lead to.
+    Leads(WebUrl),
+    /// The user has clicked what asks for a window of its own.
+    AsksForWindow(String),
+    /// It wanted to save a file, which it may not.
+    SavesFile,
+}
+
+/// Where a page goes from what it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Go {
+    Back,
+    Forward,
+    /// To the same address once more, or to the one that did not answer.
+    Again,
+}
+
+/// Whether a frame within a page may show `address`.
+#[cfg_attr(
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        all(test, feature = "ui-test-support")
+    ),
+    expect(dead_code, reason = "this build has no engine to ask")
+)]
+fn is_web(address: &str) -> bool {
+    ["https:", "http:", "about:", "data:", "blob:"]
+        .iter()
+        .any(|scheme| address.starts_with(scheme))
+}
+
+/// How a document or a page looks where it says nothing about it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Look {
-    /// Whether the document is told that dark colors are preferred.
+    /// Whether it is told that dark colors are preferred.
     pub dark: bool,
     /// Shown while the engine has not caught up with the pane's size.
     pub background: Hsla,
     pub zoom: f32,
 }
 
-/// What the engine reports of the document.
+/// What the engine reports of what it shows.
 #[cfg_attr(
     not(any(
         target_os = "macos",
@@ -69,6 +170,8 @@ enum Report {
     Ready,
     /// It no longer runs.
     Stopped(&'static str),
+    Page(PageState),
+    Event(PageEvent),
 }
 
 type Reports = mpsc::UnboundedSender<Report>;
@@ -83,44 +186,48 @@ pub(crate) const DISMISSIBLE: &str = "Dismissible";
 enum State {
     Starting,
     Running {
-        page: engine::Page,
+        page: engine::Shown,
         view: NativeView,
-        /// Whether the document has something to show.
+        /// Whether there is something to show.
         ready: bool,
     },
     Failed(SharedString),
 }
 
 pub(crate) struct WebView {
-    document: Arc<str>,
+    content: Content,
     look: Look,
     state: State,
-    /// Has the keyboard while no document is shown that could have it.
+    /// What a page has reported of itself.
+    page: PageState,
+    /// Has the keyboard while nothing is shown that could have it.
     focus: FocusHandle,
     /// Starts the engine and then follows its reports.
     _work: Task<()>,
 }
 
-/// The document got the keyboard focus.
+/// The document or page got the keyboard focus.
 pub(crate) struct Focused;
 impl EventEmitter<Focused> for WebView {}
+impl EventEmitter<PageEvent> for WebView {}
 
 impl WebView {
-    /// Whether this system has an engine that shows a document in the window.
+    /// Whether this system has an engine that can be shown in the window.
     pub(crate) fn is_available() -> bool {
         engine::AVAILABLE
     }
 
     pub(crate) fn new(
-        document: Arc<str>,
+        content: Content,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
-            document,
+            content,
             look,
             state: State::Starting,
+            page: PageState::default(),
             focus: cx.focus_handle(),
             _work: Task::ready(()),
         };
@@ -134,7 +241,7 @@ impl WebView {
             reserve_command_keys(cx);
         }
         let (reports, mut reported) = mpsc::unbounded_channel();
-        let page = engine::open(window, self.document.clone(), self.look, reports);
+        let page = engine::open(window, self.content.clone(), self.look, reports);
         self._work = cx.spawn_in(window, async move |this, cx| {
             let page = page.await;
             let shown = this.update_in(cx, |this, window, cx| {
@@ -170,6 +277,14 @@ impl WebView {
                             }
                         }
                         Report::Stopped(why) => this.end(State::Failed(why.into()), window, cx),
+                        Report::Page(page) => {
+                            if this.page == page {
+                                return;
+                            }
+                            this.page = page;
+                            cx.emit(PageEvent::Changed);
+                        }
+                        Report::Event(event) => cx.emit(event),
                     }
                     cx.notify();
                 });
@@ -181,7 +296,7 @@ impl WebView {
         cx.notify();
     }
 
-    /// Leaves a document that ran, and keeps the keyboard if it had it.
+    /// Leaves what was shown, and keeps the keyboard if it had it.
     fn end(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
         if let State::Running { view, .. } = &self.state {
             if view.focus_handle(cx).is_focused(window) {
@@ -195,12 +310,12 @@ impl WebView {
     /// view to the app's focus and keys.
     fn settle(
         &self,
-        page: &engine::Page,
+        page: &engine::Shown,
         view: &NativeView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        page.load(&self.document);
+        page.load(&self.content);
         page.set_look(self.look);
         view.set_background(self.look.background, cx);
         view.reserve_action::<CommandKey>();
@@ -210,14 +325,34 @@ impl WebView {
 
     /// Shows another version of the document in place of this one.
     pub(crate) fn load(&mut self, document: Arc<str>, cx: &mut Context<Self>) {
-        if self.document == document {
-            return;
+        let content = Content::Document(document);
+        if self.content != content {
+            self.show(content, cx);
         }
-        self.document = document;
+    }
+
+    /// Loads a page in place of this one, also the same one again.
+    pub(crate) fn open(&mut self, site: Site, cx: &mut Context<Self>) {
+        self.show(Content::Page(site), cx);
+    }
+
+    fn show(&mut self, content: Content, cx: &mut Context<Self>) {
+        self.content = content;
         if let State::Running { page, .. } = &self.state {
-            page.load(&self.document);
+            page.load(&self.content);
         }
         cx.notify();
+    }
+
+    /// Goes from the page it shows to another one.
+    pub(crate) fn go(&self, to: Go) {
+        if let State::Running { page, .. } = &self.state {
+            page.go(to);
+        }
+    }
+
+    pub(crate) fn page(&self) -> &PageState {
+        &self.page
     }
 
     pub(crate) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
@@ -231,13 +366,20 @@ impl WebView {
         }
     }
 
-    /// Runs the document from its beginning.
+    /// Runs the document, or loads the page, from its beginning.
     pub(crate) fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Content::Page(site) = &mut self.content {
+            // Where the user had come to.
+            if let Some(address) = WebUrl::parse(&self.page.address) {
+                site.address = address;
+            }
+            self.page = PageState::default();
+        }
         self.start(window, cx);
         self.focus(window, cx);
     }
 
-    /// Why the document does not run.
+    /// Why nothing runs.
     pub(crate) fn failure(&self) -> Option<SharedString> {
         match &self.state {
             State::Failed(error) => Some(error.clone()),
@@ -245,7 +387,7 @@ impl WebView {
         }
     }
 
-    /// Gives the keyboard to the document, or as soon as it is shown.
+    /// Gives the keyboard to what is shown, or as soon as it is shown.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         match &self.state {
             State::Running {
@@ -265,7 +407,7 @@ impl WebView {
         }
     }
 
-    /// Whether the document itself has the keyboard.
+    /// Whether the document or page itself has the keyboard.
     pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         match &self.state {
             State::Running { view, .. } => view.focus_handle(cx).is_focused(window),
@@ -284,8 +426,8 @@ impl Render for WebView {
         let State::Running { view, ready, .. } = &self.state else {
             return place;
         };
-        // The document loads in its place, so that what it measures is right.
-        // Until it has loaded, the window covers it.
+        // It loads in its place, so that what it measures is right. Until it
+        // has something to show, the window covers it.
         place.child(view.clone()).when(!ready, |place| {
             place.child(
                 div()
@@ -303,8 +445,8 @@ impl Render for WebView {
 struct CommandKeys(BTreeSet<String>);
 impl Global for CommandKeys {}
 
-/// Lets the app's commands keep their keys while a document has the keyboard.
-/// The document gets every other key, among them those of the commands that a
+/// Lets the app's commands keep their keys while a document or page has the
+/// keyboard. It gets every other key, among them those of the commands that a
 /// terminal carries out. To be called for each new keymap.
 pub(crate) fn reserve_command_keys(cx: &mut App) {
     if !WebView::is_available() {

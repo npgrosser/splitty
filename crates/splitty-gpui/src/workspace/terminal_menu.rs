@@ -11,6 +11,7 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TerminalMenuAction {
+    OpenLink,
     Copy,
     OpenSelection,
     Paste,
@@ -30,6 +31,7 @@ pub(super) enum TerminalMenuAction {
 impl TerminalMenuAction {
     pub(super) fn key(self) -> &'static str {
         match self {
+            Self::OpenLink => "open-link",
             Self::Copy => "copy",
             Self::OpenSelection => "open-selection",
             Self::Paste => "paste",
@@ -312,16 +314,31 @@ impl Workspace {
             });
         let show_drawer = !self.drawer_visible && !self.drawer_overlay_open;
 
-        let mut rows = vec![TerminalMenuRow {
+        let mut rows = Vec::new();
+        // Offered only on a link, where the host shows pages.
+        let has_link = target.request.link().is_some() && self.shows_pages(&target.route);
+        if live && has_link {
+            rows.push(TerminalMenuRow {
+                action: TerminalMenuAction::OpenLink,
+                label: "Open Link in Pane",
+                detail: None,
+                shortcut: None,
+                enabled: true,
+                danger: false,
+                separator_before: false,
+                has_submenu: false,
+            });
+        }
+        rows.push(TerminalMenuRow {
             action: TerminalMenuAction::Copy,
             label: "Copy",
             detail: None,
             shortcut: key(KeyCommand::Copy),
             enabled: target.has_selection,
             danger: false,
-            separator_before: false,
+            separator_before: !rows.is_empty(),
             has_submenu: false,
-        }];
+        });
         // Offered only while there is a selection and its host opens viewers.
         if target.has_selection
             && live
@@ -838,6 +855,12 @@ impl Workspace {
             return;
         }
         match action {
+            TerminalMenuAction::OpenLink => {
+                self.focus_current(window, cx);
+                if let Some(link) = target.request.link() {
+                    self.open_page(&target.route, link.clone(), cx);
+                }
+            }
             TerminalMenuAction::Copy => {
                 self.focus_current(window, cx);
                 target.terminal.update(cx, |terminal, cx| {

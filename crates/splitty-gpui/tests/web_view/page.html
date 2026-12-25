@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>{}</title>
+<p>A development server's page. It runs what the server tells it.</p>
+<script>
+const report = {version: VERSION, login: document.cookie, refused: [], got: []};
+const say = () => { document.title = JSON.stringify(report); };
+const live = new WebSocket(`ws://${location.host}/live`);
+live.onopen = () => { report.live = true; say(); };
+live.onmessage = message => eval(message.data);
+const devices = navigator.mediaDevices;
+const attempts = {
+  camera: () => devices.getUserMedia({video: true}),
+  microphone: () => devices.getUserMedia({audio: true}),
+  screen: () => devices.getDisplayMedia(),
+  place: () => new Promise((yes, no) => navigator.geolocation.getCurrentPosition(yes, no)),
+  notices: async () => { if (await Notification.requestPermission() !== 'granted') throw 0; },
+  clipboard: () => navigator.clipboard.readText(),
+};
+(async () => {
+  // Without a click of the user no window is asked for.
+  open('/window');
+  for (const name in attempts) {
+    const late = new Promise((_, no) => setTimeout(no, 3000));
+    const is_refused = await Promise.race([attempts[name](), late]).then(() => false, () => true);
+    report[is_refused ? 'refused' : 'got'].push(name);
+  }
+  report.done = true;
+  say();
+})();
+</script>

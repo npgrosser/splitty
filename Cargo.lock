@@ -7524,6 +7524,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tungstenite",
  "two-face",
  "uuid",
  "webview2-com",

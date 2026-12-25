@@ -19,12 +19,18 @@ impl EventEmitter<LinkEvent> for Terminal {}
 #[derive(Clone)]
 pub(crate) struct ContextMenuRequest {
     position: Point<Pixels>,
+    /// What the pressed place links to.
+    link: Option<WebUrl>,
     generation: u64,
 }
 
 impl ContextMenuRequest {
     pub(crate) fn position(&self) -> Point<Pixels> {
         self.position
+    }
+
+    pub(crate) fn link(&self) -> Option<&WebUrl> {
+        self.link.as_ref()
     }
 }
 
@@ -2428,8 +2434,12 @@ impl Terminal {
         if event.button == MouseButton::Right
             && self.pointer.route(MouseButton::Right) == Some(PointerRoute::Local)
         {
+            let link = self
+                .link_cell_at(event.position)
+                .and_then(|cell| self.link_at(cell));
             cx.emit(ContextMenuRequest {
                 position: event.position,
+                link: link.map(|link| link.url),
                 generation: self.generation,
             });
         }

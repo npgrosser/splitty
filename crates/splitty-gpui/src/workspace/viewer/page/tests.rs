@@ -1,0 +1,600 @@
+//! Page panes in a window, with an engine that only notes what it is told.
+use super::{Welcome, LONGEST_WAIT};
+use crate::web_view::{fake::Document, Go, PageEvent, PageState};
+use crate::workspace::{
+    chrome::view_tests::{click, with_view},
+    command_tests::{model, no_floats, setup, side_by_side},
+    hosts::HostGroupTarget,
+    popover::{PopoverAnchor, PopoverKind},
+    Command, WorkerCommand, Workspace,
+};
+use gpui_kit::{point, px, Entity, Modifiers, MouseButton, Pixels, Point, VisualTestContext};
+use splitty_client_core::{
+    external_links::WebUrl,
+    pages::Home,
+    ports::{ForwardAction, ForwardOutcome, ForwardResult, ForwardSnapshot},
+    workspace::WindowWorkspace,
+};
+use std::{rc::Rc, sync::Arc, time::Instant};
+use tokio::sync::mpsc;
+
+const SHOP: &str = "http://localhost:5173/";
+
+/// The page pane `p1` to the right of the terminal `p0`.
+struct Pane<'a> {
+    window: &'a mut VisualTestContext,
+    view: Entity<Workspace>,
+    sent: mpsc::Receiver<WorkerCommand>,
+    /// The forwards that the window has asked for and no one has answered.
+    open: Vec<WorkerCommand>,
+    revision: u64,
+    generation: u64,
+}
+
+fn record(model: &mut WindowWorkspace, revision: u64, address: &str) {
+    let model_source = model.shown_key().unwrap().source_id();
+    let connection = model
+        .source(model_source)
+        .unwrap()
+        .source_token()
+        .connection_id();
+    let event = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+        "id":"work","revision":revision,"root":side_by_side(),"floating":no_floats(),
+        "panes":{
+            "p0":{"id":"p0","sessionId":"s-p0"},
+            "p1":{"id":"p1","role":"viewer","title":"localhost:5173","viewer":{
+                "source":{"kind":"text","title":"localhost:5173","text":address,"page":true},
+                "originPaneId":"p0","revision":revision
+            }}
+        },
+        "sessions":{"s-p0":{"id":"s-p0","status":"running"}}
+    }});
+    model
+        .source_mut(model_source)
+        .unwrap()
+        .apply_snapshot(connection, &event)
+        .unwrap();
+}
+
+/// Runs `run` with a page at `address`, on this computer or on the host `vm1`.
+fn with_page(host: Option<&str>, address: &str, run: impl FnOnce(&mut Pane)) {
+    with_view(|window, view| {
+        let mut model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
+        if let Some(host) = host {
+            let (screen, _) = model.ui_test_remote_terminal_fixture(host).unwrap();
+            model.select(model.lifecycle_token(), &screen).unwrap();
+        }
+        record(&mut model, 3, address);
+        model.ui_test_pages(model.shown_key().unwrap().source_id());
+        let owner = model.lifecycle_token();
+        let sent = setup(window, &view, model);
+        window.update(|window, cx| {
+            window.activate_window();
+            cx.set_global(Welcome::default());
+            view.update(cx, |view, _| view.ports.set_owner(owner));
+        });
+        let mut pane = Pane {
+            window,
+            view,
+            sent,
+            open: Vec::new(),
+            revision: 3,
+            generation: 0,
+        };
+        pane.forward("[]");
+        run(&mut pane);
+    });
+}
+
+impl Pane<'_> {
+    fn draw(&mut self) {
+        for _ in 0..3 {
+            self.window.update(|window, cx| {
+                self.view.update(cx, |view, cx| view.sync_pages(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            self.window.run_until_parked();
+        }
+    }
+
+    /// The local service has done what it was asked for, and tells which
+    /// forwards are active.
+    fn forward(&mut self, active: &str) {
+        self.generation += 1;
+        self.asked();
+        for command in std::mem::take(&mut self.open) {
+            self.answer(&command, None);
+        }
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, _| {
+                let owner = view.lifecycle_token().unwrap();
+                let snapshot =
+                    ForwardSnapshot::ui_test_fixture(owner, self.generation, Some(active), None);
+                assert!(view.ports.accept(Arc::new(snapshot.unwrap())));
+            })
+        });
+        self.draw();
+    }
+
+    /// The pane is opened again at `address`.
+    fn open_again(&mut self, address: &str) {
+        self.revision += 1;
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, cx| {
+                record(view.model.as_mut().unwrap(), self.revision, address);
+                cx.notify();
+            })
+        });
+        self.draw();
+    }
+
+    fn engine(&mut self) -> Rc<Document> {
+        let mut open = Document::all();
+        assert_eq!(open.len(), 1);
+        open.remove(0)
+    }
+
+    /// Where the engine was sent to, from the beginning.
+    fn loaded(&mut self) -> Vec<String> {
+        Document::all()
+            .iter()
+            .flat_map(|page| page.versions.borrow().clone())
+            .collect()
+    }
+
+    /// The engine reports `event` of the page.
+    fn happens(&mut self, event: PageEvent) {
+        self.engine().emit(event);
+        self.draw();
+    }
+
+    /// The forwards that the window has asked for since the last time.
+    fn asked(&mut self) -> Vec<(u16, ForwardAction)> {
+        let sent = std::iter::from_fn(|| self.sent.try_recv().ok());
+        let mut asked = Vec::new();
+        for command in sent {
+            if let Command::ManageForward { request, .. } = command.kind() {
+                assert_eq!(request.key().target(), "vm1");
+                asked.push((request.key().remote(), request.action()));
+                self.open.push(command);
+            }
+        }
+        asked
+    }
+
+    /// The local service has done what `command` asks for, at port `local`.
+    fn answer(&mut self, command: &WorkerCommand, local: Option<u16>) {
+        let Command::ManageForward {
+            request_id,
+            request,
+        } = command.kind()
+        else {
+            panic!("no forward");
+        };
+        let owner = command.source_token().unwrap();
+        let outcome = ForwardOutcome::Succeeded;
+        let result =
+            ForwardResult::ui_test_fixture(owner, *request_id, request, outcome, None, local);
+        self.window.update(|window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.forward_result(result.unwrap(), window, cx)
+            })
+        });
+    }
+
+    fn is_shown(&mut self, selector: &'static str) -> bool {
+        self.window.debug_bounds(selector).is_some()
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        click(self.window, selector);
+        self.draw();
+    }
+
+    fn field(&mut self) -> String {
+        self.window.update(|_, cx| {
+            let view = self.view.read(cx);
+            let page = view.pages.values().next().unwrap();
+            page.field.read(cx).value().to_string()
+        })
+    }
+
+    /// The pages that the window has opened since the last time, each with the
+    /// pane that it was opened from.
+    fn opened(&mut self) -> Vec<(String, String)> {
+        let sent = std::iter::from_fn(|| self.sent.try_recv().ok());
+        sent.filter_map(|command| match command.kind() {
+            Command::OpenPage { pane, address, .. } => {
+                Some((pane.clone(), address.as_str().to_owned()))
+            }
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Chooses the first entry of the menu that a right click opens at `place`.
+    fn choose_first(&mut self, place: Point<Pixels>) {
+        let none = Modifiers::default();
+        self.window
+            .simulate_mouse_down(place, MouseButton::Right, none);
+        self.window
+            .simulate_mouse_up(place, MouseButton::Right, none);
+        self.draw();
+        self.window.simulate_keystrokes("down enter");
+        self.draw();
+    }
+
+    /// As if the time to ask a server again had come.
+    fn let_wait_pass(&mut self) {
+        self.window.update(|_, cx| {
+            self.view.update(cx, |view, _| {
+                let page = view.pages.values_mut().next().unwrap();
+                let (since, _) = page.wait.as_mut().expect("it waits");
+                *since = Instant::now().checked_sub(LONGEST_WAIT).unwrap();
+            })
+        });
+        self.draw();
+    }
+}
+
+fn active(ports: &[(u16, u16)]) -> String {
+    let rows = ports.iter().map(|(remote, local)| {
+        format!(r#"{{"target":"vm1","remote":{remote},"local":{local},"state":"up"}}"#)
+    });
+    format!("[{}]", rows.collect::<Vec<_>>().join(","))
+}
+
+fn state(address: &str, title: &str) -> PageState {
+    PageState {
+        address: address.into(),
+        title: title.into(),
+        ..Default::default()
+    }
+}
+
+/// page-panes, Opening A Page and Page Controls.
+#[test]
+fn a_page_of_this_computer_is_loaded_at_once_and_names_itself() {
+    with_page(None, SHOP, |pane| {
+        assert_eq!(pane.loaded(), [SHOP]);
+        assert!(pane.asked().is_empty());
+        let site = pane.engine().site.borrow().clone().unwrap();
+        assert_eq!(site.home, Home::Here);
+        assert!(pane.is_shown("tab-title-p1-localhost:5173"));
+
+        pane.engine().show();
+        pane.engine()
+            .change(state("http://localhost:5173/cart", "The shop"));
+        pane.draw();
+        assert!(pane.is_shown("tab-title-p1-The shop"));
+        assert_eq!(pane.field(), "http://localhost:5173/cart");
+        pane.click("page-again");
+        assert_eq!(*pane.engine().steps.borrow(), [Go::Again]);
+
+        // Opened again it starts from the address that it was opened with.
+        pane.open_again(SHOP);
+        assert_eq!(pane.loaded(), [SHOP, SHOP]);
+    });
+}
+
+/// page-panes, Pages That Programs Open (An agent on a host shows its
+/// application, The second time) and The Address Belongs To The Pane's Machine
+/// (A page of a host, The local port is taken).
+#[test]
+fn a_page_of_a_host_waits_for_the_user_and_then_for_its_forward() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        assert!(pane.is_shown("page-unasked"));
+        assert!(pane.loaded().is_empty());
+        assert!(pane.asked().is_empty(), "no port is forwarded unasked");
+
+        pane.click("page-open-button");
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+        assert!(pane.is_shown("page-connecting"));
+        assert!(pane.loaded().is_empty());
+        pane.forward(&active(&[(5173, 5174)]));
+        assert_eq!(pane.loaded(), ["http://localhost:5174/"]);
+        assert_eq!(pane.field(), SHOP);
+        pane.engine()
+            .change(state("http://localhost:5174/cart?a=1", ""));
+        pane.draw();
+        assert_eq!(pane.field(), "http://localhost:5173/cart?a=1");
+
+        pane.open_again("http://localhost:5173/admin");
+        assert_eq!(
+            pane.loaded().last().map(String::as_str),
+            Some("http://localhost:5174/admin")
+        );
+        // Another port of the host is another question.
+        pane.open_again("http://localhost:9000/");
+        assert!(pane.is_shown("page-unasked"));
+        assert!(pane.asked().is_empty());
+    });
+}
+
+/// page-panes, The Address Belongs To The Pane's Machine: the page follows its
+/// forward, and has another one opened only when it needs its server.
+#[test]
+fn a_page_moves_with_its_forward_and_stays_without_it() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        pane.engine().show();
+        pane.engine()
+            .change(state("http://localhost:5173/cart", ""));
+        pane.draw();
+        pane.asked();
+
+        pane.forward("[]");
+        assert_eq!(pane.loaded(), [SHOP], "it stays");
+        assert!(pane.asked().is_empty());
+        pane.forward(&active(&[(5173, 6000)]));
+        assert_eq!(pane.loaded(), [SHOP, "http://localhost:6000/cart"]);
+
+        pane.forward("[]");
+        pane.happens(PageEvent::Answers(false));
+        pane.let_wait_pass();
+        assert_eq!(pane.asked(), [(5173, ForwardAction::Start)]);
+        pane.let_wait_pass();
+        assert!(pane.asked().is_empty(), "once");
+    });
+}
+
+/// page-panes, The Address Belongs To The Pane's Machine (A link to another
+/// service of the host).
+#[test]
+fn a_link_to_another_port_of_the_host_gets_a_forward_of_its_own() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        pane.engine().show();
+        pane.asked();
+
+        let docs = WebUrl::parse("http://localhost:8080/docs").unwrap();
+        pane.happens(PageEvent::Leads(docs));
+        assert_eq!(pane.asked(), [(8080, ForwardAction::Start)]);
+        assert_eq!(pane.field(), "http://localhost:8080/docs");
+        assert_eq!(pane.loaded().len(), 1);
+        pane.forward(&active(&[(5173, 5173), (8080, 8081)]));
+        assert_eq!(pane.loaded(), [SHOP, "http://localhost:8081/docs"]);
+        // The way back is known as well.
+        let site = pane.engine().site.borrow().clone().unwrap();
+        for (address, back) in [
+            ("http://localhost:5173/", SHOP),
+            ("http://localhost:8081/docs", "http://localhost:8080/docs"),
+        ] {
+            assert_eq!(site.home.address(address), WebUrl::parse(back));
+        }
+    });
+}
+
+/// page-panes, Waiting For The Server (Opened before the server listens).
+#[test]
+fn a_page_asks_a_server_that_does_not_answer_again() {
+    with_page(None, SHOP, |pane| {
+        pane.happens(PageEvent::Answers(false));
+        assert!(pane.is_shown("page-waiting"));
+        assert!(pane.engine().steps.borrow().is_empty());
+        for asked in 1..=2 {
+            pane.let_wait_pass();
+            pane.happens(PageEvent::Answers(false));
+            assert_eq!(*pane.engine().steps.borrow(), vec![Go::Again; asked]);
+        }
+        pane.happens(PageEvent::Answers(true));
+        assert!(!pane.is_shown("page-waiting"));
+        pane.draw();
+        assert_eq!(pane.engine().steps.borrow().len(), 2);
+    });
+}
+
+/// page-panes, Opening A Page: the user's own address needs no further word.
+#[test]
+fn the_user_enters_an_address_and_goes_there() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-address");
+        assert_eq!(pane.field(), SHOP);
+        // The whole address is chosen, so that another one replaces it.
+        pane.window.simulate_input("9000/a");
+        pane.window.update(|window, cx| {
+            view_keeps_field(&pane.view, window, cx);
+        });
+        pane.window.simulate_keystrokes("enter");
+        pane.draw();
+        assert_eq!(pane.asked(), [(9000, ForwardAction::Start)]);
+        assert_eq!(pane.field(), "http://localhost:9000/a");
+        pane.forward(&active(&[(9000, 9000)]));
+        assert_eq!(pane.loaded(), ["http://localhost:9000/a"]);
+
+        pane.click("page-address");
+        pane.window.simulate_input("file:///etc/passwd");
+        pane.window.simulate_keystrokes("enter");
+        pane.draw();
+        assert!(pane.is_shown("page-notice"));
+        assert_eq!(pane.loaded().len(), 1);
+    });
+}
+
+/// What asks for the usual place of the keyboard leaves the address alone.
+fn view_keeps_field(
+    view: &Entity<Workspace>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    view.update(cx, |view, cx| {
+        assert!(view.page_field_has_keyboard(window, cx));
+        view.focus_current(window, cx);
+        assert!(view.page_field_has_keyboard(window, cx));
+    });
+}
+
+/// access-control, Pages Get Nothing Of Splitty: a window that a page asks for
+/// is one of the system browser.
+#[test]
+fn what_asks_for_a_window_opens_in_the_browser() {
+    with_page(None, SHOP, |pane| {
+        pane.happens(PageEvent::AsksForWindow("https://example.com/a".into()));
+        assert_eq!(
+            pane.window.opened_url().as_deref(),
+            Some("https://example.com/a")
+        );
+        pane.happens(PageEvent::AsksForWindow("file:///etc/passwd".into()));
+        assert_eq!(
+            pane.window.opened_url().as_deref(),
+            Some("https://example.com/a")
+        );
+        assert!(!pane.is_shown("page-notice"));
+        pane.happens(PageEvent::SavesFile);
+        assert!(pane.is_shown("page-notice"));
+    });
+}
+
+#[test]
+fn a_window_of_a_hosts_page_opens_at_the_host() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5174)]));
+        pane.happens(PageEvent::AsksForWindow(
+            "http://localhost:5174/help".into(),
+        ));
+        assert_eq!(
+            pane.window.opened_url().as_deref(),
+            Some("http://localhost:5174/help")
+        );
+
+        // Another port of the host, through a forward.
+        pane.happens(PageEvent::AsksForWindow(
+            "http://localhost:8080/docs".into(),
+        ));
+        assert_eq!(pane.asked(), [(8080, ForwardAction::Open)]);
+        let command = pane.open.pop().unwrap();
+        pane.answer(&command, Some(8082));
+        assert_eq!(
+            pane.window.opened_url().as_deref(),
+            Some("http://localhost:8082/docs")
+        );
+    });
+}
+
+/// access-control, Pages Get Nothing Of Splitty: the keyboard is where the user
+/// has put it.
+#[test]
+fn a_page_has_the_keyboard_only_in_the_focused_pane() {
+    with_page(None, SHOP, |pane| {
+        pane.engine().show();
+        pane.draw();
+        let has_keyboard = |pane: &mut Pane| {
+            pane.window.update(|window, cx| {
+                let view = pane.view.read(cx);
+                let page = view.pages.values().next().unwrap();
+                page.view
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .has_keyboard(window, cx)
+            })
+        };
+        assert!(!has_keyboard(pane), "the terminal has it");
+        pane.window.update(|window, cx| {
+            pane.view
+                .update(cx, |view, cx| view.select("p1", window, cx))
+        });
+        pane.draw();
+        assert!(has_keyboard(pane));
+        pane.click("page-address");
+        assert!(!has_keyboard(pane));
+        pane.window.update(|window, cx| {
+            pane.view.update(cx, |view, cx| {
+                view.select("p0", window, cx);
+            })
+        });
+        pane.draw();
+        assert!(!has_keyboard(pane));
+    });
+}
+
+/// page-panes, Opening A Page (From a terminal). What the user opens needs no
+/// further word.
+#[test]
+fn a_link_in_a_terminal_opens_in_a_pane() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        // It covers the middle of the terminal.
+        let link = format!("http://localhost:3000/{}", "a".repeat(90));
+        let middle = pane.window.update(|_, cx| {
+            let view = pane.view.read(cx);
+            let key = view.selected_model().unwrap().pane_key("p0");
+            let terminal = view.panes[&key].terminal.clone();
+            terminal.update(cx, |terminal, cx| {
+                let rows = format!("{link}\r\n").repeat(200);
+                terminal.feed(rows.as_bytes(), false, cx);
+                terminal.presentation(cx).unwrap().bounds().center()
+            })
+        });
+        pane.draw();
+        pane.opened();
+        pane.choose_first(middle);
+        assert_eq!(pane.opened(), [("p0".to_owned(), link)]);
+        pane.open_again("http://localhost:3000/");
+        assert_eq!(pane.asked(), [(3000, ForwardAction::Start)]);
+    });
+}
+
+/// page-panes, Opening A Page: an address that an agent names in its chat.
+#[test]
+fn an_address_in_a_chat_opens_in_a_pane() {
+    with_page(None, SHOP, |pane| {
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, cx| {
+                let source = view.lifecycle_token().unwrap();
+                let model = view.model.as_mut().unwrap();
+                let mut source_model = model.source_mut(source.source_id()).unwrap();
+                source_model.observe_attached(source.connection_id(), "s-p0");
+                drop(source_model);
+                view.fixture_agents_menu("p0", false, cx);
+            })
+        });
+        pane.draw();
+        pane.click("agent-toggle");
+        let panel = pane.window.update(|_, cx| {
+            let view = pane.view.read(cx);
+            view.panes.values().find_map(|p| p.agent.clone()).unwrap()
+        });
+        pane.window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.fixture_chat(window, cx);
+                panel.fixture_text("Start it", "It runs at `localhost:3000/shop`.", cx);
+            })
+        });
+        pane.draw();
+        pane.opened();
+        let reply = pane.window.debug_bounds("agent-body-answer").unwrap();
+        pane.choose_first(reply.origin + point(px(8.), px(8.)));
+        let opened = ("p0".to_owned(), "http://localhost:3000/shop".to_owned());
+        assert_eq!(pane.opened(), [opened]);
+    });
+}
+
+/// page-panes, Opening A Page: a port of the host whose Screen is in view.
+#[test]
+fn a_port_of_the_list_opens_in_a_pane() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.window.update(|window, cx| {
+            pane.view.update(cx, |view, cx| {
+                let model = view.model.as_mut().unwrap();
+                let host = model.shown_key().unwrap().source_id();
+                model.ui_test_port_catalog(host, &[(3000, "node")]).unwrap();
+                model
+                    .ui_test_port_observation(host, &[(3000, "node")])
+                    .unwrap();
+                let group = HostGroupTarget::capture(model, host).unwrap();
+                let place = PopoverAnchor::Pointer(point(px(20.), px(20.)));
+                view.select("p0", window, cx);
+                view.open_drawer_popover(PopoverKind::Ports(group), place, None, window, cx);
+            })
+        });
+        pane.draw();
+        pane.opened();
+        pane.click("popover-port-3000-action-0");
+        let opened = ("p0".to_owned(), "http://localhost:3000/".to_owned());
+        assert_eq!(pane.opened(), [opened]);
+        assert!(pane.asked().is_empty(), "nothing opens in the browser");
+    });
+}

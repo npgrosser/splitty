@@ -425,7 +425,7 @@ fn a_running_document_follows_the_theme() {
             viewer.window.update(|_, cx| {
                 viewer.view.update(cx, |view, cx| {
                     view.appearance.scheme = scheme;
-                    view.sync_running_documents(cx);
+                    view.sync_web_looks(cx);
                 })
             });
             assert_eq!(document.look.get().dark, dark);

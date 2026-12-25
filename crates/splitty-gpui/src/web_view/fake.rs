@@ -15,16 +15,21 @@ thread_local! {
     static HELD: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
 }
 
-/// A document in the engine.
+/// A document or a page in the engine.
 pub(crate) struct Document {
-    /// What the engine was given of it, from its first version on.
+    /// What the engine was given of it, from its first version on. Of a page
+    /// that is its address.
     pub versions: RefCell<Vec<String>>,
+    /// The page, as the engine was given it last.
+    pub site: RefCell<Option<Site>>,
+    /// Where the page was sent since.
+    pub steps: RefCell<Vec<Go>>,
     pub look: Cell<Look>,
     reports: Reports,
 }
 
 impl Document {
-    /// The documents that run at present, the oldest first.
+    /// What runs at present, the oldest first.
     pub(crate) fn all() -> Vec<Rc<Self>> {
         OPEN.with_borrow(Clone::clone)
     }
@@ -35,6 +40,31 @@ impl Document {
 
     pub(crate) fn stop(&self, why: &'static str) {
         let _ = self.reports.send(Report::Stopped(why));
+    }
+
+    /// The page shows something else.
+    pub(crate) fn change(&self, page: PageState) {
+        let _ = self.reports.send(Report::Page(page));
+    }
+
+    pub(crate) fn emit(&self, event: PageEvent) {
+        let _ = self.reports.send(Report::Event(event));
+    }
+
+    fn give(&self, content: &Content) {
+        let mut versions = self.versions.borrow_mut();
+        match content {
+            Content::Document(document) => {
+                if versions.last().map(String::as_str) != Some(&**document) {
+                    versions.push(document.to_string());
+                }
+            }
+            // An engine loads a page anew each time.
+            Content::Page(site) => {
+                self.site.replace(Some(site.clone()));
+                versions.push(site.address.as_str().to_owned());
+            }
+        }
     }
 }
 
@@ -57,36 +87,42 @@ pub(crate) fn hold_next() -> oneshot::Sender<()> {
     sender
 }
 
-pub(super) struct Page(Rc<Document>);
+pub(super) struct Shown(Rc<Document>);
 
 pub(super) fn open(
     _: &Window,
-    document: Arc<str>,
+    content: Content,
     look: Look,
     reports: Reports,
-) -> impl std::future::Future<Output = Result<Page, SharedString>> + 'static {
+) -> impl std::future::Future<Output = Result<Shown, SharedString>> + 'static {
     let held = HELD.take();
     async move {
         if let Some(held) = held {
             let _ = held.await;
         }
         let document = Rc::new(Document {
-            versions: RefCell::new(vec![document.to_string()]),
+            versions: RefCell::default(),
+            site: RefCell::default(),
+            steps: RefCell::default(),
             look: Cell::new(look),
             reports,
         });
+        // A page is given again once it has its place in the window.
+        if matches!(content, Content::Document(_)) {
+            document.give(&content);
+        }
         OPEN.with_borrow_mut(|open| open.push(document.clone()));
-        Ok(Page(document))
+        Ok(Shown(document))
     }
 }
 
-impl Drop for Page {
+impl Drop for Shown {
     fn drop(&mut self) {
         OPEN.with_borrow_mut(|open| open.retain(|document| !Rc::ptr_eq(document, &self.0)));
     }
 }
 
-impl Page {
+impl Shown {
     pub(super) fn attach(
         &self,
         window: &mut Window,
@@ -97,11 +133,12 @@ impl Page {
             .map_err(|error| error.to_string().into())
     }
 
-    pub(super) fn load(&self, document: &Arc<str>) {
-        let mut versions = self.0.versions.borrow_mut();
-        if versions.last().map(String::as_str) != Some(&**document) {
-            versions.push(document.to_string());
-        }
+    pub(super) fn load(&self, content: &Content) {
+        self.0.give(content);
+    }
+
+    pub(super) fn go(&self, to: Go) {
+        self.0.steps.borrow_mut().push(to);
     }
 
     pub(super) fn set_look(&self, look: Look) {

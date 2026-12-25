@@ -7,6 +7,7 @@ use super::hosts::{admit_withdraw_host_connect, display, HostAction, HostGroupTa
 use super::ports::OpenOrigin;
 use super::*;
 use gpui_kit::base::DeferredPopover;
+use splitty_client_core::external_links::WebUrl;
 use splitty_client_core::hub::HostManagementRequest;
 use splitty_client_core::ports::{ForwardRequest, ForwardState, MappingKey};
 use splitty_client_core::workspace::HostActionTarget;
@@ -1130,6 +1131,7 @@ impl Workspace {
                 );
             }
         }
+        let opener = self.page_opener(group.source_id()).filter(|_| can_manage);
         let mut hidden = 0;
         for row in &rows {
             let remote = row.key().remote();
@@ -1181,6 +1183,14 @@ impl Workspace {
             .icon(IconName::ExternalLink)
             .detail(detail)
             .enabled(can_manage && !pending);
+            let address = WebUrl::parse(&format!("http://localhost:{remote}/"));
+            if let Some((pane, address)) = opener.clone().zip(address).filter(|_| !pending) {
+                entry = entry.action(
+                    IconName::Globe,
+                    format!("Open port {remote} in a pane"),
+                    move |this, _, cx| this.open_page(&pane, address.clone(), cx),
+                );
+            }
             if let (true, Some(local)) = (up && can_manage && !pending, row.local()) {
                 let key = row.key().clone();
                 entry = entry

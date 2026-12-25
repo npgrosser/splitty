@@ -1,18 +1,23 @@
-//! A hostile document in the system's own web engine.
+//! A development server's page and a hostile document in the system's own web
+//! engine.
 //!
 //! In-process, except that the engine has processes of its own. A stand-in
-//! would not do: only the engine itself shows whether it keeps a document to
-//! what the app allows. The test opens a window for some seconds. Systems whose
-//! engine the app does not embed have nothing to test.
+//! would not do: only the engine itself shows whether it keeps them to what the
+//! app allows. The test opens windows for some seconds. Systems whose engine the
+//! app does not embed have nothing to test.
 #[allow(dead_code, unused_imports, reason = "the app uses more of them")]
 #[path = "../src"]
 mod app {
     pub mod keys;
     pub mod web_view;
 }
+#[path = "web_view/pages.rs"]
+mod pages;
 
 use app::{keys, web_view};
-use gpui_kit::{px, size, AppContext, AsyncApp, Hsla, WindowBounds, WindowHandle, WindowOptions};
+use gpui_kit::{
+    px, size, AppContext, AsyncApp, Hsla, QuitMode, WindowBounds, WindowHandle, WindowOptions,
+};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -22,7 +27,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use web_view::{Look, WebView};
+use web_view::{Content, Look, WebView};
 
 const HOSTILE: &str = include_str!("web_view/hostile.html");
 const LIGHT: Look = Look {
@@ -54,9 +59,15 @@ fn main() {
     let listeners = Listeners::start();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        // The test closes windows, and goes on without one.
+        cx.set_quit_mode(QuitMode::Explicit);
         cx.spawn(async move |cx| {
             // The run loop of macOS does not come back, so this is the end.
             let mut wrong = Vec::new();
+            let end = pages::check(cx, &mut wrong).await;
+            wrong.extend(end.err());
+            println!("the pages are done");
+            // Its engine runs beside the one for pages.
             let end = check(&listeners, cx, &mut wrong).await;
             wrong.extend(end.err());
             for problem in &wrong {
@@ -66,6 +77,8 @@ fn main() {
         })
         .detach();
     });
+    eprintln!("the app ended before the test");
+    std::process::exit(1);
 }
 
 /// Notes all that is `wrong`, because one run on another system takes long.
@@ -84,7 +97,8 @@ async fn check(
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
-                cx.new(|cx| WebView::new(document.into(), LIGHT, window, cx))
+                let document = Content::Document(document.into());
+                cx.new(|cx| WebView::new(document, LIGHT, window, cx))
             })
         })
         .await

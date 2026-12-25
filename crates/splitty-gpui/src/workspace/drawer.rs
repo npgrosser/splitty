@@ -3953,7 +3953,10 @@ impl Workspace {
                                 .as_ref()
                                 .is_some_and(|(screen, pane)| screen == &key && pane == pane_id);
                             let title = pane.title.as_deref().unwrap_or("Terminal");
-                            let title = super::hosts::display(title);
+                            let page = window_model
+                                .source(key.source_id())
+                                .and_then(|source| self.page_title(&source.pane_key(pane_id), cx));
+                            let title = page.unwrap_or_else(|| super::hosts::display(title));
                             let (leading_icon, pane_label) = split_title_icon(&title);
                             let unread_severity =
                                 window_model.source(key.source_id()).and_then(|source| {
@@ -3963,6 +3966,10 @@ impl Workspace {
                                 .source(key.source_id())
                                 .is_some_and(|source| source.document_waits(pane_id));
                             let is_viewer = pane.viewer.is_some();
+                            let is_page = pane
+                                .viewer
+                                .as_ref()
+                                .is_some_and(|viewer| viewer.source.page_address().is_some());
                             // "Running" as the web Drawer has it: the
                             // foreground process is not the session's own
                             // shell. The service derives `busy` from exactly
@@ -3984,9 +3991,13 @@ impl Workspace {
                                 && !is_viewer
                                 && matches!(mark, Some(program_status::TitleMark::Icon(_)));
                             let glyph: AnyElement = if is_viewer {
-                                Icon::new(IconName::FileText)
-                                    .size(chrome_rems(PANE_DOC_ICON))
-                                    .into_any_element()
+                                Icon::new(if is_page {
+                                    IconName::Globe
+                                } else {
+                                    IconName::FileText
+                                })
+                                .size(chrome_rems(PANE_DOC_ICON))
+                                .into_any_element()
                             } else if let Some(mark) = mark {
                                 div()
                                     .when(cfg!(all(test, feature = "ui-test-support")), |view| {

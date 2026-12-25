@@ -1389,6 +1389,7 @@ pub struct Workspace {
     activity_serial: u64,
     /// The documents of the viewer panes that were shown, by pane.
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
+    pages: HashMap<PaneKey, viewer::PagePane>,
     /// The picture of a viewer pane over the whole window.
     picture: Option<viewer::OpenPicture>,
     /// The local ports shared with hosts, as the local service has them.
@@ -1953,7 +1954,10 @@ impl Workspace {
         // What a viewer pane shows changes with its file, also what has the
         // keyboard there.
         let focus_subscription = cx.on_focus_lost(window, |this, window, cx| {
-            if this.focused_viewer().is_some() {
+            let focused = this
+                .selected_model()
+                .and_then(SourceWorkspace::focused_pane);
+            if focused.is_some_and(|pane| this.is_viewer_pane(pane)) {
                 this.focus_current(window, cx);
             }
         });
@@ -2032,6 +2036,7 @@ impl Workspace {
             file_notices: Vec::new(),
             activity_serial: 0,
             viewers: HashMap::new(),
+            pages: HashMap::new(),
             picture: None,
             shares: None,
             ssh_prompts: Default::default(),
@@ -4512,6 +4517,7 @@ impl Workspace {
         }
         if self.focused_pane_scratchpad_focused(window, cx)
             || self.viewer_field_has_keyboard(window, cx)
+            || self.page_field_has_keyboard(window, cx)
         {
             return;
         }
@@ -4524,7 +4530,7 @@ impl Workspace {
             })
         {
             pane.focus_surface(window, cx);
-        } else if !self.focus_running_document(window, cx) {
+        } else if !self.focus_web_view(window, cx) {
             self.focus.focus(window, cx);
         }
     }
@@ -5598,7 +5604,8 @@ impl Workspace {
         }
         self.expire_file_notices(cx);
         self.sync_viewers(cx);
-        self.sync_running_documents(cx);
+        self.sync_pages(window, cx);
+        self.sync_web_looks(cx);
         self.flush_visible(cx);
         self.flush_resizes(cx);
         self.flush_scheme();
@@ -6964,6 +6971,7 @@ impl Workspace {
                         .and_then(|pane| pane.title.clone())
                         .filter(|title| !title.is_empty())
                         .unwrap_or_else(|| format!("Terminal {}", index + 1));
+                    let title = self.page_title(&pane_key, cx).unwrap_or(title);
                     let drag_title = title.clone();
                     let drag_appearance = self.appearance.clone();
                     let has_scratchpad = self.pane_has_scratchpad_text(pane.as_str(), cx);
@@ -7726,7 +7734,7 @@ impl Render for Workspace {
         self.sample_screen_motion(window, cx);
         self.expire_screen_drag(cx);
         self.watch_agent_starts(window, cx);
-        self.settle_document_keyboard(window, cx);
+        self.settle_web_keyboard(window, cx);
         let mut messages = Vec::new();
         if !self.status.is_empty() {
             messages.push(self.status.clone());

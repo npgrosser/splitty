@@ -52,6 +52,8 @@ splitty-client-core = { path = "../splitty-client-core", features = ["ui-test-su
 
 [dev-dependencies]
 tempfile = "3"
+# The live reload of the development server in `tests/web_view.rs`.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 splitty-client-core = { path = "../splitty-client-core", features = ["agent-test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -67,8 +69,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSDragging", "NSDraggingSession", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSUserInterfaceItemIdentification", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSSet", "NSString", "NSUndoManager", "NSURL", "NSURLRequest", "NSURLResponse", "objc2-core-foundation"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2", "objc2-app-kit", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSKeyValueObserving", "NSSet", "NSString", "NSUndoManager", "NSURL", "NSURLError", "NSURLRequest", "NSURLResponse", "NSUUID", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 
 # The build host compiles the Windows icon and version resource.
 [target.'cfg(windows)'.build-dependencies]

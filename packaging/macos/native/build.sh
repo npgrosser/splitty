@@ -201,6 +201,12 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>
     <string>$minimum_system</string>
+    <!-- Web pages in panes come from development servers without TLS. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+    </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>
