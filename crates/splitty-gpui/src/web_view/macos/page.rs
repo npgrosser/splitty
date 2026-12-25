@@ -61,6 +61,8 @@ pub(super) struct Visit {
     /// Where it goes or has gone last, and whether nothing has answered there.
     target: RefCell<String>,
     has_failed: Cell<bool>,
+    /// Whether anything has answered yet.
+    has_shown: Cell<bool>,
     reports: Reports,
 }
 
@@ -124,6 +126,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn committed(&self, view: &WKWebView, _: Option<&WKNavigation>) {
             self.ivars().has_failed.set(false);
+            self.ivars().has_shown.set(true);
             self.event(PageEvent::Answers(true));
             let _ = self.ivars().reports.send(Report::Ready);
             self.report(view);
@@ -307,11 +310,12 @@ impl Guide {
         request_for(address)
     }
 
-    /// The request for what has not answered, if that is what is shown.
-    pub(super) fn failed_request(&self) -> Option<Retained<NSURLRequest>> {
+    /// The request for what has not answered, if that is what is shown. The
+    /// engine loads again only what has.
+    pub(super) fn unanswered_request(&self) -> Option<Retained<NSURLRequest>> {
         let visit = self.ivars();
-        let has_failed = visit.has_failed.get();
-        has_failed.then(|| request_for(&visit.target.borrow()))?
+        let is_unanswered = visit.has_failed.get() || !visit.has_shown.get();
+        is_unanswered.then(|| request_for(&visit.target.borrow()))?
     }
 
     fn watch(&self, view: &WKWebView) {
@@ -353,6 +357,7 @@ pub(super) fn open(
         target: RefCell::new(site.address.as_str().to_owned()),
         site: RefCell::new(site),
         has_failed: Cell::new(false),
+        has_shown: Cell::new(false),
         reports,
     });
     // SAFETY: NSObject's initializer, with the instance variables set.

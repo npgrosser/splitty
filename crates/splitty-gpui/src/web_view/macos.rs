@@ -267,8 +267,8 @@ impl Shown {
     }
 
     pub(super) fn go(&self, to: Go) {
-        let failed = match &self.delegate {
-            Delegate::Page(guide) => guide.failed_request(),
+        let unanswered = match &self.delegate {
+            Delegate::Page(guide) => guide.unanswered_request(),
             Delegate::Document(_) => None,
         };
         // SAFETY: called on the main thread, like all of the view.
@@ -276,7 +276,7 @@ impl Shown {
             match to {
                 Go::Back => drop(self.view.goBack()),
                 Go::Forward => drop(self.view.goForward()),
-                Go::Again => match failed {
+                Go::Again => match unanswered {
                     Some(request) => self.view.load(request),
                     None => drop(self.view.reload()),
                 },

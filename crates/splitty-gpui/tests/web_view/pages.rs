@@ -30,6 +30,8 @@ struct Server {
     port: u16,
     version: Arc<Mutex<u32>>,
     live: Arc<Mutex<Vec<WebSocket<TcpStream>>>>,
+    /// Whether it takes what it is asked for and says nothing.
+    is_silent: Arc<Mutex<bool>>,
     /// The paths that it was asked for.
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -65,6 +67,10 @@ impl Server {
         };
         let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
         self.asked.lock().unwrap().push(path.clone());
+        if *self.is_silent.lock().unwrap() {
+            std::thread::sleep(Duration::from_secs(60));
+            return Ok(());
+        }
         if path == "/live" {
             let live = tungstenite::accept(stream).map_err(std::io::Error::other)?;
             self.live.lock().unwrap().push(live);
@@ -288,8 +294,31 @@ pub async fn check(cx: &mut AsyncApp, wrong: &mut Vec<String>) -> Result<(), Str
     }
     page.close(cx);
 
-    // The server comes later than the page.
-    let port = Server::start(0).port + 1;
+    // A server that says nothing at first can be asked again.
+    let slow = Server::start(0);
+    *slow.is_silent.lock().unwrap() = true;
+    let page = Page::open(slow.address("/"), Home::Here, "test one", cx).await?;
+    let start = Instant::now();
+    while slow.asked.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(15) {
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    *slow.is_silent.lock().unwrap() = false;
+    page.go(cx, Go::Again);
+    let asked_again = json!({"version": 1, "live": true});
+    if let Err(problem) = comes_to(&page.window, cx, &asked_again).await {
+        wrong.push(format!("asked again: {problem}"));
+    }
+    page.close(cx);
+
+    // The server comes later than the page. Its port was in use a moment ago: a
+    // system that gives them away in turn could give the next one to the engine,
+    // which would then reach itself.
+    let port = {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    };
     let late = WebUrl::parse(&format!("http://localhost:{port}/")).unwrap();
     let page = Page::open(late, Home::Here, "test one", cx).await?;
     wrong.extend(page.hears(cx, PageEvent::Answers(false)).await.err());

@@ -5,9 +5,19 @@
 <script>
 const report = {version: VERSION, login: document.cookie, refused: {}, silent: [], got: []};
 const say = () => { document.title = JSON.stringify(report); };
-const live = new WebSocket(`ws://${location.host}/live`);
-live.onopen = () => { report.live = true; say(); };
-live.onmessage = message => eval(message.data);
+const listen = () => {
+  const live = new WebSocket(`ws://${location.host}/live`);
+  live.onopen = () => { report.live = true; say(); };
+  live.onmessage = message => eval(message.data);
+};
+listen();
+// An engine may keep the page for the way back, and ends its connection.
+addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  report.kept = true;
+  listen();
+});
+addEventListener('pagehide', () => { report.live = false; say(); });
 const attempts = {
   camera: () => navigator.mediaDevices.getUserMedia({video: true}),
   microphone: () => navigator.mediaDevices.getUserMedia({audio: true}),
