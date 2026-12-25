@@ -607,25 +607,27 @@ fn an_address_in_a_chat_opens_in_a_pane() {
 #[test]
 fn a_port_of_the_list_opens_in_a_pane() {
     with_page(Some("vm1"), SHOP, |pane| {
-        pane.window.update(|window, cx| {
-            pane.view.update(cx, |view, cx| {
-                let model = view.model.as_mut().unwrap();
-                let host = model.shown_key().unwrap().source_id();
-                model.ui_test_port_catalog(host, &[(3000, "node")]).unwrap();
-                model
-                    .ui_test_port_observation(host, &[(3000, "node")])
-                    .unwrap();
-                let group = HostGroupTarget::capture(model, host).unwrap();
-                let place = PopoverAnchor::Pointer(point(px(20.), px(20.)));
-                view.select("p0", window, cx);
-                view.open_drawer_popover(PopoverKind::Ports(group), place, None, window, cx);
-            })
-        });
-        pane.draw();
-        pane.opened();
-        pane.click("popover-port-3000-action-0");
-        let opened = ("p0".to_owned(), "http://localhost:3000/".to_owned());
-        assert_eq!(pane.opened(), [opened]);
-        assert!(pane.asked().is_empty(), "nothing opens in the browser");
+        for focused in ["p0", "p1"] {
+            pane.window.update(|window, cx| {
+                pane.view.update(cx, |view, cx| {
+                    let model = view.model.as_mut().unwrap();
+                    let host = model.shown_key().unwrap().source_id();
+                    model.ui_test_port_catalog(host, &[(3000, "node")]).unwrap();
+                    model
+                        .ui_test_port_observation(host, &[(3000, "node")])
+                        .unwrap();
+                    let group = HostGroupTarget::capture(model, host).unwrap();
+                    let place = PopoverAnchor::Pointer(point(px(20.), px(20.)));
+                    view.select(focused, window, cx);
+                    view.open_drawer_popover(PopoverKind::Ports(group), place, None, window, cx);
+                })
+            });
+            pane.draw();
+            pane.opened();
+            pane.click("popover-port-3000-action-0");
+            let opened = ("p0".to_owned(), "http://localhost:3000/".to_owned());
+            assert_eq!(pane.opened(), [opened], "with {focused} in use");
+            assert!(pane.asked().is_empty(), "nothing opens in the browser");
+        }
     });
 }

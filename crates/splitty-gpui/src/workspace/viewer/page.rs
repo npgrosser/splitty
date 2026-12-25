@@ -156,14 +156,14 @@ impl Workspace {
         self.send_captured(source, command, cx);
     }
 
-    /// The focused terminal of a host whose Screen is in view, where a page of
+    /// The terminal in use on a host whose Screen is in view, where a page of
     /// the host can be opened.
     pub(in crate::workspace) fn page_opener(&self, host: SourceId) -> Option<TerminalToken> {
         let model = self.selected_model()?;
         let is_in_view = self.destination == Destination::Screens
             && model.source_token().source_id() == host
             && self.execution_token(host).is_some();
-        let pane = model.terminal_token(model.focused_pane()?)?;
+        let pane = model.terminal_token(model.shown()?.terminal_in_use()?)?;
         (is_in_view && self.shows_pages(&pane)).then_some(pane)
     }
 

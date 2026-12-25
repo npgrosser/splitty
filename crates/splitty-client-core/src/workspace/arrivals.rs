@@ -327,6 +327,15 @@ mod tests {
         });
         arrive(&mut model, from_a, &[]);
         assert_eq!(terminal(&model, &notes), Some("c"), "of its own group");
+        model.focus_pane(&notes);
+        assert_eq!(model.terminal_in_use(), Some("c"));
+        let alone = after(&model, json!({"type": "float_pane", "paneId": notes}));
+        arrive(&mut model, alone, &[]);
+        model.focus_pane(&notes);
+        assert_eq!(terminal(&model, &notes), None);
+        assert_eq!(model.terminal_in_use(), Some("a"), "where it came from");
+        model.focus_pane("c");
+        assert_eq!(model.terminal_in_use(), Some("c"));
 
         model.select_tab("b");
         let plan = open(&mut model, "b", "/plan.md", &[]);
@@ -337,7 +346,8 @@ mod tests {
         assert_eq!(terminal(&model, "a"), Some("a"));
         let alone = after(&model, json!({"type": "float_pane", "paneId": plan}));
         arrive(&mut model, alone, &[]);
-        assert_eq!(terminal(&model, &plan), None);
+        model.focus_pane(&plan);
+        assert_eq!(model.terminal_in_use(), None, "both are gone");
     }
 
     #[test]

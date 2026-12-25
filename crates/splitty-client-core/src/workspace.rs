@@ -675,6 +675,18 @@ impl ScreenModel {
     }
 
     /// Return this window's active tab for a canonical slot node.
+    /// The terminal that the user works with: the one with the focus, or behind
+    /// a focused document the one of its group, else the one it came from.
+    pub fn terminal_in_use(&self) -> Option<&str> {
+        let (screen, focused) = (self.snapshot()?, self.focused_pane()?);
+        let viewer = screen.panes.get(&PaneId::from(focused))?.viewer.as_ref();
+        let origin = viewer.and_then(|viewer| viewer.origin_pane_id.as_ref());
+        let origin = origin.map(PaneId::as_str);
+        find_slot(screen, focused)
+            .and_then(|slot| self.slot_terminal(slot))
+            .or(origin.filter(|pane| self.session_for(pane).is_some()))
+    }
+
     /// The terminal of a group that its menu acts on: the one in front, or the
     /// one behind a document, before others the one it was opened from.
     pub fn slot_terminal<'a>(&'a self, slot: &'a LayoutNode) -> Option<&'a str> {
