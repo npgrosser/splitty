@@ -2172,7 +2172,9 @@ async fn no_output_of_a_cli_holds_up_the_host() {
     assert_eq!(limits.windows.len(), 16);
     let name = format!("{}Demo", " ".repeat(100_000));
     assert!(ask("", &name, 40_000, json!({})).await.is_err());
-    assert!(ask("", "Demo", 10_000, bucket).await.is_err(), "too long");
+    // Far more than is read and than any pipe holds.
+    let limits = ask("", "Demo", 100_000, bucket).await;
+    assert!(limits.is_err(), "too long");
 
     let mut options = libagentctl::ClaudeOptions::default();
     options.config_dir = Some(home.path().to_owned());

@@ -94,20 +94,28 @@ impl Question<'_> {
                 start
             });
         }
-        let output = child.stdout.take().ok_or_else(failed)?;
         // Stays open until the CLI is gone, which could otherwise fail to print.
-        let mut lines = BufReader::new(output.take(OUTPUT)).split(b'\n');
+        let mut output = BufReader::new(child.stdout.take().ok_or_else(failed)?);
         let answer = timeout(self.limit, async {
             if let Some((input, text)) = child.stdin.as_mut().zip(self.input) {
                 // It can have ended already. Its output tells the rest.
                 let _ = input.write_all(text.as_bytes()).await;
             }
+            let mut lines = (&mut output).take(OUTPUT).split(b'\n');
             while let Some(line) = lines.next_segment().await.ok()? {
                 if let Some(answer) = read(&line) {
                     return Some(answer);
                 }
             }
-            let errors = errors.join_next().await?.ok()?;
+            // More than that is no answer, but the CLI has to get rid of it.
+            let rest = async {
+                let _ = tokio::io::copy(&mut output, &mut tokio::io::sink()).await;
+                std::future::pending().await
+            };
+            let errors = tokio::select! {
+                errors = errors.join_next() => errors?.ok()?,
+                () = rest => return None,
+            };
             errors.split(|byte| *byte == b'\n').find_map(read)
         })
         .await;
