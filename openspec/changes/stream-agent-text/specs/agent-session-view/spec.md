@@ -52,6 +52,10 @@ Splitty SHALL follow the text of an answer without a change to the settings of t
 - **WHEN** the last chat of a session rests or is closed
 - **THEN** the host stops to follow that session through the service of the agent
 
+#### Scenario: The chat returns before the answer is recorded
+- **WHEN** a chat rests in the middle of an answer, other sessions write meanwhile, and the chat returns
+- **THEN** it shows the text it had until the agent's service sends text or the history has it, and the reader keeps the place where the new text goes on from the old one
+
 #### Scenario: The recipient is missing
 - **WHEN** an agent writes and no part of Splitty takes the text
 - **THEN** the agent goes on without a delay or a message

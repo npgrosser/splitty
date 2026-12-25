@@ -85,7 +85,7 @@ completely, and one missed place would leave the user without Claude Code.
 
 `host/writing.rs` keeps pieces by position, in memory only: at most 256 KiB and 10,000 pieces for a message, 8
 messages for a session and 64 sessions. A message ends at the first text that does not fit. Sessions without a
-chat and without text of Claude Code are let go. A frame carries in `writing` what its history lacks.
+chat and without text of Claude Code are let go. A chat that rests still counts: it keeps what the history lacks. A frame carries in `writing` what its history lacks.
 
 Three rules decide, and none of them compares the times of a record and of a piece of the same turn:
 
@@ -122,8 +122,10 @@ The third rule is one function (`splitty_agent::settle`), which the desktop also
 
 The adapter first makes sure that the thread is loaded, since `thread/resume` would load another one. It
 answers no request on that connection. All chats of a session share it, and it ends with the last one that is in
-sight: a chat that rests releases it. The same holds for OpenCode, where a chat that comes back in the middle of
-an answer lacks the beginning ("…") until the record arrives.
+sight: a chat that rests releases it. On return the chat shows the text it had until the adapter sends some. That
+text takes the place of the old one in one step, because what was written during the rest is unknown. Codex sends
+the whole message. The same holds for OpenCode, which sends only what is new: there a chat that comes back in the
+middle of an answer then lacks the beginning ("…") until the record arrives.
 
 *Alternative:* the experimental raw events, which need a flag at the start of the CLI.
 
