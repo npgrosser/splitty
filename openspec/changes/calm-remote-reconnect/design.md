@@ -52,17 +52,20 @@ There is one difference to a rest. The helper at the other end is new and needs 
 
 - A question or a list that was on display stays there with the last picture of its terminal, and keeps the keyboard. What is entered there reaches nobody until the host has confirmed it: the answer to a question is no message, so it is not kept for the composer either.
 - The pictures of a message travel once the host is there and has confirmed the conversation. That time does not count for its minute, as before.
-- All of a message goes over one connection (`typing.rs`), so its rest never follows over the next one. It goes back to waiting and begins anew after the return. What stands of it in the line goes first: Claude Code would keep that as a draft of its user and bring it back after every message.
-- After its Enter the message can have arrived. The input line knows it, since it gives way to the next message as soon as the CLI has taken one. So it is read once the host has confirmed the conversation: empty, the message has gone out, and with the message in it, it has not. Only where the line shows something else, or a minute is over, the message comes back as a draft that needs a click.
+- A message whose connection ends before its Enter goes back to waiting (`typing.rs`: `Left`). After the return it goes on by itself only where nobody has to guess (CRR-6): the input line has to be empty, and the message is typed anew. Another line can hold a part of the message, or somebody's own text that looks like it, a mark for any picture, or rows that are out of sight. So then the message comes back as a draft that needs a click, and nothing is pressed.
+- What was typed before the loss can still arrive beside the second attempt. So before its Enter the line has to have the message once, and nothing else, for 300 ms without a break. The whole message has to be in sight for that. One whose beginning has scrolled away comes back as well: above it can be a draft whose cursor moved late, or the message once more. So does a paste that the CLI has folded, since any other paste has such a mark too. The same check holds without a loss where a text behind the cursor can be the message: it can be a hint of the CLI, or a draft whose cursor moves late.
+- After its Enter the message can have arrived. The history tells it, if it has the very text, and so does the input line, since it gives way as soon as the CLI has taken a message. It counts as sent where the line is certainly empty for 300 ms, and otherwise comes back as a draft that needs a click. Codex always shows a hint in its empty line, so there only the history can tell. Splitty presses nothing by itself in between. The first Enter can still arrive, and a second one would meet what the CLI shows after the message: a draft that it has put back, or a question.
+- The history belongs to several people too. Until a message has gone out, only a record with its very text says that it was sent, and none does for one with pictures. Nor does any while none of its text was typed, for example when the connection ends after the key that puts a draft aside: then somebody else has sent the same words. The chat looks once more right before the Enter of a second attempt.
+- The key that puts a draft aside counts as typed. Codex quits when it meets an empty line, and Claude Code has room for one draft. So neither gets it twice for one message.
 - After a sleep of the computer nobody knows for some seconds that the connection is dead, and that is when people write. The text of such a message gets no echo. It waits for one longer than it takes to notice the silence, and from then on without a limit: either the host answers, or the connection ends and the message waits for the next one.
 - Once a host is given up, waiting messages come back, and Enter leaves the words where they are with a notice.
 - A change of the model or the mode that was under way is not repeated.
 - The usage limits stay as well. The new helper has none and needs some seconds to ask the CLI, and the shares would go and come back with every loss. A window whose reset has passed goes, which is the host's task otherwise.
 - A chat whose terminal has another shell after the return has nothing to go on with and goes.
 
-The strip above a terminal, the mark in its tab and the number of agents use what the host has said last. The strip has a height, so the terminal would get another size without it. The first answers after the return can be about fewer terminals and lack their conversations, so for two seconds they add to what is known and take nothing away.
+The strip above a terminal, the mark in its tab and the number of agents use what the host has said last. The strip has a height, so the terminal would get another size without it. The first answers after the return can be about fewer terminals and lack their conversations, so for two seconds they add to what is known and take nothing away. Where a host stays and nobody reads its agents any more, the signs go as well, since nobody could tell that an agent has ended. Only a tab with an open chat keeps the mark of the chat's CLI.
 
-*Alternative:* close the chats and keep only what is written in them, as when a Screen moves to another window. The page would go and come back with every loss, and a message that waits would have nobody to send it.
+*Alternatives:* go on from what stands of a message in the line, remove it first, or press Enter again. Each of them saves a click in a rare case, and each was built and tried. All have to tell the message from somebody's own text by its looks, and a second Enter can send a draft or answer a question. Or close the chats and keep only what is written in them, as when a Screen moves to another window. The page would go and come back with every loss, and a message that waits would have nobody to send it.
 
 ### The helper of the own machine is started again
 
@@ -78,7 +81,7 @@ A document that a program shows comes to the front of its group (`viewer-panes`)
 
 ### Silence is noticed from what arrives
 
-A connection can be watched (`queue::Context::watched`). When nothing has arrived for 2 s it asks with a ping, and an end that sends nothing at all for 6 s, of which it had at least 3 s to answer, is silent. Bytes count, not frames, so a long frame on a slow link is a sign of life. The connection stays, and the times after which it ends are as before.
+A connection can be watched (`queue::Context::watched`). When nothing has arrived for 2 s it asks with a ping, and an end that sends nothing at all for 6 s, of which it had at least 3 s to answer, is silent. Bytes count, not frames, so a long frame on a slow link is a sign of life. In the other direction the question can wait behind a long frame. The time to answer it begins when it has left, and until then with the last bytes that did. The connection stays, and the times after which it ends are as before.
 
 Two links are watched: the one from the app to its service and the one from the hub to a host. The app cannot see the second one, since its own link ends in the hub. So the hub sends `remote.silent` in the stream of the host. A window that does not know the message ignores it.
 
@@ -108,7 +111,12 @@ A connection that has lasted for 10 s is opened again without a delay. One that 
 | Another client has changed the layout | The new layout with the change |
 | A session has another program now | The chat says so after its check, a waiting message is not sent |
 | The host is not reached within 120 s | Offline, the picture and the drafts stay, waiting messages come back |
-| The helper of the chats ends at the other end of a connection that lasts | The chats keep their page and say that the history is unavailable |
+| The helper of the chats ends at the other end of a connection that lasts | The chats keep their page and their drafts and say that the history is unavailable |
+| The connection ends while a message is typed, and a part of it has arrived | The message is in the composer with a notice. A click puts that part aside like any draft and sends the message, and the CLI brings the part back |
+| The Enter of a message is lost with the connection | The same, and the notice says that it can have arrived |
+| Somebody else takes the message out of the line after its Enter was lost | It counts as sent. After a minute the chat says that the history has not confirmed it |
+| Text of a lost connection arrives after the message has gone out | It stands in the line as a draft, without an Enter |
+| It arrives just before the text of the second attempt, which shows more than 300 ms later | Both go out as one message. The first text has to be on its way until the chat has checked everything again, and the terminal has to be that slow |
 | A host lets a chat in and drops it at once | The chat asks again after 1 s |
 | The host was started anew | Its sessions are others. The views start over, drafts of their chats are gone, as when a terminal ends |
 | The app is closed while the host is away | As today |
@@ -134,3 +142,4 @@ All 2026-12-25, provisional, tbd.
 - **CRR-3** Terminal input is dropped while a host is away, as before. Alternative: keep it for some seconds.
 - **CRR-4** A host counts as silent after 6 to 8 s. Alternatives: earlier, with false alarms on bad links, or later.
 - **CRR-5** A key for a question on display is dropped until the host has confirmed the question after its return. Alternative: the composer takes it, as after a rest, where it is mostly in the way.
+- **CRR-6** A message whose connection ended while it was typed goes on by itself only in an empty input line, and never after its Enter. Otherwise it needs a click. Alternative: go on from what stands in the line, which saves clicks and has to tell the message from any other text by its looks.

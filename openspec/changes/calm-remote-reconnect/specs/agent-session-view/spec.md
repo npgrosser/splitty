@@ -3,7 +3,7 @@
 ### Requirement: A chat outlasts the loss of its host
 When the connection to the host of a chat is lost, the chat SHALL keep its page, its drafts with their images, its messages without a record and the conversation that was picked by hand. Once the host has been away for half a second, the chat SHALL say that it is reconnecting. When the terminal is there again with the same shell, the chat SHALL check the conversation as after a rest (see Revalidate a retained conversation on return) and SHALL type nothing before that. An answer that says less than the page, because the host still looks for the conversation or still reads its history, SHALL NOT replace the page. A chat out of sight SHALL do so when it comes into sight or has a message to send. The usage limits on display SHALL stay until the host has new ones, but no window whose reset has passed.
 
-A message whose Enter waits SHALL follow the same rules as in any other wait. Its images SHALL be stored on the host after that check. A message that was being typed into the terminal when the connection was lost SHALL NOT be continued over another one, but wait on. What the input line still shows of it SHALL be removed before it is typed again, and it SHALL NOT be typed again if the history shows it by then. If its Enter had been pressed already, the input line SHALL decide after the check: an empty one means that the message has gone out, one with the message that it has not. If the line shows something else, or the wait ends before that, the message SHALL come back as a draft that needs a deliberate action to be sent, since it can have arrived. While a connected host does not answer (see `mux-protocol`, Silent Connections), no message SHALL begin, and one that has begun SHALL wait for the terminal to show it. When the host is given up, waiting messages SHALL return to the composer with a notice, and Enter SHALL send nothing. A change of a setting that was under way SHALL NOT be repeated.
+A message whose Enter waits SHALL follow the same rules as in any other wait. Its images SHALL be stored on the host after that check. When the connection is lost while a message is typed into the terminal, the message SHALL wait for the next one as well. It SHALL be typed anew only into an empty input line, and its Enter SHALL follow only once the line has held the message once and nothing else for a moment. The line SHALL show the message itself and as a whole for that. Where it holds anything else, or nobody can tell, the message SHALL come back as a draft that needs a deliberate action to be sent, and no Enter SHALL be pressed for it. Once a part of its text was typed, it SHALL NOT go out if the history shows the same text by then; another text SHALL NOT count, even if it differs in blanks, signs or case only. If its Enter had been pressed already, nothing SHALL be typed or pressed for it without another action of its user. After the check a certainly empty line means that the message has gone out. Otherwise, or if the wait ends before that, it SHALL come back as such a draft, which says that it can have arrived. While a connected host does not answer (see `mux-protocol`, Silent Connections), no message SHALL begin, and one that has begun SHALL wait for the terminal to show it. When the host is given up, waiting messages SHALL return to the composer with a notice, and Enter SHALL send nothing. A change of a setting that was under way SHALL NOT be repeated.
 
 A question of the agent or its list of sessions that was on display SHALL stay there. What the user enters there SHALL be dropped until the host has confirmed it.
 
@@ -16,12 +16,20 @@ A question of the agent or its list of sessions that was on display SHALL stay t
 - **THEN** the message stays in the composer with a notice, and nothing is typed
 
 #### Scenario: Lost while a message is typed
-- **WHEN** the connection is lost when a message stands in the input line without its Enter, and is back 10 seconds later
-- **THEN** the message goes out once, after the check, and nothing of the first attempt stays in the input line
+- **WHEN** the connection is lost while a message is typed, and is back 10 seconds later with an empty input line
+- **THEN** the message goes out once, after the check
+
+#### Scenario: A part of the message has arrived
+- **WHEN** the input line holds a part of the message, all of it or any other text after the return
+- **THEN** nothing is typed, and the message is in the composer until an action of the user sends it
 
 #### Scenario: Lost right after Enter
-- **WHEN** the connection is lost before the terminal has shown that it took the Enter of a message, and is back 10 seconds later
-- **THEN** the message goes out again only if the input line still shows it
+- **WHEN** the connection is lost before the terminal has shown that it took the Enter of a message, and is back 10 seconds later with an empty input line
+- **THEN** the message counts as sent, and nothing is typed again
+
+#### Scenario: The Enter was lost
+- **WHEN** the input line still holds the message after the return, although its Enter was pressed
+- **THEN** the message is in the composer and says that it may have arrived, and Enter alone does not send it
 
 #### Scenario: Nobody can tell
 - **WHEN** the connection is lost right after the Enter of a message, and is back after two minutes
@@ -44,7 +52,7 @@ A question of the agent or its list of sessions that was on display SHALL stay t
 - **THEN** the chat shows its last page until it has
 
 ### Requirement: The helper of the chats is started again
-When the process that reads the conversations of the own machine ends, the client SHALL start it again after 1 second and then after growing delays of up to 10 seconds, and the open chats SHALL go on as after the loss of their host. After five failures in a row the chats SHALL say so and offer to try again. Once the service of the own machine has ended, the client SHALL start no other one. When what reads the conversations of a remote host ends while the host stays connected, its chats SHALL keep their pages and say that the history is unavailable until the next connection. The terminals SHALL NOT be affected.
+When the process that reads the conversations of the own machine ends, the client SHALL start it again after 1 second and then after growing delays of up to 10 seconds, and the open chats SHALL go on as after the loss of their host. After five failures in a row the chats SHALL say so and offer to try again. Once the service of the own machine has ended, the client SHALL start no other one. When what reads the conversations of a remote host ends or fails while the host stays connected, its chats SHALL keep their pages and drafts and say that the history is unavailable until the next connection. The terminals SHALL NOT be affected.
 
 #### Scenario: The helper ends
 - **WHEN** the process that reads the local conversations ends

@@ -34,12 +34,28 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   mouse wheel. Adding the fractions up to a whole line would tell them apart.
 
 - **A message can go out twice in one over a slow connection** (2026-12-23,
-  `agent-chat-follows-terminal`). The CLI's line holds an unsent text that equals
-  the message, the cursor stands in front of it, and the terminal answers later
-  than 120 ms. The chat then takes the old text for its own and sends both as
-  one (`go` becomes `gogo`). No question is answered and nothing is lost. The wait
-  is `MOVE` in `crates/splitty-gpui/src/workspace/agent/typing.rs`. Check with the
-  fake CLI of `workspace/command_tests.rs` and a delayed display.
+  `agent-chat-follows-terminal`; rarer since 2026-12-25, `calm-remote-reconnect`). The CLI's line holds an
+  unsent text that equals the message, the cursor stands in front of it, and the terminal answers later than
+  120 ms. The chat then takes the old text for its own, and `go` becomes `gogo`. Now the line has to stay the
+  same for 300 ms before Enter where the text behind the cursor can be the message (`settles` in
+  `crates/splitty-gpui/src/workspace/agent/typing.rs`). So the terminal has to stall twice, for more than
+  120 ms before the first echo and for more than 300 ms before the second. A text of a lost connection that
+  arrives just before the one of the second attempt does the same. Without a loss, two other drafts with the
+  cursor in front of them can go along: one above a message whose first 128 bytes have more rows than the line
+  shows, and a folded paste, whose mark counts as the echo of any pasted message. A hint of the CLI could be
+  told from a draft by its dim color, which `Screen` does not carry.
+- **A second Enter can meet what a command has opened** (2026-12-25, `calm-remote-reconnect`, with a simulated
+  CLI). After a command such as `/model` the chat presses Enter up to three times, 900 ms apart, while the line
+  still shows the command, since a completion menu can take the first one (`enter` in
+  `crates/splitty-gpui/src/workspace/agent/typing.rs`). A CLI that needs longer than that gets the second one in
+  its picker, where it chooses the first entry. Press again only while a completion menu is in sight. Check with
+  a CLI that is stopped for a second after the first Enter.
+- **What was typed over a lost connection can still arrive** (2026-12-25, `calm-remote-reconnect`, read in
+  the code). When the network is back, the system can deliver what an `ssh` that has ended had not sent yet,
+  after the next connection is there. The service takes it as any input. In a chat it leaves a text in the
+  input line that nobody has asked for, and in a shell a command without its Enter, or with it. Let a window
+  name itself, so that its service drops what comes over an older connection of the same window. Check with a
+  network that is blocked for 20 s while somebody types.
 
 - **Fixed: the OSC 52 write toggle was not persisted.** The frontend exposed
   `terminal.allowOsc52Write`, but the server settings struct discarded it on PATCH.
@@ -418,6 +434,28 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **The first words of a conversation can become a draft that nobody finds again** (found on 2026-12-25 during
+  `calm-remote-reconnect`). A new conversation has a name before its host has a record of it. If its connection
+  is lost then and the terminal shows another conversation after the return, what was typed for the first one
+  is a draft under a name that no list shows. Nothing says so. Offer such drafts where the conversation was, or
+  move them to the next one. Check with the scripted CLI of `workspace/agent/link/tests.rs`.
+- **The open overview of agents empties while a host is away** (found on 2026-12-25 during
+  `calm-remote-reconnect`). The strips and the marks in the tabs stay, but the list in the header reads the
+  helper of the current connection only (`Source::index` in `crates/splitty-gpui/src/workspace/agent/menu.rs`),
+  so the rows of that host go and come back. Let it read what `note_agents` keeps. Check with an open
+  overview and a short loss.
+- **Pictures whose upload is cut off bring their message back** (found on 2026-12-25 during
+  `calm-remote-reconnect`). A message that is typed when the connection ends goes on after the return. One whose
+  pictures are still travelling comes back to the composer with "Images not sent", and its user sends it
+  again. Nothing is lost. Let `stored` in `crates/splitty-gpui/src/workspace/agent/outgoing.rs` set
+  `to_store` once more where the connection has ended. Check with a large picture and a loss during the
+  upload.
+- **A flood of answers ends the reader of a host until its next connection** (found on 2026-12-25 during
+  `calm-remote-reconnect`, read in the code). All chats of a host share room for 16 answers that nobody has
+  taken yet (`Hub::start_remote` and `Remote::event` in `crates/splitty-agent/src/bridge.rs`). One more ends
+  the reader. The terminals go on, and the chats keep their pages and say that the history is unavailable. No
+  trial has met it. Let the connection wait for room, or keep only the newest state of each chat. Check with a
+  reader that is held up while several agents write.
 - **The search in a chat leaves out an answer that is still written** (found on 2026-12-25 in the review of
   `stream-agent-text`). The words are on the screen, and the search finds them once the message is recorded.
   Let `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` look through `Frame::writing` too.
@@ -752,11 +790,14 @@ that area touches them.
   repeated runs of the crate passed all 151 tests. On 2026-12-19 during `agent-session-view`
   verification, the reverse test again lost the SSH classification (the test program could
   not start, reporting entity not found). It passed alone and the same test binary passed
-  all 152 tests with four threads. Check the temporary executable at process creation if
-  this recurs under load.
+  all 152 tests with four threads.
   On 2026-12-20 during `polish-agent-conversations`, the reverse test again
   reported a missing executable. Five isolated retries, all 152 tests in
   sequence and the subsequent four-thread workspace run of this crate passed.
+  Seen once more on 2026-12-25. The cause of the reverse test, read in the code: `Share::spawn`
+  (`tunnel/exposure/registry.rs`) looks up the process that it has just started, and one that has ended
+  by then counts as not found. So a shared port whose `ssh` fails at once can say that `ssh` could not be
+  started, without the reason that `ssh` gave. Read its output in that case as well.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`

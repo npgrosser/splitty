@@ -223,16 +223,20 @@ the same shell, it gets a subscription on the new connection and returns as from
 a rest. The helper there has just started, so its first answers say less than
 the page and do not count (`knows_less`). A question that was on display is the
 one exception to the rule above: it stays there with the keyboard, and what is
-entered goes nowhere until the host has confirmed it. A message is typed over one
-connection only (`Line::check` in `typing.rs`), which the terminal numbers. When
-that ends the message waits once more, and the next attempt first removes what the
-line shows of it. If Enter was pressed already, the line decides after the return
-(`has_taken`): it is empty once the CLI has taken a message. While a host does not
-answer (`Terminal::is_silent`), the time for an echo stands still.
-The strip and the marks of agents read what a host has said last
-(`note_agents` in `menu.rs`). For two seconds after its return a host adds to that
-and takes nothing away. A
-chat of the own machine loses only its helper, on Windows a process of its own:
+entered goes nowhere until the host has confirmed it. The strip and the marks of
+agents read what a host has said last (`note_agents` in `menu.rs`). For two seconds
+after its return a host adds to that and takes nothing away.
+
+An attempt to type a message goes over one connection only (`Line::check` in
+`typing.rs`), which the terminal numbers. When that ends the message waits once more
+and remembers what it can have left (`Left`). It is typed anew only into an empty
+line, and its Enter follows once the line has shown all of it alone for a moment. If
+Enter was pressed already, nothing follows any more: a certainly empty line says that
+the CLI has taken the message. Anything else makes it a draft that needs a click.
+While a host does not answer (`Terminal::is_silent`), the time for an echo stands
+still.
+
+A chat of the own machine loses only its helper, on Windows a process of its own:
 `workspace/agent/helper.rs` starts another one, gives up after five that ended at
 once, and starts none once the service of the machine has ended. The helper of a
 host is a part of its connection and is not started again without it.
@@ -274,7 +278,7 @@ The native app splits presence and sizing between its crates. `splitty-client-co
 ## Two Protocol Paths
 
 The terminal service owns workspace state, jobs, configuration and the host hub.
-`client_session` owns connection identities, session dispatch, editor/file registrations and cleanup. Native carriers create independent connections: closing one window does not detach another. Liveness belongs to the carrier, which checks every 15 seconds and ends a peer whose last matching pong is 30 seconds old (within 45 seconds of silence). The link between the desktop app and its own service is exempt (`queue::Context::local`), since it stays on one machine and closes when an end goes; ending it would end the terminals. Two links are also watched (`Context::watched`): that one, and the one of the hub to a host. Where nothing has arrived for 2 seconds, a watched peer asks its other end, and `Context::silence` tells when that end has sent nothing at all for 6 seconds. The connection stays. The session loop has no heartbeat. Closing delivery ends that loop and releases its registrations; editor requests and file offers expire by their own deadlines.
+`client_session` owns connection identities, session dispatch, editor/file registrations and cleanup. Native carriers create independent connections: closing one window does not detach another. Liveness belongs to the carrier, which checks every 15 seconds and ends a peer whose last matching pong is 30 seconds old (within 45 seconds of silence). The link between the desktop app and its own service is exempt (`queue::Context::local`), since it stays on one machine and closes when an end goes; ending it would end the terminals. Two links are also watched (`Context::watched`): that one, and the one of the hub to a host. Where nothing has arrived for 2 seconds, a watched peer asks its other end, and `Context::silence` tells when that end has sent nothing at all for 6 seconds and has had the question for 3 of them. The connection stays. The session loop has no heartbeat. Closing delivery ends that loop and releases its registrations; editor requests and file offers expire by their own deadlines.
 
 The native operation catalog is published in [`native-operations.json`](native-operations.json), with method/path mappings, arguments, roles, body limits, deadlines, cancellation and error styles. These paths identify operations; only the `control` scope is served as HTTP on the owner Unix socket. `control::operation` translates requests and validates query/path arguments and JSON bodies (`Content-Type` must be JSON, else 415), then calls `State::execute` with the main role. Non-body arguments are strings; count arguments decode as decimal numbers. Invalid bodies/counts follow the catalog error style: plain 422, job 400 `invalid_request`, viewer 400 `invalid`. Job and grant routes live in `control::jobs`, shared with grant sockets. The route set remains narrow: host-directory, settings, build and command-dispatch operations are native-only. Session messages retain dispatcher validation and connection ownership. Remote-role connections cannot invoke the local host hub; owner/grant administration is separate from the native UI catalog.
 

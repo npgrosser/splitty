@@ -696,3 +696,5 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, calm-remote-reconnect CRR-4 (provisional, tbd). A connected host counts as silent after 6 to 8 seconds. The alternatives are an earlier sign, with false alarms on bad links, and a later one.
 
 - 2026-12-25, calm-remote-reconnect CRR-5 (provisional, tbd). A key for a question of an agent that is on display is dropped until the host has confirmed the question after its return. The alternative is that the composer takes it, as after a rest.
+
+- 2026-12-25, calm-remote-reconnect CRR-6 (provisional, tbd). A message whose connection ended while it was typed goes on by itself only in an empty input line, and never after its Enter. Otherwise it is in the composer again and needs a click. The alternative is to go on from what stands in the line, which saves clicks and has to tell the message from any other text by its looks.
