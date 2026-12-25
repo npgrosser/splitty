@@ -14,6 +14,7 @@ pub mod keymap;
 pub mod local_service;
 pub mod native_workspace;
 pub mod notifications;
+pub mod pages;
 pub mod settings;
 pub mod shell_profiles;
 pub mod templates;

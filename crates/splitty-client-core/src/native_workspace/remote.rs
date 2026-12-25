@@ -736,6 +736,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }
+                | CommandKind::OpenPage { .. }
                 | CommandKind::Annotate { .. }
                 | CommandKind::AnswerReview { .. }
                 | CommandKind::NewTerminal { .. }

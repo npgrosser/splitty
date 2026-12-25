@@ -140,9 +140,12 @@ impl<'a> PortsClient<'a> {
             .budget
             .reserve(
                 8192 + 4 * request.key.target.len()
-                    + request.link.as_ref().map_or(0, |(terminal, url)| {
-                        2 * url.as_str().len()
-                            + 4 * (terminal.pane_id().len() + terminal.session_id().len())
+                    + request
+                        .link
+                        .as_ref()
+                        .map_or(0, |link| 2 * link.url.as_str().len())
+                    + request.terminal().map_or(0, |terminal| {
+                        4 * (terminal.pane_id().len() + terminal.session_id().len())
                     }),
                 false,
             )
@@ -164,7 +167,7 @@ impl<'a> PortsClient<'a> {
             self.consents.push_back(OpenConsent {
                 id,
                 key: request.key.clone(),
-                terminal: request.link.as_ref().map(|(terminal, _)| terminal.clone()),
+                terminal: request.terminal().cloned(),
                 consent: consent.clone(),
             });
         }
@@ -874,14 +877,14 @@ mod tests {
                 crate::workspace::remote_terminal_fixture(&mut window, "original");
             let request = ForwardRequest::open_link(
                 MappingKey::new("original", 3000).unwrap(),
-                terminal.clone(),
+                Some(terminal.clone()),
                 WebUrl::parse("https://localhost:3000/app?q=one#two").unwrap(),
             )
             .unwrap();
             assert!(request.valid_origin(&window));
             let wrong = ForwardRequest::open_link(
                 MappingKey::new("other", 3000).unwrap(),
-                terminal.clone(),
+                Some(terminal.clone()),
                 WebUrl::parse("http://localhost:3000").unwrap(),
             )
             .unwrap();

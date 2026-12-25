@@ -29,6 +29,12 @@ impl WindowWorkspace {
             .fixture_remote_creation_missing(request)
     }
 
+    /// The source's service shows web pages in panes.
+    #[doc(hidden)]
+    pub fn ui_test_pages(&mut self, id: SourceId) {
+        self.source_mut(id).unwrap().set_pages_supported(true);
+    }
+
     /// Feed bounded discovery through the production observation validator.
     #[doc(hidden)]
     pub fn ui_test_port_observation(

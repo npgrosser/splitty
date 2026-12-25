@@ -72,7 +72,7 @@ impl ForwardResult {
             result.open = Some(ForwardOpen {
                 _allocation: None,
                 url: rewritten_url(request, local).ok_or_else(|| invalid("Invalid fixture URL"))?,
-                terminal: request.link.as_ref().map(|(terminal, _)| terminal.clone()),
+                terminal: request.terminal().cloned(),
                 active: Arc::new(AtomicBool::new(true)),
             });
         }

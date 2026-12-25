@@ -45,7 +45,7 @@ fn admitted_url_only_keeps_http_parts_after_forwarding() {
     ] {
         let request = ForwardRequest::open_link(
             MappingKey::new("remote", port).unwrap(),
-            terminal.clone(),
+            Some(terminal.clone()),
             WebUrl::parse(raw).unwrap(),
         )
         .unwrap();
@@ -53,7 +53,7 @@ fn admitted_url_only_keeps_http_parts_after_forwarding() {
     }
     assert!(ForwardRequest::open_link(
         MappingKey::new("remote", 80).unwrap(),
-        terminal,
+        Some(terminal),
         WebUrl::parse("https://localhost").unwrap()
     )
     .is_err());

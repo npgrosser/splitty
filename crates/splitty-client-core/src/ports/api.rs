@@ -309,7 +309,7 @@ pub(super) async fn mutate(
                         result.open = Some(ForwardOpen {
                             _allocation: consent.allocation.clone(),
                             url,
-                            terminal: request.link.as_ref().map(|(terminal, _)| terminal.clone()),
+                            terminal: request.terminal().cloned(),
                             active: consent.active.clone(),
                         });
                     }

@@ -219,6 +219,13 @@ pub enum CommandKind {
         text: String,
         cwd: Option<String>,
     },
+    /// Show the web page at an address of the pane's machine, or elsewhere, in
+    /// a pane beside or in front of this one.
+    OpenPage {
+        screen: String,
+        pane: String,
+        address: crate::external_links::WebUrl,
+    },
     /// Change the annotations of a viewer pane.
     Annotate {
         screen: String,

@@ -897,6 +897,24 @@ impl Client {
         Ok(pane)
     }
 
+    /// A web page in a viewer pane, placed as a document that a program shows
+    /// from `anchor_pane_id` (`page-panes`, Opening A Page).
+    pub fn open_page(
+        &self,
+        screen_id: &str,
+        anchor_pane_id: &str,
+        address: &str,
+    ) -> io::Result<()> {
+        identifier(screen_id)?;
+        identifier(anchor_pane_id)?;
+        self.command(address.len(), || {
+            json!({"type":"mux.op", "screenId":screen_id, "op":{
+                "type":"open_viewer", "paneId":anchor_pane_id, "placement":"tab",
+                "source":{"kind":"page", "address":address}
+            }})
+        })
+    }
+
     pub fn open_markdown(
         &self,
         screen_id: &str,

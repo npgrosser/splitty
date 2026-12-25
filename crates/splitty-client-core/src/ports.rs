@@ -5,6 +5,7 @@ mod runtime;
 mod test_support;
 use crate::{
     external_links::WebUrl,
+    pages::Way,
     workspace::{SourceToken, TerminalToken, WindowWorkspace},
 };
 pub(crate) use runtime::{PortsClient, PortsEvent};
@@ -86,7 +87,14 @@ pub struct ForwardRequest {
     remember: bool,
     restore: Option<bool>,
     label: Option<String>,
-    link: Option<(TerminalToken, WebUrl)>,
+    link: Option<Link>,
+}
+/// The address of the host that is to open, and the terminal that must still
+/// be there then, if it came from one.
+#[derive(Clone, Debug)]
+struct Link {
+    terminal: Option<TerminalToken>,
+    url: WebUrl,
 }
 impl ForwardRequest {
     pub fn start(
@@ -119,14 +127,18 @@ impl ForwardRequest {
         request.action = ForwardAction::Open;
         Ok(request)
     }
-    pub fn open_link(key: MappingKey, terminal: TerminalToken, url: WebUrl) -> io::Result<Self> {
+    pub fn open_link(
+        key: MappingKey,
+        terminal: Option<TerminalToken>,
+        url: WebUrl,
+    ) -> io::Result<Self> {
         let parsed =
             url::Url::parse(url.as_str()).map_err(|_| invalid("Invalid development URL"))?;
         if !url.is_loopback_or_unspecified() || parsed.port_or_known_default() != Some(key.remote) {
             return Err(invalid("Development URL does not match the remote port"));
         }
         let mut request = Self::open(key, None, false, None)?;
-        request.link = Some((terminal, url));
+        request.link = Some(Link { terminal, url });
         Ok(request)
     }
     pub fn save(key: MappingKey, local: Option<u16>, label: Option<String>) -> io::Result<Self> {
@@ -180,8 +192,12 @@ impl ForwardRequest {
     pub fn remember(&self) -> bool {
         self.remember
     }
+    /// The terminal whose link is to open.
+    fn terminal(&self) -> Option<&TerminalToken> {
+        self.link.as_ref()?.terminal.as_ref()
+    }
     pub(crate) fn valid_origin(&self, window: &WindowWorkspace) -> bool {
-        self.link.as_ref().is_none_or(|(terminal, _)| {
+        self.terminal().is_none_or(|terminal| {
             window.accepts_terminal(terminal)
                 && window.source_target(terminal.source_token().source_id())
                     == Some(self.key.target())
@@ -319,6 +335,15 @@ impl ForwardSnapshot {
     }
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+    /// The way to a port of a host, while its forward is up.
+    pub fn way(&self, key: &MappingKey) -> Option<Way> {
+        self.active
+            .iter()
+            .flat_map(|active| active.iter())
+            .find(|active| active.target == key.target && active.remote == key.remote)
+            .filter(|active| active.state == ActiveState::Up)
+            .map(|active| Way::new(active.remote, active.bind, active.local))
     }
     pub fn active_error(&self) -> Option<&str> {
         self.active_error.as_deref()
@@ -521,7 +546,7 @@ fn rewritten_url_at(
     bind: std::net::IpAddr,
 ) -> Option<WebUrl> {
     let mut parsed = match &request.link {
-        Some((_, url)) => url::Url::parse(url.as_str()).ok()?,
+        Some(link) => url::Url::parse(link.url.as_str()).ok()?,
         None => url::Url::parse("http://localhost").ok()?,
     };
     parsed.set_username("").ok()?;

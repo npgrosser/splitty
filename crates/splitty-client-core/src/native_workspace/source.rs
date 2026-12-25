@@ -419,6 +419,7 @@ impl SourceRuntime {
                 | CommandKind::PlaceTab { .. }
                 | CommandKind::ProfileTab { .. }
                 | CommandKind::OpenTextViewer { .. }
+                | CommandKind::OpenPage { .. }
                 | CommandKind::NewTerminal { .. }
         );
         if shown_action
@@ -1243,6 +1244,30 @@ impl SourceRuntime {
                     result.map(|_| ())
                 }
             }
+            CommandKind::OpenPage {
+                screen,
+                pane,
+                address,
+            } => {
+                if !model.pages_supported() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "This host does not open web pages in panes. Update Splitty there",
+                    ))
+                } else if model.shown_screen_id() != Some(screen.as_str())
+                    || model.screen_for(&pane) != Some(screen.as_str())
+                {
+                    Err(crate::connection::invalid(
+                        "The pane is no longer on the shown Screen",
+                    ))
+                } else {
+                    let result = self.client.open_page(&screen, &pane, address.as_str());
+                    if result.is_ok() {
+                        model.mark_screen_dirty(&screen);
+                    }
+                    result
+                }
+            }
             CommandKind::ResizeSplit { node, sizes, .. } => {
                 let result = model.resize_split(&self.client, &node, sizes);
                 if result.is_ok() {
@@ -1341,6 +1366,7 @@ impl SourceRuntime {
                     let offered = |name: &str| capability::offered(json, name);
                     workspace.set_templates_supported(offered(capability::SERVER_TEMPLATES));
                     workspace.set_viewers_supported(offered(capability::VIEWER));
+                    workspace.set_pages_supported(offered(capability::VIEWER_PAGES));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
                             && offered(capability::VIEWER_ANNOTATIONS),

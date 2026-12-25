@@ -43,30 +43,73 @@ impl WebUrl {
     /// Whether this URL addresses the viewer's own loopback or wildcard interface.
     /// A remote terminal needs an explicit forward before opening such a link.
     pub fn is_loopback_or_unspecified(&self) -> bool {
-        let Ok(parsed) = url::Url::parse(&self.0) else {
-            return false;
-        };
-        match parsed.host() {
-            Some(url::Host::Domain(domain)) => {
-                let domain = domain.trim_end_matches('.');
-                domain == "localhost" || domain.ends_with(".localhost")
-            }
-            Some(url::Host::Ipv4(ip)) => ip.is_unspecified() || ip.octets()[0] == 127,
-            Some(url::Host::Ipv6(ip)) => {
-                ip.is_unspecified()
-                    || ip.is_loopback()
-                    || ip
-                        .to_ipv4_mapped()
-                        .is_some_and(|mapped| mapped.is_unspecified() || mapped.octets()[0] == 127)
-            }
-            None => false,
+        url::Url::parse(&self.0).is_ok_and(|url| is_own_machine(&url))
+    }
+}
+
+/// The addresses of the machine itself that a message names, each once and in
+/// its order. A development server is often named without a scheme.
+pub fn local_addresses(text: &str) -> Vec<WebUrl> {
+    let mut found = Vec::new();
+    let ends_word = |c: char| c.is_whitespace() || "<>()[]{}\"'`*|".contains(c);
+    for word in text.split(ends_word) {
+        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', '…']);
+        let address = WebUrl::parse(word).or_else(|| {
+            let names_port = |host| {
+                word.strip_prefix(host)
+                    .is_some_and(|port| port.starts_with(|c: char| c.is_ascii_digit()))
+            };
+            (names_port("localhost:") || names_port("127.0.0.1:"))
+                .then(|| WebUrl::parse(&format!("http://{word}")))?
+        });
+        let address = address.filter(WebUrl::is_loopback_or_unspecified);
+        found.extend(address.filter(|address| !found.contains(address)));
+    }
+    found
+}
+
+/// Whether a URL names the machine that opens it.
+pub(crate) fn is_own_machine(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.');
+            domain == "localhost" || domain.ends_with(".localhost")
         }
+        Some(url::Host::Ipv4(ip)) => ip.is_unspecified() || ip.octets()[0] == 127,
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_unspecified()
+                || ip.is_loopback()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_unspecified() || mapped.octets()[0] == 127)
+        }
+        None => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_names_addresses_of_its_machine() {
+        let text = "The server runs at **http://localhost:5173/**, see \
+            [the shop](http://localhost:5173/shop?a=1#top) and `localhost:8080`.\n\
+            It is http://localhost:5173/ again, https://example.com/ is not, nor is \
+            localhost:next, http://localhost.example/ or file:///etc/passwd. \
+            http://[::1]:3000 and 127.0.0.1:9000/a!";
+        let found = local_addresses(text);
+        let found: Vec<_> = found.iter().map(WebUrl::as_str).collect();
+        assert_eq!(
+            found,
+            [
+                "http://localhost:5173/",
+                "http://localhost:5173/shop?a=1#top",
+                "http://localhost:8080/",
+                "http://127.0.0.1:9000/a",
+            ]
+        );
+    }
 
     #[test]
     fn normalizes_complete_http_targets_without_dispatch() {

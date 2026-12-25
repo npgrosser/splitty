@@ -167,6 +167,14 @@ impl SourceWorkspace {
     pub(crate) fn set_viewers_supported(&mut self, value: bool) {
         self.viewers_supported = value;
     }
+    /// Whether this connection's service shows web pages in viewer panes
+    /// (`viewer-pages-v1`).
+    pub fn pages_supported(&self) -> bool {
+        self.pages_supported
+    }
+    pub(crate) fn set_pages_supported(&mut self, value: bool) {
+        self.pages_supported = value;
+    }
     /// Whether this connection's service keeps annotations and anchors and
     /// reviews them (`viewer-annotations-v1` and `viewer-reviews-v1`).
     pub fn reviews_supported(&self) -> bool {
