@@ -182,6 +182,32 @@ fn is_html(name: &str) -> bool {
     matches!(extension(name).as_str(), "html" | "htm")
 }
 
+/// An HTML document without the words of its titles, which a browser does not
+/// show in it either. All others keep their place and their line.
+fn without_titles(html: &str) -> String {
+    const TITLE: &str = "<title";
+    let lower = html.to_ascii_lowercase();
+    let mut shown = String::with_capacity(html.len());
+    for (start, _) in lower.match_indices(TITLE) {
+        let rest = &lower[start + TITLE.len()..];
+        if !rest.starts_with(['>', ' ', '\t', '\r', '\n']) {
+            continue;
+        }
+        let after = |from: usize, end| lower[from..].find(end).map(|at| from + at);
+        let Some(words) = after(start, '>').map(|at| at + 1) else {
+            break;
+        };
+        let Some(end) = after(words, '<').filter(|end| lower[*end..].starts_with("</title")) else {
+            continue;
+        };
+        shown.push_str(&html[shown.len()..words]);
+        let blank = |byte| if byte == b'\n' { '\n' } else { ' ' };
+        shown.extend(html[words..end].bytes().map(blank));
+    }
+    shown.push_str(&html[shown.len()..]);
+    shown
+}
+
 /// How a document is shown, by its name and its first bytes.
 fn classify(name: &str, file: bool, markdown_text: bool, bytes: &[u8]) -> Kind {
     let extension = extension(name);
@@ -493,9 +519,12 @@ impl Workspace {
                             Shown::Text(lines)
                         }
                         kind @ (Kind::Markdown | Kind::Html) => {
-                            let text = text();
+                            let mut text = text();
                             let lines = source_lines(&text);
                             entry.text = Some(Arc::from(text.as_str()));
+                            if kind == Kind::Html {
+                                text = without_titles(&text);
+                            }
                             // The same view keeps its reading position.
                             let view = match entry.shown.take() {
                                 Some(Shown::Markdown { view, .. }) => {

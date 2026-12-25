@@ -1,5 +1,5 @@
 //! Running documents in a window, in an engine that only notes what it is told.
-use super::super::{RENDER_LIMIT, REREAD};
+use super::super::{Shown, RENDER_LIMIT, REREAD};
 use crate::web_view::fake::{hold_next, is_reserved, Document};
 use crate::workspace::{
     chrome::view_tests::{click, with_view},
@@ -184,6 +184,35 @@ impl Viewer<'_> {
         document.show();
         self.draw();
         document
+    }
+}
+
+#[test]
+fn the_title_of_an_html_document_is_no_text_of_it() {
+    let shown = |text: &str| {
+        let mut shown = String::new();
+        with_viewer("/srv/page.html", |viewer| {
+            viewer.arrive("1", text);
+            viewer.window.update(|_, cx| {
+                let entry = viewer.view.read(cx).viewers.values().next().unwrap();
+                let Some(Shown::Markdown { view, .. }) = &entry.shown else {
+                    panic!("a document is rendered");
+                };
+                shown = view.read(cx).rendered_text().as_str().trim().to_owned();
+                assert_eq!(entry.text.as_deref(), Some(text), "it runs with its title");
+            });
+        });
+        shown
+    };
+    let body = "<h1>Sales</h1><p>One <title-card>card</title-card></p>";
+    let wanted = shown(body);
+    assert!(wanted.contains("Sales") && wanted.contains("card"));
+    for title in [
+        "<title>Größe &amp; Farbe</title>",
+        "<html><head><TITLE lang=en>\nChart\n</Title></head>",
+        "<title></title>",
+    ] {
+        assert_eq!(shown(&format!("{title}{body}")), wanted, "{title}");
     }
 }
 
