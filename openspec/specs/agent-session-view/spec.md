@@ -189,7 +189,7 @@ Entering Chat SHALL direct typing to the active composer once ready unless focus
 
 ### Requirement: Addressed image drafts
 
-A writable conversation SHALL support staging, inspecting and removing supported raster images without transfer until explicit submission. Submission SHALL store the images on the selected source and deliver their paths through the existing agent transport, including when there is no accompanying text. A rejected transfer or changed destination SHALL prevent the message. An uncertain submission SHALL NOT be repeated automatically.
+A writable conversation SHALL support staging, inspecting and removing supported raster images without transfer until explicit submission. Submission SHALL store the images on the selected source and deliver their paths through the existing agent transport, including when there is no accompanying text. A rejected transfer or changed destination SHALL prevent the message. An uncertain submission SHALL NOT be repeated automatically. Deleting the mark of an image from the text SHALL remove the image from the message, and undoing that or pasting the mark back SHALL return it.
 
 #### Scenario: An image is sent without a caption
 - **WHEN** a user submits a staged image to a writable conversation and the same connection confirms storage

@@ -789,6 +789,10 @@ impl Panel {
                     this.settings.open = false;
                     this.settings.notice = None;
                     this.completion = 0;
+                    if let Some(place) = &this.draft_for {
+                        let text = this.draft.read(cx).value();
+                        this.media.marked(place, &text, true);
+                    }
                     if this.draft.read(cx).value().trim().is_empty()
                         && this.draft_images().is_empty()
                     {
@@ -1487,9 +1491,9 @@ impl Panel {
             return;
         }
         if let Some(old) = self.draft_for.replace(address.clone()) {
-            let text = self.draft.read(cx).value();
+            let text = self.media.settle(&old, &self.draft.read(cx).value());
             if !text.is_empty() {
-                self.drafts.insert(old, text);
+                self.drafts.insert(old, text.into());
             }
         }
         let next = self.drafts.remove(address).unwrap_or_default();
@@ -1510,8 +1514,12 @@ impl Panel {
     }
 
     /// Put a text into the composer, ready to be continued at its end.
-    fn set_draft(&self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        let content = media::content(&text, self.draft_images().len());
+    fn set_draft(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.draft_for.as_ref();
+        let content = media::content(&text, place.map_or(0, |place| self.media.count(place)));
+        if let Some(place) = place {
+            self.media.marked(place, &text, false);
+        }
         self.draft.update(cx, |draft, cx| {
             draft.set_value("", window, cx);
             if content.tokens().is_empty() {

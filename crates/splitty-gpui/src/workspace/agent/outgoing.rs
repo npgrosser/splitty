@@ -466,8 +466,10 @@ impl Panel {
 
     /// What the composer holds: its words, and the keys of its pictures.
     fn held(&self, cx: &App) -> (SharedString, Vec<String>) {
-        let pictures = self.draft_images().iter();
-        let keys = pictures.map(|photo| photo.preview.key.clone()).collect();
+        let pictures = self.draft_images().into_iter();
+        let keys = pictures
+            .map(|(_, photo)| photo.preview.key.clone())
+            .collect();
         (self.draft.read(cx).value(), keys)
     }
 
@@ -535,6 +537,7 @@ impl Panel {
             self.drafts.remove(&place).unwrap_or_default()
         };
         // Its pictures come first again.
+        let newer = self.media.settle(&place, &newer);
         let back = photos.len();
         let newer = media::renumber(&newer, self.media.count(&place), |n| Some(n + back));
         let draft = self.join(&text, &newer);
@@ -644,12 +647,16 @@ impl Panel {
         let Some(old) = self.draft_for.replace(place.clone()) else {
             return;
         };
-        let (own, before) = (self.media.count(&old), self.media.count(place));
-        self.media.carry(&old, place);
-        if own > 0 && before > 0 {
-            let text = self.draft.read(cx).value();
+        let before = self.media.count(place);
+        if before > 0 || self.drafts.contains_key(place) {
+            let text = self.media.settle(&old, &self.draft.read(cx).value());
+            let own = self.media.count(&old);
+            self.media.carry(&old, place);
             let text = media::renumber(&text, own, |n| Some(n + before));
             self.set_draft(text.into(), window, cx);
+        } else {
+            // It stays as it is, with what undo and the clipboard know.
+            self.media.carry(&old, place);
         }
         if self.doubtful.remove(&old) {
             self.doubtful.insert(place.clone());

@@ -44,7 +44,8 @@ are there. If they cannot be stored, it returns to the composer. Claude Code and
 paths in the message.
 
 An image goes where the cursor is. `[Image #1]` marks its place in the text and
-can be moved like any word. Without a mark the image goes in front of the text.
+can be moved like any word. Delete the mark and the image is gone too; undo
+brings both back. An image that never had a mark goes in front of the text.
 Claude Code and Codex receive an attachment there, Antigravity and OpenCode the
 path of the stored file.
 
@@ -209,7 +210,7 @@ terminal. Detached processes and terminals of older services can be missing.
 
 ## Start and leave in Chat
 
-With **Open agents in chat** (Settings, Agents, `agents.openInChat`, off by
+With **Open agents in chat** (Settings, Agents, `agents.openInChat`, on by
 default) the chat opens by itself when an agent starts in a terminal, also
 when you type `claude` there. It is there at once and says that the agent is
 starting. You can write your first message meanwhile: Enter sends it as soon as

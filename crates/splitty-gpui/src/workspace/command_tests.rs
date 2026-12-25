@@ -1624,6 +1624,12 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         assert!(inputs(&press(window, &mut receiver, "secondary-v")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "draft"));
         assert!(inputs(&press(window, &mut receiver, "secondary-a backspace")).is_empty());
+        let stores = |commands: &[WorkerCommand]| {
+            let stores = commands
+                .iter()
+                .filter(|c| matches!(c.kind(), Command::StoreFiles { .. }));
+            stores.map(|_| ()).collect::<Vec<_>>()
+        };
         let paste = |window: &mut VisualTestContext,
                      receiver: &mut mpsc::Receiver<WorkerCommand>,
                      format,
@@ -1677,13 +1683,92 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         };
         assert_eq!(draft(window), "[Image #1] ");
         assert!(window.debug_bounds("agent-draft-mark").is_some());
+        // The picture goes and comes back with it.
         press(window, &mut receiver, "backspace");
         press(window, &mut receiver, "backspace");
         assert_eq!(draft(window), "");
+        assert!(window.debug_bounds("agent-draft-image").is_none());
+        assert!(stores(&press(window, &mut receiver, "enter")).is_empty());
         press(window, &mut receiver, "secondary-z");
         press(window, &mut receiver, "secondary-z");
         assert_eq!(draft(window), "[Image #1] ");
         assert!(window.debug_bounds("agent-draft-mark").is_some());
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+        press(window, &mut receiver, "secondary-a secondary-x");
+        assert!(window.debug_bounds("agent-draft-image").is_none());
+        press(window, &mut receiver, "secondary-v");
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+        // Without the first of two the other one goes out, as the first.
+        paste(
+            window,
+            &mut receiver,
+            image::ImageFormat::Bmp,
+            ImageFormat::Bmp,
+        );
+        // A mark from the clipboard is ordinary text.
+        press(window, &mut receiver, "home");
+        for _ in "[Image #1] ".chars() {
+            press(window, &mut receiver, "delete");
+        }
+        assert_eq!(draft(window), "[Image #2] ");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.draft_numbers(), [2]);
+                panel.arrange_fixture(window, cx);
+                assert_eq!(panel.draft_numbers(), [1]);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(draft(window), "[Image #1] ");
+
+        // A number stays with its picture. The button takes out the first of
+        // three while the second is in the clipboard and the third deleted.
+        for _ in 0..2 {
+            paste(
+                window,
+                &mut receiver,
+                image::ImageFormat::Bmp,
+                ImageFormat::Bmp,
+            );
+        }
+        let keys =
+            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).draft_keys());
+        let second = keys(window)[1].clone();
+        press(window, &mut receiver, "end backspace backspace");
+        press(window, &mut receiver, "shift-left shift-left secondary-x");
+        assert_eq!(draft(window), "[Image #1] ");
+        click(window, "agent-remove-image");
+        assert!(keys(window).is_empty());
+        press(window, &mut receiver, "secondary-v");
+        assert_eq!(keys(window), [second]);
+        window.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Undo beyond the pictures that are kept brings back no other one.
+        press(window, &mut receiver, "secondary-a backspace");
+        for n in 4..=8 {
+            paste(
+                window,
+                &mut receiver,
+                image::ImageFormat::Bmp,
+                ImageFormat::Bmp,
+            );
+            assert_eq!(draft(window), format!("[Image #{n}] "));
+            if n < 8 {
+                press(window, &mut receiver, "secondary-a backspace");
+            }
+        }
+        let last = keys(window);
+        while !draft(window).contains("[Image #4]") {
+            press(window, &mut receiver, "secondary-z");
+            assert!(draft(window).contains("[Image #8]") || keys(window) != last);
+        }
+        press(window, &mut receiver, "secondary-a backspace");
+        paste(
+            window,
+            &mut receiver,
+            image::ImageFormat::Bmp,
+            ImageFormat::Bmp,
+        );
 
         click(window, "agent-remove-image");
         window.update(|window, cx| window.draw(cx).clear(cx));
@@ -1733,6 +1818,15 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
             window.update(|window, cx| window.draw(cx).clear(cx));
         };
         let id = upload(window, &mut receiver);
+        // A picture that is deleted meanwhile stays so when the message is
+        // back.
+        paste(
+            window,
+            &mut receiver,
+            image::ImageFormat::Bmp,
+            ImageFormat::Bmp,
+        );
+        press(window, &mut receiver, "secondary-a backspace");
         respond(
             window,
             FileUpdate::StoreFailed {
@@ -1744,6 +1838,7 @@ fn agent_chat_attaches_images_after_confirmed_storage() {
         );
         cli.run(window, &mut receiver, &terminal);
         assert!(cli.keys.is_empty());
+        assert_eq!(keys(window).len(), 1);
         assert!(window.debug_bounds("agent-draft-image").is_some());
         assert!(window.debug_bounds("agent-pending").is_none());
         let stored = |request_id| FileUpdate::Stored {
@@ -3745,6 +3840,26 @@ fn a_message_for_a_new_conversation_takes_its_first_name_only() {
     });
 }
 
+/// A mark can be in the clipboard while a new conversation gets its name.
+#[test]
+fn a_picture_that_is_cut_comes_back_in_a_conversation_with_a_name() {
+    with_view(|window, view| {
+        let chat = Chat::open(window, &view);
+        chat.answer(window, nameless);
+        copy_picture(window);
+        window.simulate_keystrokes("secondary-v");
+        pass(window, 0);
+        window.simulate_keystrokes("secondary-a secondary-x h i");
+        chat.answer(window, named);
+        assert_eq!(chat.text(window), "hi");
+        assert!(window.debug_bounds("agent-draft-image").is_none());
+        window.simulate_keystrokes("secondary-v");
+        pass(window, 0);
+        assert_eq!(chat.text(window), "hi[Image #1] ");
+        assert!(window.debug_bounds("agent-draft-image").is_some());
+    });
+}
+
 /// Another draft can be there for the conversation that a new one turns out to
 /// be, and the next message can be begun already.
 #[test]
@@ -3757,8 +3872,6 @@ fn nothing_joins_a_message_that_waits() {
                 copy_picture(window);
                 window.simulate_keystrokes("secondary-v");
                 pass(window, 0);
-                // The picture is there without its mark in the text.
-                window.simulate_keystrokes("secondary-a backspace");
             } else {
                 window.simulate_keystrokes("o l d");
             }
@@ -3771,8 +3884,8 @@ fn nothing_joins_a_message_that_waits() {
             chat.answer(window, named);
             chat.run(window);
             assert_eq!(chat.cli.sent, ["hi"], "a picture: {picture}");
-            let left = if picture { "next" } else { "old\n\nnext" };
-            assert_eq!(chat.text(window), left);
+            let old = if picture { "[Image #1] " } else { "old" };
+            assert_eq!(chat.text(window), format!("{old}\n\nnext"));
             let image = window.debug_bounds("agent-draft-image");
             assert_eq!(image.is_some(), picture);
             assert!(chat.notice(window).is_empty());
@@ -3847,10 +3960,10 @@ fn drafts_of_two_conversations_never_mix() {
             if pictured {
                 picture(window);
             }
-            window.simulate_keystrokes("secondary-a backspace");
             if !there.is_empty() {
                 window.simulate_keystrokes("b b");
             }
+            let there = &*format!("{}{there}", if pictured { "[Image #1] " } else { "" });
             chat.answer(window, own);
             assert_eq!(
                 (chat.text(window), shows_picture(window)),
@@ -3913,8 +4026,7 @@ fn drafts_of_two_conversations_never_mix() {
             if added {
                 assert_eq!(pictures(window, &chat), ("aa".into(), false));
                 picture(window);
-                window.simulate_keystrokes("secondary-a backspace a a");
-                assert_eq!(pictures(window, &chat), ("aa".into(), true));
+                assert_eq!(pictures(window, &chat), ("aa[Image #1] ".into(), true));
                 chat.answer(window, own);
                 assert_eq!(pictures(window, &chat), (String::new(), false));
             } else {
@@ -3940,7 +4052,7 @@ fn drafts_of_two_conversations_never_mix() {
         assert_eq!(chat.text(window).trim(), "aa");
         window.simulate_keystrokes("home");
         picture(window);
-        assert_eq!(chat.text(window), "[Image #1] aa");
+        assert_eq!(chat.text(window), "[Image #2] aa");
         chat.answer(window, own);
         assert_eq!(chat.text(window), "");
         chat.answer(window, another);
@@ -4000,10 +4112,10 @@ fn messages_of_two_conversations_come_back_to_their_own() {
 /// composer it goes back when nothing has a name again.
 #[test]
 fn words_for_a_nameless_conversation_stay_where_they_joined_others() {
-    for waits in [false, true] {
+    for (waits, moves) in [(false, false), (true, false), (true, true)] {
         for there in ["", "bb", "a picture"] {
             with_view(|window, view| {
-                let case = format!("a message: {waits}, beside {there:?}");
+                let case = format!("a message: {waits}, beside {there:?}, moves: {moves}");
                 let mut chat = Chat::open(window, &view);
                 chat.answer(window, of_another_agent);
                 match there {
@@ -4013,7 +4125,6 @@ fn words_for_a_nameless_conversation_stay_where_they_joined_others() {
                         copy_picture(window);
                         window.simulate_keystrokes("secondary-v");
                         pass(window, 0);
-                        window.simulate_keystrokes("secondary-a backspace");
                     }
                 }
                 chat.answer(window, nameless);
@@ -4031,9 +4142,16 @@ fn words_for_a_nameless_conversation_stay_where_they_joined_others() {
                     // What waited was written before anything in sight.
                     ("bb", true) => "no\n\nbb",
                     ("bb", false) => "bb\n\nno",
-                    _ => "no",
+                    ("", _) => "no",
+                    (_, true) => "no\n\n[Image #1] ",
+                    (_, false) => "[Image #1] \n\nno",
                 };
                 assert_eq!(chat.text(window), joined, "{case}");
+                if moves {
+                    window.update(|window, cx| {
+                        chat.panel.update(cx, |p, cx| p.fixture_moves(window, cx));
+                    });
+                }
                 chat.answer(window, nameless);
                 let (back, left) = match there {
                     "" => ("no", ""),

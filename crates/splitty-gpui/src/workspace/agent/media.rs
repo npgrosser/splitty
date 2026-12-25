@@ -26,8 +26,31 @@ pub(super) struct Preview {
 
 pub(super) struct Photo {
     pub preview: Preview,
+    mark: Mark,
     bytes: Vec<u8>,
     extension: &'static str,
+}
+
+/// Whether the text of the draft names a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mark {
+    /// It goes in front of the text.
+    #[default]
+    None,
+    Set,
+    /// The user has deleted the mark and with it the picture. It is kept for
+    /// undo and for a mark that is cut and pasted.
+    Deleted,
+    /// Deleted and no longer kept. Its number stays taken, because undo and the
+    /// clipboard can still name it.
+    Lost,
+}
+
+impl Photo {
+    /// Whether it goes with the message.
+    fn goes(&self) -> bool {
+        matches!(self.mark, Mark::None | Mark::Set)
+    }
 }
 
 struct Sent {
@@ -124,6 +147,7 @@ fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
     }
     let small = image.thumbnail(image.width().min(720), image.height().min(480));
     Ok(Photo {
+        mark: Mark::None,
         preview: Preview {
             key: Uuid::new_v4().to_string(),
             width: small.width(),
@@ -282,7 +306,62 @@ impl Media {
     }
 
     pub fn has_drafts(&self) -> bool {
-        self.drafts.values().any(|photos| !photos.is_empty())
+        let mut photos = self.drafts.values().flatten();
+        photos.any(|p| p.goes())
+    }
+
+    /// Deleted pictures wait for undo only within the room of one draft.
+    fn limit_deleted(&mut self, address: &Address) {
+        let photos = self.drafts.get_mut(address).into_iter().flatten();
+        let deleted = photos.filter(|p| p.mark == Mark::Deleted);
+        let (mut count, mut bytes) = (0, 0);
+        // The oldest go first.
+        for photo in deleted.collect::<Vec<_>>().into_iter().rev() {
+            count += 1;
+            bytes += photo.bytes.len();
+            if count > MAX_COUNT || bytes > MAX_BYTES {
+                photo.mark = Mark::Lost;
+                photo.bytes = Vec::new();
+                photo.preview.image = textured(image::RgbaImage::new(1, 1));
+            }
+        }
+    }
+
+    /// Forget the deleted pictures of a draft. Returns its `text` with new
+    /// numbers. Until then a number stays with its picture. The text has to be
+    /// set anew then, so that undo cannot bring an old number back.
+    pub fn settle(&mut self, address: &Address, text: &str) -> String {
+        let Some(photos) = self.drafts.get_mut(address) else {
+            return text.to_owned();
+        };
+        let mut left = 0;
+        let numbers = photos.iter().map(|photo| {
+            let stays = photo.goes();
+            left += usize::from(stays);
+            stays.then_some(left)
+        });
+        let numbers = numbers.collect::<Vec<_>>();
+        photos.retain(|photo| photo.goes());
+        renumber(text, numbers.len(), |n| numbers[n - 1])
+    }
+
+    /// The draft reads `text` now. Only what the user has `edited` deletes a
+    /// picture, not a text that Splitty puts there.
+    pub fn marked(&mut self, address: &Address, text: &str, edited: bool) {
+        let Some(photos) = self.drafts.get_mut(address) else {
+            return;
+        };
+        let pieces = pieces(text, photos.len());
+        for (i, photo) in photos.iter_mut().enumerate() {
+            photo.mark = match photo.mark {
+                Mark::Lost => Mark::Lost,
+                Mark::Deleted if !edited => Mark::Deleted,
+                _ if pieces.contains(&Piece::Image(i)) => Mark::Set,
+                Mark::Deleted => Mark::Deleted,
+                Mark::Set if edited => Mark::Deleted,
+                Mark::Set | Mark::None => Mark::None,
+            };
+        }
     }
 
     pub fn count(&self, address: &Address) -> usize {
@@ -376,19 +455,26 @@ impl Panel {
 
     pub(super) fn too_many_images(&self) -> bool {
         let images = self.draft_images();
-        images.len() > MAX_COUNT || images.iter().map(|p| p.bytes.len()).sum::<usize>() > MAX_BYTES
+        let bytes = images.iter().map(|(_, p)| p.bytes.len()).sum::<usize>();
+        images.len() > MAX_COUNT || bytes > MAX_BYTES
     }
 
-    pub(super) fn draft_images(&self) -> &[Photo] {
-        self.draft_for
+    /// The pictures that go with the draft, each with its number.
+    pub(super) fn draft_images(&self) -> Vec<(usize, &Photo)> {
+        let photos = self
+            .draft_for
             .as_ref()
-            .and_then(|a| self.media.drafts.get(a))
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+            .and_then(|a| self.media.drafts.get(a));
+        let photos = photos.into_iter().flatten().enumerate();
+        photos
+            .filter(|(_, p)| p.goes())
+            .map(|(i, p)| (i + 1, p))
+            .collect()
     }
 
     pub(super) fn draft_file(&self, key: &str) -> Option<Vec<u8>> {
-        let photo = self.draft_images().iter().find(|p| p.preview.key == key)?;
+        let photos = self.draft_images();
+        let (_, photo) = photos.iter().find(|(_, p)| p.preview.key == key)?;
         Some(photo.bytes.clone())
     }
 
@@ -397,27 +483,24 @@ impl Panel {
             return;
         }
         self.follow_draft_resize();
-        let photos = self.draft_images();
+        let Some(photos) = self
+            .draft_for
+            .as_ref()
+            .and_then(|a| self.media.drafts.get_mut(a))
+        else {
+            return;
+        };
+        let count = photos.len();
         if let Some(gone) = photos.iter().position(|p| p.preview.key == key) {
+            photos[gone].mark = Mark::Deleted;
             let text = self.draft.read(cx).value();
-            let next = renumber(&text, photos.len(), |n| match n.cmp(&(gone + 1)) {
-                std::cmp::Ordering::Less => Some(n),
-                std::cmp::Ordering::Equal => None,
-                std::cmp::Ordering::Greater => Some(n - 1),
-            });
+            let next = renumber(&text, count, |n| (n != gone + 1).then_some(n));
             if next != *text {
                 self.set_draft(next.into(), window, cx);
             }
         }
-        if let Some(photos) = self
-            .draft_for
-            .as_ref()
-            .and_then(|a| self.media.drafts.get_mut(a))
-        {
-            photos.retain(|p| p.preview.key != key);
-            self.problem = None;
-            cx.notify();
-        }
+        self.problem = None;
+        cx.notify();
     }
 
     pub(super) fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -455,25 +538,22 @@ impl Panel {
         if files.is_empty() || self.media.busy() || self.stage() != Stage::Chat {
             return;
         }
+        self.media.limit_deleted(&addr);
         let current = self.draft_images();
         if current.len() + files.len() > MAX_COUNT {
             self.problem = Some(TOO_LARGE.into());
             return cx.notify();
         }
-        if self.media.drafts.values().map(Vec::len).sum::<usize>() + files.len() > 12 {
+        let all = self.media.drafts.values().flatten();
+        let all = all.filter(|p| p.goes());
+        let (count, total) = all.fold((0, 0), |(n, sum), p| (n + 1, sum + p.bytes.len()));
+        if count + files.len() > 12 {
             self.problem = Some("Remove images from other drafts in this pane first.".into());
             return cx.notify();
         }
-        let total: usize = self
-            .media
-            .drafts
-            .values()
-            .flatten()
-            .map(|p| p.bytes.len())
-            .sum();
         // A returned message can have added more than one draft may have.
         let mut available =
-            MAX_BYTES.saturating_sub(current.iter().map(|p| p.bytes.len()).sum::<usize>());
+            MAX_BYTES.saturating_sub(current.iter().map(|(_, p)| p.bytes.len()).sum::<usize>());
         available = available.min((3 * MAX_BYTES).saturating_sub(total));
         self.media.reading = true;
         self.problem = None;
@@ -520,15 +600,17 @@ impl Panel {
         .detach();
     }
 
-    /// Number the pictures as the CLI will.
+    /// Number the pictures as the CLI will, without the deleted ones.
     pub(super) fn arrange_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.draft_for.clone() else {
             return;
         };
-        let count = self.media.count(&place);
+        let held = self.media.count(&place);
         let text = self.draft.read(cx).value();
+        let text = self.media.settle(&place, &text);
+        let count = self.media.count(&place);
         let order = order(&text, count);
-        if order.is_sorted() {
+        if held == count && order.is_sorted() {
             return;
         }
         let number = |n| order.iter().position(|i| i + 1 == n).map(|at| at + 1);
@@ -541,6 +623,26 @@ impl Panel {
             photos.extend(order.iter().filter_map(|i| old[*i].take()));
         }
         self.set_draft(text.into(), window, cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn draft_numbers(&self) -> Vec<usize> {
+        self.draft_images().iter().map(|(n, _)| *n).collect()
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn draft_keys(&self) -> Vec<String> {
+        let photos = self.draft_images().into_iter();
+        photos.map(|(_, p)| p.preview.key.clone()).collect()
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn arrange_fixture(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.arrange_images(window, cx);
     }
 
     /// Bring the pictures of a message to the agent's host. The answer has

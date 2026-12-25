@@ -1509,10 +1509,9 @@ impl Panel {
                 move |click: &InlineTokenClickEvent, window: &mut Window, cx: &mut App| {
                     let number = click.token().id().parse::<usize>().unwrap_or_default();
                     let _ = panel.update(cx, |panel, cx| {
-                        let photo = number
-                            .checked_sub(1)
-                            .and_then(|i| panel.draft_images().get(i));
-                        let Some(preview) = photo.map(|p| p.preview.clone()) else {
+                        let photos = panel.draft_images();
+                        let photo = photos.iter().find(|(n, _)| *n == number);
+                        let Some(preview) = photo.map(|(_, p)| p.preview.clone()) else {
                             return;
                         };
                         let source = picture::Source::Draft(preview.key);
@@ -1603,7 +1602,7 @@ impl Panel {
                     .bg(cx.theme().muted.opacity(0.58))
                     .when(!photos.is_empty(), |composer| {
                         let mut strip = row().gap_2().flex_wrap();
-                        for (i, photo) in photos.iter().enumerate() {
+                        for (number, photo) in &photos {
                             let key = photo.preview.key.clone();
                             let image = photo.preview.image.clone();
                             let full = photo.preview.full;
@@ -1647,9 +1646,7 @@ impl Panel {
                                             })),
                                     )
                                     .child(
-                                        caption(cx)
-                                            .text_center()
-                                            .child(format!("Image #{}", i + 1)),
+                                        caption(cx).text_center().child(format!("Image #{number}")),
                                     )
                                     .child(
                                         div()
