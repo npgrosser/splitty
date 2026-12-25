@@ -122,6 +122,11 @@ pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
     None
 }
 
+/// When a process started. Only the order of two of them has a meaning.
+pub(super) fn started(pid: u32) -> Option<u64> {
+    darwin_process(pid).map(|process| process.start)
+}
+
 pub(super) fn launch_time(start: u64) -> Option<i64> {
     i64::try_from(start / 1_000_000).ok()
 }

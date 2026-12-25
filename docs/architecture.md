@@ -149,9 +149,10 @@ piece to every socket in `run/agent-text`. A managed policy makes Claude Code ex
 while `CLAUDE_CODE_PLUGIN_DIRS` has a value. So the host asks the installed Claude Code
 again and again, one host at a time, and only a yes makes or renews the offer of the
 plugin (`mux/effect_runner/claude_plugin.rs`). A new terminal names the folder while the
-offer is recent and from the program that is installed now. Only the newest message of a
-session can be missing in the history, and only until the history goes on to another
-turn. The history names a message by the ID of its text or, for Claude Code, contains
+offer is recent and from the program that is installed now, or that the launcher starts.
+A message is over as soon as the history has something of a later one or goes on to
+another turn. Hooks arrive in any order, so each sends the start time
+of its process along. The history names a message by the ID of its text or, for Claude Code, contains
 the text in the same turn, and then the text leaves the frame that brings the record. The daemon keeps text too, so that the host of the
 next SSH connection has the beginning of an answer. While only text grows, the bridge
 sends `Writing` with what is new, at most ten times a second. Every connection starts

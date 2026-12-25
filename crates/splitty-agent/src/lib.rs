@@ -17,6 +17,7 @@ pub fn local_time(at: OffsetDateTime) -> OffsetDateTime {
 mod bridge;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod host;
+mod recorded;
 pub use bridge::Remote;
 #[cfg(target_os = "linux")]
 pub use bridge::{serve_stdio, Input as RemoteInput, Output as RemoteOutput, RemoteBridge};
@@ -24,6 +25,7 @@ pub use bridge::{serve_stdio, Input as RemoteInput, Output as RemoteOutput, Remo
 /// what a daemon does for the agent hosts that come and go.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use host::writing::claude::{keep as keep_text, pass_on as pass_on_text};
+pub use recorded::settle;
 
 /// One process, also after its number is used again.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

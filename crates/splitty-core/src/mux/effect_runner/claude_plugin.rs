@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 use std::{fs, io};
 
 const VARIABLE: &str = "CLAUDE_CODE_PLUGIN_DIRS";
@@ -29,10 +29,45 @@ pub const RENEWAL: Duration = Duration::from_secs(30 * 60);
 /// Two renewals and some time for the answers.
 const VALID: Duration = Duration::from_secs(65 * 60);
 
+/// A time that all processes share, that goes on while the machine sleeps and
+/// that nobody can set. It ends with the boot.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Moment {
+    boot: String,
+    seconds: u64,
+}
+
+impl Moment {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn now() -> Option<Self> {
+        use nix::time::{clock_gettime, ClockId};
+        #[cfg(target_os = "linux")]
+        let clock = ClockId::CLOCK_BOOTTIME;
+        // The one of macOS goes on during sleep.
+        #[cfg(target_os = "macos")]
+        let clock = ClockId::CLOCK_MONOTONIC;
+        Some(Self {
+            boot: crate::pty::boot_id()?.to_string(),
+            seconds: clock_gettime(clock).ok()?.tv_sec().try_into().ok()?,
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub fn now() -> Option<Self> {
+        None
+    }
+
+    /// None if `earlier` is of another boot or not earlier.
+    pub fn since(&self, earlier: &Self) -> Option<Duration> {
+        let passed = self.seconds.checked_sub(earlier.seconds)?;
+        (self.boot == earlier.boot).then_some(Duration::from_secs(passed))
+    }
+}
+
 /// Stands beside the folder, which holds nothing but the plugin.
 #[derive(Serialize, Deserialize)]
 struct Offer {
-    asked: u64,
+    asked: Moment,
     program: PathBuf,
     identity: String,
 }
@@ -54,14 +89,10 @@ pub fn identity(program: &Path) -> Option<String> {
     ))
 }
 
-fn seconds(at: SystemTime) -> u64 {
-    at.duration_since(UNIX_EPOCH).map_or(0, |at| at.as_secs())
-}
-
 /// `program` has accepted the plugin, which was asked at this time.
-pub fn offer(plugin: &Path, program: &Path, identity: String, asked: SystemTime) {
+pub fn offer(plugin: &Path, program: &Path, identity: String, asked: Moment) {
     let offer = Offer {
-        asked: seconds(asked),
+        asked,
         program: program.to_owned(),
         identity,
     };
@@ -127,14 +158,17 @@ fn holds_only(folder: &Path, expected: &[&str]) -> bool {
 }
 
 /// Whether the installed Claude Code has accepted the plugin a short time ago,
-/// and nothing else is in its folder.
-fn offered(plugin: &Path, now: SystemTime) -> bool {
+/// and nothing else is in its folder. `starts` is the Claude Code that the
+/// terminal runs, if that is known. A shell finds its own.
+fn offered(plugin: &Path, now: &Moment, starts: Option<&Path>) -> bool {
     let offer = fs::read(stamp(plugin)).ok();
     let Some(offer) = offer.and_then(|offer| serde_json::from_slice::<Offer>(&offer).ok()) else {
         return false;
     };
-    seconds(now).abs_diff(offer.asked) <= VALID.as_secs()
-        && identity(&offer.program) == Some(offer.identity)
+    let accepted = |program: &Path| identity(program).as_ref() == Some(&offer.identity);
+    now.since(&offer.asked).is_some_and(|age| age <= VALID)
+        && accepted(&offer.program)
+        && starts.is_none_or(accepted)
         && real_folders(plugin)
         && holds_only(plugin, &FILES.map(|(folder, ..)| folder))
         && FILES.iter().all(|(folder, file, content)| {
@@ -144,11 +178,13 @@ fn offered(plugin: &Path, now: SystemTime) -> bool {
 }
 
 /// The variable for a new terminal, if it differs from what the terminal
-/// inherits. `agents` is the setting for the integration of agents.
-pub(super) fn variable(agents: bool) -> Option<String> {
+/// inherits. `agents` is the setting for the integration of agents, `program`
+/// what the terminal starts in place of a shell.
+pub(super) fn variable(agents: bool, program: Option<&Path>) -> Option<String> {
     let inherited = std::env::var_os(VARIABLE);
     let plugin = folder();
-    let offered = agents && offered(&plugin, SystemTime::now());
+    let claude = program.filter(|program| program.file_name() == Some("claude".as_ref()));
+    let offered = agents && Moment::now().is_some_and(|now| offered(&plugin, &now, claude));
     let value = value(inherited.as_deref(), &plugin, offered)?;
     Some(format!("{VARIABLE}={value}"))
 }
@@ -199,27 +235,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (plugin, program) = (dir.path().join("claude-plugin"), dir.path().join("claude"));
         fs::write(&program, "one").unwrap();
-        accept(&plugin, &program, SystemTime::now());
-        assert!(offered(&plugin, SystemTime::now()));
+        accept(&plugin, &program, &at(0));
+        assert!(offered(&plugin, &at(0), None));
         (dir, plugin, program)
     }
 
-    fn accept(plugin: &Path, program: &Path, asked: SystemTime) {
+    fn accept(plugin: &Path, program: &Path, asked: &Moment) {
         let identity = identity(program).unwrap();
-        offer(plugin, program, identity, asked);
+        offer(plugin, program, identity, asked.clone());
+    }
+
+    /// Minutes before or after the question of a test.
+    fn at(minutes: i64) -> Moment {
+        Moment {
+            boot: "one".into(),
+            seconds: (100_000 + 60 * minutes).try_into().unwrap(),
+        }
     }
 
     #[test]
     fn an_offer_needs_a_recent_yes_of_the_installed_program() {
         let (_dir, plugin, program) = accepted();
-        let now = SystemTime::now();
-        let minutes = |minutes: u64| Duration::from_secs(60 * minutes);
-        assert!(offered(&plugin, now + minutes(60)));
+        let now = &at(0);
+        let offered = |plugin: &Path, now: &Moment| offered(plugin, now, None);
+        assert!(offered(&plugin, &at(65)));
+        assert!(!offered(&plugin, &at(66)), "nobody has renewed it");
+        assert!(!offered(&plugin, &at(-1)), "never from the future");
+        let boot = "two".into();
         assert!(
-            !offered(&plugin, now + minutes(70)),
-            "nobody has renewed it"
+            !offered(&plugin, &Moment { boot, ..at(1) }),
+            "started again"
         );
-        assert!(!offered(&plugin, now - minutes(70)), "the clock was wrong");
         fs::write(&program, "another version").unwrap();
         assert!(!offered(&plugin, now));
         accept(&plugin, &program, now);
@@ -234,9 +280,30 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_start_needs_the_yes_of_that_program() {
+        let (dir, plugin, program) = accepted();
+        let same = dir.path().join("link");
+        std::os::unix::fs::symlink(&program, &same).unwrap();
+        for starts in [&program, &same] {
+            assert!(offered(&plugin, &at(0), Some(starts)));
+        }
+        let other = dir.path().join("other");
+        fs::write(&other, "one").unwrap();
+        assert!(!offered(&plugin, &at(0), Some(&other)));
+        assert!(!offered(&plugin, &at(0), Some(Path::new("claude"))));
+    }
+
+    #[test]
+    fn all_processes_share_a_time_that_goes_on() {
+        let (one, two) = (Moment::now().unwrap(), Moment::now().unwrap());
+        assert!(two.since(&one).unwrap() < Duration::from_secs(60));
+    }
+
+    #[test]
     fn the_folder_is_named_only_as_splitty_wrote_it_and_nothing_else_is_removed() {
         let (dir, plugin, program) = accepted();
-        let now = SystemTime::now();
+        let now = &at(0);
+        let offered = |plugin: &Path, now: &Moment| offered(plugin, now, None);
         let hooks = plugin.join("hooks/hooks.json");
         // A changed file, for example of another version, is written again.
         fs::write(&hooks, "{}").unwrap();

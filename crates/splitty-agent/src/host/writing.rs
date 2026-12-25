@@ -2,6 +2,7 @@
 //! Code hands it over through a plugin (`claude`), whatever is in sight. The
 //! other CLIs are followed by their adapter while a chat shows the session.
 use super::*;
+use crate::recorded::settle;
 use libagentctl::{LiveStep, LiveText};
 use std::{
     collections::HashMap,
@@ -16,6 +17,7 @@ const MAX_TEXT: usize = 256 * 1024;
 const MAX_PIECES: usize = 10_000;
 /// Pieces of a message can arrive after the next message has begun.
 const MAX_MESSAGES: usize = 8;
+/// Those that a chat reads come on top. The open chats limit their number.
 const MAX_SESSIONS: usize = 64;
 /// Between two updates of a view.
 const PACE: Duration = Duration::from_millis(100);
@@ -35,6 +37,8 @@ struct Message {
     id: String,
     /// The ID that the entries of its turn have in the history.
     turn: Option<String>,
+    /// Its place among the messages of the session, whenever a piece arrives.
+    order: u64,
     /// By position. The pieces of Claude Code can arrive in any order.
     pieces: BTreeMap<u64, String>,
     size: usize,
@@ -46,10 +50,11 @@ struct Message {
 }
 
 impl Message {
-    fn new(id: &str, turn: Option<&str>) -> Self {
+    fn new(id: &str, turn: Option<&str>, order: u64) -> Self {
         Self {
             id: id.to_owned(),
             turn: turn.map(str::to_owned),
+            order,
             pieces: BTreeMap::new(),
             size: 0,
             full: false,
@@ -92,6 +97,10 @@ impl Message {
         (known.map(|(_, (_, text))| &**text).collect(), start > 0)
     }
 
+    fn is_empty(&self) -> bool {
+        self.text().0.trim().is_empty()
+    }
+
     /// What `entries` lack of it.
     fn unrecorded(&self, entries: &[Entry]) -> Option<Writing> {
         // Most CLIs give the entry the same ID.
@@ -117,11 +126,8 @@ impl Message {
             // Claude Code records each block of text under an ID of its own.
             let own = own.iter().filter(|entry| !entry.is_user_input());
             let own = own.filter(|entry| entry.session.backend() == "claude");
-            left = rest(
-                left,
-                &own.map(|entry| &*entry.text).collect::<Vec<_>>(),
-                cut,
-            );
+            let own = own.map(|entry| &*entry.text).collect::<Vec<_>>();
+            left = settle(left, &own, cut).0;
         }
         (!left.trim().is_empty()).then(|| Writing {
             id: self.id.clone(),
@@ -131,46 +137,29 @@ impl Message {
     }
 }
 
-/// What the texts of a turn lack of a message. It can begin with any of them:
-/// another message of the turn can have the same words. The best place leaves
-/// the least.
-fn rest<'a>(text: &'a str, recorded: &[&str], cut: bool) -> &'a str {
-    let from = |start: usize| {
-        let mut left = text;
-        for (index, block) in recorded.iter().enumerate().skip(start) {
-            left = after(left, block, cut && index == start).unwrap_or(left);
-        }
-        left
-    };
-    let places = (0..recorded.len()).map(from);
-    places.min_by_key(|left| left.len()).unwrap_or(text)
-}
-
-/// What follows a recorded text in the text of a message. None if they do not
-/// belong together. A text without its beginning starts at one of the lines,
-/// as Claude Code hands over whole lines.
-fn after<'a>(left: &'a str, recorded: &str, cut: bool) -> Option<&'a str> {
-    let (known, recorded) = (left.trim(), recorded.trim());
-    if recorded.is_empty() || known.is_empty() {
-        return None;
-    }
-    let lines = recorded.match_indices('\n').map(|(end, _)| end + 1);
-    let mut starts = std::iter::once(0).chain(lines.filter(|_| cut));
-    starts.find_map(|start| {
-        let recorded = recorded[start..].trim_start();
-        let rest = left.trim_start().strip_prefix(recorded);
-        // The record can be ahead of the pieces.
-        rest.or_else(|| recorded.starts_with(known).then_some(""))
-    })
-}
-
-/// The agent writes one message at a time. Every earlier one is recorded, or
-/// never will be.
+/// The records come in the order of the messages, but Claude Code writes those
+/// around a tool only after it, when the next message can have begun. As soon as
+/// the history has something of a message, every earlier one is over.
 fn unrecorded(messages: &[Message], entries: &[Entry]) -> Vec<Writing> {
-    let last = messages.last();
-    last.and_then(|message| message.unrecorded(entries))
-        .into_iter()
-        .collect()
+    let mut missing = Vec::new();
+    for message in messages.iter().rev().filter(|m| !m.is_empty()) {
+        let Some(writing) = message.unrecorded(entries) else {
+            break;
+        };
+        let whole = writing.text.len() == message.text().0.len();
+        missing.insert(0, writing);
+        if !whole {
+            break;
+        }
+    }
+    missing
+}
+
+/// Where a message has come to stand.
+fn insert(messages: &mut Vec<Message>, message: Message) -> usize {
+    let index = messages.partition_point(|earlier| earlier.order <= message.order);
+    messages.insert(index, message);
+    index
 }
 
 /// Follows a session through its adapter until the last chat of it is closed.
@@ -222,13 +211,15 @@ impl Store {
         session: &Address,
         id: &str,
         turn: Option<&str>,
+        order: Option<u64>,
         change: impl FnOnce(&mut Message),
     ) {
         self.change(session, |messages| {
             let known = messages.iter().position(|message| message.id == id);
             let index = known.unwrap_or_else(|| {
-                messages.push(Message::new(id, turn));
-                messages.len() - 1
+                // The stream of an adapter is in order.
+                let last = messages.last().map_or(0, |message| message.order);
+                insert(messages, Message::new(id, turn, order.unwrap_or(last)))
             });
             change(&mut messages[index]);
         });
@@ -236,10 +227,12 @@ impl Store {
 
     fn step(&self, session: &Address, text: LiveText) {
         let turn = text.turn.as_deref();
-        self.message(session, &text.message, turn, |message| match text.step {
-            LiveStep::Began(text) => message.piece(0, text),
-            LiveStep::Text(text) => message.append(text),
-            LiveStep::Ended => message.ended = true,
+        self.message(session, &text.message, turn, None, |message| {
+            match text.step {
+                LiveStep::Began(text) => message.piece(0, text),
+                LiveStep::Text(text) => message.append(text),
+                LiveStep::Ended => message.ended = true,
+            }
         });
     }
 

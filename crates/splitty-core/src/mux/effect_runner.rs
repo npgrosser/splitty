@@ -6,6 +6,7 @@
 mod agents;
 pub mod claude_plugin;
 pub use agents::{agent_path, find_agent, installed_agent_path, installed_agents};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::HomeConfig;
@@ -186,7 +187,8 @@ impl EffectRunner {
                 if !env.control_socket.is_empty() {
                     extra_env.push(format!("{socket_key}={}", env.control_socket));
                 }
-                extra_env.extend(claude_plugin::variable(self.agents()));
+                let program = job.launch.argv.first().map(Path::new);
+                extra_env.extend(claude_plugin::variable(self.agents(), program));
                 self.pty_backend
                     .create_program(
                         CreateSessionOpts {
@@ -229,7 +231,8 @@ impl EffectRunner {
                 if !env.control_socket.is_empty() {
                     extra_env.push(format!("SPLITTY_SOCK={}", env.control_socket));
                 }
-                extra_env.extend(claude_plugin::variable(self.agents()));
+                let program = agent.and_then(|launch| installed_agent_path(launch.cli));
+                extra_env.extend(claude_plugin::variable(self.agents(), program));
 
                 let mut opts = CreateSessionOpts {
                     id: session_id.to_string(),
@@ -265,6 +268,7 @@ impl EffectRunner {
 mod tests {
     use super::*;
     use crate::ids::{PaneId, ScreenId, SessionId};
+    use crate::mux::{AgentCli, AgentLaunch};
     use crate::pty::{SessionHandle, TitleInfo};
     use std::sync::Mutex;
 
@@ -414,6 +418,12 @@ mod tests {
             let (session, _) = StubSession::new(&opts.id);
             Ok(Arc::new(session))
         }
+        async fn create_interactive(
+            &self,
+            opts: CreateSessionOpts,
+        ) -> Result<Arc<dyn SessionHandle>, PtyError> {
+            self.create(opts).await
+        }
         async fn create(
             &self,
             opts: CreateSessionOpts,
@@ -523,6 +533,101 @@ mod tests {
         assert!(runner.agents());
         settings.write().unwrap().agents.enabled = false;
         assert!(!runner.agents());
+    }
+
+    /// In a process of its own, whose environment names the programs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn the_launcher_names_the_plugin_to_the_program_that_accepted_it() {
+        use std::os::unix::fs::PermissionsExt;
+        const HOME: &str = "SPLITTY_TEST_LAUNCHER";
+        const TEST: &str =
+            "mux::effect_runner::tests::the_launcher_names_the_plugin_to_the_program_that_accepted_it";
+        let Some(home) = std::env::var_os(HOME).map(std::path::PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let folders = ["first", "second"].map(|folder| dir.path().join(folder));
+            for folder in &folders {
+                std::fs::create_dir(folder).unwrap();
+            }
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(HOME, dir.path())
+                .env("SPLITTY_CONFIG_DIR", dir.path())
+                .env("PATH", std::env::join_paths(folders).unwrap())
+                .env_remove("CLAUDE_CODE_PLUGIN_DIRS")
+                .status();
+            return assert!(status.unwrap().success());
+        };
+        let program = |folder: &str| {
+            let path = home.join(folder).join("claude");
+            std::fs::write(&path, folder).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let accepts = |path: &Path| {
+            let identity = claude_plugin::identity(path).unwrap();
+            let now = claude_plugin::Moment::now().unwrap();
+            claude_plugin::offer(&claude_plugin::folder(), path, identity, now);
+        };
+        let named = async |effect: Effect| {
+            let backend = Arc::new(MockBackend::new());
+            let runner = EffectRunner::new(backend.clone());
+            let outcomes = runner.execute(vec![effect], &test_env()).await;
+            assert!(outcomes[0].result.is_ok());
+            let calls = backend.calls();
+            let [MockCall::Create { extra_env, .. } | MockCall::Program { extra_env, .. }] =
+                &calls[..]
+            else {
+                panic!("one session");
+            };
+            let mut variables = extra_env.iter();
+            variables.any(|entry| entry.starts_with("CLAUDE_CODE_PLUGIN_DIRS="))
+        };
+        let session = |agent| Effect::SpawnSession {
+            agent,
+            session_id: "session".into(),
+            pane_id: "pane".into(),
+            screen_id: "screen".into(),
+            restore_mode: None,
+            command: None,
+            cwd: None,
+            shell_profile_id: None,
+            shell: None,
+        };
+        let job = |program: &Path| {
+            let placement = crate::mux::jobs::JobPlacement::Screen {};
+            let launch = crate::mux::jobs::JobLaunch {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                argv: vec![program.to_str().unwrap().into()],
+                cwd: "/".into(),
+                name: None,
+                placement: placement.clone(),
+                new_screen_id: Some("screen".into()),
+                new_pane_id: Some("pane".into()),
+                background: true,
+            };
+            let admission = crate::mux::jobs::JobAdmission {
+                job_id: "job".into(),
+                owner: None,
+                created_at: 1,
+                placement,
+                launch,
+            };
+            let op = crate::mux::Op::CreateJob(Box::new(admission));
+            crate::mux::Store::new().dispatch(op).unwrap().remove(0)
+        };
+        let launch = |cli| Some(AgentLaunch { cli, expert: false });
+        // The launcher stays with the first program that it has found.
+        let started = program("second");
+        assert_eq!(installed_agent_path(AgentCli::Claude), Some(&*started));
+        let newer = program("first");
+        assert_eq!(find_agent(AgentCli::Claude), Some(newer.clone()));
+        accepts(&newer);
+        assert!(named(session(None)).await, "a shell finds the newer one");
+        assert!(!named(session(launch(AgentCli::Claude))).await);
+        assert!(named(job(&newer)).await && !named(job(&started)).await);
+        accepts(&started);
+        assert!(named(session(launch(AgentCli::Claude))).await);
     }
 
     #[tokio::test]

@@ -32,7 +32,7 @@ avt = "=0.21.0"
 unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["ioctl", "process", "signal", "term", "fs", "poll", "socket", "user"] }
+nix = { version = "0.29", features = ["ioctl", "process", "signal", "term", "fs", "poll", "socket", "time", "user"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 sha2 = "0.10"

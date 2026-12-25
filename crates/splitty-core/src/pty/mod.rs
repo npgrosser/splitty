@@ -22,6 +22,8 @@ pub mod cli_path;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod codex;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use codex::boot_id;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use codex::codex_binding;
 pub(crate) mod lifecycle;
 mod log_text;

@@ -19,21 +19,14 @@ pub(super) fn entry(writing: &Writing, s: &Session) -> Entry {
 /// its beginning: a CLI can record each block of the text on its own.
 fn successors<'a>(writing: &Writing, before: &Frame, next: &'a Frame) -> Vec<&'a Entry> {
     let old = |entry: &Entry| before.entries.iter().any(|e| e.id == entry.id);
-    let mut left = writing.text.trim();
-    let mut takes = |entry: &&Entry| {
-        let recorded = entry.text.trim();
-        if entry.id == writing.id
-            || recorded.starts_with(left)
-            || (writing.cut && recorded.contains(left))
-        {
-            return !std::mem::take(&mut left).is_empty();
-        }
-        let rest = left.strip_prefix(recorded).filter(|_| !recorded.is_empty());
-        left = rest.unwrap_or(left).trim_start();
-        rest.is_some()
-    };
     let new = next.entries.iter().filter(|e| !old(e) && !prompt(e));
-    new.filter(|entry| takes(entry)).collect()
+    let new = new.collect::<Vec<_>>();
+    if let Some(entry) = new.iter().find(|entry| entry.id == writing.id) {
+        return vec![entry];
+    }
+    let texts = new.iter().map(|entry| &*entry.text).collect::<Vec<_>>();
+    let (_, parts) = worker::settle(&writing.text, &texts, writing.cut);
+    parts.into_iter().map(|index| new[index]).collect()
 }
 
 impl Panel {
@@ -102,6 +95,10 @@ mod tests {
         assert_eq!(follow(&more, &next), ["new"]);
         let blocks = [("new", "One.\nTwo.\nThree."), ("two", "And so on")];
         assert_eq!(follow(&more, &entries(&blocks)), ["new", "two"]);
+        // The same without the beginning of the first block.
+        let late = writing("w", "Two.\nThree.And so on\nThe end", true);
+        assert_eq!(follow(&late, &next), ["new"]);
+        assert_eq!(follow(&late, &entries(&blocks)), ["new", "two"]);
         assert_eq!(entry(&writing("w", "End", true), &session).text, "…\n\nEnd");
     }
 }
@@ -243,6 +240,27 @@ mod view_tests {
             assert!(at_end(window));
             records(window, &panel, "b2");
             assert!(window.debug_bounds("agent-ellipsis-b1").is_none());
+
+            // The same where the chat has joined after the first line.
+            let late = Writing {
+                id: "w".into(),
+                text: format!("{block}Second block"),
+                cut: true,
+            };
+            host(window, &panel, |frame| frame.writing = vec![late]);
+            let both = body(window, "agent-body-w");
+            host(window, &panel, |frame| {
+                let mut first = entry(&frame.writing[0], &frame.sessions[0]);
+                first.id = "b3".into();
+                first.text = format!("The first line\n{}", block.trim_end());
+                first.at = Some("2099-01-01T12:00:04Z".into());
+                frame.entries.push(first);
+                frame.writing[0].text = "Second block".into();
+                frame.writing[0].cut = false;
+            });
+            assert!(window.debug_bounds("agent-ellipsis-b3").is_none());
+            let first = body(window, "agent-body-b3");
+            assert!(first.size.height > both.size.height - px(90.));
 
             // The next conversation begins with an answer of the agent.
             host(window, &panel, |frame| frame.entries.clear());

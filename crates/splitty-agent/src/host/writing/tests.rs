@@ -24,7 +24,7 @@ fn prompt(turn: Option<&str>) -> Entry {
 
 /// A message of the turn "t".
 fn message(id: &str, pieces: &[(u64, &str)]) -> Message {
-    let mut message = Message::new(id, Some("t"));
+    let mut message = Message::new(id, Some("t"), 0);
     for (position, text) in pieces {
         message.piece(*position, (*text).into());
     }
@@ -137,10 +137,15 @@ fn a_text_without_a_record_leaves_with_the_next_turn_or_message() {
     assert_eq!(shown(&broken, slice::from_ref(&later)), "");
     later.at = Some("2001-01-01T00:00:00Z".into());
     assert_eq!(shown(&broken, slice::from_ref(&later)), "Partial reply");
-    // The next message has begun before the history knows of it.
-    let writing = unrecorded(&[broken.clone(), message("b", &[(0, "Fresh")])], &history);
-    let texts = writing.into_iter().map(|writing| writing.text);
-    assert_eq!(texts.collect::<Vec<_>>(), ["Fresh"]);
+    // As soon as the history has a part of the next message, too.
+    let both = [broken.clone(), message("b", &[(0, "Fresh\n"), (1, "air")])];
+    let texts = |entries: &[Entry]| {
+        let writing = unrecorded(&both, entries).into_iter();
+        writing.map(|writing| writing.text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&history), ["Partial reply", "Fresh\nair"]);
+    history.push(recorded("r", t, "Fresh"));
+    assert_eq!(texts(&history), ["\nair"]);
     let entry = |id: &str| codex(recorded(id, t, "Partial reply"));
     assert_eq!(shown(&broken, &[entry("a")]), "");
     assert_eq!(shown(&broken, &[entry("other")]), "Partial reply");
@@ -163,7 +168,7 @@ fn sessions_without_a_chat_are_let_go() {
     // The hooks of Claude Code report without a chat, too.
     let open = store.follow(&session("claude", 0));
     for n in 0..100 {
-        store.message(&session("claude", n), "m", None, |message| {
+        store.message(&session("claude", n), "m", None, None, |message| {
             message.piece(0, "a".into())
         });
     }
@@ -224,10 +229,67 @@ impl Chat {
     }
 }
 
-fn hook(index: u64, last: bool, delta: &str) -> Vec<u8> {
+/// What the hook sends of a message whose hooks were started at `order`.
+fn sent(message: &str, order: u64, index: u64, last: bool, delta: &str) -> Vec<u8> {
     let piece = json!({"session_id":CLAUDE,"transcript_path":"/x","cwd":"/","hook_event_name":"MessageDisplay",
-        "prompt_id":"t","message_id":"m","index":index,"final":last,"delta":delta});
-    serde_json::to_vec(&piece).unwrap()
+        "prompt_id":"t","message_id":message,"index":index,"final":last,"delta":delta});
+    format!("{order}\n{piece}").into_bytes()
+}
+
+fn hook(index: u64, last: bool, delta: &str) -> Vec<u8> {
+    sent("m", 100 + index, index, last, delta)
+}
+
+#[test]
+fn an_answer_stays_until_its_record_although_the_next_one_has_begun() {
+    // The history gets the answer before a tool together with its result.
+    let empty = message("d", &[(1, "")]);
+    let messages = [
+        message("a", &[(0, "Earlier")]),
+        message("b", &[(0, "One\n"), (1, "two")]),
+        message("c", &[(0, "After the tool")]),
+        empty,
+    ];
+    let texts = |entries: &[Entry]| {
+        let writing = unrecorded(&messages, entries).into_iter();
+        writing.map(|writing| writing.text).collect::<Vec<_>>()
+    };
+    let t = Some("t");
+    let mut history = vec![prompt(t), recorded("1", t, "Earlier")];
+    assert_eq!(texts(&history), ["One\ntwo", "After the tool"]);
+    history.push(recorded("2", t, "One\ntwo"));
+    assert_eq!(texts(&history), ["After the tool"]);
+    history.push(recorded("3", t, "After the tool"));
+    assert!(texts(&history).is_empty());
+}
+
+#[test]
+fn a_message_keeps_its_place_whenever_it_arrives() {
+    let session = Address::new("claude", CLAUDE).unwrap();
+    let history = [prompt(Some("t")), recorded("r", Some("t"), "First")];
+    let writes = |store: &Store| {
+        let messages = store.follow(&session).borrow().clone();
+        let writing = unrecorded(&messages, &history).into_iter();
+        writing.map(|writing| writing.text).collect::<String>()
+    };
+    // The only hook of the first message is slower than one of the second.
+    let store = Store::default();
+    store.piece(&sent("two", 20, 0, false, "Second\n"));
+    store.piece(&sent("one", 10, 0, true, "First"));
+    assert_eq!(writes(&store), "Second\n");
+    store.piece(&sent("two", 21, 1, false, "more\n"));
+    assert_eq!(writes(&store), "Second\nmore\n");
+    // A host that starts learns the same from others, in any order.
+    let less = Store::default();
+    less.piece(&sent("one", 10, 0, true, "First"));
+    for known in [[&less, &store], [&store, &less]] {
+        let host = Store::default();
+        known.iter().for_each(|other| host.learn(other.known()));
+        assert_eq!(writes(&host), "Second\nmore\n");
+    }
+    // Without a known order the last one to arrive counts.
+    store.piece(&sent("three", 0, 0, false, "Third\n")[1..]);
+    assert_eq!(writes(&store), "Second\nmore\nThird\n");
 }
 
 #[tokio::test]
@@ -416,6 +478,14 @@ async fn the_plugin_is_offered_while_the_installed_claude_code_accepts_it() {
     // Claude Code is not installed any more.
     assert!(claude::ask(None, &plugin).await);
     assert!(!plugin.exists());
+    accepted().await;
+    // Without the lock an answer could be older than another one.
+    std::fs::remove_file(plugin.with_extension("lock")).unwrap();
+    std::fs::create_dir(plugin.with_extension("lock")).unwrap();
+    answer("0");
+    assert!(!claude::ask(Some(&claude), &plugin).await);
+    assert!(!plugin.exists());
+    std::fs::remove_dir(plugin.with_extension("lock")).unwrap();
     accepted().await;
     // It cannot be asked, so nobody knows.
     let broken = dir.path().join("broken");

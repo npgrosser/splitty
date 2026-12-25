@@ -33,11 +33,17 @@ pub(super) async fn foreground_job(owner: &Identity) -> bool {
     let Ok(line) = tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await else {
         return false;
     };
-    owns_foreground(&line)
-        && line
-            .rsplit_once(") ")
-            .and_then(|(_, tail)| tail.split_whitespace().nth(19)?.parse::<u64>().ok())
-            == Some(owner.start)
+    owns_foreground(&line) && start(&line) == Some(owner.start)
+}
+
+fn start(stat: &str) -> Option<u64> {
+    let (_, tail) = stat.rsplit_once(") ")?;
+    tail.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// When a process started. Only the order of two of them has a meaning.
+pub(super) fn started(pid: u32) -> Option<u64> {
+    start(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 pub(super) fn launch_time(start: u64) -> Option<i64> {

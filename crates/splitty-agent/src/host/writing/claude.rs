@@ -4,8 +4,9 @@
 //! `CLAUDE_CODE_PLUGIN_DIRS`.
 use super::*;
 use splitty_core::keeper::dir;
-use splitty_core::mux::effect_runner::{agent_path, claude_plugin, find_agent};
-use std::{io, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
+use splitty_core::mux::effect_runner::claude_plugin::{self, Moment};
+use splitty_core::mux::effect_runner::{agent_path, find_agent};
+use std::{io, os::unix::fs::PermissionsExt, path::Path};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// One batch of lines, with the other fields of a hook.
@@ -40,7 +41,13 @@ struct Piece {
 }
 
 impl Store {
-    pub(super) fn piece(&self, piece: &[u8]) {
+    /// What `pass_on` sends: the order in a line of its own, then the input of
+    /// the hook.
+    pub(super) fn piece(&self, sent: &[u8]) {
+        let mut lines = sent.splitn(2, |byte| *byte == b'\n');
+        let order = lines.next().and_then(|line| str::from_utf8(line).ok());
+        let order = order.and_then(|line| line.parse().ok());
+        let piece = lines.next().unwrap_or_default();
         let Ok(piece) = serde_json::from_slice::<Piece>(piece) else {
             return;
         };
@@ -49,14 +56,14 @@ impl Store {
         };
         if piece.hook_event_name == "MessageDisplay" {
             let turn = Some(piece.prompt_id.as_str());
-            self.message(&session, &piece.message_id, turn, |message| {
+            self.message(&session, &piece.message_id, turn, order, |message| {
                 message.piece(piece.index, piece.delta);
                 message.ended |= piece.last;
             });
         }
     }
 
-    fn known(&self) -> Vec<(Address, Vec<Message>)> {
+    pub(super) fn known(&self) -> Vec<(Address, Vec<Message>)> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let sessions = sessions.iter().filter(|(s, _)| s.backend() == "claude");
         let recent = |messages: &watch::Sender<Vec<Message>>| {
@@ -69,17 +76,17 @@ impl Store {
     }
 
     /// Pieces have arrived meanwhile, the first of a message perhaps not here.
-    fn learn(&self, known: Vec<(Address, Vec<Message>)>) {
+    pub(super) fn learn(&self, known: Vec<(Address, Vec<Message>)>) {
         for (session, known) in known {
             self.change(&session, |messages| {
-                for older in known.into_iter().rev() {
+                for older in known {
                     if let Some(message) = messages.iter_mut().find(|m| m.id == older.id) {
                         for (position, text) in older.pieces {
                             message.piece(position, text);
                         }
                         message.ended |= older.ended;
                     } else {
-                        messages.insert(0, older);
+                        insert(messages, older);
                     }
                 }
             });
@@ -189,7 +196,11 @@ pub(super) async fn serve(listener: &tokio::net::UnixListener, store: &Arc<Store
 pub fn pass_on() {
     let (done, end) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let mut piece = Vec::new();
+        // Claude Code starts the hooks in the order in which it writes. They
+        // can arrive in any other. The shell of the hook is its process.
+        let started = platform::started(std::os::unix::process::parent_id());
+        let order = started.map(|order| order.to_string()).unwrap_or_default();
+        let mut piece = format!("{order}\n").into_bytes();
         let input = io::Read::take(io::stdin().lock(), LIMIT);
         if io::Read::read_to_end(&mut { input }, &mut piece).is_ok() {
             hand_over(&sockets_dir(), &piece);
@@ -220,12 +231,13 @@ pub(in crate::host) async fn offer() {
     loop {
         let claude = find_agent(AgentCli::Claude);
         let identity = claude.as_deref().and_then(claude_plugin::identity);
-        let due = answered.as_ref().is_none_or(|(of, at): &(_, SystemTime)| {
-            *of != identity || at.elapsed().is_ok_and(|age| age >= claude_plugin::RENEWAL)
-        });
-        let now = SystemTime::now();
-        if due && ask(claude.as_deref(), &plugin).await {
-            answered = Some((identity, now));
+        let now = Moment::now();
+        let age = |at: &Moment| now.as_ref().and_then(|now| now.since(at));
+        let recent = |(of, at): &(_, Moment)| {
+            *of == identity && age(at).is_some_and(|age| age < claude_plugin::RENEWAL)
+        };
+        if !answered.as_ref().is_some_and(recent) && ask(claude.as_deref(), &plugin).await {
+            answered = Some(identity).zip(now);
         }
         tokio::time::sleep(LOOK).await;
     }
@@ -234,8 +246,11 @@ pub(in crate::host) async fn offer() {
 /// Whether there was an answer. Only a yes keeps the offer. Hosts ask one after
 /// the other, so no answer is older than the one before it.
 pub(super) async fn ask(claude: Option<&Path>, plugin: &Path) -> bool {
-    let _turn = turn(plugin).await;
-    let asked = SystemTime::now();
+    let (Some(_turn), Some(asked)) = (turn(plugin).await, Moment::now()) else {
+        // Nobody could tell how old a yes is.
+        claude_plugin::withdraw(plugin);
+        return false;
+    };
     let identity = claude.and_then(claude_plugin::identity);
     let Some((claude, identity)) = claude.zip(identity) else {
         claude_plugin::withdraw(plugin);

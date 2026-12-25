@@ -7,6 +7,10 @@ model {
       description 'Project native turns, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Keep the text of answers in memory until the history has it, and offer the plugin through which Claude Code hands it over. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
       metadata { module 'splitty_agent::host' }
     }
+    agent_recorded = component 'Records of a text in work' {
+      description 'Find the records that have taken the place of the text of an answer. Host and desktop use the same rule.'
+      metadata { module 'splitty_agent::recorded' }
+    }
     agent_bridge = component 'Desktop and host transport' {
       metadata { module 'splitty_agent::bridge' }
     }
@@ -14,6 +18,8 @@ model {
     agent_api -> agent_bridge 'Expose the private adapter entry point'
     agent_host -> agent_api 'Produce observations and consume explicit requests'
     agent_api -> agent_host 'Expose the command of the hook and the store of the daemon'
+    agent_api -> agent_recorded 'Offer the rule to the desktop'
+    agent_host -> agent_recorded 'Leave out what the history has'
     agent_bridge -> agent_api 'Carry typed subscriptions over bounded WSL and host streams'
   }
   splitty.agent.agent_host -> splitty.core.effect_runner 'Share executable discovery with the launcher'

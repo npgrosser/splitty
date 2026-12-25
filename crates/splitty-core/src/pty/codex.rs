@@ -72,13 +72,13 @@ fn identity(pid: u32, shell: u32, foreground: bool) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn boot_id() -> Option<Uuid> {
+pub(crate) fn boot_id() -> Option<Uuid> {
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     Uuid::parse_str(boot.trim()).ok()
 }
 
 #[cfg(target_os = "macos")]
-fn boot_id() -> Option<Uuid> {
+pub(crate) fn boot_id() -> Option<Uuid> {
     let mut bytes = [0u8; 128];
     let mut size = bytes.len();
     // SAFETY: this read-only sysctl receives a NUL-terminated key and the
