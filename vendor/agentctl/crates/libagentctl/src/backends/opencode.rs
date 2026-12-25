@@ -965,6 +965,8 @@ fn live_text(payload: &str, id: &str, last: &mut String) -> Option<LiveText> {
     let message = data["assistantMessageID"].as_str()?;
     let step = match kind {
         "started" if message == last => LiveStep::Text("\n".into()),
+        // The texts before were not seen.
+        "started" if data["ordinal"].as_u64() > Some(0) => LiveStep::Text(String::new()),
         "started" => LiveStep::Began(String::new()),
         "delta" => LiveStep::Text(data["delta"].as_str()?.to_owned()),
         "ended" => LiveStep::Ended,

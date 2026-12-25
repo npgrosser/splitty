@@ -11,19 +11,16 @@ use tokio::time::Instant;
 
 pub(crate) mod claude;
 
-/// A longer message appears when it is complete.
+/// A longer message goes on when it is complete.
 const MAX_TEXT: usize = 256 * 1024;
+const MAX_PIECES: usize = 10_000;
+/// Pieces of a message can arrive after the next message has begun.
 const MAX_MESSAGES: usize = 8;
 const MAX_SESSIONS: usize = 64;
 /// Between two updates of a view.
 const PACE: Duration = Duration::from_millis(100);
 /// Before an adapter that has ended is asked again.
 const RETRY: Duration = Duration::from_secs(5);
-/// Milliseconds by which the record of a message can be older than the arrival
-/// of its first piece.
-const EARLY: i64 = 5000;
-/// What is recorded this long after the end of a message has come after it.
-const LATER: i64 = 1000;
 
 fn now() -> i64 {
     milliseconds(OffsetDateTime::now_utc())
@@ -36,35 +33,55 @@ fn milliseconds(at: OffsetDateTime) -> i64 {
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
     id: String,
+    /// The ID that the entries of its turn have in the history.
+    turn: Option<String>,
     /// By position. The pieces of Claude Code can arrive in any order.
     pieces: BTreeMap<u64, String>,
     size: usize,
+    /// Something did not fit. What follows would leave a hole.
+    full: bool,
     ended: bool,
-    /// When a piece arrived, in milliseconds of the wall clock like the times
-    /// in the history.
-    first: i64,
+    /// When the last piece arrived, in milliseconds of the wall clock.
     last: i64,
 }
 
 impl Message {
-    fn new(id: &str) -> Self {
-        let now = now();
+    fn new(id: &str, turn: Option<&str>) -> Self {
         Self {
             id: id.to_owned(),
+            turn: turn.map(str::to_owned),
             pieces: BTreeMap::new(),
             size: 0,
+            full: false,
             ended: false,
-            first: now,
-            last: now,
+            last: now(),
         }
     }
 
-    fn piece(&mut self, position: u64, text: String) {
-        if self.size + text.len() <= MAX_TEXT {
-            self.size += text.len();
-            self.pieces.entry(position).or_insert(text);
-        }
+    fn fits(&mut self, text: &str) -> bool {
         self.last = now();
+        self.full |= self.size + text.len() > MAX_TEXT || self.pieces.len() >= MAX_PIECES;
+        if !self.full {
+            self.size += text.len();
+        }
+        !self.full
+    }
+
+    fn piece(&mut self, position: u64, text: String) {
+        if !self.pieces.contains_key(&position) && self.fits(&text) {
+            self.pieces.insert(position, text);
+        }
+    }
+
+    /// What an adapter sends is in order. Without a beginning it leaves a gap.
+    fn append(&mut self, text: String) {
+        if self.pieces.is_empty() {
+            self.piece(1, text);
+        } else if self.fits(&text) {
+            if let Some(mut last) = self.pieces.last_entry() {
+                last.get_mut().push_str(&text);
+            }
+        }
     }
 
     /// The text up to the first gap, and whether its beginning is missing.
@@ -75,68 +92,84 @@ impl Message {
         (known.map(|(_, (_, text))| &**text).collect(), start > 0)
     }
 
-    /// What `entries` lack of it. The history names the messages of most CLIs.
-    /// Claude Code records each block of text on its own and under another ID,
-    /// so there the text decides. `from` is the first entry that no earlier
-    /// message has claimed.
-    fn unrecorded(&self, entries: &[Entry], from: &mut usize, busy: bool) -> Option<Writing> {
-        let time = |entry: &Entry| {
-            let at = OffsetDateTime::parse(entry.at.as_deref()?, &Rfc3339);
-            at.ok().map(milliseconds)
-        };
-        let (text, cut) = self.text();
-        let mut left = text.trim_start();
-        for (index, entry) in entries.iter().enumerate().skip(*from) {
-            if entry.id == self.id {
-                return None;
-            }
-            if entry.session.backend() != "claude"
-                || entry.is_user_input()
-                || time(entry).is_none_or(|at| at < self.first - EARLY)
-            {
-                continue;
-            }
-            if let Some(rest) = after(left, entry.text.trim(), cut) {
-                left = rest;
-                *from = index + 1;
-            }
-        }
-        // Whatever is recorded later shows that this one is over. The history
-        // has it, or will never have it.
-        let over = |entry: &Entry| time(entry).is_some_and(|at| at > self.last + LATER);
-        if left.trim().is_empty() || (self.ended || !busy) && entries.iter().any(over) {
+    /// What `entries` lack of it.
+    fn unrecorded(&self, entries: &[Entry]) -> Option<Writing> {
+        // Most CLIs give the entry the same ID.
+        if entries.iter().any(|entry| entry.id == self.id) {
             return None;
         }
-        Some(Writing {
+        let (text, cut) = self.text();
+        let mut left = &*text;
+        if let Some(turn) = self.turn.as_deref() {
+            let of = |entry: &Entry| entry.turn_id.as_deref().map(|of| of == turn);
+            // An entry without a turn belongs to the one before it.
+            let start = entries.iter().rposition(|entry| of(entry) == Some(false));
+            let (others, own) = entries.split_at(start.map_or(0, |last| last + 1));
+            let recorded = others.last().and_then(|entry| entry.at.as_deref());
+            let recorded = recorded.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+            // The history has gone on to another turn. It has what is left of
+            // this message, or will never have it.
+            if others.iter().any(|entry| of(entry) == Some(true))
+                || recorded.is_some_and(|at| milliseconds(at) > self.last)
+            {
+                return None;
+            }
+            // Claude Code records each block of text under an ID of its own.
+            let own = own.iter().filter(|entry| !entry.is_user_input());
+            let own = own.filter(|entry| entry.session.backend() == "claude");
+            left = rest(
+                left,
+                &own.map(|entry| &*entry.text).collect::<Vec<_>>(),
+                cut,
+            );
+        }
+        (!left.trim().is_empty()).then(|| Writing {
             id: self.id.clone(),
             text: left.to_owned(),
-            cut: cut && left.len() == text.trim_start().len(),
+            cut: cut && left.len() == text.len(),
         })
     }
 }
 
-/// What follows the recorded text in the text of a message. None if they do
-/// not belong together.
-fn after<'a>(left: &'a str, recorded: &str, cut: bool) -> Option<&'a str> {
-    if recorded.is_empty() || left.is_empty() {
-        return None;
-    }
-    if let Some(rest) = left.strip_prefix(recorded) {
-        return Some(rest.trim_start());
-    }
-    // The record can be ahead of the pieces.
-    let known = left.trim_end();
-    (recorded.starts_with(known) || cut && recorded.contains(known)).then_some("")
+/// What the texts of a turn lack of a message. It can begin with any of them:
+/// another message of the turn can have the same words. The best place leaves
+/// the least.
+fn rest<'a>(text: &'a str, recorded: &[&str], cut: bool) -> &'a str {
+    let from = |start: usize| {
+        let mut left = text;
+        for (index, block) in recorded.iter().enumerate().skip(start) {
+            left = after(left, block, cut && index == start).unwrap_or(left);
+        }
+        left
+    };
+    let places = (0..recorded.len()).map(from);
+    places.min_by_key(|left| left.len()).unwrap_or(text)
 }
 
-fn unrecorded(messages: &[Message], entries: &[Entry], busy: bool) -> Vec<Writing> {
-    let mut from = 0;
-    let last = messages.len().saturating_sub(1);
-    let messages = messages.iter().enumerate();
-    // Broken off and written again as another message.
-    let messages = messages.filter(|(index, message)| message.ended || *index == last);
-    messages
-        .filter_map(|(_, message)| message.unrecorded(entries, &mut from, busy))
+/// What follows a recorded text in the text of a message. None if they do not
+/// belong together. A text without its beginning starts at one of the lines,
+/// as Claude Code hands over whole lines.
+fn after<'a>(left: &'a str, recorded: &str, cut: bool) -> Option<&'a str> {
+    let (known, recorded) = (left.trim(), recorded.trim());
+    if recorded.is_empty() || known.is_empty() {
+        return None;
+    }
+    let lines = recorded.match_indices('\n').map(|(end, _)| end + 1);
+    let mut starts = std::iter::once(0).chain(lines.filter(|_| cut));
+    starts.find_map(|start| {
+        let recorded = recorded[start..].trim_start();
+        let rest = left.trim_start().strip_prefix(recorded);
+        // The record can be ahead of the pieces.
+        rest.or_else(|| recorded.starts_with(known).then_some(""))
+    })
+}
+
+/// The agent writes one message at a time. Every earlier one is recorded, or
+/// never will be.
+fn unrecorded(messages: &[Message], entries: &[Entry]) -> Vec<Writing> {
+    let last = messages.last();
+    last.and_then(|message| message.unrecorded(entries))
+        .into_iter()
         .collect()
 }
 
@@ -154,29 +187,47 @@ pub(super) struct Store {
     sources: Mutex<HashMap<Address, Weak<Source>>>,
 }
 
+/// Of a session, for its hooks and its chats. Without a chat only Claude Code
+/// goes on to report.
+fn messages<'a>(
+    sessions: &'a mut HashMap<Address, watch::Sender<Vec<Message>>>,
+    session: &Address,
+) -> &'a watch::Sender<Vec<Message>> {
+    sessions.retain(|address, messages| {
+        let reported = address.backend() == "claude" && !messages.borrow().is_empty();
+        address == session || reported || messages.receiver_count() > 0
+    });
+    if !sessions.contains_key(session) && sessions.len() >= MAX_SESSIONS {
+        let idle = sessions.iter().filter(|(_, s)| s.receiver_count() == 0);
+        let oldest = idle.min_by_key(|(_, s)| s.borrow().last().map(|m| m.last));
+        if let Some(oldest) = oldest.map(|(address, _)| address.clone()) {
+            sessions.remove(&oldest);
+        }
+    }
+    sessions.entry(session.clone()).or_default()
+}
+
 impl Store {
     fn change(&self, session: &Address, change: impl FnOnce(&mut Vec<Message>)) {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if !sessions.contains_key(session) && sessions.len() >= MAX_SESSIONS {
-            let idle = sessions.iter().filter(|(_, s)| s.receiver_count() == 0);
-            let oldest = idle.min_by_key(|(_, s)| s.borrow().last().map(|m| m.last));
-            if let Some(oldest) = oldest.map(|(address, _)| address.clone()) {
-                sessions.remove(&oldest);
-            }
-        }
-        let messages = sessions.entry(session.clone()).or_default();
-        messages.send_modify(|messages| {
+        messages(&mut sessions, session).send_modify(|messages| {
             change(messages);
             let excess = messages.len().saturating_sub(MAX_MESSAGES);
             messages.drain(..excess);
         });
     }
 
-    fn message(&self, session: &Address, id: &str, change: impl FnOnce(&mut Message)) {
+    fn message(
+        &self,
+        session: &Address,
+        id: &str,
+        turn: Option<&str>,
+        change: impl FnOnce(&mut Message),
+    ) {
         self.change(session, |messages| {
             let known = messages.iter().position(|message| message.id == id);
             let index = known.unwrap_or_else(|| {
-                messages.push(Message::new(id));
+                messages.push(Message::new(id, turn));
                 messages.len() - 1
             });
             change(&mut messages[index]);
@@ -184,19 +235,17 @@ impl Store {
     }
 
     fn step(&self, session: &Address, text: LiveText) {
-        self.message(session, &text.message, |message| match text.step {
+        let turn = text.turn.as_deref();
+        self.message(session, &text.message, turn, |message| match text.step {
             LiveStep::Began(text) => message.piece(0, text),
-            LiveStep::Text(text) => {
-                let next = message.pieces.keys().next_back().map_or(1, |last| last + 1);
-                message.piece(next, text);
-            }
+            LiveStep::Text(text) => message.append(text),
             LiveStep::Ended => message.ended = true,
         });
     }
 
     fn follow(&self, session: &Address) -> watch::Receiver<Vec<Message>> {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        sessions.entry(session.clone()).or_default().subscribe()
+        messages(&mut sessions, session).subscribe()
     }
 
     /// All chats of a session share one source.
@@ -272,8 +321,7 @@ impl Feed {
         let Some(feed) = feed.as_ref().filter(|_| frame.problem.is_none()) else {
             return Vec::new();
         };
-        let busy = frame.selected().map(|s| s.state.status) == Some(Status::Busy);
-        unrecorded(&feed.messages.borrow(), &frame.entries, busy)
+        unrecorded(&feed.messages.borrow(), &frame.entries)
     }
 
     /// Pass on what is written, until a message begins or ends. Then the

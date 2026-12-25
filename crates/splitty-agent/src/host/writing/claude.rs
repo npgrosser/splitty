@@ -2,18 +2,12 @@
 //! displays. A plugin of Splitty hands the input of the hook to every agent
 //! host of this user, over a private socket. Shells name the plugin in
 //! `CLAUDE_CODE_PLUGIN_DIRS`.
-//!
-//! With a policy against such plugins Claude Code does not start at all while
-//! that variable is set, whatever it names. So Claude Code is asked first, and
-//! the folder of the plugin exists only after it has agreed.
 use super::*;
 use splitty_core::keeper::dir;
-use splitty_core::mux::effect_runner::{agent_path, claude_plugin_dir};
-use std::{io, os::unix::fs::PermissionsExt, path::Path};
+use splitty_core::mux::effect_runner::{agent_path, claude_plugin, find_agent};
+use std::{io, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const MANIFEST: &str = include_str!("claude-plugin/plugin.json");
-const HOOKS: &str = include_str!("claude-plugin/hooks.json");
 /// One batch of lines, with the other fields of a hook.
 const LIMIT: u64 = 1024 * 1024;
 /// What a new host sends in place of a piece. It then gets what the other one
@@ -21,8 +15,8 @@ const LIMIT: u64 = 1024 * 1024;
 const KNOWN: &[u8] = b"known";
 const KNOWN_LIMIT: u64 = 16 * 1024 * 1024;
 const OLD: i64 = 60_000;
-/// Claude Code reads a policy again after the same time.
-const ASK_AGAIN: Duration = Duration::from_secs(30 * 60);
+/// Between two looks at the program, which can be updated or removed.
+const LOOK: Duration = Duration::from_secs(60);
 const ANSWER: Duration = Duration::from_secs(20);
 /// With the other end of a socket.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -38,6 +32,7 @@ struct Piece {
     hook_event_name: String,
     session_id: String,
     message_id: String,
+    prompt_id: String,
     index: u64,
     #[serde(rename = "final")]
     last: bool,
@@ -53,7 +48,8 @@ impl Store {
             return;
         };
         if piece.hook_event_name == "MessageDisplay" {
-            self.message(&session, &piece.message_id, |message| {
+            let turn = Some(piece.prompt_id.as_str());
+            self.message(&session, &piece.message_id, turn, |message| {
                 message.piece(piece.index, piece.delta);
                 message.ended |= piece.last;
             });
@@ -81,7 +77,6 @@ impl Store {
                         for (position, text) in older.pieces {
                             message.piece(position, text);
                         }
-                        message.first = older.first;
                         message.ended |= older.ended;
                     } else {
                         messages.insert(0, older);
@@ -100,10 +95,10 @@ impl Drop for Socket {
 }
 
 pub(super) fn bind(dir: &Path) -> io::Result<(tokio::net::UnixListener, Socket)> {
-    dir::prepare(dir)?;
-    for socket in dir::sockets(dir) {
-        dir::remove_if_dead(&socket);
+    if dir.symlink_metadata().is_ok_and(|dir| !dir.is_dir()) {
+        return Err(io::ErrorKind::NotADirectory.into());
     }
+    dir::prepare(dir)?;
     let path = dir::socket_path(dir, &libagentctl::new_message_id())?;
     let listener = tokio::net::UnixListener::bind(&path)?;
     let socket = Socket(path);
@@ -120,6 +115,13 @@ pub(in crate::host) async fn listen(store: Arc<Store>) {
         return;
     };
     let (own, known) = (socket.0.clone(), store.clone());
+    // A host that hangs could hold this up for ever.
+    let sockets = dir::sockets(&dir);
+    std::thread::spawn(move || {
+        sockets
+            .iter()
+            .for_each(|socket| _ = dir::remove_if_dead(socket))
+    });
     // Two that start together ask each other.
     tokio::spawn(async move {
         let _socket = socket;
@@ -198,27 +200,48 @@ pub fn pass_on() {
     let _ = end.recv_timeout(PATIENCE);
 }
 
+/// At once, because one that hangs must not keep the text from the others.
 pub(super) fn hand_over(dir: &Path, piece: &[u8]) {
-    for socket in dir::sockets(dir) {
-        if let Ok(mut stream) = dir::connect(&socket) {
-            let _ = io::Write::write_all(&mut stream, piece);
+    std::thread::scope(|scope| {
+        for socket in dir::sockets(dir) {
+            scope.spawn(move || {
+                if let Ok(mut stream) = dir::connect(&socket) {
+                    let _ = io::Write::write_all(&mut stream, piece);
+                }
+            });
         }
-    }
+    });
 }
 
-/// Offer the plugin to new shells as long as Claude Code agrees.
+/// Offer the plugin to new terminals as long as Claude Code agrees.
 pub(in crate::host) async fn offer() {
-    let Some(claude) = installed_agent_path(AgentCli::Claude) else {
-        return;
-    };
+    let plugin = claude_plugin::folder();
+    let mut answered = None;
     loop {
-        ask(claude, &claude_plugin_dir()).await;
-        tokio::time::sleep(ASK_AGAIN).await;
+        let claude = find_agent(AgentCli::Claude);
+        let identity = claude.as_deref().and_then(claude_plugin::identity);
+        let due = answered.as_ref().is_none_or(|(of, at): &(_, SystemTime)| {
+            *of != identity || at.elapsed().is_ok_and(|age| age >= claude_plugin::RENEWAL)
+        });
+        let now = SystemTime::now();
+        if due && ask(claude.as_deref(), &plugin).await {
+            answered = Some((identity, now));
+        }
+        tokio::time::sleep(LOOK).await;
     }
 }
 
-/// Every command that a policy concerns answers with a failure.
-pub(super) async fn ask(claude: &Path, plugin: &Path) {
+/// Whether there was an answer. Only a yes keeps the offer. Hosts ask one after
+/// the other, so no answer is older than the one before it.
+pub(super) async fn ask(claude: Option<&Path>, plugin: &Path) -> bool {
+    let _turn = turn(plugin).await;
+    let asked = SystemTime::now();
+    let identity = claude.and_then(claude_plugin::identity);
+    let Some((claude, identity)) = claude.zip(identity) else {
+        claude_plugin::withdraw(plugin);
+        return true;
+    };
+    // Every command that a policy concerns answers with a failure.
     let mut command = tokio::process::Command::new(claude);
     command
         .args(["agents", "--json"])
@@ -228,27 +251,24 @@ pub(super) async fn ask(claude: &Path, plugin: &Path) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    // Without an answer everything stays as it is.
-    let Ok(Ok(status)) = tokio::time::timeout(ANSWER, command.status()).await else {
-        return;
-    };
-    if status.success() {
-        let _ = publish(plugin);
+    let status = tokio::time::timeout(ANSWER, command.status()).await;
+    let accepted = matches!(&status, Ok(Ok(status)) if status.success());
+    if accepted {
+        claude_plugin::offer(plugin, claude, identity, asked);
     } else {
-        let _ = std::fs::remove_dir_all(plugin);
+        claude_plugin::withdraw(plugin);
     }
+    matches!(status, Ok(Ok(_)))
 }
 
-fn publish(plugin: &Path) -> io::Result<()> {
-    for (file, content) in [
-        (".claude-plugin/plugin.json", MANIFEST),
-        ("hooks/hooks.json", HOOKS),
-    ] {
-        let file = plugin.join(file);
-        if std::fs::read(&file).is_ok_and(|old| old == content.as_bytes()) {
-            continue;
-        }
-        splitty_core::config::write_private_file(&file, content.as_bytes())?;
-    }
-    Ok(())
+/// Released when the file is dropped, also by a crash.
+async fn turn(plugin: &Path) -> Option<std::fs::File> {
+    let path = plugin.with_extension("lock");
+    let lock = tokio::task::spawn_blocking(move || {
+        splitty_core::config::ensure_private_dir(path.parent()?).ok()?;
+        let file = std::fs::File::create(path).ok()?;
+        file.lock().ok()?;
+        Some(file)
+    });
+    lock.await.ok()?
 }

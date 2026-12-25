@@ -4,9 +4,8 @@
 //! It processes all effects in order, collecting errors without aborting early.
 
 mod agents;
-mod claude_plugin;
-pub use agents::{agent_path, installed_agent_path, installed_agents};
-pub use claude_plugin::claude_plugin_dir;
+pub mod claude_plugin;
+pub use agents::{agent_path, find_agent, installed_agent_path, installed_agents};
 use std::sync::Arc;
 
 use crate::config::HomeConfig;

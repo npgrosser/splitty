@@ -6,114 +6,169 @@ use std::slice;
 
 const CLAUDE: &str = "a08d586d-bfda-57f4-b650-d812b66cf95f";
 
-/// A record of Claude Code, some seconds after now.
-fn recorded(id: &str, text: &str, seconds: i64) -> Entry {
+/// A text of Claude Code in the history.
+fn recorded(id: &str, turn: Option<&str>, text: &str) -> Entry {
     let session = Address::new("claude", CLAUDE).unwrap();
     let author = Author::new(AuthorKind::Assistant, true);
     let mut entry = Entry::new(id, session, author, text);
     entry.role = Some(ConversationRole::Assistant);
-    let at = OffsetDateTime::now_utc() + time::Duration::seconds(seconds);
-    entry.at = Some(at.format(&Rfc3339).unwrap());
+    entry.turn_id = turn.map(str::to_owned);
     entry
 }
 
-fn prompt(text: &str, seconds: i64) -> Entry {
-    let mut entry = recorded("prompt", text, seconds);
+fn prompt(turn: Option<&str>) -> Entry {
+    let mut entry = recorded("prompt", turn, "Go on");
     entry.role = Some(ConversationRole::User);
     entry
 }
 
-fn message(id: &str, pieces: &[(u64, &str)], ended: bool) -> Message {
-    let mut message = Message::new(id);
+/// A message of the turn "t".
+fn message(id: &str, pieces: &[(u64, &str)]) -> Message {
+    let mut message = Message::new(id, Some("t"));
     for (position, text) in pieces {
         message.piece(*position, (*text).into());
     }
-    message.ended = ended;
     message
 }
 
-/// The texts on display, with a mark where the beginning is missing.
-fn shown(messages: &[Message], entries: &[Entry]) -> Vec<String> {
-    let writing = unrecorded(messages, entries, true);
+/// The text on display, with a mark where the beginning is missing.
+fn shown(message: &Message, entries: &[Entry]) -> String {
+    let writing = message.unrecorded(entries);
     let mark = |w: Writing| format!("{}{}", if w.cut { "…" } else { "" }, w.text);
-    writing.into_iter().map(mark).collect()
+    writing.map(mark).unwrap_or_default()
 }
 
 #[test]
 fn pieces_come_in_any_order_and_a_gap_holds_back_what_follows() {
-    let text = |pieces| message("m", pieces, false).text();
+    let text = |pieces| message("m", pieces).text();
     let whole = ("one\ntwo\nthree".to_owned(), false);
     assert_eq!(text(&[(0, "one\n"), (2, "three"), (1, "two\n")]), whole);
     assert_eq!(text(&[(0, "one\n"), (2, "three")]).0, "one\n");
-    // Another host may hand over the same piece again.
-    assert_eq!(text(&[(0, "one\n"), (0, "one\n")]).0, "one\n");
     let late = ("two\nthree".to_owned(), true);
     assert_eq!(text(&[(1, "two\n"), (2, "three")]), late);
-    // A text without end stops where the memory for it does.
-    let large = "x".repeat(MAX_TEXT / 2 + 1);
-    assert_eq!(text(&[(0, &large), (1, &large)]).0.len(), large.len());
+}
+
+#[test]
+fn a_message_ends_at_the_first_text_that_does_not_fit() {
+    let half = "x".repeat(MAX_TEXT / 2);
+    let mut pieces = message("m", &[]);
+    // Another host may hand over the same piece again.
+    for _ in 0..3 {
+        pieces.piece(0, half.clone());
+    }
+    let mut appended = pieces.clone();
+    for text in [&half[1..], "é", "!"] {
+        pieces.piece(pieces.pieces.len() as u64, text.into());
+        appended.append(text.into());
+    }
+    for message in [pieces, appended] {
+        assert!(message.text().0 == "x".repeat(MAX_TEXT - 1));
+    }
+    let mut many = message("m", &[]);
+    (0..2 * MAX_PIECES as u64).for_each(|position| many.piece(position, String::new()));
+    assert_eq!(many.pieces.len(), MAX_PIECES);
+    // What an adapter sends in small parts is not limited in their number.
+    let mut words = message("m", &[(0, "")]);
+    (0..2 * MAX_PIECES).for_each(|_| words.append("word ".into()));
+    assert_eq!(words.text().0.len(), 10 * MAX_PIECES);
 }
 
 #[test]
 fn the_record_takes_the_place_of_the_text() {
-    let first = |ended| message("a", &[(0, "Let me look.\n"), (1, "Now.")], ended);
-    let nothing: [&str; 0] = [];
-    assert_eq!(shown(&[first(false)], &[]), ["Let me look.\nNow."]);
-    let record = recorded("r1", "Let me look.\nNow.", 0);
-    assert_eq!(shown(&[first(true)], slice::from_ref(&record)), nothing);
+    let t = Some("t");
+    let one = message("a", &[(0, "Let me look.\n"), (1, "Now.")]);
+    let words = "Let me look.\nNow.";
+    assert_eq!(shown(&one, &[]), words);
+    assert_eq!(shown(&one, &[prompt(t)]), words);
+    let record = recorded("r1", t, words);
+    assert_eq!(shown(&one, &[prompt(t), record.clone()]), "");
+    // A prompt that waited for its turn is recorded without one, and so is
+    // what follows it.
+    let waited = [prompt(t), prompt(None), recorded("r1", None, words)];
+    assert_eq!(shown(&one, &waited), "");
     // The record of an interrupted answer has words that were never displayed.
-    let ahead = recorded("r1", "Let me look.\nNow. And th", 0);
-    assert_eq!(shown(&[first(false)], &[ahead]), nothing);
-    // The same words of an earlier turn stand for themselves.
-    let old = recorded("r0", "Let me look.\nNow.", -60);
-    assert_eq!(shown(&[first(false)], &[old]).len(), 1);
-    // Each record stands for one message only.
+    let ahead = recorded("r1", t, "Let me look.\nNow. And th");
+    assert_eq!(shown(&one, &[prompt(t), ahead]), "");
+    // The same words of an earlier turn stand for themselves, however short
+    // the time between them.
+    let earlier = [recorded("r0", Some("s"), words), prompt(t)];
+    assert_eq!(shown(&one, &earlier), words);
+    let longer = message("b", &[(0, "OK\n"), (1, "Next")]);
     let again = [
-        first(true),
-        message("b", &[(0, "Let me look.\nNow.")], true),
+        recorded("r0", Some("s"), "OK"),
+        prompt(t),
+        recorded("r1", t, "OK"),
+        recorded("r2", t, "OK\nNext"),
     ];
-    assert_eq!(shown(&again, slice::from_ref(&record)).len(), 1);
+    assert_eq!(shown(&longer, &again[..2]), "OK\nNext");
+    assert_eq!(shown(&longer, &again), "");
     // Claude Code hands two blocks of one message over without a break.
-    let blocks = message("c", &[(0, "One.\n"), (1, "Two.Three.\n"), (2, "Fo")], false);
-    let one = recorded("r2", "One.\nTwo.", 0);
-    assert_eq!(
-        shown(slice::from_ref(&blocks), slice::from_ref(&one)),
-        ["Three.\nFo"]
-    );
-    let two = recorded("r3", "Three.\nFour.", 0);
-    assert_eq!(shown(&[blocks], &[one, two]), nothing);
-    // A host that came late knows the end only.
-    let late = |ended| message("d", &[(3, "Some lines.\n"), (4, "The end.")], ended);
-    assert_eq!(shown(&[late(false)], &[]), ["…Some lines.\nThe end."]);
-    let whole = recorded("r4", "A start.\nSome lines.\nThe end.", 0);
-    assert_eq!(shown(&[late(true)], &[whole]), nothing);
+    let blocks = message("c", &[(0, "One.\n"), (1, "Two.Three.\n"), (2, "Fo")]);
+    let records = [
+        recorded("r2", t, "One.\nTwo."),
+        recorded("r3", t, "Three.\nFour."),
+    ];
+    assert_eq!(shown(&blocks, &records[..1]), "Three.\nFo");
+    assert_eq!(shown(&blocks, &records), "");
+    let code = message("e", &[(0, "    let x;\n")]);
+    assert_eq!(shown(&code, &[]), "    let x;\n");
+    // A host that came late knows the end only, here of the first block.
+    let late = message("d", &[(3, "Two.Three.\n"), (4, "Four.")]);
+    assert_eq!(shown(&late, &[]), "…Two.Three.\nFour.");
+    assert_eq!(shown(&late, &records[..1]), "Three.\nFour.");
+    assert_eq!(shown(&late, &records), "");
 }
 
 #[test]
-fn a_text_without_a_record_leaves_when_something_follows() {
-    let broken = message("a", &[(0, "One line.\n")], false);
-    let again = message("b", &[(0, "One line.\n"), (1, "Two.")], false);
-    assert_eq!(shown(&[broken.clone(), again], &[]), ["One line.\nTwo."]);
-    // Another prompt can wait in the history while the agent still writes.
-    let next = [prompt("Go on", 5)];
-    assert_eq!(shown(slice::from_ref(&broken), &next), ["One line.\n"]);
-    assert!(unrecorded(&[broken], &next, false).is_empty());
-    let interrupted = message("a", &[(0, "One line.\n")], true);
-    assert_eq!(shown(slice::from_ref(&interrupted), &[]).len(), 1);
-    assert!(shown(&[interrupted], &next).is_empty());
-    // Codex and OpenCode name the message in their history.
-    let mut entry = recorded("a", "Other words", 0);
-    entry.session = Address::new("codex", CLAUDE).unwrap();
-    let named = |entry: &Entry| {
-        shown(
-            &[message("a", &[(0, "Text")], true)],
-            slice::from_ref(entry),
-        )
+fn a_text_without_a_record_leaves_with_the_next_turn_or_message() {
+    // Codex names the message in its history, but never records this one.
+    let codex = |mut entry: Entry| {
+        entry.session = Address::new("codex", CLAUDE).unwrap();
+        entry
     };
-    assert!(named(&entry).is_empty());
-    entry.id = "b".into();
-    entry.text = "Text".into();
-    assert_eq!(named(&entry), ["Text"]);
+    let t = Some("t");
+    let broken = message("a", &[(0, "Partial reply")]);
+    assert_eq!(shown(&broken, &[codex(prompt(t))]), "Partial reply");
+    let mut history = vec![codex(prompt(t)), codex(prompt(Some("u")))];
+    assert_eq!(shown(&broken, &history), "", "at once, without a clock");
+    // Its turn is no longer on the page.
+    let mut later = history.pop().unwrap();
+    later.at = Some("2099-01-01T00:00:00Z".into());
+    assert_eq!(shown(&broken, slice::from_ref(&later)), "");
+    later.at = Some("2001-01-01T00:00:00Z".into());
+    assert_eq!(shown(&broken, slice::from_ref(&later)), "Partial reply");
+    // The next message has begun before the history knows of it.
+    let writing = unrecorded(&[broken.clone(), message("b", &[(0, "Fresh")])], &history);
+    let texts = writing.into_iter().map(|writing| writing.text);
+    assert_eq!(texts.collect::<Vec<_>>(), ["Fresh"]);
+    let entry = |id: &str| codex(recorded(id, t, "Partial reply"));
+    assert_eq!(shown(&broken, &[entry("a")]), "");
+    assert_eq!(shown(&broken, &[entry("other")]), "Partial reply");
+}
+
+#[test]
+fn sessions_without_a_chat_are_let_go() {
+    let store = Store::default();
+    let session = |backend, n| Address::new(backend, &format!("s{n}")).unwrap();
+    let kept = || store.sessions.lock().unwrap().len();
+    for n in 0..100 {
+        drop(store.follow(&session("codex", n)));
+        store.step(
+            &session("codex", n),
+            LiveText::new("m", LiveStep::Began("Text".into())),
+        );
+        drop(store.follow(&session("claude", n)));
+    }
+    assert_eq!(kept(), 1);
+    // The hooks of Claude Code report without a chat, too.
+    let open = store.follow(&session("claude", 0));
+    for n in 0..100 {
+        store.message(&session("claude", n), "m", None, |message| {
+            message.piece(0, "a".into())
+        });
+    }
+    assert_eq!(kept(), MAX_SESSIONS);
+    assert_eq!(open.borrow().len(), 1, "a chat keeps its session");
 }
 
 fn host(fake: &FakeBackend) -> Arc<Host> {
@@ -171,7 +226,7 @@ impl Chat {
 
 fn hook(index: u64, last: bool, delta: &str) -> Vec<u8> {
     let piece = json!({"session_id":CLAUDE,"transcript_path":"/x","cwd":"/","hook_event_name":"MessageDisplay",
-        "turn_id":"t","message_id":"m","index":index,"final":last,"delta":delta});
+        "prompt_id":"t","message_id":"m","index":index,"final":last,"delta":delta});
     serde_json::to_vec(&piece).unwrap()
 }
 
@@ -189,6 +244,12 @@ async fn an_answer_of_claude_code_grows_in_the_chat_until_it_is_recorded() {
         use std::os::unix::fs::PermissionsExt;
         path.metadata().unwrap().permissions().mode() & 0o777
     };
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&sockets, &link).unwrap();
+    assert!(
+        claude::bind(&link).is_err(),
+        "a link leads to another folder"
+    );
     let own = splitty_core::keeper::dir::sockets(&sockets);
     assert_eq!((mode(&sockets), mode(&own[0])), (0o700, 0o600));
     let store = host.writing.clone();
@@ -217,7 +278,7 @@ async fn an_answer_of_claude_code_grows_in_the_chat_until_it_is_recorded() {
     another.piece(&hook(2, false, "Three.\n"));
     claude::learn(&sockets, std::path::Path::new("/own"), &another).await;
     let messages = another.follow(&session.address).borrow().clone();
-    assert_eq!(shown(&messages, &[]), ["One.\nTwo.\nThree.\n"]);
+    assert_eq!(shown(&messages[0], &[]), "One.\nTwo.\nThree.\n");
     // The terminal is in front for a while.
     let (resume, paused) = oneshot::channel();
     chat.requests.send(Request::Suspend(paused)).await.unwrap();
@@ -226,7 +287,7 @@ async fn an_answer_of_claude_code_grows_in_the_chat_until_it_is_recorded() {
     chat.until(|frame| frame.resume_sequence == Some(1)).await;
     chat.writes("One.\nTwo.\nThree.\n").await;
     // The record and the end of the text change places in one update.
-    fake.push(recorded("r", "One.\nTwo.\nThree.\nEnd.", 0));
+    fake.push(recorded("r", Some("t"), "One.\nTwo.\nThree.\nEnd."));
     hand_over(hook(3, true, "End.")).await;
     let mut seen = Vec::new();
     chat.until(|frame| {
@@ -241,6 +302,30 @@ async fn an_answer_of_claude_code_grows_in_the_chat_until_it_is_recorded() {
     service.abort();
     drop(socket);
     assert!(splitty_core::keeper::dir::sockets(&sockets).is_empty());
+}
+
+#[tokio::test]
+async fn a_host_that_hangs_does_not_hold_up_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = tokio::net::UnixSocket::new_stream().unwrap();
+    let path = dir.path().join("hangs.sock");
+    hangs.bind(&path).unwrap();
+    let _hangs = hangs.listen(1).unwrap();
+    let mut waiting = Vec::new();
+    while let Ok(stream) = tokio::net::UnixStream::connect(&path).await {
+        waiting.push(stream);
+    }
+    let own = dir.path().to_owned();
+    let start = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(async {
+            let (listener, socket) = claude::bind(&own).unwrap();
+            claude::learn(&own, std::path::Path::new("/own"), &Store::default()).await;
+            drop((listener, socket));
+        });
+    });
+    let start = tokio::time::timeout(Duration::from_secs(5), start).await;
+    drop(waiting);
+    start.expect("in time").unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -266,7 +351,7 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
     let again = fake.write_live();
     drop(text);
     step(&again, LiveStep::Text(" five".into())).await;
-    assert!(one.writes("five").await.writing[0].cut);
+    assert!(one.writes(" five").await.writing[0].cut);
     step(&again, LiveStep::Ended).await;
     let mut entry = Entry::new(
         "m",
@@ -280,15 +365,24 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
         let frame = chat.until(|frame| frame.entries.len() == 1).await;
         assert!(frame.writing.is_empty());
     }
-    // Nobody looks any more.
-    drop((one, two));
+    // Nobody looks any more: one is closed, the other out of sight.
+    drop(two);
+    let (resume, paused) = oneshot::channel();
+    one.requests.send(Request::Suspend(paused)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(60), again.closed())
         .await
         .unwrap();
+    // Back in sight.
+    let text = fake.write_live();
+    resume.send(()).unwrap();
+    text.send(LiveText::new("n", LiveStep::Began("More".into())))
+        .await
+        .unwrap();
+    one.writes("More").await;
 }
 
 #[tokio::test]
-async fn the_plugin_is_there_while_claude_code_accepts_it() {
+async fn the_plugin_is_offered_while_the_installed_claude_code_accepts_it() {
     let dir = tempfile::tempdir().unwrap();
     let plugin = dir.path().join("claude-plugin");
     let claude = stand_in(
@@ -299,19 +393,16 @@ async fn the_plugin_is_there_while_claude_code_accepts_it() {
     let there = || plugin.join("hooks/hooks.json").is_file();
     // A policy forbids plugins that it does not know.
     answer("1");
-    claude::ask(&claude, &plugin).await;
+    assert!(claude::ask(Some(&claude), &plugin).await);
     let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
     assert_eq!(asked, format!("agents --json {}\n", plugin.display()));
     assert!(!there());
-    answer("0");
-    claude::ask(&claude, &plugin).await;
-    assert!(there() && plugin.join(".claude-plugin/plugin.json").is_file());
-    // Claude Code is gone for a moment, for example during an update.
-    claude::ask(&dir.path().join("nothing"), &plugin).await;
-    assert!(there());
-    // A file of an earlier version of Splitty.
-    std::fs::write(plugin.join("hooks/hooks.json"), "{}").unwrap();
-    claude::ask(&claude, &plugin).await;
+    let accepted = async || {
+        answer("0");
+        assert!(claude::ask(Some(&claude), &plugin).await);
+        assert!(there());
+    };
+    accepted().await;
     let hooks = std::fs::read(plugin.join("hooks/hooks.json")).unwrap();
     let hooks: serde_json::Value = serde_json::from_slice(&hooks).unwrap();
     let hooks = hooks["hooks"].as_object().unwrap();
@@ -319,7 +410,38 @@ async fn the_plugin_is_there_while_claude_code_accepts_it() {
     // could open a dialog at the start.
     assert_eq!(hooks.keys().collect::<Vec<_>>(), ["MessageDisplay"]);
     answer("1");
-    claude::ask(&claude, &plugin).await;
+    assert!(claude::ask(Some(&claude), &plugin).await);
+    assert!(!plugin.exists());
+    accepted().await;
+    // Claude Code is not installed any more.
+    assert!(claude::ask(None, &plugin).await);
+    assert!(!plugin.exists());
+    accepted().await;
+    // It cannot be asked, so nobody knows.
+    let broken = dir.path().join("broken");
+    std::fs::write(&broken, "").unwrap();
+    assert!(!claude::ask(Some(&broken), &plugin).await);
+    assert!(!plugin.exists());
+}
+
+#[tokio::test]
+async fn a_late_yes_does_not_undo_a_newer_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("claude-plugin");
+    let host = |name: &str, script: &str| {
+        let home = dir.path().join(name);
+        std::fs::create_dir(&home).unwrap();
+        stand_in(&home, script)
+    };
+    let slow = host("slow", r#"touch "$here/../asked"; sleep 0.5; exit 0"#);
+    let refuses = host("refuses", "exit 1");
+    let later = async {
+        while !dir.path().join("asked").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        claude::ask(Some(&refuses), &plugin).await;
+    };
+    tokio::join!(claude::ask(Some(&slow), &plugin), later);
     assert!(!plugin.exists());
 }
 
@@ -340,8 +462,11 @@ async fn opencode_streams_the_texts_of_its_messages() {
         format!("data: {}\n\n", json!({"type":kind,"data":data}))
     };
     let delta = |text: &str| json!({"delta":text,"ordinal":0});
+    // Joined in the middle of a message, after its first text.
+    let joined = json!({"assistantMessageID":"msg_0","ordinal":1});
     let events = [
         event("ses_other", "session.text.delta", delta("not here")),
+        event(SESSION, "session.text.started", joined),
         event(SESSION, "session.text.started", json!({"ordinal":0})),
         event(SESSION, "session.text.delta", delta("One\ntwo")),
         event(SESSION, "session.text.ended", json!({"text":"One\ntwo"})),
@@ -377,6 +502,7 @@ async fn opencode_streams_the_texts_of_its_messages() {
     let session = session("opencode", SESSION);
     let mut steps = backend.live_text(&session).await.unwrap();
     let text = |text: &str| LiveStep::Text(text.into());
+    assert!(steps.recv().await.unwrap() == LiveText::new("msg_0", text("")));
     // As the history joins the texts of a message.
     for step in [
         LiveStep::Began(String::new()),

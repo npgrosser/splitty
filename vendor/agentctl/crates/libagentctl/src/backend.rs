@@ -340,6 +340,8 @@ pub struct NativeModels {
 pub struct LiveText {
     /// Native entry ID.
     pub message: String,
+    /// `Entry::turn_id` of the entries of its turn, where the service says it.
+    pub turn: Option<String>,
     /// What happened to it.
     pub step: LiveStep,
 }
@@ -348,8 +350,15 @@ impl LiveText {
     pub fn new(message: &str, step: LiveStep) -> Self {
         Self {
             message: message.to_owned(),
+            turn: None,
             step,
         }
+    }
+    /// Name the turn of the message.
+    #[must_use]
+    pub fn in_turn(mut self, turn: Option<&str>) -> Self {
+        self.turn = turn.map(str::to_owned);
+        self
     }
 }
 // Never the text: a debug line could end in a log.

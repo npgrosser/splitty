@@ -135,7 +135,7 @@ impl Sandbox {
         let cmd = self.isolate(&mut cmd).stdin(Stdio::piped());
         let mut child = cmd.spawn().expect("run splitty");
         let piece = serde_json::json!({"session_id":"a08d586d-bfda-57f4-b650-d812b66cf95f",
-            "hook_event_name":"MessageDisplay","message_id":"m","index":index,"final":false,"delta":text});
+            "hook_event_name":"MessageDisplay","prompt_id":"t","message_id":"m","index":index,"final":false,"delta":text});
         let input = child.stdin.take().expect("its input");
         serde_json::to_writer(input, &piece).unwrap();
         assert!(child.wait().unwrap().success());

@@ -1,20 +1,154 @@
-//! Names Splitty's plugin for Claude Code to new terminals. The agent host puts
-//! the plugin there while Claude Code accepts it.
+//! Splitty's plugin for Claude Code. The agent host offers it while Claude Code
+//! accepts it, and new terminals name it.
+//!
+//! With a policy against such plugins Claude Code does not start while the
+//! variable has a value. So an offer needs a recent yes of the program that is
+//! installed now. Without a renewal it ends by itself.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 const VARIABLE: &str = "CLAUDE_CODE_PLUGIN_DIRS";
+const FILES: [(&str, &str, &str); 2] = [
+    (
+        ".claude-plugin",
+        "plugin.json",
+        include_str!("claude-plugin/plugin.json"),
+    ),
+    (
+        "hooks",
+        "hooks.json",
+        include_str!("claude-plugin/hooks.json"),
+    ),
+];
+/// Claude Code reads a policy again after the same time.
+pub const RENEWAL: Duration = Duration::from_secs(30 * 60);
+/// Two renewals and some time for the answers.
+const VALID: Duration = Duration::from_secs(65 * 60);
 
-pub fn claude_plugin_dir() -> PathBuf {
+/// Stands beside the folder, which holds nothing but the plugin.
+#[derive(Serialize, Deserialize)]
+struct Offer {
+    asked: u64,
+    program: PathBuf,
+    identity: String,
+}
+
+pub fn folder() -> PathBuf {
     crate::config::run_dir().join("claude-plugin")
+}
+
+/// Changes with every update of the program.
+pub fn identity(program: &Path) -> Option<String> {
+    let file = fs::canonicalize(program).ok()?;
+    let meta = file.metadata().ok()?;
+    let changed = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!(
+        "{} {} {}",
+        file.display(),
+        meta.len(),
+        changed.as_nanos()
+    ))
+}
+
+fn seconds(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).map_or(0, |at| at.as_secs())
+}
+
+/// `program` has accepted the plugin, which was asked at this time.
+pub fn offer(plugin: &Path, program: &Path, identity: String, asked: SystemTime) {
+    let offer = Offer {
+        asked: seconds(asked),
+        program: program.to_owned(),
+        identity,
+    };
+    let publish = || -> io::Result<()> {
+        if !real_folders(plugin) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        for (folder, file, content) in FILES {
+            let file = plugin.join(folder).join(file);
+            crate::config::write_private_file(&file, content.as_bytes())?;
+        }
+        crate::config::write_private_file(&stamp(plugin), &serde_json::to_vec(&offer)?)
+    };
+    if publish().is_err() {
+        withdraw(plugin);
+    }
+}
+
+/// Removes only what Splitty wrote.
+pub fn withdraw(plugin: &Path) {
+    let _ = fs::remove_file(stamp(plugin));
+    if !real_folders(plugin) {
+        return;
+    }
+    for (folder, file, content) in FILES {
+        let folder = plugin.join(folder);
+        let file = folder.join(file);
+        if is_file_with(&file, content) {
+            let _ = fs::remove_file(file);
+        }
+        // Fails while something else is there.
+        let _ = fs::remove_dir(folder);
+    }
+    let _ = fs::remove_dir(plugin);
+}
+
+fn stamp(plugin: &Path) -> PathBuf {
+    plugin.with_extension("json")
+}
+
+/// No link leads out of the folder, as far as it exists.
+fn real_folders(plugin: &Path) -> bool {
+    let folders = FILES.map(|(folder, ..)| plugin.join(folder));
+    let mut all = folders.iter().map(PathBuf::as_path).chain([plugin]);
+    all.all(|folder| match folder.symlink_metadata() {
+        Ok(meta) => meta.is_dir(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    })
+}
+
+fn is_file_with(file: &Path, content: &str) -> bool {
+    file.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && fs::read(file).is_ok_and(|found| found == content.as_bytes())
+}
+
+fn holds_only(folder: &Path, expected: &[&str]) -> bool {
+    let names = |entries: fs::ReadDir| {
+        let names = entries.map(|entry| Ok(entry?.file_name()));
+        names.collect::<io::Result<BTreeSet<_>>>()
+    };
+    let expected = expected.iter().map(|name| (*name).into()).collect();
+    fs::read_dir(folder).and_then(names).ok() == Some(expected)
+}
+
+/// Whether the installed Claude Code has accepted the plugin a short time ago,
+/// and nothing else is in its folder.
+fn offered(plugin: &Path, now: SystemTime) -> bool {
+    let offer = fs::read(stamp(plugin)).ok();
+    let Some(offer) = offer.and_then(|offer| serde_json::from_slice::<Offer>(&offer).ok()) else {
+        return false;
+    };
+    seconds(now).abs_diff(offer.asked) <= VALID.as_secs()
+        && identity(&offer.program) == Some(offer.identity)
+        && real_folders(plugin)
+        && holds_only(plugin, &FILES.map(|(folder, ..)| folder))
+        && FILES.iter().all(|(folder, file, content)| {
+            let folder = plugin.join(folder);
+            holds_only(&folder, &[file]) && is_file_with(&folder.join(file), content)
+        })
 }
 
 /// The variable for a new terminal, if it differs from what the terminal
 /// inherits. `agents` is the setting for the integration of agents.
 pub(super) fn variable(agents: bool) -> Option<String> {
     let inherited = std::env::var_os(VARIABLE);
-    let plugin = claude_plugin_dir();
-    let offered = agents && plugin.join("hooks/hooks.json").is_file();
+    let plugin = folder();
+    let offered = agents && offered(&plugin, SystemTime::now());
     let value = value(inherited.as_deref(), &plugin, offered)?;
     Some(format!("{VARIABLE}={value}"))
 }
@@ -23,6 +157,7 @@ pub(super) fn variable(agents: bool) -> Option<String> {
 /// Splitty can have started this process, so the plugin can be there already,
 /// even if Claude Code no longer accepts it.
 fn value(inherited: Option<&OsStr>, plugin: &Path, offered: bool) -> Option<String> {
+    let inherited = inherited.filter(|value| !value.is_empty());
     let folders = inherited.map(std::env::split_paths).into_iter().flatten();
     let (own, mut folders): (Vec<_>, Vec<_>) = folders.partition(|folder| folder == plugin);
     if offered != own.is_empty() {
@@ -34,7 +169,7 @@ fn value(inherited: Option<&OsStr>, plugin: &Path, offered: bool) -> Option<Stri
     value.into_string().ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -54,5 +189,77 @@ mod tests {
         // Claude Code accepts it no longer.
         assert_eq!(value(Some(&both), false).unwrap(), users);
         assert_eq!(value(Some("/run/claude-plugin"), false).unwrap(), "");
+        // Then a terminal inherits the empty value.
+        assert_eq!(value(Some(""), true).unwrap(), "/run/claude-plugin");
+        assert_eq!(value(Some(""), false), None);
+    }
+
+    /// A folder for the plugin and a program that has accepted it just now.
+    fn accepted() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let (plugin, program) = (dir.path().join("claude-plugin"), dir.path().join("claude"));
+        fs::write(&program, "one").unwrap();
+        accept(&plugin, &program, SystemTime::now());
+        assert!(offered(&plugin, SystemTime::now()));
+        (dir, plugin, program)
+    }
+
+    fn accept(plugin: &Path, program: &Path, asked: SystemTime) {
+        let identity = identity(program).unwrap();
+        offer(plugin, program, identity, asked);
+    }
+
+    #[test]
+    fn an_offer_needs_a_recent_yes_of_the_installed_program() {
+        let (_dir, plugin, program) = accepted();
+        let now = SystemTime::now();
+        let minutes = |minutes: u64| Duration::from_secs(60 * minutes);
+        assert!(offered(&plugin, now + minutes(60)));
+        assert!(
+            !offered(&plugin, now + minutes(70)),
+            "nobody has renewed it"
+        );
+        assert!(!offered(&plugin, now - minutes(70)), "the clock was wrong");
+        fs::write(&program, "another version").unwrap();
+        assert!(!offered(&plugin, now));
+        accept(&plugin, &program, now);
+        assert!(offered(&plugin, now));
+        fs::remove_file(&program).unwrap();
+        assert!(!offered(&plugin, now));
+        // An older Splitty had no more than the folder.
+        fs::write(&program, "one").unwrap();
+        accept(&plugin, &program, now);
+        fs::remove_file(stamp(&plugin)).unwrap();
+        assert!(!offered(&plugin, now));
+    }
+
+    #[test]
+    fn the_folder_is_named_only_as_splitty_wrote_it_and_nothing_else_is_removed() {
+        let (dir, plugin, program) = accepted();
+        let now = SystemTime::now();
+        let hooks = plugin.join("hooks/hooks.json");
+        // A changed file, for example of another version, is written again.
+        fs::write(&hooks, "{}").unwrap();
+        assert!(!offered(&plugin, now));
+        accept(&plugin, &program, now);
+        assert!(offered(&plugin, now));
+        for other in [plugin.join("notes"), plugin.join("hooks/notes")] {
+            fs::write(&other, "mine").unwrap();
+            assert!(!offered(&plugin, now));
+            withdraw(&plugin);
+            assert_eq!(fs::read(&other).unwrap(), b"mine");
+            assert!(!hooks.exists());
+            fs::remove_file(&other).unwrap();
+            accept(&plugin, &program, now);
+        }
+        withdraw(&plugin);
+        assert!(!plugin.exists());
+        // A link leads to a folder that is not ours.
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &plugin).unwrap();
+        accept(&plugin, &program, now);
+        assert!(!offered(&plugin, now));
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
     }
 }

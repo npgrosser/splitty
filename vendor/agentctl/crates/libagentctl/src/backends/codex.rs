@@ -1337,7 +1337,7 @@ fn live_text(
     if notification_thread_id(params) != Some(id) {
         return None;
     }
-    let text = live_step(method, params, last)?;
+    let text = live_step(method, params, last)?.in_turn(params["turnId"].as_str());
     *last = (text.step != LiveStep::Ended).then(|| text.message.clone());
     Some(text)
 }
@@ -1950,12 +1950,12 @@ mod context_tests {
         });
         let thread = |status: &str| json!({"id":ID,"status":{"type":status}});
         let session = normalize(&thread("active")).unwrap();
-        let item = |method: &str, thread: &str, kind: &str| json!({"method":method,"params":{"threadId":thread,"item":{"type":kind,"id":"m1","text":""}}});
-        let delta = |thread: &str, text: &str| json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"itemId":"m1","delta":text}});
+        let item = |method: &str, thread: &str, kind: &str| json!({"method":method,"params":{"threadId":thread,"turnId":"t1","item":{"type":kind,"id":"m1","text":""}}});
+        let delta = |thread: &str, text: &str| json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":"t1","itemId":"m1","delta":text}});
         let notifications = [
             item("item/started", OTHER, "agentMessage"),
             item("item/started", ID, "userMessage"),
-            json!({"method":"item/started","params":{"threadId":ID,"item":{"type":"agentMessage","id":"m1","text":"Up to now: "}}}),
+            json!({"method":"item/started","params":{"threadId":ID,"turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"Up to now: "}}}),
             delta(OTHER, "not here"),
             delta(ID, "One "),
             json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":ID}}),
@@ -2008,10 +2008,12 @@ mod context_tests {
             LiveStep::Text("two".into()),
             LiveStep::Ended,
             LiveStep::Began("".into()),
-            LiveStep::Ended,
         ] {
-            assert!(steps.recv().await.unwrap() == LiveText::new("m1", step));
+            let expected = LiveText::new("m1", step).in_turn(Some("t1"));
+            assert!(steps.recv().await.unwrap() == expected);
         }
+        // The end of the turn names it elsewhere. The message is known by then.
+        assert!(steps.recv().await.unwrap() == LiveText::new("m1", LiveStep::Ended));
         // The connection ends with its reader.
         drop(steps);
         server.await.unwrap();

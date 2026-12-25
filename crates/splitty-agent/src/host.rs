@@ -885,10 +885,11 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
             request=client.requests.recv()=>match request {
                 None=>break,
                 Some(Request::Suspend(resume))=>{
-                    // Suspended panels must not poll for history. Its pictures
-                    // can be read again.
+                    // Suspended panels must not poll for history or follow the
+                    // agent. Pictures and text can be read again.
                     drop(events);
                     hints = None;
+                    feed = None;
                     shelf = images::Shelf::default();
                     tokio::select!{
                         _=client.frames.closed()=>return,

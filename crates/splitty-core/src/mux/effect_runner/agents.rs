@@ -76,6 +76,15 @@ fn installed() -> &'static [(AgentCli, PathBuf)] {
     })
 }
 
+/// As installed now. A program can come and go while this process runs.
+pub fn find_agent(cli: AgentCli) -> Option<PathBuf> {
+    let found = discover(&own_search_paths()).into_iter();
+    found
+        .filter(|(found, _)| *found == cli)
+        .map(|(_, path)| path)
+        .next()
+}
+
 /// The observer and launcher must agree even when WSL starts without a login shell.
 pub fn installed_agent_path(cli: AgentCli) -> Option<&'static Path> {
     installed()
