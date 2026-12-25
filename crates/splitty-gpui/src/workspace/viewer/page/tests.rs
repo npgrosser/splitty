@@ -1,6 +1,6 @@
 //! Page panes in a window, with an engine that only notes what it is told.
 use super::{Welcome, LONGEST_WAIT};
-use crate::web_view::{fake::Document, Go, PageEvent, PageState};
+use crate::web_view::{fake::Document, Go, PageEvent, PageState, FIRST_LOOK};
 use crate::workspace::{
     chrome::view_tests::{click, with_view},
     command_tests::{model, no_floats, setup, side_by_side},
@@ -384,6 +384,37 @@ fn a_page_asks_a_server_that_does_not_answer_again() {
         pane.draw();
         assert_eq!(pane.engine().steps.borrow().len(), 2);
     });
+}
+
+/// The first page is covered until it `goes_on`, and later ones are not.
+fn first_page(goes_on: impl Fn(&mut Pane, PageState)) {
+    const COVER: &str = "web-view-cover";
+    let loading = |is_loading| PageState {
+        is_loading,
+        ..state(SHOP, "shop")
+    };
+    with_page(None, SHOP, |pane| {
+        assert!(pane.is_shown(COVER));
+        for is_first in [true, false] {
+            pane.engine().change(loading(true));
+            pane.engine().show();
+            pane.draw();
+            assert_eq!(pane.is_shown(COVER), is_first);
+            goes_on(pane, loading(false));
+            pane.draw();
+            assert!(!pane.is_shown(COVER));
+        }
+    });
+}
+
+#[test]
+fn the_first_page_appears_once_it_has_loaded() {
+    first_page(|pane, loaded| pane.engine().change(loaded));
+}
+
+#[test]
+fn a_first_page_that_loads_for_long_appears_before() {
+    first_page(|pane, _| pane.window.executor().advance_clock(FIRST_LOOK));
 }
 
 /// page-panes, Opening A Page: the user's own address needs no further word.

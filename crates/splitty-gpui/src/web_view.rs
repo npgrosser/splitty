@@ -20,7 +20,7 @@ use splitty_client_core::{
     keymap::{Category, Chord, Command},
     pages::Home,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 #[cfg(all(test, feature = "ui-test-support"))]
@@ -183,6 +183,10 @@ const CONTEXT: &str = "WebView";
 /// every other key stays with the document.
 pub(crate) const DISMISSIBLE: &str = "Dismissible";
 
+/// How long the first page stays covered at most once its content arrives. The
+/// styles of a dev server come with its scripts, and until then a page is white.
+pub(crate) const FIRST_LOOK: Duration = Duration::from_millis(400);
+
 enum State {
     Starting,
     Running {
@@ -190,6 +194,8 @@ enum State {
         view: NativeView,
         /// Whether there is something to show.
         ready: bool,
+        /// Uncovers a page that has not finished loading in time.
+        soon: Option<Task<()>>,
     },
     Failed(SharedString),
 }
@@ -256,6 +262,7 @@ impl WebView {
                             page,
                             view,
                             ready: false,
+                            soon: None,
                         }
                     }
                     Err(error) => State::Failed(error),
@@ -268,20 +275,16 @@ impl WebView {
             while let Some(report) = reported.recv().await {
                 let heard = this.update_in(cx, |this, window, cx| {
                     match report {
-                        Report::Ready => {
-                            if let State::Running { ready, .. } = &mut this.state {
-                                *ready = true;
-                            }
-                            if this.focus.is_focused(window) {
-                                this.focus(window, cx);
-                            }
-                        }
+                        Report::Ready => this.arrives(window, cx),
                         Report::Stopped(why) => this.end(State::Failed(why.into()), window, cx),
                         Report::Page(page) => {
                             if this.page == page {
                                 return;
                             }
                             this.page = page;
+                            if matches!(this.state, State::Running { soon: Some(_), .. }) {
+                                this.arrives(window, cx);
+                            }
                             cx.emit(PageEvent::Changed);
                         }
                         Report::Event(event) => cx.emit(event),
@@ -293,6 +296,36 @@ impl WebView {
                 }
             }
         });
+        cx.notify();
+    }
+
+    /// There is something to show. The first page is shown once it has loaded,
+    /// or soon.
+    fn arrives(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_loading = matches!(self.content, Content::Page(_)) && self.page.is_loading;
+        match &mut self.state {
+            State::Running {
+                ready: false, soon, ..
+            } if is_loading => {
+                soon.get_or_insert_with(|| {
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(FIRST_LOOK).await;
+                        let _ = this.update_in(cx, |this, window, cx| this.uncover(window, cx));
+                    })
+                });
+            }
+            _ => self.uncover(window, cx),
+        }
+    }
+
+    fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let State::Running { ready, soon, .. } = &mut self.state {
+            *ready = true;
+            *soon = None;
+        }
+        if self.focus.is_focused(window) {
+            self.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -431,6 +464,7 @@ impl Render for WebView {
         place.child(view.clone()).when(!ready, |place| {
             place.child(
                 div()
+                    .debug_selector(|| "web-view-cover".into())
                     .absolute()
                     .inset_0()
                     .occlude()
