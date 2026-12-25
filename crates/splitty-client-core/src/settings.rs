@@ -50,6 +50,8 @@ pub enum SettingsField {
     AgentsEnabled,
     AgentsOpenInChat,
     AgentsShowLimits,
+    /// HTML files run in viewer panes without a click (`viewer.runHtml`).
+    RunHtml,
     /// The editor a pane's request opens a file or a folder in.
     EditorFile,
     EditorFolder,
@@ -63,7 +65,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -99,6 +101,7 @@ impl SettingsField {
         Self::AgentsEnabled,
         Self::AgentsOpenInChat,
         Self::AgentsShowLimits,
+        Self::RunHtml,
         Self::EditorFile,
         Self::EditorFolder,
         Self::NotificationEnabled,
@@ -158,6 +161,7 @@ impl SettingsField {
             Self::AgentsEnabled => "agents.enabled",
             Self::AgentsOpenInChat => "agents.openInChat",
             Self::AgentsShowLimits => "agents.showLimits",
+            Self::RunHtml => "viewer.runHtml",
             Self::EditorFile => "editors.file",
             Self::EditorFolder => "editors.folder",
             Self::NotificationEnabled => "notifications.enabled",
@@ -214,6 +218,7 @@ impl SettingsField {
                 | Self::AgentsEnabled
                 | Self::AgentsOpenInChat
                 | Self::AgentsShowLimits
+                | Self::RunHtml
                 | Self::TerminalThemeDark
                 | Self::TerminalThemeLight
                 | Self::TerminalFontFamily
@@ -263,6 +268,7 @@ impl SettingsEdit {
                 | F::AgentsEnabled
                 | F::AgentsOpenInChat
                 | F::AgentsShowLimits
+                | F::RunHtml
                 | F::NotificationEnabled
                 | F::NotificationToasts
                 | F::NotificationDesktop
@@ -639,7 +645,7 @@ mod tests {
                 .into_iter()
                 .filter(|field| field.domain() == SettingsDomain::Appearance)
                 .count(),
-            37
+            38
         );
     }
 

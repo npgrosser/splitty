@@ -121,6 +121,8 @@ pub struct HomeConfig {
     #[serde(default)]
     pub agents: AgentSettings,
     #[serde(default)]
+    pub viewer: ViewerSettings,
+    #[serde(default)]
     pub shells: ShellSettings,
 }
 
@@ -146,6 +148,7 @@ impl HomeConfig {
             remote: RemoteSettings::default(),
             native_tabs: NativeTabSettings::default(),
             agents: AgentSettings::default(),
+            viewer: ViewerSettings::default(),
             shells,
         }
     }
@@ -360,6 +363,20 @@ impl Default for AgentSettings {
             open_in_chat: true,
             show_limits: true,
         }
+    }
+}
+
+/// How the desktop app shows documents (`viewer-panes`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewerSettings {
+    /// HTML files run with their scripts, apart from everything else. Off:
+    /// each is rendered first and runs when the user asks.
+    pub run_html: bool,
+}
+impl Default for ViewerSettings {
+    fn default() -> Self {
+        Self { run_html: true }
     }
 }
 
@@ -1635,6 +1652,24 @@ mod tests {
         let toml = fs::read_to_string(&path).unwrap();
         assert!(toml.contains("open_in_chat = true"), "{toml}");
         assert!(toml.contains("show_limits = false"), "{toml}");
+    }
+
+    #[test]
+    fn test_viewer_settings_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        // A configuration from before the section runs HTML files.
+        fs::write(&path, "[terminal]\ntheme = \"dark\"\n").unwrap();
+        assert!(load_from(&path).viewer.run_html);
+        assert_eq!(settings_metadata()["defaults"]["viewer"]["runHtml"], true);
+
+        let partial = serde_json::json!({"viewer": {"runHtml": false}});
+        assert!(!update_at(&path, partial).unwrap().viewer.run_html);
+        assert!(!load_from(&path).viewer.run_html);
+        let toml = fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("[viewer]\nrun_html = false"), "{toml}");
+        let partial = serde_json::json!({"viewer": {"runHtml": "no"}});
+        assert!(update_at(&path, partial).is_err());
     }
 
     #[test]

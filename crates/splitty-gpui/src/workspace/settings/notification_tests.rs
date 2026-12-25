@@ -415,7 +415,7 @@ fn notification_controls_keep_last_good_values_and_fence_uncertainty_and_old_own
             assert!(settings.enabled(field));
             assert!(matches!(
                 settings.writes.get(&field),
-                Some(WriteState::Uncertain { blocked: false, .. })
+                Some(state @ WriteState::Uncertain { .. }) if !state.is_uncertain()
             ));
         });
         assert!(

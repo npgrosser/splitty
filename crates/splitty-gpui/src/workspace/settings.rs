@@ -58,6 +58,7 @@ const WORKSPACE: &[SettingsField] = &[
     SettingsField::TabsShowFloat,
     SettingsField::TabsShowMaximize,
     SettingsField::TabsLocked,
+    SettingsField::RunHtml,
     SettingsField::EditorFile,
     SettingsField::EditorFolder,
 ];
@@ -98,7 +99,13 @@ fn is_switch(field: SettingsField) -> bool {
             | SettingsField::AgentsEnabled
             | SettingsField::AgentsOpenInChat
             | SettingsField::AgentsShowLimits
+            | SettingsField::RunHtml
     ) || field.domain() == SettingsDomain::Notifications
+}
+
+/// A field that says something about the web engine only.
+fn needs_engine(field: SettingsField) -> bool {
+    field == SettingsField::RunHtml
 }
 
 fn is_file_picker(field: SettingsField) -> bool {
@@ -171,6 +178,12 @@ impl Section {
             Self::Notifications => NOTIFICATIONS,
             Self::Keyboard | Self::Wsl | Self::About => &[],
         }
+    }
+
+    /// The fields that say something on a system with or without a web engine.
+    fn fields_with(self, has_engine: bool) -> impl Iterator<Item = SettingsField> {
+        let fields = self.fields().iter().copied();
+        fields.filter(move |field| has_engine || !needs_engine(*field))
     }
 
     fn description(self) -> &'static str {
@@ -257,17 +270,45 @@ enum WriteState {
         request_id: Uuid,
         value: SettingsValue,
     },
+    /// Saved, but the snapshots so far are from before.
     Confirmed {
         generation: u64,
+        value: SettingsValue,
     },
     Rejected {
         reason: String,
     },
     Uncertain {
         request_id: Uuid,
+        value: SettingsValue,
         reason: String,
-        blocked: bool,
+        settled: Settled,
     },
+}
+
+/// Whether the service has been asked since its answer to a change was lost.
+/// Until a window has what it said then, the change may have been made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Settled {
+    No,
+    /// With the settings of this generation, which are still to come.
+    With(u64),
+    Yes,
+}
+
+impl WriteState {
+    /// The window has the settings of a generation.
+    fn settle(&mut self, now: u64) {
+        if let Self::Uncertain { settled, .. } = self {
+            if matches!(settled, Settled::With(generation) if now >= *generation) {
+                *settled = Settled::Yes;
+            }
+        }
+    }
+
+    fn is_uncertain(&self) -> bool {
+        matches!(self, Self::Uncertain { settled, .. } if *settled != Settled::Yes)
+    }
 }
 
 /// Events carry the fixed local owner shown by the editor. The workspace
@@ -536,9 +577,10 @@ impl SettingsView {
             if field.domain() != SettingsDomain::Appearance {
                 return true;
             }
+            state.settle(snapshot.generation());
             match state {
                 WriteState::Pending { .. } => true,
-                WriteState::Confirmed { generation } => snapshot.generation() < *generation,
+                WriteState::Confirmed { generation, .. } => snapshot.generation() < *generation,
                 WriteState::Rejected { .. } | WriteState::Uncertain { .. } => true,
             }
         });
@@ -577,8 +619,11 @@ impl SettingsView {
         match read.result() {
             Ok(_) => {
                 self.writes.retain(|field, state| {
+                    if field.domain() == SettingsDomain::Notifications {
+                        state.settle(read.generation());
+                    }
                     field.domain() != SettingsDomain::Notifications
-                        || !matches!(state, WriteState::Confirmed { generation } if read.generation() >= *generation)
+                        || !matches!(state, WriteState::Confirmed { generation, .. } if read.generation() >= *generation)
                 });
                 self.notification_error = None;
                 self.notification = Some(read);
@@ -640,8 +685,19 @@ impl SettingsView {
 
     fn effective_value(&self, field: SettingsField) -> Option<SettingsValue> {
         match self.writes.get(&field) {
-            Some(WriteState::Pending { value, .. }) => Some(value.clone()),
+            Some(WriteState::Pending { value, .. } | WriteState::Confirmed { value, .. }) => {
+                Some(value.clone())
+            }
             _ => self.value(field),
+        }
+    }
+
+    /// What the user has asked for and the service may have, though its answer
+    /// is lost and it has not been asked again.
+    fn uncertain_value(&self, field: SettingsField) -> Option<&SettingsValue> {
+        match self.writes.get(&field)? {
+            state @ WriteState::Uncertain { value, .. } if state.is_uncertain() => Some(value),
+            _ => None,
         }
     }
 
@@ -666,6 +722,81 @@ impl SettingsView {
             self.writes.get(&SettingsField::ReconnectHosts),
             Some(WriteState::Pending { value: sent, .. }) if *sent == value
         )
+    }
+
+    /// Whether HTML files run by themselves, once the service has said so.
+    pub(super) fn runs_html(&self) -> Option<bool> {
+        let may_be_off = self.uncertain_value(SettingsField::RunHtml);
+        let may_be_off = may_be_off == Some(&SettingsValue::Bool(false));
+        match self.effective_value(SettingsField::RunHtml)? {
+            SettingsValue::Bool(runs) => Some(runs && !may_be_off),
+            _ => None,
+        }
+    }
+
+    /// The service has saved what was changed, and the snapshot that has it is
+    /// still to come.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.writes.iter().find_map(|(field, state)| match state {
+            WriteState::Pending { request_id, .. } => Some((*field, *request_id)),
+            _ => None,
+        });
+        let (field, id) = pending.expect("a change is on its way");
+        let next = self.snapshot.as_ref().unwrap().generation() + 1;
+        let (owner, saved) = (self.owner.unwrap(), SettingsWriteOutcome::Confirmed);
+        let result = SettingsWriteResult::ui_test_fixture(owner, id, field, next, saved);
+        self.apply_write_result(&result, window, cx);
+        assert!(matches!(self.writes[&field], WriteState::Confirmed { .. }));
+    }
+
+    /// The user has turned that off, and the service has saved it or its answer
+    /// is lost.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_stops_html(
+        &mut self,
+        is_saved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let off = SettingsValue::Bool(false);
+        self.request(SettingsField::RunHtml, off, cx);
+        if is_saved {
+            return self.ui_test_saved(window, cx);
+        }
+        let Some(WriteState::Pending { request_id, .. }) = self.writes.get(&SettingsField::RunHtml)
+        else {
+            panic!("a change is on its way");
+        };
+        let reason = "the connection ended".into();
+        let result = SettingsWriteResult::ui_test_fixture(
+            self.owner.unwrap(),
+            *request_id,
+            SettingsField::RunHtml,
+            0,
+            SettingsWriteOutcome::Uncertain { reason },
+        );
+        self.apply_write_result(&result, window, cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_generation(&self) -> Option<u64> {
+        self.generation(SettingsDomain::Appearance)
+    }
+
+    /// The service has been asked again after that. What it said comes next.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn ui_test_reconciled(&mut self, cx: &mut Context<Self>) {
+        let uncertain = self.writes.iter().find_map(|(field, state)| match state {
+            WriteState::Uncertain { request_id, .. } => Some((*field, *request_id)),
+            _ => None,
+        });
+        let next = self.snapshot.as_ref().unwrap().generation() + 1;
+        let asked = vec![uncertain.expect("an answer is lost")];
+        let domain = SettingsDomain::Appearance;
+        let owner = self.owner.unwrap();
+        let settled = SettingsReconciled::ui_test_fixture(owner, next, domain, asked);
+        self.apply_reconciled(&settled, cx);
     }
 
     fn reset_captured(
@@ -735,11 +866,14 @@ impl SettingsView {
             return;
         }
         let field = result.field();
-        if !matches!(self.writes.get(&field), Some(WriteState::Pending { request_id, .. })
-            if *request_id == result.request_id())
-        {
-            return;
-        }
+        let value = match self.writes.get(&field) {
+            Some(WriteState::Pending { request_id, value })
+                if *request_id == result.request_id() =>
+            {
+                value.clone()
+            }
+            _ => return,
+        };
         let state = match result.outcome() {
             SettingsWriteOutcome::Confirmed => {
                 if self
@@ -752,6 +886,7 @@ impl SettingsView {
                 }
                 WriteState::Confirmed {
                     generation: result.generation(),
+                    value,
                 }
             }
             SettingsWriteOutcome::Rejected { reason } => WriteState::Rejected {
@@ -759,8 +894,9 @@ impl SettingsView {
             },
             SettingsWriteOutcome::Uncertain { reason } => WriteState::Uncertain {
                 request_id: result.request_id(),
+                value,
                 reason: reason.clone(),
-                blocked: true,
+                settled: Settled::No,
             },
         };
         self.writes.insert(field, state);
@@ -779,14 +915,19 @@ impl SettingsView {
             if field.domain() != reconciliation.domain() {
                 continue;
             }
-            if let Some(WriteState::Uncertain {
+            let now = self.generation(field.domain());
+            let Some(state) = self.writes.get_mut(field) else {
+                continue;
+            };
+            if let WriteState::Uncertain {
                 request_id: pending,
-                blocked,
+                settled,
                 ..
-            }) = self.writes.get_mut(field)
+            } = state
             {
                 if pending == request_id {
-                    *blocked = false;
+                    *settled = Settled::With(reconciliation.generation());
+                    state.settle(now.unwrap_or(0));
                 }
             }
         }
@@ -892,6 +1033,7 @@ impl SettingsView {
             SettingsField::DrawerPinned
             | SettingsField::ScrollToBottom
             | SettingsField::ReconnectHosts
+            | SettingsField::RunHtml
             | SettingsField::AutoForwardPorts
             | SettingsField::TabsShowSplit
             | SettingsField::TabsShowFloat
@@ -1125,14 +1267,13 @@ impl SettingsView {
     }
 
     fn enabled(&self, field: SettingsField) -> bool {
-        if matches!(
-            self.writes.get(&field),
-            Some(
-                WriteState::Pending { .. }
-                    | WriteState::Confirmed { .. }
-                    | WriteState::Uncertain { blocked: true, .. }
-            )
-        ) {
+        let is_open = |state: &WriteState| {
+            matches!(
+                state,
+                WriteState::Pending { .. } | WriteState::Confirmed { .. }
+            ) || state.is_uncertain()
+        };
+        if self.writes.get(&field).is_some_and(is_open) {
             return false;
         }
         if field.domain() == SettingsDomain::Notifications {
@@ -1231,10 +1372,10 @@ impl SettingsView {
 
     fn render_field(&self, field: SettingsField, cx: &mut Context<Self>) -> Field {
         let owner = self.owner;
-        let current = self.value(field);
+        let current = self.effective_value(field);
         let default = self.default_value(field);
-        let uses_system =
-            self.value(SettingsField::InterfaceStyle) == Some(SettingsValue::Text("system".into()));
+        let uses_system = self.effective_value(SettingsField::InterfaceStyle)
+            == Some(SettingsValue::Text("system".into()));
         let theme_owned = matches!(
             field,
             SettingsField::ThemeMode
@@ -1512,14 +1653,15 @@ impl Render for SettingsView {
             Some(SettingsValue::Text(path)) if !path.trim().is_empty()
         );
         let mut form = Form::new();
-        for field in self.section.fields() {
-            if *field == SettingsField::BackgroundImage && !image_backdrop && !has_image {
+        let has_engine = crate::web_view::WebView::is_available();
+        for field in self.section.fields_with(has_engine) {
+            if field == SettingsField::BackgroundImage && !image_backdrop && !has_image {
                 continue;
             }
-            if *field == SettingsField::BackgroundBlur && !image_backdrop {
+            if field == SettingsField::BackgroundBlur && !image_backdrop {
                 continue;
             }
-            form = form.child(self.render_field(*field, cx));
+            form = form.child(self.render_field(field, cx));
         }
         div()
             .id("settings-view")
@@ -1676,6 +1818,8 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::AgentsEnabled => "Agent integration",
         SettingsField::AgentsOpenInChat => "Open agents in chat",
         SettingsField::AgentsShowLimits => "Usage limits",
+        SettingsField::RunHtml => "Run HTML files",
+
         SettingsField::EditorFile => "Editor for files",
         SettingsField::EditorFolder => "Editor for folders",
         SettingsField::NotificationEnabled => "Enable notifications",
@@ -1747,6 +1891,9 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::AgentsEnabled => "Find coding agents in terminals and offer their chat",
         SettingsField::AgentsOpenInChat => "Show the chat when an agent starts in a terminal",
         SettingsField::AgentsShowLimits => "Show in the chat how much of the subscription is used",
+        SettingsField::RunHtml => {
+            "Show them with their scripts, cut off from network and files. Off: rendered, until you run one"
+        }
         SettingsField::EditorFile => "Opens a file a terminal asks for, after you confirm",
         SettingsField::EditorFolder => "Opens a folder a terminal asks for, after you confirm",
         SettingsField::NotificationEnabled => "Show activity from other terminals in the drawer",
@@ -1893,6 +2040,21 @@ mod about_tests {
             known_commit(Some("0123456789abcdef0123456789abcdef01234567\n")),
             Some("0123456789ab")
         );
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::{Section, SettingsField};
+
+    /// settings, HTML Files That Run By Themselves (A system without an
+    /// engine).
+    #[test]
+    fn a_system_without_an_engine_offers_nothing_for_it() {
+        let (section, field) = (Section::Workspace, SettingsField::RunHtml);
+        assert!(section.fields_with(true).any(|shown| shown == field));
+        let left = section.fields_with(false).collect::<Vec<_>>();
+        assert!(!left.contains(&field) && !left.is_empty());
     }
 }
 
@@ -2441,6 +2603,13 @@ mod tests {
             vec![(field, uncertain_request)],
         );
         window.update(|_, cx| view.update(cx, |view, cx| view.apply_reconciled(&correct, cx)));
+        // The settings themselves come after that.
+        window.update(|_, cx| assert!(!view.read(cx).enabled(field)));
+        show(
+            &view,
+            window,
+            settings_snapshot(owner, 2, Availability::Full),
+        );
         window.update(|_, cx| {
             assert!(view.read(cx).enabled(field));
             assert!(view.read(cx).status(field).unwrap().contains("Reply lost"));

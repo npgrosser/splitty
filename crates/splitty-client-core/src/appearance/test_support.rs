@@ -90,6 +90,27 @@ pub fn settings_snapshot_for_scheme(
     )
 }
 
+/// A snapshot whose setting for HTML files is this one.
+pub fn settings_snapshot_for_html(
+    connection_id: Uuid,
+    generation: u64,
+    run_html: bool,
+) -> Arc<AppearanceSnapshot> {
+    let mut settings = presentation(
+        true,
+        serde_json::json!({"theme": "default", "closeOnExit": "graceful"}),
+        AppearanceSettings::default(),
+    );
+    settings.viewer.run_html = run_html;
+    charged(
+        connection_id,
+        generation,
+        Some(settings_metadata()),
+        settings,
+        ColorScheme::Dark,
+    )
+}
+
 fn snapshot(
     connection_id: Uuid,
     generation: u64,
@@ -116,20 +137,39 @@ fn build(
     appearance: AppearanceSettings,
     scheme: ColorScheme,
 ) -> Arc<AppearanceSnapshot> {
-    let budget = ConnectionBudget::default();
+    let settings = presentation(pinned, terminal, appearance);
+    charged(connection_id, generation, metadata, settings, scheme)
+}
+
+fn presentation(
+    pinned: bool,
+    terminal: serde_json::Value,
+    appearance: AppearanceSettings,
+) -> HomePresentation {
     let drawer = DrawerSettings {
         pinned,
         ..DrawerSettings::default()
     };
-    let settings = HomePresentation {
+    HomePresentation {
         appearance,
         drawer,
         terminal: serde_json::from_value(terminal).expect("test terminal preferences"),
         remote: Default::default(),
         native_tabs: Default::default(),
         agents: Default::default(),
+        viewer: Default::default(),
         editors: Default::default(),
-    };
+    }
+}
+
+fn charged(
+    connection_id: Uuid,
+    generation: u64,
+    metadata: Option<serde_json::Value>,
+    settings: HomePresentation,
+    scheme: ColorScheme,
+) -> Arc<AppearanceSnapshot> {
+    let budget = ConnectionBudget::default();
     let metadata_error = metadata
         .is_none()
         .then(|| "Metadata unavailable".to_owned());

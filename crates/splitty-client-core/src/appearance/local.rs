@@ -5,7 +5,7 @@ use crate::settings::{SettingsDomain, SettingsMetadata};
 use serde::Deserialize;
 use splitty_core::config::{
     AgentSettings, AppearanceSettings, DrawerSettings, EditorSettings, NativeTabSettings,
-    RemoteSettings,
+    RemoteSettings, ViewerSettings,
 };
 use splitty_core::native_api::Operation;
 use splitty_transport::budget::Charged;
@@ -26,6 +26,9 @@ pub(crate) struct HomeAppearance {
     /// Absent on a service that predates the group.
     #[serde(default)]
     pub agents: AgentSettings,
+    /// Absent on a service that predates the group.
+    #[serde(default)]
+    pub viewer: ViewerSettings,
     #[serde(default)]
     pub editors: EditorSettings,
 }
@@ -99,6 +102,7 @@ pub(crate) async fn read(
         remote: home.remote,
         native_tabs: home.native_tabs,
         agents: home.agents,
+        viewer: home.viewer,
         editors: home.editors,
     });
     let (metadata, metadata_error) = match metadata {
