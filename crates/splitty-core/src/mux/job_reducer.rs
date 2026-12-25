@@ -125,6 +125,7 @@ pub(super) fn reduce_create_job(
                     session_id.clone(),
                     SessionEntry {
                         agent_root: false,
+                        title_process: None,
                         display_title: None,
                         busy: false,
                         id: session_id,

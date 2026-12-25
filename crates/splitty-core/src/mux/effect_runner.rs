@@ -465,6 +465,7 @@ mod tests {
         let screen = store.get_screen(&"screen".into()).unwrap();
         let backend = Arc::new(MockBackend::new());
         *backend.observation.lock().unwrap() = Some(TitleInfo {
+            pid: 0,
             proc: "editor".into(),
             cmdline: "editor file.rs".into(),
             cwd: "/project/src".into(),

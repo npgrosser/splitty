@@ -291,6 +291,116 @@ async fn unattended_metadata_populates_snapshots_and_cli_pane_titles() {
     backend.close(sid.as_str()).expect("cleanup");
 }
 
+/// session-keepers, Adoption On Daemon Start (The title outlives the output
+/// that set it): the recorded title of a program stays although its session has
+/// never seen it, until the program sets another or ends. No other program gets
+/// it, and an older record, which does not name the program, gives it only to
+/// one whose title Splitty cannot have made itself.
+#[tokio::test]
+async fn a_program_keeps_its_title_when_its_session_is_taken_over() {
+    if !pty_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let app = state(ADDR, temp.path());
+    let home = dirs::home_dir().unwrap_or_default();
+    let home = home.to_string_lossy();
+    // Programs that are not the shell of their terminal.
+    let shell = r#"set -m; sh -c "read line; printf '\033]2;New name\007'; sleep 30"; read line"#;
+    let plain = "set -m; cat; cat; read line";
+    for (name, script, recorded, stays) in [
+        ("same", shell, Some(0), true),
+        ("other", shell, Some(1), false),
+        ("old-shell", shell, None, false),
+        ("old", plain, None, true),
+    ] {
+        let (sid, session) = screen_session(&app, name, script).await;
+        assert!(wait_until(WAIT, || session.title().busy()).await);
+        let info = session.title();
+        app.mux_store
+            .dispatch(Op::UpdateSessionMetadata {
+                session_id: sid.clone(),
+                display_title: "Old name".into(),
+                title_process: recorded.map(|other: u32| info.pid + other),
+                cwd: String::new(),
+                busy: true,
+                exited: false,
+                exit_code: None,
+                close: false,
+            })
+            .expect("the record of an earlier service");
+        let mut observer = crate::service::pane_state::Observer::default();
+        let title = || {
+            let screen = app.mux_store.get_screen(&name.into()).expect("screen");
+            screen.sessions[&sid].display_title.clone().expect("title")
+        };
+        let made = info.display_title("", &home);
+        for _ in 0..2 {
+            observer
+                .refresh(&app.service, std::time::Instant::now())
+                .await;
+            assert_eq!(title(), if stays { "Old name" } else { &made }, "{name}");
+        }
+        if script == shell {
+            session.write(b"\n").await.expect("input");
+            let set = || session.osc_title_watch().borrow().title == "New name";
+            assert!(wait_until(WAIT, set).await);
+        } else {
+            session.write(b"\x04").await.expect("end of input");
+            let next = || Some(session.title()).is_some_and(|t| t.busy() && t.pid != info.pid);
+            assert!(wait_until(WAIT, next).await);
+        }
+        observer
+            .refresh(&app.service, std::time::Instant::now())
+            .await;
+        assert_eq!(title(), if script == shell { "New name" } else { "cat" });
+        let backend = app.client_state.dispatcher.backend();
+        backend.close(sid.as_str()).expect("cleanup");
+    }
+}
+
+/// session-keepers, Adoption On Daemon Start (The title outlives the output
+/// that set it): a title belongs to the program that was in front when it was
+/// set, not to one that is in front later.
+#[tokio::test]
+async fn a_title_belongs_to_the_program_that_set_it() {
+    if !pty_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let app = state(ADDR, temp.path());
+    // A program that puts another one in front and comes back.
+    let script = r#"set -m; sh -mc "read a; printf '\033]2;Outer\007'; read a; sh -c \"read b; printf '\033]2;Inner\007'\"; read a; sleep 30"; read a"#;
+    let (sid, session) = screen_session(&app, "screen", script).await;
+    let mut observer = crate::service::pane_state::Observer::default();
+    let mut look = async || {
+        observer
+            .refresh(&app.service, std::time::Instant::now())
+            .await;
+        let screen = app.mux_store.get_screen(&"screen".into()).expect("screen");
+        let entry = &screen.sessions[&sid];
+        (entry.display_title.clone(), entry.title_process)
+    };
+    let title = || session.osc_title_watch().borrow().title.clone();
+    let front = || Some(session.title()).filter(|t| t.busy()).map(|t| t.pid);
+    assert!(wait_until(WAIT, || front().is_some()).await);
+    let outer = front().expect("program");
+    look().await;
+    session.write(b"\n").await.expect("input");
+    assert!(wait_until(WAIT, || title() == "Outer").await);
+    assert_eq!(look().await, (Some("Outer".into()), Some(outer)));
+    session.write(b"\n").await.expect("input");
+    let other = || front().is_some_and(|pid| pid != outer);
+    assert!(wait_until(WAIT, other).await);
+    assert_eq!(look().await, (Some("Outer".into()), Some(0)));
+    session.write(b"\n").await.expect("input");
+    let back = || title() == "Inner" && front() == Some(outer);
+    assert!(wait_until(WAIT, back).await);
+    assert_eq!(look().await, (Some("Inner".into()), Some(0)));
+    let backend = app.client_state.dispatcher.backend();
+    backend.close(sid.as_str()).expect("cleanup");
+}
+
 /// program-status, Status Record Lifetime (Agent killed without clearing,
 /// Done survives the prompt): a program started from a pane's shell reports
 /// and is killed; once the observer sees the shell in the foreground again,

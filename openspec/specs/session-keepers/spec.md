@@ -21,12 +21,16 @@ In daemon mode, every terminal session SHALL run under a keeper process of its o
 - **THEN** new sessions still start, in the daemon's own process, and `daemon.log` names the reason
 
 ### Requirement: Adoption On Daemon Start
-When a daemon starts, it SHALL adopt every live keeper of its run directory that speaks its keeper protocol, under the keeper's session id, and SHALL fill the session's scrollback from the keeper's buffer before clients can attach. A persisted session with a live keeper SHALL NOT be started again. An adopted session SHALL keep its process, PID, terminal and PTY size.
+When a daemon starts, it SHALL adopt every live keeper of its run directory that speaks its keeper protocol, under the keeper's session id, and SHALL fill the session's scrollback from the keeper's buffer before clients can attach. A persisted session with a live keeper SHALL NOT be started again. An adopted session SHALL keep its process, PID, terminal and PTY size, and the last title that its running program set, also when the buffer no longer holds it.
 
 #### Scenario: Restart keeps the process and its output
 - **WHEN** a daemon whose pane printed `before` and then started `sleep 1000` is stopped and started again
 - **THEN** the pane's session still runs the same `sleep` process
 - **AND** a client attaching to it receives `before` in the replay
+
+#### Scenario: The title outlives the output that set it
+- **WHEN** a program set the title `build`, has since printed more than the keeper buffers, and the daemon is stopped and started again
+- **THEN** the pane's title is `build` until the program sets another or ends
 
 #### Scenario: Keeper gone
 - **WHEN** a persisted session's keeper is no longer alive when the daemon starts

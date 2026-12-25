@@ -136,6 +136,7 @@ async fn captured_profile_launch_and_stale_choices_use_owned_service() {
     state
         .mux_store
         .dispatch(Op::UpdateSessionMetadata {
+            title_process: None,
             session_id: SessionId::from(first.session_id.as_str()),
             display_title: "base shell".into(),
             cwd: cwd.clone(),

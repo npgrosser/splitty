@@ -60,6 +60,8 @@ pub struct ProcessResult {
 /// Information about the foreground process in a terminal session.
 #[derive(Clone, Debug, Default)]
 pub struct TitleInfo {
+    /// Leads the foreground process group.
+    pub pid: u32,
     pub proc: String,
     pub cwd: String,
     pub cmdline: String,
@@ -358,6 +360,9 @@ pub trait SessionHandle: Send + Sync {
     }
     fn title(&self) -> TitleInfo;
     fn osc_title_watch(&self) -> tokio::sync::watch::Receiver<OscTitleEvent>;
+    /// The title that a program had set before its session was taken over, or
+    /// none. Ignored once the output has held one.
+    fn restore_title(&self, _title: Option<&str>) {}
     fn semantic_state(&self) -> SemanticState;
     fn semantic_watch(&self) -> tokio::sync::watch::Receiver<SemanticEvent>;
     fn bell_watch(&self) -> tokio::sync::watch::Receiver<BellEvent>;

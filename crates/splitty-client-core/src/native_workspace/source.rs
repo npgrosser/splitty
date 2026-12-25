@@ -3029,6 +3029,7 @@ mod tests {
         for title in ["Working", "Working.", "Working.."] {
             host.mux_store
                 .dispatch(splitty_core::mux::Op::UpdateSessionMetadata {
+                    title_process: None,
                     session_id: session.as_str().into(),
                     display_title: title.into(),
                     cwd: String::new(),
@@ -3263,6 +3264,7 @@ mod tests {
         // read on its own, as when the observer's reads are apart.
         let metadata = |session: &str, title: &str, exited: bool| {
             splitty_core::mux::Op::UpdateSessionMetadata {
+                title_process: None,
                 session_id: session.into(),
                 display_title: title.into(),
                 cwd: String::new(),

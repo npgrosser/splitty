@@ -1137,6 +1137,7 @@ impl SessionHandle for Session {
 
         match procinfo::process_info(pgrp) {
             Some(info) => TitleInfo {
+                pid: pgrp,
                 proc: info.name,
                 cwd: info.cwd,
                 cmdline: info.cmdline,
@@ -1151,6 +1152,18 @@ impl SessionHandle for Session {
 
     fn osc_title_watch(&self) -> watch::Receiver<OscTitleEvent> {
         self.osc_rx.clone()
+    }
+
+    fn restore_title(&self, title: Option<&str>) {
+        let Ok(mut osc) = self.output.osc.lock() else {
+            return;
+        };
+        if osc.restore_title(title) {
+            let _ = self.output.osc_tx.send(OscTitleEvent {
+                title: title.unwrap_or_default().to_owned(),
+                changed_at: Instant::now(),
+            });
+        }
     }
 
     fn semantic_state(&self) -> SemanticState {

@@ -219,6 +219,7 @@ impl MuxHandler {
         // Only the fresh session UUID can be closed, even if a pane moved or
         // was replaced. No PTY was registered, so no kill effect is needed.
         if let Err(error) = self.store.dispatch(Op::UpdateSessionMetadata {
+            title_process: None,
             session_id: session.clone(),
             display_title: String::new(),
             cwd: String::new(),

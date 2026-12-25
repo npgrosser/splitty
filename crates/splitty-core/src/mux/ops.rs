@@ -73,6 +73,8 @@ pub enum Op {
     UpdateSessionMetadata {
         session_id: SessionId,
         display_title: String,
+        /// The process whose own title that is, 0 for none.
+        title_process: Option<u32>,
         cwd: String,
         busy: bool,
         exited: bool,

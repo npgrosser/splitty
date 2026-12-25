@@ -37,6 +37,7 @@ pub fn reduce_workspace(
 ) -> Result<(WorkspaceState, Vec<Effect>), MuxError> {
     match op {
         Op::UpdateSessionMetadata {
+            title_process,
             session_id,
             display_title,
             cwd,
@@ -65,8 +66,10 @@ pub fn reduce_workspace(
             let changed = session.display_title.as_deref() != Some(&display_title)
                 || session.cwd.as_deref() != Some(&cwd)
                 || session.busy != busy
+                || session.title_process != title_process
                 || (!managed && (session.status != status || session.exit_code != exit_code));
             session.display_title = Some(display_title.clone());
+            session.title_process = title_process;
             session.busy = busy && !exited;
             if !cwd.is_empty() {
                 session.cwd = Some(cwd.clone());
@@ -203,6 +206,7 @@ pub fn reduce_workspace(
                 session_id.clone(),
                 SessionEntry {
                     agent_root: false,
+                    title_process: None,
                     display_title: None,
                     busy: false,
                     id: session_id.clone(),
@@ -940,6 +944,7 @@ fn create_terminal_pane(
         new_session_id.clone(),
         SessionEntry {
             agent_root: false,
+            title_process: None,
             display_title: None,
             busy: false,
             id: new_session_id.clone(),
@@ -2148,6 +2153,7 @@ mod tests {
             .expect("move");
         store
             .dispatch(Op::UpdateSessionMetadata {
+                title_process: None,
                 session_id: session.clone(),
                 display_title: "fish: /work".into(),
                 cwd: "/work".into(),
@@ -2179,6 +2185,7 @@ mod tests {
         );
         let effects = store
             .dispatch(Op::UpdateSessionMetadata {
+                title_process: None,
                 session_id: session.clone(),
                 display_title: "fish".into(),
                 cwd: String::new(),
@@ -2198,6 +2205,7 @@ mod tests {
             .contains_key(&PaneId::from("p")));
         assert!(store
             .dispatch(Op::UpdateSessionMetadata {
+                title_process: None,
                 session_id: session,
                 display_title: String::new(),
                 cwd: String::new(),
@@ -2224,6 +2232,7 @@ mod tests {
         let (state, effects) = reduce_workspace(
             state,
             Op::UpdateSessionMetadata {
+                title_process: None,
                 session_id: "s1".into(),
                 display_title: "compiler".into(),
                 cwd: "/work".into(),
@@ -2264,6 +2273,7 @@ mod tests {
             session_id.clone(),
             SessionEntry {
                 agent_root: false,
+                title_process: None,
                 display_title: None,
                 busy: false,
                 id: session_id,
@@ -2329,6 +2339,7 @@ mod tests {
             s1.clone(),
             SessionEntry {
                 agent_root: false,
+                title_process: None,
                 display_title: None,
                 busy: false,
                 id: s1,
@@ -2349,6 +2360,7 @@ mod tests {
             s2.clone(),
             SessionEntry {
                 agent_root: false,
+                title_process: None,
                 display_title: None,
                 busy: false,
                 id: s2,
@@ -2928,6 +2940,7 @@ mod tests {
     #[test]
     fn a_pane_closed_on_exit_takes_its_emptied_screen_along() {
         let exit = |session: &SessionId| Op::UpdateSessionMetadata {
+            title_process: None,
             session_id: session.clone(),
             display_title: "sh".into(),
             cwd: "/work".into(),
@@ -3918,6 +3931,7 @@ mod tests {
             SessionId::from("s1"),
             SessionEntry {
                 agent_root: false,
+                title_process: None,
                 display_title: None,
                 busy: false,
                 id: SessionId::from("s1"),

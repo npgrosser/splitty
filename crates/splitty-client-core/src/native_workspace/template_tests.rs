@@ -340,6 +340,7 @@ async fn a_local_screen_is_extracted_on_its_session_connection() {
     state
         .mux_store
         .dispatch(Op::UpdateSessionMetadata {
+            title_process: None,
             session_id: session,
             display_title: String::new(),
             cwd: "/project/src".into(),

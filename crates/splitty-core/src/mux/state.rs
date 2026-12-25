@@ -550,6 +550,10 @@ pub struct SessionEntry {
     pub agent_root: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_title: Option<String>,
+    /// The process that set the display title itself, 0 if none did. Not in
+    /// records from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_process: Option<u32>,
     #[serde(default)]
     pub busy: bool,
     pub id: SessionId,

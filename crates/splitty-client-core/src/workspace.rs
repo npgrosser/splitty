@@ -2247,6 +2247,7 @@ mod tests {
         let set_cwd = |cwd: &str| {
             store
                 .dispatch(mux::Op::UpdateSessionMetadata {
+                    title_process: None,
                     session_id: source_session.clone(),
                     display_title: "test shell".into(),
                     cwd: cwd.into(),

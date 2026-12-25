@@ -298,6 +298,8 @@ type ViewerSource =
 interface SessionState {
   /** Server-derived display text. */
   displayTitle?: string;
+  /** For the server: the process that set the display title itself, 0 if none did. */
+  titleProcess?: number;
   /** Known non-base-shell foreground process; false after exit. */
   busy?: boolean;
   restoreMode?: "replay" | "shell" | "close";

@@ -279,6 +279,17 @@ impl OscScanner {
         &self.title
     }
 
+    /// Take a title from before this scanner read the stream, or drop it,
+    /// unless the stream has set one since. True when the title changed.
+    pub fn restore_title(&mut self, title: Option<&str>) -> bool {
+        let title = title.unwrap_or_default();
+        let changes = self.change_at.is_none() && self.title != title;
+        if changes {
+            self.title = title.to_owned();
+        }
+        changes
+    }
+
     /// Returns the timestamp of the last title change.
     pub fn change_at(&self) -> Option<Instant> {
         self.change_at

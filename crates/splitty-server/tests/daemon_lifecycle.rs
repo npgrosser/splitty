@@ -3025,13 +3025,32 @@ fn a_shell_outlives_stop_restart_update_and_crash_of_its_daemon() {
     );
     assert_eq!(sandbox.keeper_sockets(), 1, "no second shell");
 
-    // "Update without ending sessions".
+    // "Update without ending sessions", with a program whose title the keeper
+    // no longer holds ("The title outlives the output that set it").
+    let titled = || {
+        let panes = sandbox.splitty(&["list-panes", "--screen", &screen]);
+        stdout(&panes).contains("\tkept title\t")
+    };
+    sandbox.type_line(
+        &screen,
+        &pane,
+        &format!(
+            "sh -c 'printf \"\\033]2;kept title\\007\"; yes | head -c 2000000; echo > {home}/full; read a'"
+        ),
+    );
+    sandbox.wait_for("full");
+    wait_until("the title of the program", titled);
+    // The keeper and the service each name the program once in half a second.
+    std::thread::sleep(Duration::from_secs(2));
     let restart = sandbox.splitty(&["daemon", "restart"]);
     assert!(restart.status.success(), "{}", sandbox.describe(&restart));
     assert!(
         stdout(&restart).contains("SPLITTY_CLIENT_SOCKET="),
         "native endpoint after restart"
     );
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(titled(), "the title after the restart");
+    sandbox.type_line(&screen, &pane, "");
     sandbox.type_line(&screen, &pane, &format!("echo $$ > {home}/pid3"));
     assert_eq!(sandbox.wait_for("pid3"), pid);
 

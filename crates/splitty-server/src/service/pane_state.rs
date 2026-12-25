@@ -5,7 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use splitty_core::{ids::SessionId, mux::Op, protocol::ServerEvent, pty::SessionHandle};
+use splitty_core::{
+    ids::SessionId,
+    mux::{Op, SessionEntry},
+    protocol::ServerEvent,
+    pty::SessionHandle,
+};
 use tokio::sync::Notify;
 
 /// How often the observer reads process metadata.
@@ -59,6 +64,16 @@ struct Seen {
     /// daemon ran, keeps its pane through the grace, for a client to read
     /// its result.
     ran: bool,
+    /// The recorded title of a program that ran before this service did. Its
+    /// terminal can have been taken over without the output that set it, and
+    /// a program does not repeat its title. It belongs to one process, which
+    /// can have another in front for a while, and is gone with it.
+    title: Option<(String, Option<u32>)>,
+    /// When the title was set that was seen last, and by which process.
+    titled: Option<Instant>,
+    owner: u32,
+    /// The program in the foreground at the last look, 0 for the shell.
+    front: u32,
 }
 
 /// Wake the observer once `session`'s program has ended and again once its
@@ -93,9 +108,15 @@ impl Observer {
         }
     }
 
-    /// Note `session` under `id`, `exited` or not, watching its end from the
-    /// first time it is seen; whether the observer has seen it run.
-    fn see(&mut self, id: &str, session: &Arc<dyn SessionHandle>, exited: bool) -> bool {
+    /// Note the session of `entry`, `exited` or not, watching its end from the
+    /// first time it is seen.
+    fn see(
+        &mut self,
+        entry: &SessionEntry,
+        session: &Arc<dyn SessionHandle>,
+        exited: bool,
+    ) -> &mut Seen {
+        let id = entry.id.as_str();
         let current = Arc::downgrade(session);
         if !self
             .seen
@@ -108,12 +129,20 @@ impl Observer {
             let seen = Seen {
                 session: current,
                 ran: false,
+                title: entry
+                    .display_title
+                    .clone()
+                    .filter(|_| entry.busy)
+                    .map(|title| (title, entry.title_process)),
+                titled: None,
+                owner: 0,
+                front: 0,
             };
             self.seen.insert(id.to_owned(), seen);
         }
         let seen = self.seen.get_mut(id).expect("seen session");
         seen.ran |= !exited;
-        seen.ran
+        seen
     }
 
     pub(crate) async fn refresh(&mut self, state: &super::State, now: Instant) {
@@ -143,10 +172,65 @@ impl Observer {
                 let Some(session) = backend.get(entry.id.as_str()) else {
                     continue;
                 };
-                let info = session.title();
-                let osc = session.osc_title_watch().borrow().title.clone();
+                let mut info = session.title();
+                // The program at the root of such a terminal is no shell.
+                info.base_shell &= !entry.agent_root;
                 let exited = *session.done().borrow();
-                let ran = self.see(entry.id.as_str(), &session, exited);
+                let seen = self.see(entry, &session, exited);
+                let ran = seen.ran;
+                // A keeper names the program after its output, so a title in
+                // that is known by now.
+                let mut restored = None;
+                if !info.proc.is_empty() && !info.busy() {
+                    seen.title = None;
+                    session.restore_title(None);
+                } else if let Some((title, owner)) =
+                    seen.title.as_mut().filter(|_| !info.proc.is_empty())
+                {
+                    // An older record does not name the process. Then it is the
+                    // one found first, unless Splitty can have made the title.
+                    let owner = *owner.get_or_insert_with(|| {
+                        let made = info.display_title("", &home);
+                        let set = made == info.proc && *title != made;
+                        if set {
+                            info.pid
+                        } else {
+                            0
+                        }
+                    });
+                    let own = owner != 0 && owner == info.pid;
+                    restored = own.then_some(title.as_str());
+                    session.restore_title(restored);
+                }
+                let osc = session.osc_title_watch().borrow().clone();
+                let display_title = info.display_title(&osc.title, &home);
+                let front = if info.busy() { info.pid } else { 0 };
+                if !info.proc.is_empty() {
+                    if seen.titled != Some(osc.changed_at) {
+                        let first = seen.titled.replace(osc.changed_at).is_none();
+                        let recorded = entry.title_process.filter(|_| {
+                            first && entry.display_title.as_ref() == Some(&display_title)
+                        });
+                        seen.owner = match recorded {
+                            _ if restored == Some(osc.title.as_str()) => front,
+                            Some(owner) => owner,
+                            // Another program was in front since the last look
+                            // and can have set it.
+                            None if ![0, front].contains(&seen.front) => 0,
+                            None => front,
+                        };
+                    }
+                    // A program sets its title at its start and is known only
+                    // behind its first output, however much that is. Until
+                    // then the shell counts as the one in front. A title of the
+                    // shell itself is shown for the program just the same.
+                    if seen.front == 0 && seen.owner == 0 {
+                        seen.owner = front;
+                    }
+                    seen.front = front;
+                }
+                let own = !osc.title.is_empty() && seen.owner == front;
+                let title_process = Some(if own { front } else { 0 });
                 let exit_code = session
                     .process_result()
                     .and_then(|result| result.exit_code)
@@ -163,7 +247,6 @@ impl Observer {
                 } else {
                     false
                 };
-                let display_title = info.display_title(&osc, &home);
                 let busy = !exited && (entry.agent_root || info.busy());
                 if entry.busy && !busy {
                     // The shell is the foreground process again: the program
@@ -180,6 +263,7 @@ impl Observer {
                     || entry.restart_policy == splitty_core::mux::jobs::RestartPolicy::Never;
                 if !close
                     && entry.display_title.as_deref() == Some(&display_title)
+                    && entry.title_process == title_process
                     && (info.cwd.is_empty() || entry.cwd.as_deref() == Some(&info.cwd))
                     && entry.busy == busy
                     && (managed || (entry.status == status && entry.exit_code == exit_code))
@@ -189,6 +273,7 @@ impl Observer {
                 let op = Op::UpdateSessionMetadata {
                     session_id: entry.id.clone(),
                     display_title,
+                    title_process,
                     cwd: info.cwd.clone(),
                     busy,
                     exited,
