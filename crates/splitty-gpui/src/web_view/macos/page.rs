@@ -40,11 +40,13 @@ thread_local! {
 fn store(main: MainThreadMarker, id: [u8; 16]) -> Retained<WKWebsiteDataStore> {
     // It is newer than the first systems the app runs on.
     let named = WKWebsiteDataStore::class().class_method(sel!(dataStoreForIdentifier:));
-    if named.is_some() {
+    // As text, since the class behind `NSUUID` declares its bytes in a way that
+    // the bindings refuse in a debug build.
+    let text = NSString::from_str(&uuid::Uuid::from_bytes(id).to_string());
+    let name = NSUUID::initWithUUIDString(NSUUID::alloc(), &text);
+    if let Some(name) = name.filter(|_| named.is_some()) {
         // SAFETY: called on the main thread, with the hash of a name.
-        return unsafe {
-            WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(id), main)
-        };
+        return unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&name, main) };
     }
     STORES.with_borrow_mut(|stores| {
         // SAFETY: called on the main thread.
