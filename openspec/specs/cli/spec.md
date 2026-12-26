@@ -533,7 +533,7 @@ A folder's archive SHALL hold one top-level folder of the folder's name with eve
 - **THEN** the command fails with a usage error naming the limit, no window is asked, and no archive remains in the cache
 
 ### Requirement: Open In A Viewer Pane
-`splitty open <path>` SHALL show an existing regular file in a viewer pane when neither `--with` nor `--editor` is given (see `viewer-panes`). The CLI SHALL resolve the path against its current directory, following symbolic links, refuse anything but a regular file and a file over 8 MiB with a usage error, and submit `open_viewer` without `newPaneId` through the mux operation endpoint (see `control-api`) for the pane and screen given by `--pane` and `--screen`, else by `SPLITTY_PANE_ID` and `SPLITTY_SCREEN_ID`, with `placement` `tab`, or `right` with `--split`. It SHALL accept `--tab`, which names the default, and refuse it together with `--split`. It SHALL ask for no confirmation and wait for no window, print `Opened <path> in pane <pane-id>`, or `Showing <path> in pane <pane-id>` when an existing viewer pane shows the file again, and exit with status 0. A server that does not know `open_viewer` SHALL be reported as needing an update. Under `SPLITTY_AGENT_SOCK` the command SHALL stay refused (see Scoped Administrative Commands Are Refused).
+`splitty open <path>` SHALL show an existing regular file in a viewer pane when neither `--with` nor `--editor` is given (see `viewer-panes`). The CLI SHALL resolve the path against its current directory, following symbolic links, refuse anything but a regular file and a file over 8 MiB with a usage error, and submit `open_viewer` without `newPaneId` through the mux operation endpoint (see `control-api`) for the pane and screen given by `--pane` and `--screen`, else by `SPLITTY_PANE_ID` and `SPLITTY_SCREEN_ID`, with `placement` `tab`, or `right` with `--split`. It SHALL accept `--tab`, which names the default, and refuse it together with `--split`. It SHALL ask for no confirmation and wait for no window, print `Opened <path> in pane <pane-id>`, or `Showing <path> in pane <pane-id>` when an existing viewer pane shows the file again, and exit with status 0. A server that does not know `open_viewer` SHALL be reported as needing an update. With several paths the command SHALL open their files as the pictures of one pane, in the order given and each once, and print the first path with the number of the others in place of `<path>`; it SHALL refuse them with a usage error that names the first path that is no picture, more than 100 pictures, and `--with` and `--editor`. A server that knows no panes of several pictures SHALL be reported as needing an update. Under `SPLITTY_AGENT_SOCK` the command SHALL stay refused (see Scoped Administrative Commands Are Refused).
 
 #### Scenario: A plan next to the agent
 - **WHEN** a process in pane `p1` runs `splitty open PLAN.md`
@@ -558,6 +558,14 @@ A folder's archive SHALL hold one top-level folder of the folder's name with eve
 #### Scenario: Too large
 - **WHEN** a pane runs `splitty open build/app.log` for a file of 20 MiB
 - **THEN** the command fails with a usage error naming the limit, and no pane appears
+
+#### Scenario: Several pictures
+- **WHEN** a process in pane `p1` runs `splitty open a.png b.png a.png` in `/w`
+- **THEN** one viewer pane with both pictures becomes the active tab of `p1`'s slot, and the command prints `Opened /w/a.png and 1 more in pane <id>`
+
+#### Scenario: Pictures and a text
+- **WHEN** a process runs `splitty open a.png notes.md`
+- **THEN** the command fails with a usage error that names `notes.md`, and no pane appears
 
 ### Requirement: Comments Command
 `splitty comments [<document>] [--all] [--json]` SHALL print what an agent may read of the annotations on the viewer panes of the caller's screen (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads), or of one document. A document is a path, resolved against the current directory and following symbolic links, of a file that a viewer pane of the screen shows, or the ID of a viewer pane of the screen. The command SHALL print each document with its path or title and its viewer pane's ID, and under it each annotation with its number, lines, kind, quote, remark, replacement and replies, as Markdown in the form of the review, the open ones only unless `--all` is given; with `--json` it SHALL print the response of the comment endpoint (see `control-api`, Viewer Comment Requests). It SHALL exit with status 0, also when there is nothing to print, which it SHALL say. `splitty comments reply <document> <number> <text>` SHALL add `<text>`, or standard input when `<text>` is `-`, as an agent's reply to the annotation with that number, print `Replied to #<number> in <document>` and exit with status 0. The caller's pane and screen SHALL come from `--pane` and `--screen`, else from `SPLITTY_PANE_ID` and `SPLITTY_SCREEN_ID`. A document that no viewer pane of the screen shows, a path that several viewer panes of the screen show, an unknown number, an annotation the user has not handed over and a reply that breaks the limits SHALL fail with a message that names the cause, and exit status 1. A server that does not know the endpoints SHALL be reported as needing an update. Under `SPLITTY_AGENT_SOCK` both commands SHALL be refused (see Scoped Administrative Commands Are Refused).
@@ -666,12 +674,16 @@ The former commands `serve`, `connect` and `issue-bootstrap` SHALL NOT start a s
 - **THEN** the CLI exits with status 2 without reading or creating `auth-token` and without contacting a server
 
 ### Requirement: Open A Page In A Pane
-`splitty open <url>` SHALL open a page pane (see `page-panes`) when its argument starts with `http://` or `https://`, or names a port of this machine without them as in `localhost:5173/admin`, and neither `--with` nor `--editor` is given, for the pane and screen and with the placement as for a file (see Open In A Viewer Pane). The address MUST name `localhost`, a name below it such as `shop.localhost`, a loopback address or the unspecified address, the last two of which the CLI SHALL write as `localhost`; any other address SHALL be refused with a usage error that names the system browser. The CLI SHALL request no address itself. It SHALL print `Opened <url> in pane <pane-id>`, or `Showing <url> in pane <pane-id>` when a page pane of the screen names the address already, and exit with status 0. A server that knows no pages SHALL be reported as needing an update.
+`splitty open <url>` SHALL open a page pane (see `page-panes`) when its argument starts with `http://` or `https://`, or names a port of this machine without them as in `localhost:5173/admin`, and neither `--with` nor `--editor` is given, for the pane and screen and with the placement as for a file (see Open In A Viewer Pane). The CLI SHALL write a loopback address and the unspecified address as `localhost`, and SHALL keep a name below it such as `shop.localhost` and every address elsewhere. It SHALL refuse an address that a page pane must not have (see `page-panes`, Page Panes) with a usage error. The CLI SHALL request no address itself. It SHALL print `Opened <url> in pane <pane-id>`, or `Showing <url> in pane <pane-id>` when a page pane of the screen names the address already, and exit with status 0. A server that knows no pages SHALL be reported as needing an update.
 
 #### Scenario: A development server
 - **WHEN** a process in pane `p1` runs `splitty open http://127.0.0.1:5173/admin` or `splitty open localhost:5173/admin`
 - **THEN** the page pane for `http://localhost:5173/admin` becomes the active tab of `p1`'s slot, whether or not anything listens there yet, and the command exits 0
 
 #### Scenario: An address elsewhere
-- **WHEN** a process runs `splitty open https://example.com/`
+- **WHEN** a process in pane `p1` runs `splitty open https://example.com/docs`
+- **THEN** the page pane for that address becomes the active tab of `p1`'s slot, and the command exits 0
+
+#### Scenario: An address with a password
+- **WHEN** a process runs `splitty open https://me:secret@example.com/`
 - **THEN** the command fails with a usage error, and no pane appears

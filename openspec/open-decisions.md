@@ -682,7 +682,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, stream-agent-text SAT-6 (provisional, tbd). The daemon keeps recent text of answers in memory, so that a renewed SSH connection has the beginning. The alternative is an answer that starts with "…" after a reconnect.
 
 - 2026-12-25, stream-agent-text SAT-7 (provisional, tbd). A long answer that was read while it was written stays unfolded when it is recorded. The alternative is to fold it like any other long message.
-- 2026-12-25, viewer-webview PAGE-1 (provisional, tbd). A page pane's address field takes any `http` and `https` address, and `splitty open` only one of the machine itself. The alternatives are only `localhost` everywhere, which breaks logins that lead elsewhere and back, or any address for programs too.
+- 2026-12-25, viewer-webview PAGE-1 (provisional, tbd), changed by open-any-page on 2026-12-26. A page pane's address field and `splitty open` take any `http` and `https` address. The alternatives are only `localhost` everywhere, which breaks logins that lead elsewhere and back, or any address for the user's own hand alone.
 
 - 2026-12-25, viewer-webview PAGE-2 (provisional, tbd). A page that a program on a host opens is loaded after the user's click, which holds for the port as long as its forward lives and the app runs. A page that goes to another port of its host by itself needs one as well. The alternatives are a click at each opening, or none.
 
@@ -691,6 +691,16 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, viewer-webview PAGE-4 (provisional, tbd). A link that asks for a new window opens in the system browser. The alternative is another tab in the pane's group.
 
 - 2026-12-25, viewer-webview PAGE-5 (provisional, tbd). The engine does not ask a service whether an address is known to be harmful. The alternative is the engine's own check, which sends addresses to its maker.
+
+- 2026-12-26, open-any-page PAGE-6 (provisional, tbd). A page of a server elsewhere that a program on a host opens waits for the user's click, once for each server until the app ends; on the window's own computer it is loaded at once. The alternatives are a question there too, which a local program can go around, or to remember the click for good.
+
+- 2026-12-26, open-any-page PAGE-7 (provisional, tbd). A page elsewhere uses the store of cookies and logins of its pane's machine. The alternative is one store for all addresses elsewhere.
+
+- 2026-12-26, open-any-page PAGE-8 (provisional, tbd). There is no empty page pane; the command palette takes an address. The alternative is a command that opens a pane with the keyboard in its address field.
+
+- 2026-12-26, open-several-pictures OSP-1 (provisional, tbd). Several pictures are one pane with one record, and the place in the list belongs to the window. The alternatives are a tab for each picture, or a place that all windows share.
+
+- 2026-12-26, open-several-pictures OSP-2 (provisional, tbd). A pane takes at most 100 pictures and keeps the five used last in memory.
 - 2026-12-25, calm-remote-reconnect CRR-1 (provisional, tbd). A host that is reached again keeps its last picture until all of its open Screens have arrived, and then changes once. The alternative is that each Screen changes on its own, which shows some of them earlier.
 
 - 2026-12-25, calm-remote-reconnect CRR-2 (provisional, tbd). Enter in a chat counts while the host is away and sends for up to 60 seconds after it. The alternative is a locked composer.

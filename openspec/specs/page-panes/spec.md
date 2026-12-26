@@ -50,7 +50,7 @@ When a page of a host navigates to another port of `localhost`, the window SHALL
 - **THEN** the page has ended, this program gets no request and no cookie of the page, and the pane offers to open the page again
 
 ### Requirement: Opening A Page
-Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, an address of `localhost` or another of the machine's own that an agent names in its chat, and a port in the list of the host whose screen is in view. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back.
+Where the server of a pane announced `viewer-pages-v1`, a window SHALL offer to open in a pane: a link in a terminal, a web address that an agent names in its chat, a port in the list of the host whose screen is in view, and an address that the user enters in the command palette. Opening them in the system browser stays as it is. A page opened from a pane SHALL be placed as a document that a program shows from there (see `viewer-panes`, Opening A Viewer), and what was typed before SHALL NOT hold it back.
 
 The user can enter another `http` or `https` address in the pane. The record keeps the address that the pane was opened with.
 
@@ -58,8 +58,12 @@ The user can enter another `http` or `https` address in the pane. The record kee
 - **WHEN** a development server in terminal pane `p1` prints `http://localhost:5173/` and the user opens the link in a pane
 - **THEN** the page becomes the active tab of `p1`'s slot and is loaded at once
 
+#### Scenario: By its address
+- **WHEN** the user enters `example.com/docs` in the command palette while terminal pane `p1` has the keyboard
+- **THEN** the page `https://example.com/docs` becomes the active tab of `p1`'s slot and is loaded at once
+
 ### Requirement: Pages That Programs Open
-A page that a program of a host has opened SHALL NOT be loaded before the user has asked for it in the pane or has opened a page of the same server. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead.
+A page that a program of a host has opened SHALL NOT be loaded before the user has asked for it in the pane or has opened a page of the same server. The same SHALL hold when a page of a host goes on to another port of that host by itself, such as by a script or a redirect, or where the engine cannot tell that from a click of the user. The user SHALL be able to stay with the page instead. The same SHALL hold for a page of a server elsewhere that a program of a host has opened.
 
 Only the user SHALL have a forward opened for a page: by opening the page, by following a link to it, or by asking for it in the pane. That SHALL count at once and for one forward, the one that the port has at that moment or gets by it, and so for every page of that port until the app or this forward ends, also when no page is left of it. Another forward of the port is another question, whether or not the window has seen the one before it end. For a server elsewhere it SHALL count until the app ends. The forwards of a local service that gives them no `id` SHALL be told apart by their ports.
 
@@ -88,6 +92,10 @@ A page that has been loaded MAY go to addresses elsewhere as in a browser, and c
 #### Scenario: A login elsewhere
 - **WHEN** a page of `vm1` leads to `https://accounts.example.com` and from there back to its own port
 - **THEN** the pane shows both without a question
+
+#### Scenario: A page on the web
+- **WHEN** an agent on host `vm1` runs `splitty open https://example.com/docs` for the first time
+- **THEN** the pane names the address and requests nothing until the user chooses to open the page, and then `https://example.com/blog` is loaded without a question
 
 ### Requirement: Waiting For The Server
 When the address of a page cannot be reached, the pane SHALL say so and SHALL try again while it is in view, at first after one second and at most every five seconds, until the page is loaded or the user enters another address. It SHALL leave a server alone that has been asked and has not answered yet. A page that has been loaded SHALL stay when its server is no longer reachable.
