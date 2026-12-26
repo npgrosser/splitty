@@ -11,7 +11,7 @@
 
 - [ ] 2.1 The client writes each host that it opens at least once, and reads `lostHosts`. Test (unit, `crates/splitty-client-core/src/hub/remembered.rs`, with the scripted service): the first write of an unchanged host and no second one, and an answer with a name that is no target.
 - [ ] 2.2 The worker connects the hosts that the service or its own start names, once, and no others. Test (in-process, `crates/splitty-client-core/src/native_workspace`, with a service whose hosts cannot be reached): hosts of each kind, one that is only remembered, and one that the directory no longer has.
-- [ ] 2.3 Hosts for which there is no place yet follow the others. Test: more hosts than may be opened at once (in-process, with 2.2), and one that waits while another is on its way, is forgotten meanwhile, or gets no place (unit, `remote/tests.rs`). Test (view, `file_transfer.rs`): the notice names Hosts only where the host is listed.
+- [ ] 2.3 Hosts for which there is no place yet follow the others, and all of them have the order of the list. Test: more hosts than may be opened at once (in-process, with 2.2), one that waits while another is on its way, is forgotten meanwhile, or gets no place, and two of which the second answers first (unit, `remote/tests.rs`). Test (view, `file_transfer.rs`): the notice names Hosts only where the host is listed.
 
 ## 3. Starting again
 

@@ -10,7 +10,7 @@ After a crash of the desktop application, or of its connection to its private he
 - "Restart Splitty" does so as well where the helper is gone with the connection, for example after WSL was shut down.
 - A desktop that has open hosts but no local Screen waits for the next launch, too.
 - After a quit everything stays as it is: a start connects only hosts with "Reconnect at start".
-- A start brings back every host that it is to connect. More than four at once used to be dropped without a word, also those with "Reconnect at start".
+- A start brings back every host that it is to connect, in the order in which they were opened. More than four at once used to be dropped without a word, also those with "Reconnect at start", and the others came in the order in which they answered.
 - Two desktops that write the remembered Screens at the same time no longer undo each other's entries.
 - A quit no longer ends with a failure now and then. The helper may end while the last bytes of the application are on their way, and the relay took that for a broken connection.
 

@@ -1430,7 +1430,7 @@ async fn a_host_waits_only_while_a_place_may_become_free() {
     for target in waiting {
         remotes.restore(target.into(), Vec::new());
     }
-    let mut failed = |window: &mut WindowWorkspace, known: &[&str]| {
+    let failed = |remotes: &mut Remotes<'_>, window: &mut WindowWorkspace, known: &[&str]| {
         let connection = window.lifecycle_token().connection_id();
         let known = HostDirectorySnapshot::ui_test_fixture(connection, 1, known).unwrap();
         let updates = remotes.restore_waiting(window, &known).updates;
@@ -1440,14 +1440,50 @@ async fn a_host_waits_only_while_a_place_may_become_free() {
         };
         updates.into_iter().map(target).collect::<Vec<_>>()
     };
-    // The one that is still on its way in may leave its place.
-    assert!(failed(&mut window, &waiting).is_empty());
-    assert_eq!(failed(&mut window, &["late.test"]), ["forgotten.test"]);
+    // One that is still on its way in may not stay.
+    assert!(failed(&mut remotes, &mut window, &waiting).is_empty());
+    let known = ["late.test"];
+    let gone = failed(&mut remotes, &mut window, &known);
+    assert_eq!(gone, ["forgotten.test"]);
     window.disconnect(coming).unwrap();
     window.finish_attempt(coming).unwrap();
-    assert_eq!(failed(&mut window, &["late.test"]), ["late.test"]);
-    assert!(failed(&mut window, &["late.test"]).is_empty());
-    assert!(remotes.hosts.is_empty());
+    assert_eq!(failed(&mut remotes, &mut window, &known), known);
+    // One that is on its way out leaves room.
+    window.begin_close(coming).unwrap();
+    remotes.restore("late.test".into(), Vec::new());
+    assert!(failed(&mut remotes, &mut window, &known).is_empty());
+    assert!(remotes.hosts.is_empty() && remotes.waiting.len() == 1);
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[tokio::test]
+async fn restored_hosts_keep_their_order_whichever_answers_first() {
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let hosts = ["first.test", "second.test"];
+    let known = HostDirectorySnapshot::ui_test_fixture(local.connection_id(), 1, &hosts).unwrap();
+    let mut remotes = Remotes::new(&service);
+    for target in hosts {
+        remotes.restore(target.into(), Vec::new());
+    }
+    remotes.restore_waiting(&mut window, &known);
+    for target in hosts.iter().rev() {
+        window
+            .ui_test_screen_order_fixture(&[("work", "work")], Some(target))
+            .unwrap();
+    }
+    let opened = window.opened();
+    let listed = opened.iter().map(|entry| entry.key().source_id());
+    let listed: Vec<_> = listed.map(|id| window.source_target(id).unwrap()).collect();
+    assert_eq!(listed, hosts);
+    for host in &mut remotes.hosts {
+        host.setup = Some(Box::pin(async { Err(io::Error::other("test ended")) }));
+    }
     remotes.finish(&mut window).await.unwrap();
     local.finish().await.unwrap();
     service.close().await.unwrap();

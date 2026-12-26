@@ -404,7 +404,7 @@ impl<'a> Remotes<'a> {
     }
     /// Connect the hosts that are to come back. One that is already in the
     /// window is left as it is. Only some can be opened at once, and the others
-    /// wait as long as a place may still become free.
+    /// wait as long as there may still be room for them.
     pub fn restore_waiting(
         &mut self,
         window: &mut WindowWorkspace,
@@ -417,9 +417,11 @@ impl<'a> Remotes<'a> {
             }
             match self.connect(window, window.lifecycle_token(), &target, known) {
                 Ok(()) => {
-                    let id = window.source_for_target(&target);
-                    let host = id.and_then(|id| window.host(id)).expect("admitted host");
-                    self.restoring.push((host.action_target().clone(), screens));
+                    let id = window.source_for_target(&target).expect("admitted host");
+                    // They keep their order, whichever answers first.
+                    window.take_place(id);
+                    let action = window.host(id).expect("admitted host").action_target();
+                    self.restoring.push((action.clone(), screens));
                 }
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock

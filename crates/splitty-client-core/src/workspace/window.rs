@@ -661,8 +661,17 @@ impl WindowWorkspace {
         });
         Ok(id)
     }
-    /// Whether a host is on its way in or out, which may leave a place for
-    /// another one.
+    /// Put the group of a host after all others that have a place, unless it
+    /// has one. The user's own arrangement comes before that.
+    pub(crate) fn take_place(&mut self, id: SourceId) {
+        let mut remotes = self.remotes.iter_mut();
+        if let Some(host) = remotes.find(|host| host.id == id && host.open_order.is_none()) {
+            host.open_order = Some(self.next_open_order);
+            self.next_open_order += 1;
+        }
+    }
+    /// Whether a host is on its way in or out, which may leave room for another
+    /// one.
     pub(crate) fn has_moving_host(&self) -> bool {
         let is_closing = |host: &HostPresentation| host.status == SourceStatus::Closing;
         let mut remotes = self.remotes.iter();
@@ -1077,18 +1086,6 @@ impl WindowWorkspace {
                 "remote catalog is not ready for opening another Screen",
             ));
         }
-        let first = self
-            .remotes
-            .iter()
-            .find(|entry| entry.id == key.source_id())
-            .is_some_and(|entry| entry.open_order.is_none());
-        let next_order = if first {
-            self.next_open_order
-                .checked_add(1)
-                .ok_or_else(|| invalid("host open order exhausted"))?
-        } else {
-            self.next_open_order
-        };
         self.source_mut_raw(key.source_id())
             .ok_or_else(|| invalid("remote source is gone"))?
             .open_existing(key.screen_id())?;
@@ -1097,14 +1094,7 @@ impl WindowWorkspace {
                 source.cancel_navigation_follow();
             }
         }
-        if first {
-            self.remotes
-                .iter_mut()
-                .find(|entry| entry.id == key.source_id())
-                .expect("opened remote")
-                .open_order = Some(self.next_open_order);
-            self.next_open_order = next_order;
-        }
+        self.take_place(key.source_id());
         self.hold(key);
         self.selected = Some(key.clone());
         Ok(())

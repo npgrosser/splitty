@@ -46,6 +46,8 @@ The environment would not reach the new application on macOS, where the system s
 
 An application opens four hosts at once and has at most eight (`client-connections`, `MAX_REMOTE_SOURCES`). A start asked for all of its hosts together and dropped without a word what was refused. Now all of them wait in one queue. Each is connected when there is a place, and reported if none is to become free or if the directory does not have it by then. The alternative, a higher limit, would only move the problem and press on SSH and its questions.
 
+A host used to get its place in the window with its first Screen, so several that return together would be in a new order after each crash, and the numbers of their Screens with them. Now they get it in the order of the list, when they are connected.
+
 ### One lock for the list
 
 Each desktop has a service of its own, and all of them write the same list. Each service read, changed and wrote it under a lock of its own, so two at the same time could undo a write of the other, such as the mark of a closed host. One write more for each host makes that more likely. The writes now take the lock between processes that the other files with host data have already. The note of the open hosts has a lock of its own that no access to a file holds up, since the helper asks for it while a launch waits.
