@@ -733,7 +733,9 @@ that area touches them.
 - **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
   failed in `agent_cli_is_discoverable_in_packaged_sessions_and_exec_clients`
   before the packaged daemon started. Executing the freshly copied test CLI
-  returned `ETXTBSY`. Three focused runs passed unchanged. Repeat the
+  returned `ETXTBSY`. Three focused runs passed unchanged. The same again under
+  load on 2026-12-26. A test that starts a process at that moment may pass on the
+  file that is still open for writing. Repeat the
   `daemon_lifecycle` target through Cargo with five test threads and trace
   open file descriptors around the copy and exec if this recurs. Direct
   invocation of the test binary outside Cargo can instead start the zsh
