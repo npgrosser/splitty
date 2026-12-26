@@ -533,6 +533,25 @@ fn a_page_lives_as_long_as_its_forward() {
     });
 }
 
+/// With the service of this computer every forward has ended.
+#[test]
+fn a_page_ends_with_the_service_of_its_forward() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        pane.click("page-open-button");
+        pane.forward(&active(&[(5173, 5173)]));
+        assert_eq!(pane.loaded(), [SHOP]);
+        pane.step(|model, _| model.ui_test_end_service("ended"));
+        pane.takes(None, |list| ForwardSnapshot::ui_test_ended(list.owner()));
+        assert!(Document::all().is_empty());
+        assert!(pane.is_shown("page-stopped"));
+        // Nobody can bring the port back.
+        pane.passes(60_000);
+        pane.click("page-open-button");
+        pane.passes(60_000);
+        assert!(Document::all().is_empty());
+    });
+}
+
 /// A page that has gone elsewhere meanwhile ends as well. It is loaded again
 /// there by an engine that has never come through the forward.
 #[test]

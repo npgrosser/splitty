@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: End Of The Desktop App's Service
-When the local service of a running desktop app ends, the app SHALL count every connection as lost, also those to hosts, which lead through that service. Each window SHALL keep the last picture of what it shows, say that the service has ended and why, and pass no input on. The app SHALL NOT start another service by itself, since whoever ended this one may have meant to.
+When the local service of a running desktop app ends, the app SHALL count every connection as lost, also those to hosts, which lead through that service. Each window SHALL keep the last picture of what it shows, say that the service has ended and why, and pass no input on. What waits for an answer of the service SHALL wait no longer. The app SHALL NOT start another service by itself, nor a helper of its own in WSL, since whoever ended this one may have meant to.
 
 #### Scenario: The service ends under a window
 - **WHEN** the service of a running app ends while a window shows a terminal
@@ -11,9 +11,17 @@ When the local service of a running desktop app ends, the app SHALL count every 
 - **WHEN** the service ends while a window shows the Screen of a connected host
 - **THEN** the window says the same there, and the chats of that Screen keep their pages and say that they are offline
 
+#### Scenario: A page of a host
+- **WHEN** the service ends while a pane shows a web page that came through a forward
+- **THEN** the page ends as with the end of its forward, and nothing more is requested at its local port
+
 #### Scenario: Another Screen
 - **WHEN** the user selects another Screen or tab of the window after the end
 - **THEN** the window shows the last picture of that one
+
+#### Scenario: Closing
+- **WHEN** the user closes a window or quits after the end, or has done so before and the service has not answered yet
+- **THEN** it closes without a question
 
 #### Scenario: A window that is behind
 - **WHEN** the service ends while a window has not read all of its updates
@@ -24,11 +32,11 @@ When the local service of a running desktop app ends, the app SHALL count every 
 - **THEN** the app starts nothing in it until the user asks for it
 
 ### Requirement: Starting The Desktop App Again
-A window whose service has ended or could not be started SHALL offer to start the application again. That SHALL be an ordinary launch with the same WSL target and configuration. The running application SHALL end only once the new one has been started.
+A window whose service has ended or could not be started SHALL offer to start the application again. That SHALL be an ordinary launch with the options of the running application. Where these name no WSL target, the new one chooses it as at any launch. The running application SHALL end only once the new one has been started, and SHALL start one for all of its windows.
 
 #### Scenario: Start again
 - **WHEN** the user takes the offer
-- **THEN** another application starts, retained Screens and remembered hosts return as after any launch, and the old application ends with all of its windows
+- **THEN** another application starts, retained Screens and remembered hosts return as after any launch, and the old application ends with all of its windows, also when the one that was asked has closed meanwhile
 
 #### Scenario: A desktop that was resumed by its identity
 - **WHEN** an application that was started with `--resume-desktop` is started again this way

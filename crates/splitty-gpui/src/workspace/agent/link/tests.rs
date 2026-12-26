@@ -9,6 +9,7 @@ use gpui_kit::{Entity, VisualTestContext, WindowVisibility};
 use splitty_client_core::appearance::test_support::{settings_snapshot, Availability};
 use splitty_client_core::native_workspace::FileUpdate;
 use splitty_client_core::workspace::{SourceId, SourceToken, WindowId, WindowWorkspace};
+use std::sync::atomic::{AtomicBool, Ordering};
 use worker::{Frame, Hub, Index, Request, Row, Script, Shown, View};
 
 /// The shell of the terminal.
@@ -1514,18 +1515,28 @@ fn the_chats_of_this_computer_go_on_with_the_next_helper() {
 /// would start a WSL again that somebody has shut down.
 #[test]
 fn no_helper_is_started_for_a_service_that_has_ended() {
-    for first_ends in ["helper", "service"] {
+    for first_ends in ["helper", "service", "service, unheard"] {
         let [first, mut second] = next_helpers();
         with_view(|window, view| {
             let mut lab = open_here(first, window, &view);
             let chat = lab.chat(window, &view).unwrap();
+            let lost = Arc::<AtomicBool>::default();
+            window.update(|_, cx| crate::workspace::agent::follow_service(lost.clone(), cx));
+            pass(window, 60_000);
             if first_ends == "service" {
                 lab.model.ui_test_end_service("ended");
                 lab.show(window, &view);
+                assert!(lab.script.as_ref().unwrap().is_left(), "it goes as well");
             }
             (lab.script, lab.host) = (None, None);
             pass(window, 0);
-            if first_ends == "helper" {
+            if first_ends == "service, unheard" {
+                // The worker still tidies up, or the window is busy.
+                lost.store(true, Ordering::Release);
+                pass(window, 20_000);
+                assert!(second.view().is_none() && second.overviews.is_empty());
+            }
+            if first_ends != "service" {
                 lab.model.ui_test_end_service("ended");
                 lab.show(window, &view);
             }

@@ -48,7 +48,13 @@ impl ForwardSnapshot {
             saved_error: saved_json
                 .is_none()
                 .then(|| "Saved forwards unavailable".into()),
+            has_ended: false,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn ui_test_ended(owner: SourceToken) -> Self {
+        Self::ended(owner)
     }
 
     /// The list from before while the service is asked for a new one.

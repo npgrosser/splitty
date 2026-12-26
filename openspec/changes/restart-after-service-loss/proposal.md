@@ -7,9 +7,10 @@ When the service of the own machine ends, for example because WSL was shut down 
 ## What Changes
 
 - A window says that the service has ended, and why, with the same sign over its content as for a host that is away. Its terminals are dimmed, its chats say that they are offline, and nothing is typed into them any more. This holds for the Screens of hosts as well, since their connections lead through that service.
-- Until then the user can go through every Screen and tab of the window, for example to copy something. What ran in terminals that were not kept is gone after the next start.
 - The sign offers to start the application again. That is an ordinary launch with the same options: kept Screens and remembered hosts return.
+- Until then the user can go through every Screen and tab of the window, for example to copy something. What ran in terminals that were not kept is gone after the next start.
 - The page of a start that failed offers the same.
+- What waits for an answer of the service waits no longer: a window that was closing closes, dialogs and questions go, and a web page that came through a forward ends with it. The helper that reads the conversations of the own machine ends as well and is not started again.
 - The old application ends only once the new one runs. When it cannot be started, the window stays and says so.
 - Correction: the news of the end reaches a window also when that window has not yet read everything from before. So far it was dropped where the queue was full, and the window looked alive.
 

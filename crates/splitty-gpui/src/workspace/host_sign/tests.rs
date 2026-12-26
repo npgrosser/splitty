@@ -1,11 +1,12 @@
 //! What a window shows from the loss of a host to its return.
+use super::Sign;
 use crate::terminal::Terminal;
 use crate::web_view::fake::Document;
 use crate::workspace::chrome::view_tests::{click, with_view};
 use crate::workspace::command_tests::{attached_model, inputs, press, setup};
 use crate::workspace::restart::STARTS;
 use crate::workspace::{Command, Update, WorkerCommand, Workspace};
-use gpui_kit::{px, size, Entity, VisualTestContext};
+use gpui_kit::{px, size, Context, Entity, VisualTestContext, Window};
 use splitty_client_core::appearance::test_support::settings_snapshot_for_html;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::{SourceId, TerminalToken, WindowId, WindowWorkspace};
@@ -252,6 +253,8 @@ fn the_end_of_the_own_service_is_told_over_every_screen() {
             show(window, &view, &model);
             wait(window, 60_000);
             assert!(shows(window, "host-sign") && shows(window, "host-sign-retry"));
+            let words = window.update(|_, cx| view.read(cx).sign_words(Sign::Ended, None));
+            assert_eq!(words.1.as_deref(), Some("killed"));
             assert_eq!(window.debug_bounds("workspace-viewport"), place);
             assert_eq!(shows(window, "terminal-dimmed"), place.is_some(), "{name}");
             assert!(!shows(window, "startup-page") && !shows(window, "workspace-status"));
@@ -267,6 +270,34 @@ fn the_end_of_the_own_service_is_told_over_every_screen() {
             }
         });
     }
+}
+
+/// A dialog or panel would wait for its answer for ever.
+#[test]
+fn what_needs_the_own_service_goes_with_it() {
+    with_view(|window, view| {
+        let mut model = attached_model();
+        let _commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+        type Opens = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+        let is_open = |window: &mut VisualTestContext| {
+            window.update(|_, cx| {
+                let view = view.read(cx);
+                view.template_dialog.is_some() || view.drawer_popover.is_some()
+            })
+        };
+        let running = model.projection(WindowId::FIRST).unwrap();
+        model.ui_test_end_service("killed");
+        for opens in [Workspace::toggle_templates as Opens, |view, window, cx| {
+            view.toggle_hosts_popover(window, cx)
+        }] {
+            show(window, &view, &running);
+            window.update(|window, cx| view.update(cx, |view, cx| opens(view, window, cx)));
+            wait(window, 1000);
+            assert!(is_open(window));
+            show(window, &view, &model);
+            assert!(!is_open(window));
+        }
+    });
 }
 
 /// One click starts one application, and this one stays until that runs.

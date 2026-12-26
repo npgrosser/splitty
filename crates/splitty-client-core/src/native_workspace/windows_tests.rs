@@ -24,6 +24,7 @@ struct Seen {
     refused: Vec<WindowId>,
     /// The hosts that SSH asks about, as last told.
     questions: Vec<String>,
+    forwards: HashMap<WindowId, Arc<ForwardSnapshot>>,
 }
 impl Seen {
     fn listed(&self, window: WindowId) -> Vec<String> {
@@ -119,6 +120,9 @@ async fn until(
             Update::InputRefused { .. } => seen.refused.push(window),
             Update::SshPrompts(list) => {
                 seen.questions = list.iter().map(|prompt| prompt.target.clone()).collect();
+            }
+            Update::Forwards(list) => {
+                seen.forwards.insert(window, list);
             }
             _ => {}
         }
@@ -323,14 +327,14 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
     let state = runtime.state.clone();
     let (commands, receiver) = mpsc::channel(64);
     let (sender, mut updates) = mpsc::channel(64);
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker = tokio::spawn(run_service(
+    let signals = Signals::default();
+    let worker = tokio::spawn(run_service_with_presence(
         crate::embedded::EmbeddedService::from_runtime(runtime),
         receiver,
         sender,
-        stop.clone(),
-        Arc::default(),
+        signals.clone(),
         ColorScheme::Dark,
+        WindowPresenceCell::default(),
     ));
     let mut seen = Seen::default();
     until(&mut updates, &mut seen, |seen| {
@@ -363,18 +367,22 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
     })
     .await;
 
+    assert!(!signals.service_lost.load(Ordering::Acquire));
     for client in state.client_state.clients.lock().unwrap().values() {
         client.sender.close();
     }
+    // With the service end the forwards, also those of a list to come.
     let has_ended = |seen: &Seen, window| {
-        let model = seen.models.get(&window);
+        let (model, list) = (seen.models.get(&window), seen.forwards.get(&window));
         model.is_some_and(|model| model.service_end().is_some())
+            && list.is_some_and(|list| list.generation() == u64::MAX && !list.is_available())
     };
     until(&mut updates, &mut seen, |seen| {
         let every = has_ended(seen, WindowId::FIRST) && has_ended(seen, SECOND);
         every && seen.questions.is_empty()
     })
     .await;
+    assert!(signals.service_lost.load(Ordering::Acquire));
     for (window, screens) in [(WindowId::FIRST, 2), (SECOND, 1)] {
         let model = &seen.models[&window];
         assert_eq!(seen.listed(window).len(), screens);
@@ -404,7 +412,9 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
         SECOND,
         typed(&seen.models[&SECOND], &shown(&seen, SECOND), "ONE"),
     );
-    send(SECOND, opens(THIRD, WindowStart::NewScreen));
+    // A window that was open before the worker hears of it, from one that has
+    // closed since.
+    send(WindowId::new(7), opens(THIRD, WindowStart::NewScreen));
     let plan = ClosePlan::startup_window(7);
     let confirmed = false;
     send(SECOND, CommandKind::RequestClose { plan, confirmed });
@@ -414,12 +424,12 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
     .await;
     let refused = (SECOND, 7, "The terminal service has ended".to_owned());
     assert_eq!(seen.close_rejected, [refused]);
-    assert!(seen.position((THIRD, None), 0).is_some(), "no empty window");
+    assert!(seen.position((THIRD, None), 0).is_some());
     assert_eq!(seen.refused, [SECOND]);
     assert_eq!(seen.statuses.len(), said);
     assert_eq!(seen.listed(SECOND).len(), 1);
 
-    stop.store(true, Ordering::Release);
+    signals.stop.store(true, Ordering::Release);
     let ended = tokio::time::timeout(Duration::from_secs(5), worker).await;
     assert!(ended.unwrap().unwrap().is_err(), "it did not end by itself");
     let _ = std::fs::remove_file(path);

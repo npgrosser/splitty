@@ -124,7 +124,7 @@ impl Owner {
                         Ok(())
                     } else {
                         Err(io::Error::other(format!(
-                            "owned helper exited unsuccessfully: {status}"
+                            "The helper process stopped ({status})"
                         )))
                     }
                 })

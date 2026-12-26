@@ -641,6 +641,11 @@ impl Script {
             }
         }
     }
+
+    /// Nobody holds the hub any more, so a real host would end.
+    pub fn is_left(&self) -> bool {
+        self.clients.is_closed()
+    }
 }
 
 impl Hub {

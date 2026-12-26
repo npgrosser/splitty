@@ -3,19 +3,20 @@
 ## 1. The end reaches every window
 
 - [x] 1.1 A window's model after the end of the service: no source is ready, every host is offline and cannot be tried again, and another Screen or tab can still be looked at. Unit test `the_pictures_of_every_source_outlast_the_service`.
-- [x] 1.2 The worker goes on after the end: it tells every window, takes back open SSH questions, brings another Screen or tab to the front and refuses the rest. In-process test `windows_can_be_looked_through_once_their_service_has_ended`.
+- [x] 1.2 The worker goes on after the end: it says so at once beside its queues, tells every window, ends the forwards, takes back open SSH questions, brings another Screen or tab to the front and refuses the rest, also a window that opens late. In-process test `windows_can_be_looked_through_once_their_service_has_ended`, unit test `a_way_lasts_until_the_service_tells_of_its_end_or_ends_itself`.
 - [x] 1.3 The news of a start that failed waits for room in the window's queue, and no longer than until the application ends. In-process test `a_failure_waits_for_a_window_that_is_behind`, which failed before.
 
 ## 2. What a window says
 
 - [x] 2.1 The sign with the reason over a local Screen, over the Screen of a host and over a window without Screens; dimmed terminals, no input. The status line no longer repeats it. View test `the_end_of_the_own_service_is_told_over_every_screen`.
-- [x] 2.2 Chats of the own machine and of a host are offline after the end. View tests beside `no_helper_is_started_for_a_service_that_has_ended`.
-- [x] 2.3 A window closes and the application quits without a question once nobody is left to answer it. View tests, extending `quit_closes_the_window_after_its_assessment`, and `one_of_two_windows_closes_at_once_when_the_service_has_ended`.
+- [x] 2.2 Chats of the own machine and of a host are offline after the end. The helper ends, and none is started, also where the windows hear of the end late. View tests beside `no_helper_is_started_for_a_service_that_has_ended`.
+- [x] 2.3 A window closes and the application quits without a question once nobody is left to answer it. View tests, extending `quit_closes_the_window_after_its_assessment`, and `one_of_two_windows_closes_at_once_when_the_service_has_ended`, `a_close_that_the_service_no_longer_assesses_needs_no_question`, `a_window_closes_when_the_service_ends_before_it_has_answered`.
+- [x] 2.4 A page that came through a forward ends, and dialogs and panels that need the service close. View tests `a_page_ends_with_the_service_of_its_forward`, `what_needs_the_own_service_goes_with_it`.
 
 ## 3. Starting again
 
 - [x] 3.1 The options of the new instance: the same ones without `--resume-desktop` and its value. The command per platform, with the application bundle on macOS. Unit tests in `startup.rs`.
-- [x] 3.2 The offer in the sign and on the page of a failed start: one start per click, the old application ends after it, and a failure leaves the window as it was and says why. View tests `the_application_starts_again_from_the_sign` and the one of the page.
+- [x] 3.2 The offer in the sign and on the page of a failed start: one start for all windows, the old application ends after it, and a failure leaves the window as it was and says why. View tests `the_application_starts_again_from_the_sign`, `the_application_starts_again_once_for_all_of_its_windows` and the one of the page, also with a workspace that is still empty.
 
 ## 4. Documents
 

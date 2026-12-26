@@ -23,8 +23,8 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 - **An owned service can end with status 1 on a busy machine** (2026-12-24,
   `start-opens-take-turns`). `rust_embedded_owner_shares_runtime_across_reload_and_reaps_its_jobs`
-  then reports "owned helper exited unsuccessfully: exit status: 1" when the
-  owner closes. With every processor busy it failed in 1 of 12 runs, and before
+  then reports "The helper process stopped (exit status: 1)" when the owner
+  closes. With every processor busy it failed in 1 of 12 runs, and before
   that change in 1 of 36. The reason is not known; the helper's own message is lost.
 
 - **A touchpad on X11 steps through several tabs in one swipe** (2026-12-24,

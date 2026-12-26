@@ -24,8 +24,8 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
-pub(super) use helper::service_ended;
 use helper::Helper;
+pub(super) use helper::{follow_service, service_ended};
 use link::{Gap, Link};
 use live::{Live, Stage};
 #[cfg(all(test, feature = "ui-test-support"))]

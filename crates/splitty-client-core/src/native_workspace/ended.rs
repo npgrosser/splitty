@@ -14,7 +14,10 @@ pub(super) async fn show_what_is_left(
     window.end_service(reason);
     updates.enter(None);
     publish_model(updates, &mut window, stop).await?;
-    // The SSH connections that asked have ended, and so have their questions.
+    // What led through the service has ended with it: the forwards, whose ports
+    // anybody can listen at from now on, and the connections that SSH asks for.
+    let forwards = ForwardSnapshot::ended(window.lifecycle_token());
+    publish(updates, Update::Forwards(Arc::new(forwards)), stop).await?;
     publish(updates, Update::SshPrompts(Arc::default()), stop).await?;
     while !stop.load(Ordering::Acquire) {
         let command = tokio::select! {
@@ -25,6 +28,12 @@ pub(super) async fn show_what_is_left(
             break;
         };
         let (sender, owner) = (command.window(), window.lifecycle_token());
+        // It is open already, whatever has become of the one that asked for it.
+        if let CommandKind::OpenWindow { window: opened, .. } = command.kind {
+            let closed = Update::WindowClosed { window: opened };
+            publish_to(updates, opened, closed, stop).await?;
+            continue;
+        }
         if !window.enter(sender) {
             continue;
         }
@@ -36,11 +45,6 @@ pub(super) async fn show_what_is_left(
             CommandKind::SwitchScreen(screen) => window.select(owner, screen).is_ok(),
             CommandKind::CycleScreen { step } => adjacent_screen(&window, *step)
                 .is_some_and(|screen| window.select(owner, &screen).is_ok()),
-            CommandKind::OpenWindow { window: opened, .. } => {
-                let closed = Update::WindowClosed { window: *opened };
-                publish_to(updates, *opened, closed, stop).await?;
-                false
-            }
             kind => {
                 let reason = "The terminal service has ended".to_owned();
                 match outdated_command(command.source, kind, reason) {

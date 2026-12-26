@@ -5,30 +5,60 @@ use super::*;
 #[cfg(not(test))]
 use crate::startup::start_again;
 
+/// Another instance of the application is being started. Every window offers
+/// it, and one is enough for all of them.
+struct Starting;
+impl Global for Starting {}
+
+pub(super) fn is_starting(cx: &App) -> bool {
+    cx.has_global::<Starting>()
+}
+
+/// Ends the application and its worker.
+pub(super) fn end_application(stopping: &AtomicBool, cx: &mut App) {
+    stopping.store(true, Ordering::Release);
+    cx.quit();
+}
+
 impl Workspace {
+    /// The service of this computer has ended. What the window shows stays, and
+    /// what could only be done with the service goes.
+    pub(super) fn service_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        agent::service_ended(cx);
+        self.dismiss_templates(window, cx);
+        self.close_drawer_popover(window, cx);
+        if self.hosts.has_open_form() || self.ports.has_open_form() {
+            window.close_dialog(cx);
+        }
+    }
+
     /// Starts the application again. This one ends once that runs. Until then it
     /// keeps what it shows.
     pub(super) fn start_again(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.starts_again, true) {
+        if is_starting(cx) {
             return;
         }
+        cx.set_global(Starting);
+        cx.refresh_windows();
         let start = cx.background_spawn(async { start_again() });
-        cx.spawn(async move |this, cx| {
+        let stopping = self.stopping.clone();
+        let this = cx.weak_entity();
+        // This window may close before the other instance runs.
+        let app: &mut App = cx;
+        app.spawn(async move |cx| {
             let started = start.await;
-            let _ = this.update(cx, |this, cx| match started {
-                Ok(()) => {
-                    this.stop();
-                    cx.quit();
-                }
+            cx.update(|cx| match started {
+                Ok(()) => end_application(&stopping, cx),
                 Err(error) => {
-                    this.starts_again = false;
-                    this.status = format!("Splitty could not be started again: {error}");
-                    cx.notify();
+                    cx.remove_global::<Starting>();
+                    cx.refresh_windows();
+                    let _ = this.update(cx, |this, _| {
+                        this.status = format!("Splitty could not be started again: {error}");
+                    });
                 }
             });
         })
         .detach();
-        cx.notify();
     }
 }
 

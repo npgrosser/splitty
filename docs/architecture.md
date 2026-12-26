@@ -237,9 +237,12 @@ While a host does not answer (`Terminal::is_silent`), the time for an echo stand
 still.
 
 A chat of the own machine loses only its helper, on Windows a process of its own:
-`workspace/agent/helper.rs` starts another one, gives up after five that ended at
-once, and starts none once the service of the machine has ended. The helper of a
-host is a part of its connection and is not started again without it.
+`workspace/agent/helper.rs` starts another one and gives up after five that ended
+at once. With the service of the machine it ends for good. The worker says so
+beside its queue (`Worker::service_lost`), since the windows can hear of the end
+later than the next helper would start, which on Windows would bring back a WSL
+that somebody has shut down. The helper of a host is a part of its connection and
+is not started again without it.
 
 **Another window.** A terminal view goes to another window as it is
 (`windows.rs`). The panel of a chat is bound to its window by its input fields
@@ -1504,7 +1507,7 @@ The app cannot see whether the hub's link to a host is silent, since its own lin
 
 A host that is lost and reached again changes its windows once. The worker binds the new connection to an empty workspace and keeps the one of the lost connection beside it (`RemoteSource::last`) until every Screen of the new one is there (`show_current`). Every command is checked against the current workspace. Only `WindowWorkspace::presented`, which makes the model for a window, shows the last one, as a host that is being reached again. Which Screens a window has open and which tab it shows are its own choice, also in that picture, and go along. A document that a program has shown in the meantime differs between the two and arrives with the change (`ScreenModel::note_missed`). The terminals are attached after the change. In the window, a view whose pane and session are still there goes over to the new connection (`Terminal::lose`, `rejoin`): it takes no input until its state has arrived, which is built beside the old picture as after left-out output. A document goes over the same way and is read again with the version that it has. `workspace::host_sign` says what the window waits for, over the content and only once a host has been away for half a second or something is typed.
 
-When the service of the app itself ends, the worker cleans up and goes on without it (`native_workspace::ended`). Its model names the reason (`WindowWorkspace::service_end`), no source is ready any more and every host is offline. The worker still brings another Screen or tab to the front, so that the user can go through what is left, and refuses everything else.
+When the service of the app itself ends, the worker cleans up and goes on without it (`native_workspace::ended`). Its model names the reason (`WindowWorkspace::service_end`), no source is ready any more and every host is offline. The forwards end with it (`ForwardSnapshot::ended`), and so do the pages that came through one, and SSH questions are taken back. The worker still brings another Screen or tab to the front, so that the user can go through what is left, and refuses everything else.
 
 The native client retains explicit remote Screen references, reconnects at once after a connection that has lasted and else with bounded backoff, and marks absent IDs as missing. Detach and window close preserve host sessions; deliberate Terminate sends `close_screen`. Host metadata and the window's connection demand are described below.
 

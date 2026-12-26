@@ -186,6 +186,7 @@ pub(crate) struct WorkerLink {
     pub(crate) presence: WindowPresenceCell,
     pub(crate) stopping: Arc<AtomicBool>,
     pub(crate) cleanup_complete: Arc<AtomicBool>,
+    pub(crate) service_lost: Arc<AtomicBool>,
     pub(crate) worker_finished: Arc<AtomicBool>,
 }
 impl WorkerLink {
@@ -197,6 +198,7 @@ impl WorkerLink {
             presence,
             stopping: self.stopping.clone(),
             cleanup_complete: self.cleanup_complete.clone(),
+            service_lost: self.service_lost.clone(),
             worker_finished: self.worker_finished.clone(),
         }
     }
@@ -1427,8 +1429,6 @@ pub struct Workspace {
     panes: HashMap<PaneKey, PaneView>,
     /// The hosts whose Screens show what was there before.
     away: HashMap<SourceId, host_sign::Away>,
-    /// Another instance of the application is being started, see `restart`.
-    starts_again: bool,
     /// The window this view is, among the windows of the application.
     window_id: WindowId,
     /// Whether the window held a Screen since it opened or last emptied.
@@ -1685,6 +1685,7 @@ impl Workspace {
             presence: worker.presence.clone(),
             stopping: worker.stop.clone(),
             cleanup_complete: worker.cleanup_complete.clone(),
+            service_lost: worker.service_lost.clone(),
             worker_finished: worker.finished.clone(),
         };
         // The application's windows read the worker's stream through
@@ -1809,6 +1810,7 @@ impl Workspace {
             presence: worker.presence.clone(),
             stopping: worker.stop.clone(),
             cleanup_complete: worker.cleanup_complete.clone(),
+            service_lost: worker.service_lost.clone(),
             worker_finished: worker.finished.clone(),
         };
         let stopping = worker.stop.clone();
@@ -1911,8 +1913,10 @@ impl Workspace {
             presence,
             stopping,
             cleanup_complete,
+            service_lost,
             worker_finished,
         } = link;
+        agent::follow_service(service_lost, cx);
         presence.set(splitty_client_core::native_workspace::WindowPresence {
             visible: window.is_visible(),
             focused: window.is_window_active(),
@@ -2064,7 +2068,6 @@ impl Workspace {
             agents: Default::default(),
             panes: HashMap::new(),
             away: HashMap::new(),
-            starts_again: false,
             window_id,
             held_screens: false,
             commands,
@@ -2193,9 +2196,10 @@ impl Workspace {
             outcome,
         }
     }
-    fn stop(&mut self) {
+    /// Ends the application with every window, without a question.
+    fn end_application(&mut self, cx: &mut Context<Self>) {
         self.cancel_remote_create_follow();
-        self.stopping.store(true, Ordering::Release);
+        restart::end_application(&self.stopping, cx);
     }
     /// Park every terminal view for the window that takes this one's Screens.
     fn park_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3106,6 +3110,9 @@ impl Workspace {
                 }
                 let pending = this.pending_close.take().expect("checked prompt");
                 match answer {
+                    Some(1 | 2) if this.service_has_ended() => {
+                        this.request_window_close(window, cx);
+                    }
                     // The Screens go to another window, and nothing ends.
                     Some(2) => this.close_this_window(cx),
                     Some(1) => {
@@ -3177,8 +3184,7 @@ impl Workspace {
                 || self.service_has_ended()
                 || (self.model.is_none() && self.startup.preparing()))
         {
-            self.stop();
-            cx.quit();
+            self.end_application(cx);
             return;
         }
         if self.close_blocks(&target) {
@@ -3310,6 +3316,20 @@ impl Workspace {
         }
         self.decide_close(waiting.plans, waiting.follow_up, &impact, window, cx);
         cx.notify();
+    }
+
+    /// Nobody is left to assess a close once the service has ended, and nothing
+    /// that it could end. So one of the window or the application goes ahead.
+    fn close_unassessed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(waiting) = self.assessing_close.take() else {
+            return;
+        };
+        let target = waiting.plans.back().map(|plan| &plan.target);
+        if matches!(waiting.follow_up, CloseFollowUp::WindowScreens { .. }) {
+            self.request_window_close(window, cx);
+        } else if target == Some(&CloseTarget::Window) {
+            self.request_close(CloseTarget::Window, window, cx);
+        }
     }
 
     fn decide_close(
@@ -4017,9 +4037,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window_model.service_end().is_some() {
-            agent::service_ended(cx);
-        }
+        let ends = window_model.service_end().is_some() && !self.service_has_ended();
         self.notifications.reconcile(&window_model);
         self.program_status_seen.reconcile(&window_model);
         self.prepare_screen_motion(&window_model, window, cx);
@@ -4337,6 +4355,9 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
+        if ends {
+            self.service_ended(window, cx);
+        }
         self.follow_agent_terminals(window, cx);
         self.sync_agents(cx);
         self.join_agents(window, cx);
@@ -5430,8 +5451,8 @@ impl Workspace {
                     cx.notify();
                 }
                 Update::LocalServiceFailed(reason) => {
-                    // Where there is a workspace, its model says so.
-                    if self.model.is_none() {
+                    // A workspace that the window shows says so by its model.
+                    if !self.service_has_ended() {
                         self.startup.failed(reason);
                         cx.notify();
                     }
@@ -5493,8 +5514,7 @@ impl Workspace {
                     if self.pending_close.as_ref().is_some_and(|pending| {
                         pending.matches_window_approval(&update, self.close_model(&pending.plan))
                     }) {
-                        self.stop();
-                        cx.quit();
+                        self.end_application(cx);
                     }
                 }
                 Update::Attached { source, session } => {
@@ -5638,6 +5658,9 @@ impl Workspace {
         self.flush_resizes(cx);
         self.flush_scheme();
         let has_ended = self.service_has_ended();
+        if has_ended {
+            self.close_unassessed(window, cx);
+        }
         if updates.ended() || has_ended {
             let quits = (self.pending_close.as_ref())
                 .is_some_and(|pending| pending.plan.target == CloseTarget::Window);
@@ -5646,8 +5669,7 @@ impl Workspace {
                 // Nobody is left to approve it, also where the service has
                 // never answered.
                 self.pending_close = None;
-                self.stop();
-                cx.quit();
+                self.end_application(cx);
             } else if clean && self.pending_close.take().is_some() {
                 self.status = "Local service ended after close cleanup".into();
                 self.focus_current(window, cx);
@@ -6101,8 +6123,7 @@ impl Workspace {
             "{}",
             serde_json::json!({"probe":"splitty-local-workspace","passed":passed,"stage":self.smoke_stage,"panes":self.panes.len(),"distinctSessionMarkers":self.smoke_markers,"shortcutChecks":self.smoke_shortcut_checks.load(Ordering::Acquire),"shortcutsNoInput":self.smoke_shortcuts_clean.load(Ordering::Acquire),"normalInput":self.smoke_normal_input.load(Ordering::Acquire),"hiddenOutput":self.smoke_hidden_output,"renameEditorKeptFocus":self.smoke_editor_reconciles > 0 && self.smoke_editor_clean.load(Ordering::Acquire),"visiblePanes":self.visible.len(),"elapsedMs":self.started.elapsed().as_millis(),"status":self.status})
         );
-        self.stop();
-        cx.quit();
+        self.end_application(cx);
     }
     fn drag_hover(
         &mut self,

@@ -317,6 +317,8 @@ pub struct ForwardSnapshot {
     saved: Option<Arc<Charged<Preferences>>>,
     active_error: Option<String>,
     saved_error: Option<String>,
+    /// The service has ended, and every forward with it.
+    has_ended: bool,
 }
 /// The name of a forward. A service that gives none has only the ports to tell
 /// it by, which another forward can have as well.
@@ -341,6 +343,15 @@ impl ForwardSnapshot {
             saved: None,
             active_error: None,
             saved_error: None,
+            has_ended: false,
+        }
+    }
+    /// The last list, once the service has ended.
+    pub(crate) fn ended(owner: SourceToken) -> Self {
+        Self {
+            generation: u64::MAX,
+            has_ended: true,
+            ..Self::new(owner, false)
         }
     }
     pub fn owner(&self) -> SourceToken {
@@ -375,7 +386,7 @@ impl ForwardSnapshot {
     pub fn keeps(&self, host: &str, way: &Way) -> bool {
         let is_way = |active: &ActiveForward| active.target == host && way_of(active) == *way;
         let active = self.active.as_ref();
-        active.is_none_or(|active| active.iter().any(is_way))
+        !self.has_ended && active.is_none_or(|active| active.iter().any(is_way))
     }
     pub fn active_error(&self) -> Option<&str> {
         self.active_error.as_deref()

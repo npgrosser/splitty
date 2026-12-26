@@ -27,14 +27,21 @@ pub(super) enum Helper {
 }
 impl Global for Helper {}
 
-/// The service of this computer has ended, and its terminals with it.
-struct ServiceEnded;
-impl Global for ServiceEnded {}
+/// Whether the service of this computer is gone, and its terminals with it. The
+/// worker says so at once, long before the next start of a helper.
+#[derive(Default)]
+struct ServiceLost(Arc<AtomicBool>);
+impl Global for ServiceLost {}
+
+fn service_is_lost(cx: &App) -> bool {
+    let lost = cx.try_global::<ServiceLost>();
+    lost.is_some_and(|lost| lost.0.load(Ordering::Acquire))
+}
 
 impl Helper {
     /// None while there is none.
     pub fn hub(cx: &mut App) -> Option<Arc<worker::Hub>> {
-        if !cx.has_global::<Self>() && !cx.has_global::<ServiceEnded>() {
+        if !cx.has_global::<Self>() && !service_is_lost(cx) {
             // This host is a part of the app and ends with it.
             #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
             cx.on_app_quit(|cx| {
@@ -60,7 +67,7 @@ impl Helper {
     /// Why there is none.
     pub fn loss(cx: &App) -> Loss {
         match cx.try_global() {
-            _ if cx.has_global::<ServiceEnded>() => Loss::Offline,
+            _ if service_is_lost(cx) => Loss::Offline,
             Some(Self::GivenUp) => Loss::Helper,
             _ => Loss::Away,
         }
@@ -73,8 +80,13 @@ impl Helper {
         }
     }
 
-    /// Starts one after so many `failures` in a row.
+    /// Starts one after so many `failures` in a row. Without the service no chat
+    /// of this computer can go on, and another helper would only bring back a
+    /// WSL that somebody has shut down.
     fn start(failures: usize, cx: &mut App) {
+        if service_is_lost(cx) {
+            return cx.set_global(Self::GivenUp);
+        }
         let hub = Arc::new(new_hub());
         let (end, since) = (hub.gone(), cx.background_executor().now());
         let _end = cx.spawn(async move |cx| {
@@ -90,7 +102,6 @@ impl Helper {
 
     fn ended(failures: usize, cx: &mut App) {
         let next = match PAUSES.get(failures).copied() {
-            _ if cx.has_global::<ServiceEnded>() => Self::GivenUp,
             Some(pause) => Self::Pauses {
                 _start: cx.spawn(async move |cx| {
                     cx.background_executor().timer(pause).await;
@@ -103,14 +114,16 @@ impl Helper {
     }
 }
 
-/// Without the service no chat of this computer can go on. Another helper would
-/// only bring back a WSL that somebody has shut down.
+/// Where the worker says that the service of this computer is gone.
+pub(in crate::workspace) fn follow_service(lost: Arc<AtomicBool>, cx: &mut App) {
+    cx.set_global(ServiceLost(lost));
+}
+
+/// The windows have heard that the service has ended. The helper goes as well.
 pub(in crate::workspace) fn service_ended(cx: &mut App) {
-    if cx.has_global::<ServiceEnded>() {
-        return;
-    }
-    cx.set_global(ServiceEnded);
-    if let Some(Helper::Pauses { .. }) = cx.try_global() {
+    let lost = &cx.default_global::<ServiceLost>().0;
+    lost.store(true, Ordering::Release);
+    if cx.has_global::<Helper>() {
         cx.set_global(Helper::GivenUp);
     }
 }

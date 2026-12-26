@@ -1,7 +1,7 @@
 //! The keyboard commands that had no key of their own: each runs through
 //! the path its pointer control takes.
 use crate::workspace::{
-    chrome::view_tests::with_view, CloseTarget, Command, Destination, WorkerCommand,
+    chrome::view_tests::with_view, CloseTarget, Command, Destination, Update, WorkerCommand,
 };
 use crate::workspace::{ScreenKey, Workspace};
 use gpui_kit::{
@@ -9,7 +9,7 @@ use gpui_kit::{
     VisualTestContext,
 };
 use splitty_client_core::agent::{Age, Frame, Shown};
-use splitty_client_core::workspace::WindowWorkspace;
+use splitty_client_core::workspace::{WindowId, WindowWorkspace};
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -674,6 +674,41 @@ fn quit_closes_the_window_after_its_assessment() {
             );
         });
     });
+}
+
+/// The service ends while it is asked what a close would end. A close of the
+/// application goes ahead, and one of a tab is forgotten.
+#[test]
+fn a_close_that_the_service_no_longer_assesses_needs_no_question() {
+    use splitty_client_core::keymap::Command as Key;
+    for (command, quits) in [(Key::Quit, true), (Key::CloseTab, false)] {
+        with_view(|window, view| {
+            let mut model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+            let mut receiver = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+            // The fixture's worker has ended.
+            update(window, &view, |workspace, window, cx| {
+                workspace.stopping = std::sync::Arc::default();
+                workspace.worker_finished = std::sync::Arc::default();
+                workspace.cleanup_complete = std::sync::Arc::default();
+                workspace.run_command(command, window, cx);
+            });
+            let asked = std::iter::from_fn(|| receiver.try_recv().ok());
+            let is_question = |c: &WorkerCommand| matches!(c.kind(), Command::AssessClose { .. });
+            assert!(asked.into_iter().any(|command| is_question(&command)));
+            model.ui_test_end_service("ended");
+            let ended = model.projection(WindowId::FIRST).unwrap();
+            let (_worker, mut updates) = mpsc::channel(1);
+            update(window, &view, |workspace, window, cx| {
+                let update = Update::Workspace(Box::new(ended));
+                workspace.poll(Some(update), &mut updates, window, cx);
+                assert_eq!(workspace.stopping.load(Ordering::Acquire), quits);
+            });
+            pass(window, 10_000);
+            assert!(!window.has_pending_prompt(), "{command:?}");
+            let asks = update(window, &view, |w, _, _| w.pending_close.is_some());
+            assert!(!asks, "{command:?}");
+        });
+    }
 }
 
 /// Three tabs are being closed when the user asks to quit, and stays.

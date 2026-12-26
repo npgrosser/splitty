@@ -834,6 +834,9 @@ fn rejected_command(source: Option<SourceToken>, command: &CommandKind, reason: 
 pub struct Worker {
     pub stop: Arc<AtomicBool>,
     pub cleanup_complete: Arc<AtomicBool>,
+    /// The service is gone. The windows read it in their models, but only once
+    /// the worker has tidied up and they have read what came before.
+    pub service_lost: Arc<AtomicBool>,
     /// The worker exited and can be joined, even when cleanup failed. This is
     /// deliberately separate from successful service-cleanup evidence.
     pub finished: Arc<AtomicBool>,
@@ -841,6 +844,14 @@ pub struct Worker {
     /// The window sets it as soon as the worker starts and on every change.
     pub presence: WindowPresenceCell,
     thread: Option<thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+/// What the worker and its windows tell each other at once, beside their queues.
+#[derive(Clone, Default)]
+struct Signals {
+    stop: Arc<AtomicBool>,
+    cleanup_complete: Arc<AtomicBool>,
+    service_lost: Arc<AtomicBool>,
 }
 
 struct Finished(Arc<AtomicBool>);
@@ -1429,6 +1440,7 @@ impl Worker {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
             cleanup_complete: Arc::new(AtomicBool::new(true)),
+            service_lost: Arc::default(),
             finished: Arc::new(AtomicBool::new(true)),
             presence: WindowPresenceCell::default(),
             thread: None,
@@ -1475,11 +1487,8 @@ impl Worker {
         scheme: ColorScheme,
         origin: Origin,
     ) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
-        let is_stopping = stop.clone();
-        let cleanup_complete = Arc::new(AtomicBool::new(false));
-        let completed = cleanup_complete.clone();
+        let signals = Signals::default();
+        let shared = signals.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let completion = finished.clone();
         let presence = WindowPresenceCell::default();
@@ -1495,7 +1504,8 @@ impl Worker {
             let runtime = match runtime {
                 Ok(runtime) => runtime,
                 Err(error) => {
-                    completed.store(true, Ordering::Release); // no owned service existed
+                    // No owned service existed.
+                    shared.cleanup_complete.store(true, Ordering::Release);
                     return Err(error.into());
                 }
             };
@@ -1503,8 +1513,7 @@ impl Worker {
                 let result = run(
                     commands,
                     updates.clone(),
-                    stopping,
-                    completed,
+                    shared.clone(),
                     scheme,
                     origin,
                     window_presence,
@@ -1513,14 +1522,20 @@ impl Worker {
                 if let Err(error) = &result {
                     let failed = Update::LocalServiceFailed(format!("{error:#}"));
                     // Also where the window has yet to read what was before.
-                    let _ = outbox::send(&updates, failed, &is_stopping).await;
+                    let _ = outbox::send(&updates, failed, &shared.stop).await;
                 }
                 result
             })
         });
+        let Signals {
+            stop,
+            cleanup_complete,
+            service_lost,
+        } = signals;
         Self {
             stop,
             cleanup_complete,
+            service_lost,
             finished,
             presence,
             thread: Some(thread),
@@ -1559,8 +1574,7 @@ impl Origin {
 async fn run(
     commands: mpsc::Receiver<Command>,
     updates: mpsc::Sender<Update>,
-    stop: Arc<AtomicBool>,
-    cleanup_complete: Arc<AtomicBool>,
+    signals: Signals,
     scheme: ColorScheme,
     origin: Origin,
     presence: WindowPresenceCell,
@@ -1569,17 +1583,16 @@ async fn run(
         Ok(backend) => backend,
         Err(service) => {
             return run_service_with_presence(
-                *service,
-                commands,
-                updates,
-                stop,
-                cleanup_complete,
-                scheme,
-                presence,
+                *service, commands, updates, signals, scheme, presence,
             )
             .await
         }
     };
+    let Signals {
+        stop,
+        cleanup_complete,
+        ..
+    } = &signals;
     use crate::owned_service::{LocalBackend, Prepared, StartupPhase};
     // A window closed while the target is prepared: no service exists, so
     // there is nothing left to clean up and the stop is no failure.
@@ -1593,10 +1606,9 @@ async fn run(
     };
     let backend = match backend {
         LocalBackend::Preparing(mut preparation) => loop {
-            match preparation.next(&stop).await {
+            match preparation.next(stop).await {
                 Ok(Prepared::Phase(phase)) => {
-                    if let Err(error) = outbox::send(&updates, Update::Startup(phase), &stop).await
-                    {
+                    if let Err(error) = outbox::send(&updates, Update::Startup(phase), stop).await {
                         preparation.cancel().await;
                         return closing(error);
                     }
@@ -1614,23 +1626,14 @@ async fn run(
     outbox::send(
         &updates,
         Update::Startup(StartupPhase::StartingBackend(distro)),
-        &stop,
+        stop,
     )
     .await?;
-    let service = crate::owned_service::OwnedService::start(backend, &stop).await?;
+    let service = crate::owned_service::OwnedService::start(backend, stop).await?;
     // Reported without waiting: the service is owned now and must reach
     // `run_service`, which joins it on every path.
     let _ = updates.try_send(Update::Startup(StartupPhase::Connecting));
-    run_service_with_presence(
-        service,
-        commands,
-        updates,
-        stop,
-        cleanup_complete,
-        scheme,
-        presence,
-    )
-    .await
+    run_service_with_presence(service, commands, updates, signals, scheme, presence).await
 }
 
 /// Pending metadata and recent source admissions share one request identity.
@@ -1713,27 +1716,28 @@ async fn run_service(
     cleanup_complete: Arc<AtomicBool>,
     scheme: ColorScheme,
 ) -> anyhow::Result<()> {
-    run_service_with_presence(
-        service,
-        commands,
-        updates,
+    let signals = Signals {
         stop,
         cleanup_complete,
-        scheme,
-        WindowPresenceCell::default(),
-    )
-    .await
+        ..Signals::default()
+    };
+    let presence = WindowPresenceCell::default();
+    run_service_with_presence(service, commands, updates, signals, scheme, presence).await
 }
 
 async fn run_service_with_presence(
     service: impl Into<crate::owned_service::OwnedService>,
     mut commands: mpsc::Receiver<Command>,
     updates: mpsc::Sender<Update>,
-    stop: Arc<AtomicBool>,
-    cleanup_complete: Arc<AtomicBool>,
+    signals: Signals,
     scheme: ColorScheme,
     presence: WindowPresenceCell,
 ) -> anyhow::Result<()> {
+    let Signals {
+        stop,
+        cleanup_complete,
+        service_lost,
+    } = signals;
     let service = service.into();
     let updates = Outbox::new(updates);
     let client = match service.first_client(&stop).await {
@@ -2261,6 +2265,7 @@ async fn run_service_with_presence(
         }
         Ok::<(),anyhow::Error>(())
     }.await;
+    service_lost.store(result.is_err(), Ordering::Release);
     // The cleanup takes the hosts out of the model.
     let left = (result.is_err() && local.welcomed).then(|| window.clone());
     service.end_soon();
@@ -2992,8 +2997,10 @@ mod close_tests {
             crate::EmbeddedService::isolated(),
             receiver,
             sender,
-            stop.clone(),
-            Arc::new(AtomicBool::new(false)),
+            Signals {
+                stop: stop.clone(),
+                ..Signals::default()
+            },
             ColorScheme::Dark,
             presence.clone(),
         ));
@@ -3095,8 +3102,11 @@ mod close_tests {
             service,
             receiver,
             sender,
-            stop.clone(),
-            cleanup.clone(),
+            Signals {
+                stop: stop.clone(),
+                cleanup_complete: cleanup.clone(),
+                ..Signals::default()
+            },
             ColorScheme::Dark,
             presence.clone(),
         ));

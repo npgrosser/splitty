@@ -3,7 +3,7 @@
 //! Most losses end before anybody has to know about them.
 use super::drawer_ports::{self, HostIndicator};
 use super::*;
-use splitty_client_core::workspace::{OpenedScreenState, Silence, SourceStatus};
+use splitty_client_core::workspace::{HostPresentation, OpenedScreenState, Silence, SourceStatus};
 
 /// A loss that is over sooner goes without a word, unless somebody types.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -163,13 +163,8 @@ impl Workspace {
         matches!(sign, Some(Sign::Ended | Sign::Offline | Sign::Unread))
     }
 
-    /// The sign lies below the tabs and the bar of a chat, and lets everything
-    /// through to what is under it, but for its button.
-    pub(super) fn render_host_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sign = self.host_sign()?;
-        let model = self.model.as_ref()?;
-        let shown = self.current_screen_key();
-        let host = shown.and_then(|key| model.host(key.source_id()));
+    /// What the sign says, with the reason below it.
+    fn sign_words(&self, sign: Sign, host: Option<&HostPresentation>) -> (String, Option<String>) {
         let name = host.map(|host| hosts::display(host.action_target().target()));
         let name = name.unwrap_or_default();
         let words = match sign {
@@ -186,15 +181,26 @@ impl Workspace {
             Sign::Unread => host.catalog_error(),
             _ => None,
         });
+        let end = self.model.as_ref().and_then(WindowWorkspace::service_end);
         let reason = match sign {
-            Sign::Ended => model.service_end().map(|reason| &**reason),
+            Sign::Ended => end.map(|reason| &**reason),
             _ => diagnostic.map(|diagnostic| diagnostic.message()),
         };
-        let reason = reason.map(hosts::display);
+        (words, reason.map(hosts::display))
+    }
+
+    /// The sign lies below the tabs and the bar of a chat, and lets everything
+    /// through to what is under it, but for its button.
+    pub(super) fn render_host_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sign = self.host_sign()?;
+        let model = self.model.as_ref()?;
+        let shown = self.current_screen_key();
+        let host = shown.and_then(|key| model.host(key.source_id()));
+        let (words, reason) = self.sign_words(sign, host);
         // Without a host it is the application that starts again.
         let target = host.map(|host| host.action_target().clone());
         let retry = match (sign, host) {
-            (Sign::Ended, _) => Some(("Restart Splitty", !self.starts_again, None)),
+            (Sign::Ended, _) => Some(("Restart Splitty", !restart::is_starting(cx), None)),
             (Sign::Offline, Some(host)) => Some(("Reconnect", host.can_retry(), target)),
             (Sign::Unread, Some(_)) => Some(("Try again", true, target)),
             _ => None,

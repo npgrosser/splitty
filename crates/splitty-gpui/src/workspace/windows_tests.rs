@@ -42,6 +42,7 @@ fn application() -> (TestAppContext, mpsc::Receiver<WorkerCommand>) {
         presence: WindowPresenceCell::default(),
         stopping: Arc::default(),
         cleanup_complete: Arc::default(),
+        service_lost: Arc::default(),
         worker_finished: Arc::default(),
     };
     let first = link.for_window(WindowId::FIRST, WindowPresenceCell::default());
@@ -590,6 +591,79 @@ fn one_of_two_windows_closes_at_once_when_the_service_has_ended() {
     let stops = app.update(|cx| first.read(cx).stopping.clone());
     let stops = stops.load(std::sync::atomic::Ordering::Acquire);
     assert!(!stops, "the application stays");
+}
+
+// The service ends while it is asked what the window's Screens still do.
+#[test]
+fn a_window_closes_when_the_service_ends_before_it_has_answered() {
+    let (mut app, mut commands) = application();
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    let keys = model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+    model.ui_test_open_window(SECOND).unwrap();
+    model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    model_for(&mut app, &model, SECOND);
+    sent(&mut commands);
+    run(&mut app, SECOND, KeyCommand::CloseWindow);
+    let is_question = |c: &WorkerCommand| matches!(c.kind(), CommandKind::AssessClose { .. });
+    assert!(sent(&mut commands).iter().any(is_question));
+
+    model.ui_test_end_service("ended");
+    model_for(&mut app, &model, SECOND);
+    model_for(&mut app, &model, WindowId::FIRST);
+    assert!(view(&mut app, SECOND).is_none());
+    assert_eq!(shown(&mut app, WindowId::FIRST), Some(keys[0].clone()));
+}
+
+// The new instance is there for all windows, whichever has asked for it.
+#[test]
+fn the_application_starts_again_once_for_all_of_its_windows() {
+    use super::restart::STARTS;
+    let (mut app, _commands) = application();
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    let keys = model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+    model.ui_test_open_window(SECOND).unwrap();
+    model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+    model.ui_test_end_service("ended");
+    model_for(&mut app, &model, WindowId::FIRST);
+    model_for(&mut app, &model, SECOND);
+    let [first, second] = [WindowId::FIRST, SECOND].map(|id| view(&mut app, id).unwrap());
+    let stopping = app.update(|cx| first.read(cx).stopping.clone());
+
+    let gone = std::io::Error::other("it is gone");
+    STARTS.with_borrow_mut(|starts| starts.extend([Err(gone), Ok(())]));
+    let left = || STARTS.with_borrow(|starts| starts.len());
+    // One is on its way, and the window that has asked for it closes.
+    let ask = |app: &mut TestAppContext, view: &Entity<Workspace>| {
+        app.update(|cx| view.update(cx, |view, cx| view.start_again(cx)));
+    };
+    ask(&mut app, &first);
+    ask(&mut app, &second);
+    app.run_until_parked();
+    assert_eq!(left(), 1, "one was asked for");
+    assert!(!stopping.load(std::sync::atomic::Ordering::Acquire));
+    ask(&mut app, &second);
+    app.update(|cx| {
+        let (handle, _) = Windows::ui_test_window(SECOND, cx).unwrap();
+        let close = |window: &mut Window, cx: &mut App| {
+            second.update(cx, |view, cx| view.request_window_close(window, cx));
+        };
+        handle
+            .update(cx, |_, window, cx| close(window, cx))
+            .unwrap();
+    });
+    drop(second);
+    app.run_until_parked();
+    assert_eq!((app.windows().len(), left()), (1, 0));
+    assert!(stopping.load(std::sync::atomic::Ordering::Acquire));
 }
 
 #[test]

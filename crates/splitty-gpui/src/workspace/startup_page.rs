@@ -154,7 +154,7 @@ impl Workspace {
                     .primary()
                     .small()
                     .focus_ring(focus_visible(cx))
-                    .disabled(self.starts_again)
+                    .disabled(restart::is_starting(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.start_again(cx))),
             )
         });
@@ -312,6 +312,13 @@ mod view_tests {
                 window.debug_bounds("workspace-status").is_none(),
                 "the failure is on the page, not in the status line"
             );
+            // The same where the window has read a workspace that is still empty.
+            let model = WindowWorkspace::new(Uuid::new_v4());
+            deliver(window, &view, Update::Workspace(Box::new(model)));
+            window.update(|_, cx| view.update(cx, |view, _| view.startup = Default::default()));
+            let failed = Update::LocalServiceFailed("It ended at once.".into());
+            deliver(window, &view, failed);
+            assert!(window.debug_bounds("startup-failed-page").is_some());
             // The user can start the application again, more than once.
             let failed = std::io::Error::other("it is gone");
             for start in [Err(failed), Ok(())] {

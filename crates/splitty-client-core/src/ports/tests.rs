@@ -392,6 +392,38 @@ fn response_decoding_bounds_malformed_input_and_projects_without_directory_membe
 }
 
 #[test]
+fn a_way_lasts_until_the_service_tells_of_its_end_or_ends_itself() {
+    use splitty_transport::{budget::ConnectionBudget, wire};
+    let owner = WindowWorkspace::new(Uuid::new_v4()).lifecycle_token();
+    let budget = ConnectionBudget::default();
+    let list = |active: &str| {
+        let reply = wire::Reply {
+            id: 1,
+            status: 200,
+            content_type: wire::ContentType::Json,
+            body: active.into(),
+            uncertain: false,
+        };
+        let active = crate::api_stream::decode_with_budget::<Vec<ActiveForward>>(&budget, &reply);
+        let mut list = ForwardSnapshot::new(owner, true);
+        list.active = Some(Arc::new(active.unwrap()));
+        list
+    };
+    let up = list(r#"[{"target":"host","remote":3000,"local":4173,"state":"up"}]"#);
+    let none = list("[]");
+    let way = up.way(&MappingKey::new("host", 3000).unwrap()).unwrap();
+    let ended = ForwardSnapshot::ended(owner);
+    for (list, keeps) in [
+        (ForwardSnapshot::new(owner, true), true),
+        (up, true),
+        (none, false),
+        (ended, false),
+    ] {
+        assert_eq!(list.keeps("host", &way), keeps, "{list:?}");
+    }
+}
+
+#[test]
 fn binding_urls_and_port_groups_are_explicit() {
     let request =
         ForwardRequest::open(MappingKey::new("vm1", 3000).unwrap(), None, false, None).unwrap();
