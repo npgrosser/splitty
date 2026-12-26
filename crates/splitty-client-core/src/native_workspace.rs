@@ -1451,6 +1451,7 @@ impl Worker {
     pub fn ui_test_fixture() -> Self {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
+            fails: Arc::default(),
             cleanup_complete: Arc::new(AtomicBool::new(true)),
             service_lost: Arc::default(),
             finished: Arc::new(AtomicBool::new(true)),
