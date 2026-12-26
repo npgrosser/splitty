@@ -294,7 +294,7 @@ pub struct Hub {
     remembering: Mutex<()>,
     forwards: forwards::Forwards,
     reverses: reverse::Reverses,
-    domain: Arc<admission::Domain>,
+    domain: Mutex<Arc<admission::Domain>>,
     backends: Mutex<HashMap<String, Weak<admission::Backend>>>,
     authentication: splitty_remote::askpass::Sessions,
     auto_forwards: auto_forward::AutoForwards,
@@ -327,12 +327,21 @@ impl Hub {
             config_dir,
             ssh_dir,
             remembering: Mutex::new(()),
-            domain: admission::Domain::new(),
+            domain: Mutex::new(admission::Domain::new()),
             backends: Mutex::default(),
             authentication: splitty_remote::askpass::Sessions::default(),
             auto_forwards: auto_forward::AutoForwards::default(),
             settings: None,
         }
+    }
+
+    /// Another application has its own limits. What the last one had open may
+    /// still be coming to its end.
+    pub(crate) fn next_application(&self) {
+        *self
+            .domain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = admission::Domain::new();
     }
 
     /// Read `remote.autoForwardPorts` from the service's current settings.
@@ -681,8 +690,13 @@ impl Hub {
                 }
             }
         };
+        let domain = self
+            .domain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let opening = admission
-            .begin(admission::Assignment::new(backend, self.domain.clone()))
+            .begin(admission::Assignment::new(backend, domain))
             .map_err(|e| HubError::Capacity(e.to_string()))?;
         let host = target.as_str().to_owned();
         let report = |step: Step, message: std::fmt::Arguments<'_>| -> Result<(), HubError> {

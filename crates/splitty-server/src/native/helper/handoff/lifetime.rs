@@ -208,9 +208,12 @@ impl Lifetime {
                 }
                 self.attached.insert(session, screen);
             }
-            Request::Resume { instance: target }
-                if target == instance
-                    && (self.waits_until.is_some() || self.detached && !self.held.is_empty()) => {}
+            Request::Resume {
+                instance: target,
+                lost,
+            } if target == instance
+                && (self.waits_until.is_some()
+                    || !lost && self.detached && !self.held.is_empty()) => {}
             _ => {
                 return Err(invalid(
                     "desktop identity or owner state does not allow this operation",
@@ -292,16 +295,6 @@ pub(super) async fn run(first: UnixStream) -> io::Result<()> {
     result.and(cleanup)
 }
 
-/// The next launch asks the desktop first whose application was lost last.
-fn mark_loss(instance: &str) {
-    let marked = directory(instance)
-        .and_then(std::fs::File::open)
-        .and_then(|directory| directory.set_modified(std::time::SystemTime::now()));
-    if let Err(error) = marked {
-        tracing::warn!(%error, "the time of a loss could not be marked");
-    }
-}
-
 async fn serve(
     first: UnixStream,
     listener: tokio::net::UnixListener,
@@ -346,9 +339,7 @@ async fn serve(
                     leaving.spawn(gone.finish());
                 }
                 policy.lock().unwrap().lose(stayed, quits, Instant::now() + wait);
-                if policy.lock().unwrap().waits_until.is_some() {
-                    mark_loss(&state.instance);
-                } else {
+                if policy.lock().unwrap().waits_until.is_none() {
                     depart(&state, &policy).await?;
                 }
             }
@@ -694,17 +685,18 @@ mod tests {
         async fn take_over_soon(&self) -> splitty_transport::peer::Peer {
             let started = Instant::now();
             loop {
-                match self.take_over().await {
+                match self.take_over(true).await {
                     Ok(application) => return application,
                     Err(error) if started.elapsed() > Duration::from_secs(2) => panic!("{error}"),
                     Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
                 }
             }
         }
-        async fn take_over(&self) -> io::Result<splitty_transport::peer::Peer> {
+        async fn take_over(&self, lost: bool) -> io::Result<splitty_transport::peer::Peer> {
             let stream = UnixStream::connect(self.directory.path().join("s")).await?;
             let claim = Request::Resume {
                 instance: self.state.instance.clone(),
+                lost,
             };
             let (stream, _) = broker::exchange(stream, &claim).await?;
             Ok(super::super::super::owner::test_application(stream).await)
@@ -735,7 +727,10 @@ mod tests {
         }
         let hour = Duration::from_secs(3600);
         let (helper, application) = Helper::start(&["held", "private"], hour).await;
-        assert!(helper.take_over().await.is_err(), "there is one already");
+        for lost in [true, false] {
+            let refused = helper.take_over(lost).await.is_err();
+            assert!(refused, "there is one already");
+        }
         application.shutdown().await;
         let application = helper.take_over_soon().await;
         assert_eq!(helper.screens(), ["held", "private"]);
@@ -753,8 +748,8 @@ mod tests {
         helper.end().await;
     }
 
-    /// A host that does not answer holds up the end of its connection. The
-    /// next application is there before that.
+    /// Hosts that do not answer hold up the end of their connections. A launch
+    /// finds the desktop free before that, and there is a place for its own.
     #[tokio::test]
     async fn what_the_lost_application_had_open_keeps_nobody_away() {
         use splitty_transport::{codec, wire};
@@ -768,24 +763,42 @@ mod tests {
             .with_preparation_cleanup(held_up.clone());
         let hour = Duration::from_secs(3600);
         let (helper, application) = Helper::with_host(host, directory, &["private"], hour).await;
-        let open = serde_json::json!({"type":"open","id":1,"target":"vm"});
-        application.sender.json(wire::Kind::Text, &open).unwrap();
-        let mut greeting = [&1_u32.to_be_bytes()[..], wire::MAGIC].concat();
-        let hello = wire::Hello {
+        let mut hello = wire::MAGIC.to_vec();
+        let version = wire::Hello {
             transport_version: wire::VERSION,
         };
-        let hello = codec::Frame::json(wire::Kind::Hello, &hello).unwrap();
-        codec::write(&mut greeting, &hello).await.unwrap();
-        let sender = &application.sender;
-        sender.data(wire::Kind::Binary, &greeting).unwrap();
-        reached.entered().await;
+        let version = codec::Frame::json(wire::Kind::Hello, &version).unwrap();
+        codec::write(&mut hello, &version).await.unwrap();
+        let open = |application: &splitty_transport::peer::Peer, id: u32| {
+            let open = serde_json::json!({"type":"open","id":id,"target":format!("vm{id}")});
+            application.sender.json(wire::Kind::Text, &open).unwrap();
+            let hello = [&id.to_be_bytes()[..], &hello].concat();
+            let sent = application.sender.data(wire::Kind::Binary, &hello);
+            sent.unwrap();
+        };
+        // As many as may be on their way at once.
+        for id in 1..=4 {
+            open(&application, id);
+            reached.entered().await;
+        }
         application.shutdown().await;
         held_up.entered().await;
+        let started = Instant::now();
         let application = helper.take_over_soon().await;
+        assert!(started.elapsed() < broker::CLAIM);
         assert_eq!(helper.screens(), ["private"]);
-        held_up.release();
+        open(&application, 5);
+        let host = tokio::time::timeout(Duration::from_secs(5), reached.entered());
+        host.await.expect("a place for a host of the next one");
+        let releasing = tokio::spawn(async move {
+            loop {
+                held_up.release();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
         quit(application).await;
         helper.end().await;
+        releasing.abort();
     }
 
     #[tokio::test]
@@ -797,7 +810,8 @@ mod tests {
         let (helper, application) = Helper::start(&["held", "private"], moment).await;
         application.shutdown().await;
         helper.become_only(&["held"]).await;
-        quit(helper.take_over().await.unwrap()).await;
+        assert!(helper.take_over(true).await.is_err(), "it waits no more");
+        quit(helper.take_over(false).await.unwrap()).await;
         assert_eq!(helper.screens(), ["held"]);
         helper.serving.abort();
         helper.runtime.close().await.unwrap();

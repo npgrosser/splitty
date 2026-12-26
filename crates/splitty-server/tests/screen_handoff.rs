@@ -268,12 +268,16 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // Even a failed assertion after keep must release the detached helper.
-        if let Some(path) = self.control.as_ref().filter(|path| path.exists()) {
+        // Even a failed assertion after keep must release the detached helpers.
+        let desktops = fs::read_dir(self.config.join("run/d"))
+            .into_iter()
+            .flatten();
+        let controls = desktops.flatten().map(|entry| entry.path().join("c"));
+        for path in controls.filter(|path| path.exists()) {
             for screen in [WORK, "second", "private"] {
                 let _ = self
                     .command(&["close-screen", "--screen", screen])
-                    .env("SPLITTY_SOCK", path)
+                    .env("SPLITTY_SOCK", &path)
                     .output();
             }
         }
@@ -533,7 +537,7 @@ async fn private_shells_wait_for_another_launch_after_a_crash_and_end_with_a_qui
 }
 
 #[tokio::test]
-async fn a_launch_takes_the_desktop_first_that_was_lost_last() {
+async fn a_launch_takes_a_desktop_that_waits_before_one_that_was_left() {
     if !splitty_core::pty::testing::pty_available() {
         return;
     }
@@ -550,16 +554,11 @@ async fn a_launch_takes_the_desktop_first_that_was_lost_last() {
     let (left, left_owner, mut left_client) = desktops.pop().unwrap();
     let control = |instance: &str| sandbox.config.join("run/d").join(instance).join("c");
     let (left_control, lost_control) = (control(&left), control(&lost));
-    sandbox.control = Some(left_control.clone());
+    sandbox.control = Some(left_control);
     let kept = sandbox.create(&mut left_client, WORK).await;
     sandbox.handoff(&mut left_client, &kept, "keep").await;
     left_client.finish().await.unwrap();
     left_owner.quit().await.unwrap();
-    // And by the time of its start as well.
-    let directory = File::open(left_control.parent().unwrap()).unwrap();
-    directory
-        .set_modified(std::time::SystemTime::now())
-        .unwrap();
     sandbox.control = Some(lost_control);
     let private = sandbox.create(&mut lost_client, "private").await;
     crash(&lost_owner).await;

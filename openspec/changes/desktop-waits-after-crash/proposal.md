@@ -10,7 +10,7 @@ When the desktop application crashes or loses the connection to its private help
 - An application that quits says so on its connection. Its desktop ends what is not kept at once, as before.
 - After the two minutes the desktop ends as if the application had quit. Kept Screens stay.
 - An application that is lost again within ten seconds does not start the time anew. A desktop that brings its application down is gone after two minutes, and the next launch is a fresh one.
-- Where several desktops are without an application, a launch asks the one first whose application was lost last.
+- Where several desktops are without an application, a launch gets one that waits for its own before one that was left with kept Screens.
 
 Out of scope: a reconnect of the open windows without a restart, a setting for the time, a notice in the window about the time that is left, and the backend for tests that has no helper (`desktop-backend`), which still ends with its input.
 
@@ -31,5 +31,6 @@ None.
 
 - `crates/splitty-server`: the lifetime of the private helper, and the order in which a launch asks the helpers that are there.
 - `crates/splitty-remote`: the application's end of the connection to its helper says that it quits.
-- `crates/splitty-client-core`: the worker tells a quit from a failure.
+- `crates/splitty-client-core` and `crates/splitty-gpui`: the worker and the end of the application tell a quit from a failure.
 - Transport: the application sends the closing control frame that exists already. No new frame, field or version.
+- The private socket of a helper: the claim of a launch has a new optional field. Helpers of earlier versions refuse it and are then asked as before.

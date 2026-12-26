@@ -170,6 +170,7 @@ async fn serve(
     let mut streams = HashMap::<u32, Stream>::new();
     let mut tasks = JoinSet::new();
     let domain = admission::Domain::new();
+    state.hub.next_application();
     let admission = admission::Admission::global();
     let mut last_id = 0;
     let mut cancelled = HashSet::new();

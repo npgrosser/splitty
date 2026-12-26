@@ -12,7 +12,7 @@ In every ordinary desktop an in-pane keep request SHALL transfer the entire elig
 - **THEN** no subset of the Screen changes lifetime
 
 ### Requirement: Brokered access and return
-Only handed Screens SHALL be available through the handoff broker, also while a desktop waits for an application. A daemon restart SHALL recover their live references without respawning commands. After desktop exit a new desktop SHALL be able to resume the same helper automatically on ordinary launch, or by explicit identity for recovery. An ordinary launch SHALL ask the desktops without an application in the order in which they lost theirs, the latest first. A desktop SHALL NOT displace a connected owner or merge separate live workspaces. Returning a Screen to a live desktop SHALL remove its daemon access before acknowledgement. A stale connection SHALL NOT acquire another Screen with a reused identity.
+Only handed Screens SHALL be available through the handoff broker, also while a desktop waits for an application. A daemon restart SHALL recover their live references without respawning commands. After desktop exit a new desktop SHALL be able to resume the same helper automatically on ordinary launch, or by explicit identity for recovery. An ordinary launch SHALL get a desktop that waits for its lost application (see Desktop without its application) before one that was left with kept Screens. A desktop SHALL NOT displace a connected owner or merge separate live workspaces. Returning a Screen to a live desktop SHALL remove its daemon access before acknowledgement. A stale connection SHALL NOT acquire another Screen with a reused identity.
 
 #### Scenario: Reconnect and return
 - **WHEN** the daemon restarts, a second desktop resumes the helper and takes back a Screen
@@ -41,7 +41,7 @@ Only handed Screens SHALL be available through the handoff broker, also while a 
 ## ADDED Requirements
 
 ### Requirement: Desktop without its application
-An application that quits, by a command of its own or because the system ends it in an orderly way, SHALL say so to its desktop with a `closed` control frame of the code `closed` before it ends the connection. It SHALL NOT say so where only its connection or its own work with the desktop has failed. A desktop whose connection ends without that word SHALL go on for two minutes as if the application were there, with all Screens, viewers, managed jobs, forwards and shared ports. An application that takes the desktop over in that time SHALL get all of it, and SHALL NOT have to wait for what the lost one had open. After that time the desktop SHALL end as if the application had quit. An application that is lost again within ten seconds SHALL NOT extend the time. A desktop without Screens SHALL NOT wait.
+An application that quits, by a command of its own or because the system ends it in an orderly way, SHALL say so to its desktop with a `closed` control frame of the code `closed` before it ends the connection. It SHALL NOT say so where nobody has asked for its end: after a failure of its connection, of its own work with the desktop, or of the display. A desktop whose connection ends without that word SHALL go on for two minutes as if the application were there, with all Screens, viewers, managed jobs, forwards and shared ports. An application that takes the desktop over in that time SHALL get all of it, and SHALL NOT have to wait for what the lost one had open. After that time the desktop SHALL end as if the application had quit. An application that is lost again within ten seconds SHALL NOT extend the time. A desktop without Screens SHALL NOT wait.
 
 #### Scenario: A crash
 - **WHEN** the application dies and another one is launched within two minutes
@@ -62,6 +62,10 @@ An application that quits, by a command of its own or because the system ends it
 #### Scenario: A failure that the application survives
 - **WHEN** the application has lost its service and offers to start again
 - **THEN** a desktop that is still there waits for that start
+
+#### Scenario: The display fails
+- **WHEN** the display server ends under a running application, and with it the application
+- **THEN** the desktop waits as after a crash
 
 #### Scenario: An application of an earlier version
 - **WHEN** an application that does not say that it quits leaves the desktop

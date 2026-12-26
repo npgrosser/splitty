@@ -617,12 +617,31 @@ enum OwnedWorker {
     Probe(app::Worker),
     Workspace(splitty_client_core::native_workspace::Worker),
 }
-impl OwnedWorker {
-    fn shutdown(self) -> anyhow::Result<()> {
-        match self {
-            Self::Probe(worker) => worker.shutdown(),
-            Self::Workspace(worker) => worker.shutdown(),
-        }
+
+/// The worker while the application lives, and how both have ended.
+#[derive(Default)]
+struct Life {
+    worker: RefCell<Option<OwnedWorker>>,
+    window_error: RefCell<Option<anyhow::Error>>,
+    end: RefCell<Option<anyhow::Result<()>>>,
+}
+impl Life {
+    /// Ends the worker, unless it has been ended. The application quits if it
+    /// was told to, or if the system ends it in an orderly way, as the Dock of
+    /// macOS and signing out of Windows do. On Linux nothing announces that,
+    /// and the toolkit comes here also after a failure of the display.
+    fn end(&self) {
+        let Some(worker) = self.worker.borrow_mut().take() else {
+            return;
+        };
+        let by_system = cfg!(not(target_os = "linux")) && self.window_error.borrow().is_none();
+        let quits = |stop: &AtomicBool| by_system || stop.load(Ordering::Acquire);
+        let end = match worker {
+            OwnedWorker::Probe(worker) => worker.shutdown(),
+            OwnedWorker::Workspace(worker) if quits(&worker.stop) => worker.shutdown(),
+            OwnedWorker::Workspace(worker) => worker.fail(),
+        };
+        *self.end.borrow_mut() = Some(end);
     }
 }
 
@@ -744,25 +763,16 @@ fn main() -> anyhow::Result<()> {
     let custom_titlebar = !probe
         && cfg!(any(target_os = "windows", target_os = "macos"))
         && !startup_window_decoration.native(startup_title_bar_style);
-    let worker = Rc::new(RefCell::new(None));
-    let launched_worker = worker.clone();
-    let quitting_worker = worker.clone();
-    // How it has ended, if the application quit before `run` came back.
-    let worker_end = Rc::new(RefCell::new(None));
-    let reported_worker_end = worker_end.clone();
-    let window_error = Rc::new(RefCell::new(None));
-    let reported_window_error = window_error.clone();
+    let life = Rc::new(Life::default());
+    let (launched, opened_life, quitting) = (life.clone(), life.clone(), life.clone());
     let outcome = Arc::new(AtomicBool::new(false));
     let reported_outcome = outcome.clone();
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
-        // The system can end the application without a question and without a
-        // return to here, as the Dock of macOS and signing out of Windows do.
-        // The service has to hear also then that the application quits.
+        // After an end by the system `run` does not come back.
         cx.on_app_quit(move |_| {
-            let worker = quitting_worker.borrow_mut().take();
-            *reported_worker_end.borrow_mut() = worker.map(OwnedWorker::shutdown);
+            quitting.end();
             async {}
         })
         .detach();
@@ -842,7 +852,7 @@ fn main() -> anyhow::Result<()> {
                                         window,
                                         cx,
                                     );
-                                    *launched_worker.borrow_mut() =
+                                    *launched.worker.borrow_mut() =
                                         Some(OwnedWorker::Probe(owned_worker));
                                     probe
                                 });
@@ -858,7 +868,7 @@ fn main() -> anyhow::Result<()> {
                                             window,
                                             cx,
                                         );
-                                    *launched_worker.borrow_mut() =
+                                    *launched.worker.borrow_mut() =
                                         Some(OwnedWorker::Workspace(owned_worker));
                                     served = Some((link, updates));
                                     workspace
@@ -894,22 +904,21 @@ fn main() -> anyhow::Result<()> {
                 Ok(_) => cx.activate(true),
                 Err(error) => {
                     eprintln!("Cannot open native GPUI window: {error:#}");
-                    *reported_window_error.borrow_mut() = Some(error);
+                    *opened_life.window_error.borrow_mut() = Some(error);
                     cx.quit();
                 }
             });
         })
         .detach();
     });
-    let end = worker_end.borrow_mut().take();
-    let end = end.or_else(|| worker.borrow_mut().take().map(OwnedWorker::shutdown));
-    if let Some(end) = end {
+    life.end();
+    if let Some(end) = life.end.borrow_mut().take() {
         end?;
         if smoke || workspace_smoke {
             eprintln!("{{\"probeShutdown\":\"complete\"}}");
         }
     }
-    if let Some(error) = window_error.borrow_mut().take() {
+    if let Some(error) = life.window_error.borrow_mut().take() {
         return Err(error);
     }
     if (smoke || workspace_smoke) && !outcome.load(Ordering::Acquire) {

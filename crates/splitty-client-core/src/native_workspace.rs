@@ -833,6 +833,7 @@ fn rejected_command(source: Option<SourceToken>, command: &CommandKind, reason: 
 }
 pub struct Worker {
     pub stop: Arc<AtomicBool>,
+    fails: Arc<AtomicBool>,
     pub cleanup_complete: Arc<AtomicBool>,
     /// The service is gone. The windows read it in their models, but only once
     /// the worker has tidied up and they have read what came before.
@@ -850,6 +851,8 @@ pub struct Worker {
 #[derive(Clone, Default)]
 struct Signals {
     stop: Arc<AtomicBool>,
+    /// It stops because the application fails.
+    fails: Arc<AtomicBool>,
     cleanup_complete: Arc<AtomicBool>,
     service_lost: Arc<AtomicBool>,
 }
@@ -1420,10 +1423,12 @@ async fn finish_owned_run(
     prior_cleanup: anyhow::Result<()>,
     cleanup_complete: &AtomicBool,
     stop: &AtomicBool,
+    fails: &AtomicBool,
 ) -> anyhow::Result<()> {
-    // After a failure the windows offer to start again, so what is still there
-    // has to wait for that.
-    let quits = stop.load(Ordering::Acquire) || result.is_ok();
+    // After a failure the windows offer to start again, or the user does it
+    // without them. What is still there has to wait for that.
+    let asked = stop.load(Ordering::Acquire) || result.is_ok();
+    let quits = asked && !fails.load(Ordering::Acquire);
     let cleanup = if quits {
         service.quit().await
     } else {
@@ -1536,11 +1541,13 @@ impl Worker {
         });
         let Signals {
             stop,
+            fails,
             cleanup_complete,
             service_lost,
         } = signals;
         Self {
             stop,
+            fails,
             cleanup_complete,
             service_lost,
             finished,
@@ -1548,6 +1555,13 @@ impl Worker {
             thread: Some(thread),
         }
     }
+    /// Ends the worker of an application that fails. Nobody has asked for that,
+    /// so a service that can wait for another start is left to do so.
+    pub fn fail(self) -> anyhow::Result<()> {
+        self.fails.store(true, Ordering::Release);
+        self.shutdown()
+    }
+    /// Ends the worker of an application that quits.
     pub fn shutdown(mut self) -> anyhow::Result<()> {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
@@ -1742,6 +1756,7 @@ async fn run_service_with_presence(
 ) -> anyhow::Result<()> {
     let Signals {
         stop,
+        fails,
         cleanup_complete,
         service_lost,
     } = signals;
@@ -1750,8 +1765,9 @@ async fn run_service_with_presence(
     let client = match service.first_client(&stop).await {
         Ok(client) => client,
         Err(error) => {
-            return finish_owned_run(service, Err(error.into()), Ok(()), &cleanup_complete, &stop)
-                .await
+            let (failed, clean) = (Err(error.into()), Ok(()));
+            return finish_owned_run(service, failed, clean, &cleanup_complete, &stop, &fails)
+                .await;
         }
     };
     let mut window = WindowWorkspace::new(client.connection_id());
@@ -2359,6 +2375,7 @@ async fn run_service_with_presence(
             .and(prompts_cleanup),
         &cleanup_complete,
         &stop,
+        &fails,
     )
     .await;
     if let (Err(error), Some(left)) = (&ended, left) {
@@ -3378,6 +3395,7 @@ mod close_tests {
             Ok(()),
             &completed,
             &stop,
+            &AtomicBool::new(false),
         )
         .await
         .unwrap_err();
@@ -3388,23 +3406,26 @@ mod close_tests {
         );
     }
 
-    /// After a failure the windows offer another start, which finds the
-    /// terminals only if the helper has waited.
+    /// Another start after a failure finds the terminals only if the helper has
+    /// waited.
     #[cfg(unix)]
     #[tokio::test]
     async fn only_an_app_that_quits_tells_its_helper_so() {
         let failed = || Err(anyhow::anyhow!("the connection broke"));
-        for (result, stopped, quits) in [
-            (Ok(()), false, true),
-            (failed(), true, true),
-            (failed(), false, false),
+        for (result, stopped, fails, quits) in [
+            (Ok(()), false, false, true),
+            (failed(), true, false, true),
+            (failed(), false, false, false),
+            (Ok(()), true, true, false),
         ] {
             let heard =
                 std::env::temp_dir().join(format!("splitty-heard-{}", uuid::Uuid::new_v4()));
             let service = crate::owned_service::OwnedService::with_last_words(&heard).await;
-            let (completed, stop) = (AtomicBool::new(false), AtomicBool::new(stopped));
-            let ended = finish_owned_run(service, result, Ok(()), &completed, &stop).await;
-            assert_eq!(ended.is_ok(), quits);
+            let [completed, stop, fails] = [false, stopped, fails].map(AtomicBool::new);
+            finish_owned_run(service, result, Ok(()), &completed, &stop, &fails)
+                .await
+                .ok();
+            assert!(completed.load(Ordering::Acquire));
             let words = std::fs::read_to_string(&heard).unwrap();
             assert_eq!(words.contains("closed"), quits, "{words}");
             std::fs::remove_file(heard).unwrap();

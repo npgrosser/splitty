@@ -155,6 +155,7 @@ pub async fn launch(instance: Option<String>) -> io::Result<()> {
             &id,
             &Request::Resume {
                 instance: id.clone(),
+                lost: false,
             },
         )
         .await?

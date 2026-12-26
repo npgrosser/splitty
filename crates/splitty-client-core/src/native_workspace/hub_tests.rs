@@ -237,14 +237,14 @@ async fn prior_stream_cleanup_failure_is_not_reported_as_successful_shutdown() {
     let (runtime, path) = crate::appearance::local::tests::fixture();
     let service =
         crate::owned_service::OwnedService::from(crate::EmbeddedService::from_runtime(runtime));
-    let completed = AtomicBool::new(false);
-    let stop = AtomicBool::new(true);
+    let [completed, stop, fails] = [false, true, false].map(AtomicBool::new);
     let result = finish_owned_run(
         service,
         Ok(()),
         Err(anyhow::anyhow!("hub stream cleanup failed")),
         &completed,
         &stop,
+        &fails,
     )
     .await;
     assert!(result
@@ -369,10 +369,9 @@ async fn runtime_shutdown_during_pending_directory_read_joins_stream_and_service
     .await;
     drop(wait);
     seen.await.unwrap();
-    let completed = AtomicBool::new(false);
-    let stop = AtomicBool::new(true);
+    let [completed, stop, fails] = [false, true, false].map(AtomicBool::new);
     let hub_cleanup = hub.finish().await.map_err(anyhow::Error::from);
-    let result = finish_owned_run(service, Ok(()), hub_cleanup, &completed, &stop).await;
+    let result = finish_owned_run(service, Ok(()), hub_cleanup, &completed, &stop, &fails).await;
     assert!(result.is_ok());
     assert!(completed.load(Ordering::Acquire));
     assert_eq!(budget.used(), 0);

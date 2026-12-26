@@ -30,6 +30,8 @@ The worker closes its connection also when its own loop has failed. The windows 
 
 The Dock of macOS and signing out of Windows end the application without its own way of closing. The toolkit announces such an end, and the application then stops its worker and waits for it, as it does after any other end. The time for that is the known one of a clean-up. An end that the toolkit does not announce, such as a signal, is a loss.
 
+The toolkit comes to its end in the same way when something fails: on Linux after an error of the display, which it does not tell from a quit, and everywhere after a window that could not be opened. So an end counts as a quit only if the application had been told to quit, or on macOS and Windows if its window was open. Otherwise the worker still ends in an orderly way, but does not say the word.
+
 ### Everything goes on during the wait
 
 The helper changes nothing during the wait: Screens with viewers and jobs, restarts of jobs, grants, forwards and shared ports go on. After the wait the present departure follows: no new sessions, jobs and grants end, private Screens close.
@@ -40,13 +42,17 @@ The alternative is the departure without the closing, so that nothing new can st
 
 A Screen may be what brings the application down. If each loss started the time anew, trying again would keep such a desktop alive for as long as somebody tries. The time of the first loss counts until an application has stayed for ten seconds. Nothing ends early by that. The alternative, giving the desktop up at the second loss, would end terminals after two unrelated failures in a row.
 
-### The desktop that was lost last comes first
+### A desktop that waits comes before one that was left
 
-A launch asks the helpers that are there one by one, so far in the order of their random identities. A desktop with kept Screens can wait for days, one after a crash only for minutes. The helper marks the time of a loss on its private directory, and a launch asks in the order of these times, the latest first. Helpers of earlier versions carry the time of their start there. The alternative, a request that only a waiting helper accepts, would ask every helper twice within the two seconds that a launch has for this.
+A launch asks the helpers that are there one by one, in the order of their random identities. A desktop with kept Screens can stay for days, one after a crash only for minutes. So a launch asks twice: first with a claim that only a waiting helper accepts, then as before. Helpers of earlier versions do not know the first claim and refuse it at once. One that does not answer in time is not asked again, so the two seconds that a launch has for this last as far as before.
+
+The alternative, a mark with the time of the loss on the helper's directory, needs one round. But the time changes also with the sockets of job grants, and a take-over that fails would have to leave it alone.
 
 ### The next application does not wait for what the last one had open
 
 The end of a lost application takes a moment: each of its streams ends on its own, and one to a host that does not answer takes half a second, at most five. A claim in that time was refused as if somebody were there, and the launch then began with an empty desktop. The helper now counts the application as gone as soon as its connection is, and joins the rest beside it. The alternative, a launch that asks again for a while, would delay every second window that is opened on purpose.
+
+The limits of `client-connections` for hosts count per window, and an application that takes over is another window. So it gets its own, and what is still coming to its end takes no place from it.
 
 ## States of the helper
 
@@ -65,9 +71,10 @@ A desktop without Screens does not wait. The time only runs while no application
 | The application crashes or is killed | the end of the connection | waits |
 | `wsl.exe` or the relay is killed | the end of the connection | waits |
 | The worker of the application fails | the end of the connection | waits, the windows offer the restart |
+| The display fails (Linux), or a window cannot be opened | the end of the connection | waits |
 | The user quits, also through the Dock, or signs out | `closed`, then the end | ends what is not kept |
 | The user quits while the helper stands still | nothing until it goes on, then what has been written | ends or waits, the application is gone after its known limits |
-| A take-over fails before it is connected | nothing | the time of the loss still counts |
+| A take-over fails, or is cancelled while it connects | the end of the connection at most | the time of the loss still counts |
 | WSL ends | nothing | the helper is gone, as before |
 
 ## Compatibility
@@ -78,11 +85,12 @@ A desktop without Screens does not wait. The time only runs while no application
 | old | new | The old application does not say that it quits. What is not kept ends after two minutes, or returns if it is started before. |
 | new | new | As described. |
 
-The transport version, the format of the frame and the requests to the helper stay as they are.
+A launch of the new version asks an old helper twice. That refuses the claim with the field that it does not know, and takes the other one, which is the present one. The transport version and the format of the frame stay as they are.
 
 ## Risks / Trade-offs
 
-- Processes run for up to two minutes without a window after a crash, and so do forwards and ports that are shared with a host. → The time is short, and a launch takes the desktop over with all of it.
+- Processes run for up to two minutes without a window after a crash. → The time is short, and a launch takes the desktop over with all of it.
+- Forwards and ports that are shared with a host belong to the helper (`remote-screens`). They end with it: two minutes after a crash, or, as after a quit, with the last kept Screen. → No change for kept Screens. Without them the exposure lasts two minutes longer than before.
 - A desktop whose Screen brings the application down returns to it. → The time of the first loss counts, see above.
 - A terminated launcher in tests and scripts leaves its helper for two minutes. → The tests quit, or end what they started.
 
@@ -97,5 +105,5 @@ No component and no relationship of `architecture/*.c4` changes. `docs/architect
 ## Provisional decisions
 
 - DWC-1 (2026-12-26, provisional, tbd): the wait lasts two minutes. The alternative is a longer one, for a loss that nobody sees at once.
-- DWC-2 (2026-12-26, provisional, tbd): during the wait everything goes on, also jobs, forwards and shared ports. The alternative is to end what reaches beyond the machine at once.
+- DWC-2 (2026-12-26, provisional, tbd): during the wait everything goes on, also jobs, forwards and ports that are shared with a host. The alternative is to end what reaches beyond the machine at once.
 - DWC-3 (2026-12-26, provisional, tbd): an application that is lost again within ten seconds does not extend the wait. The alternative is to give the desktop up at the second loss.

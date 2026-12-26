@@ -3,7 +3,7 @@
 //! duplex terminal stream and the broker never accepts owner connections.
 use super::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{cmp::Reverse, time::Duration};
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::{JoinHandle, JoinSet},
@@ -11,6 +11,8 @@ use tokio::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
+/// How long a launch waits for the answer of one helper.
+pub(super) const CLAIM: Duration = Duration::from_millis(450);
 const REQUEST: usize = 4096;
 const RESPONSE: usize = 1024 * 1024;
 
@@ -38,6 +40,10 @@ pub(super) enum Request {
     },
     Resume {
         instance: String,
+        /// Only if the desktop waits for an application that was lost. Helpers
+        /// that do not know this refuse it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
     },
 }
 #[derive(Deserialize, Serialize)]
@@ -143,8 +149,8 @@ pub(super) async fn call(request: Request) -> io::Result<(UnixStream, Reply)> {
 // two launchers reading the same list have not established ownership.
 // The existing Resume transaction checks the instance and grants the
 // stream exclusively inside the helper, including for legacy helpers.
-// A helper that has lost its application marks the time on its directory.
-// The latest comes first, since it does not wait for long.
+// A desktop that has lost its application does not wait for long, so it comes
+// before one that was left with kept Screens.
 pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
     // Leave time for the owner handshake even with abandoned socket files.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -160,26 +166,31 @@ pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
         }
         let name = entry.file_name();
         if let Some(id) = name.to_str().filter(|v| valid_instance(v)) {
-            let marked = entry.metadata().await.and_then(|data| data.modified());
-            candidates.push((Reverse(marked.ok()), id.to_owned()));
+            candidates.push(id.to_owned());
         }
     }
     candidates.sort_unstable();
-    for (_, instance) in candidates {
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            break;
+    for lost in [true, false] {
+        let mut responsive = Vec::new();
+        for instance in candidates {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let claim = Request::Resume {
+                instance: instance.clone(),
+                lost,
+            };
+            let until = deadline.min(now + CLAIM);
+            // A busy helper refuses the claim. An unresponsive or stale peer
+            // must not prevent a later live desktop from being reached.
+            match tokio::time::timeout_at(until, helper(&instance, &claim)).await {
+                Ok(Ok((stream, _))) => return Ok(Some(stream)),
+                Ok(Err(_)) => responsive.push(instance),
+                Err(_) => {}
+            }
         }
-        let claim = Request::Resume {
-            instance: instance.clone(),
-        };
-        let until = deadline.min(now + Duration::from_millis(450));
-        // A busy helper refuses the claim. An unresponsive or stale peer
-        // must not prevent a later live desktop from being reached.
-        if let Ok(Ok((stream, _))) = tokio::time::timeout_at(until, helper(&instance, &claim)).await
-        {
-            return Ok(Some(stream));
-        }
+        candidates = responsive;
     }
     Ok(None)
 }
@@ -271,6 +282,7 @@ mod tests {
         let (client, server) = UnixStream::pair().unwrap();
         let resume = Request::Resume {
             instance: "x".into(),
+            lost: false,
         };
         let (result, served) = tokio::join!(exchange(client, &resume), forward(server));
         assert!(result.is_err());

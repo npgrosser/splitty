@@ -382,7 +382,7 @@ impl OwnedService {
                 result = &mut opening => {
                     let owner = result?;
                     if stop.load(Ordering::Acquire) {
-                        owner.quit().await?;
+                        owner.close_result().await?;
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "workspace startup cancelled"));
                     }
                     return Ok(Self::Owned { owner, handoff });
