@@ -1608,11 +1608,15 @@ are opened, or until it fails and leaves the window with one notice.
 The hosts that a lost application had open come back in the same way without
 that choice. The hub notes from the writes which hosts are open
 (`remembered::OpenHosts`, in memory), so the worker also writes a host once whose
-entries are the same as before. When another application takes the helper over
-after a loss, the answers with the list name those hosts (`lostHosts`). A quit or
-the end of the wait drops them (`depart` in `handoff/lifetime.rs`). An application
-that starts the next one itself, because its service has ended, passes its hosts
-as `--reconnect-host` (`startup::options_again`), since the helper may be gone.
+entries are the same as before. The list itself is one file for all desktops of a
+configuration, written under the lock of the host metadata (`hosts::lock`). When
+another application takes the helper over after a loss, the answers with the list
+name those hosts (`lostHosts`). A quit or the end of the wait drops them (`depart`
+in `handoff/lifetime.rs`). An application that starts the next one itself, because
+its service has ended, passes its hosts as `--reconnect-host`
+(`WindowWorkspace::hosts_left`, `startup::options_again`), since the helper may be
+gone. Only four hosts are opened at once. The others wait until one of those has
+settled (`Remotes::restore_waiting`).
 Port rows expose direct local settings. Unknown TCP services offer Forward or Copy
 address; Open as HTTP is explicit, while terminal URLs preserve their HTTP/HTTPS
 scheme and path through verified browser activation. Native requests preserve the

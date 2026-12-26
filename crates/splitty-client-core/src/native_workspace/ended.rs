@@ -3,15 +3,17 @@
 //! application starts again. Nothing else is carried out any more.
 use super::*;
 
-/// Runs until the application ends.
+/// Runs until the application ends. `returning` are the hosts that it had yet
+/// to open again.
 pub(super) async fn show_what_is_left(
     mut window: WindowWorkspace,
+    returning: Vec<String>,
     mut commands: mpsc::Receiver<Command>,
     updates: &Outbox,
     reason: &str,
     stop: &AtomicBool,
 ) -> anyhow::Result<()> {
-    window.end_service(reason);
+    window.end_service(reason, returning);
     updates.enter(None);
     publish_model(updates, &mut window, stop).await?;
     // What led through the service has ended with it: the forwards, whose ports

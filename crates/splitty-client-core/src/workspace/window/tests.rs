@@ -1226,11 +1226,13 @@ fn the_pictures_of_every_source_outlast_the_service() {
     let before = picture(&window.presented()).1.expect("a terminal is shown");
     assert!(window.presented().service_end().is_none());
 
-    window.end_service("killed");
+    window.end_service("killed", vec!["later.test".into()]);
     let shown = window.presented();
     assert_eq!(shown.service_end().map(|why| &**why), Some("killed"));
     assert_eq!(picture(&shown).1, Some(before));
     assert_eq!(listed(&shown), ["x", "y", "a", "b"]);
+    let hosts = ["later.test", shown.source_target(here).unwrap()];
+    assert_eq!(shown.hosts_left().unwrap(), hosts);
     for id in [local, here] {
         assert_eq!(shown.source_status(id), Some(SourceStatus::Offline));
         assert_eq!(shown.execution_token(id), None);

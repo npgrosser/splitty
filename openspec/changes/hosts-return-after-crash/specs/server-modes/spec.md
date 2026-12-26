@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Starting The Desktop App Again
-A window whose service has ended or could not be started SHALL offer to start the application again. That SHALL be an ordinary launch with the options of the running application, and with `--reconnect-host TARGET` for each host that has Screens in one of its windows. Where these name no WSL target, the new one chooses it as at any launch. The running application SHALL end only once the new one has been started, and SHALL start one for all of its windows.
+A window whose service has ended or could not be started SHALL offer to start the application again. That SHALL be an ordinary launch with the options of the running application, and with `--reconnect-host TARGET` for each host that had Screens in one of its windows when the service ended, or that it was itself still to connect. Where these name no WSL target, the new one chooses it as at any launch. The running application SHALL end only once the new one has been started, and SHALL start one for all of its windows.
 
 #### Scenario: Start again
 - **WHEN** the user takes the offer
@@ -20,5 +20,9 @@ A window whose service has ended or could not be started SHALL offer to start th
 - **THEN** the window offers the same beside the reason
 
 #### Scenario: Started again before its hosts are back
-- **WHEN** an application that was started with `--reconnect-host vm1` has to start again before it has a service
+- **WHEN** an application that was started with `--reconnect-host vm1` has to start again before it has connected `vm1`, for example because it got no service
 - **THEN** the new one is started with `--reconnect-host vm1` as well
+
+#### Scenario: Started again after a host was closed
+- **WHEN** an application that was started with `--reconnect-host vm1` has connected `vm1`, the user has closed that host, and the service ends
+- **THEN** the new one is started without it

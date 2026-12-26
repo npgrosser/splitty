@@ -16,7 +16,9 @@ Non-Goals: connections that outlive their application, and hosts after the end o
 
 ### The service learns from the client's writes which hosts are open
 
-The client writes exactly what this needs: a host with its open Screens, a closed host as `closed`, and a host without Screens as an empty list. The service keeps in memory which hosts were last written as open. It does not see a host whose entries are the same as before, because the client leaves such a write out. So the client now writes each host once when it opens the first Screen there.
+The client writes exactly what this needs: a host with its open Screens, a closed host as `closed`, and a host without Screens as an empty list. The service keeps in memory which hosts were last written as open. It does not see a host whose entries are the same as before, because the client leaves such a write out. So the client now writes each host once when it opens the first Screen there, and again when it opens a host that was closed or forgotten in between.
+
+What a desktop's application writes last can arrive after that has quit. The service ignores it until the next one is there.
 
 The alternative is to take the streams to hosts that are open at the loss. That would miss a host that is just being reconnected, and count one that is only looked at under Hosts.
 
@@ -36,9 +38,17 @@ A desktop without Screens ends at once after a loss, as there was nothing to com
 
 If the service is gone, nobody is left who could name the hosts, except the application that is about to start the next one. It passes each as `--reconnect-host TARGET`. The new application connects a host from its command line only if the list still has open Screens of it, so a wrong or outdated name does nothing. If the service is still there, both name the same hosts.
 
-An application may have to start again before it has come to connect its hosts, for example because WSL is still down. So it passes on the hosts that it was started with as well.
+An application may have to start again before it has come to connect its hosts, for example because WSL is still down. So the worker settles the list when the service ends: the hosts with Screens in any window, and those that it had yet to connect. If there has been no service at all, the options stay as they are. A host from the command line that has been closed since is not passed on.
 
 The environment would not reach the new application on macOS, where the system starts it. The name of a host is no secret there: `ssh` has it on its command line, too.
+
+### Hosts wait for a place
+
+An application opens four hosts at once and has at most eight (`client-connections`, `MAX_REMOTE_SOURCES`). A start asked for all of its hosts together and dropped without a word what was refused. Now those wait until others have settled, and are reported if no place is to become free. One that the user forgets in the meantime is left out. The alternative, a higher limit, would only move the problem and press on SSH and its questions.
+
+### One lock for the list
+
+Each desktop has a service of its own, and all of them write the same list. Each service read, changed and wrote it under a lock of its own, so two at the same time could undo a write of the other, such as the mark of a closed host. One write more for each host makes that more likely. The writes now take the lock between processes that the other files with host data have already. The note of the open hosts is apart from that, since the helper asks for it while a launch waits.
 
 ## Failure modes
 
@@ -48,6 +58,7 @@ The environment would not reach the new application on macOS, where the system s
 | The service or WSL ends, "Restart Splitty" | the new application connects the hosts from its command line |
 | The service or WSL ends, the user closes the window and starts Splitty by hand | hosts as after any launch |
 | A host cannot be reached, or the user cancels its password | one notice, its Screens stay offered under Hosts |
+| The directory no longer has the host, because the user has forgotten it or many others were used since | one notice, and no connection |
 | The next application is lost before the hosts are connected | the one after it connects them |
 | Several desktops lose their applications | each launch gets the hosts of the desktop that it takes over |
 

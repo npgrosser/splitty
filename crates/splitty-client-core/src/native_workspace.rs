@@ -1887,6 +1887,7 @@ async fn run_service_with_presence(
                         let snapshot=match &update.state {HostDirectoryState::Ready(snapshot)=>Some(snapshot.clone()),HostDirectoryState::Loading {previous}|HostDirectoryState::Failed {previous,..}=>previous.clone(),HostDirectoryState::Unavailable=>None};
                         if let Some(snapshot)=snapshot.filter(|snapshot|known.as_ref().is_none_or(|old|snapshot.generation()>=old.generation())) {
                             window.set_host_order(owner,&snapshot.directory().order)?;
+                            remotes.keep_waiting(snapshot.directory());
                             known=Some(snapshot);
                             publish_model(&updates,&mut window,&stop).await?;
                         }
@@ -2290,8 +2291,13 @@ async fn run_service_with_presence(
                     reconnect_settled=true;
                     let mut changed=false;
                     for (target,screens) in list.open_hosts() {
-                        if chosen.contains(&target) || hosts.contains(&target) || list.was_lost(&target) {
-                            changed|=remotes.restore(&mut window,owner,&target,screens,&known).is_ok();
+                        let was_open=hosts.contains(&target) || list.was_lost(&target);
+                        if !was_open && !chosen.contains(&target) {continue;}
+                        match remotes.restore(&mut window,owner,&target,screens,&known) {
+                            Ok(())=>changed=true,
+                            Err(_) if was_open=>publish(&updates,Update::HostReconnectFailed {target},&stop).await?,
+                            // The user may have forgotten the host since it was chosen.
+                            Err(_)=>{}
                         }
                     }
                     if changed {publish_model(&updates,&mut window,&stop).await?;}
@@ -2302,7 +2308,14 @@ async fn run_service_with_presence(
     }.await;
     service_lost.store(result.is_err(), Ordering::Release);
     // The cleanup takes the hosts out of the model.
-    let left = (result.is_err() && local.welcomed).then(|| window.clone());
+    let left = (result.is_err() && local.welcomed).then(|| {
+        let returning = if reconnect_settled {
+            remotes.returning()
+        } else {
+            hosts
+        };
+        (window.clone(), returning)
+    });
     service.end_soon();
     let handoff_cleanup = match handoff.take() {
         Some(runtime) => runtime.finish().await.map_err(anyhow::Error::from),
@@ -2390,10 +2403,10 @@ async fn run_service_with_presence(
         &fails,
     )
     .await;
-    if let (Err(error), Some(left)) = (&ended, left) {
+    if let (Err(error), Some((left, returning))) = (&ended, left) {
         let reason = format!("{error:#}");
         // It fails only when the application ends.
-        let _ = ended::show_what_is_left(left, commands, &updates, &reason, &stop).await;
+        let _ = ended::show_what_is_left(left, returning, commands, &updates, &reason, &stop).await;
     }
     ended
 }

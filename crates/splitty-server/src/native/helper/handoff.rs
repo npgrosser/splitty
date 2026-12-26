@@ -235,8 +235,9 @@ mod tests {
             helper.write_all(b"last").await.unwrap();
             drop(helper);
         };
-        let (relayed, ()) = tokio::join!(relay_between(stream, input, &mut output), ends);
-        relayed.unwrap();
+        let both = async { tokio::join!(relay_between(stream, input, &mut output), ends) };
+        let both = tokio::time::timeout(std::time::Duration::from_secs(10), both);
+        both.await.expect("the relay ends").0.unwrap();
         assert_eq!(output, b"last");
     }
 }

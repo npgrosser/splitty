@@ -465,7 +465,7 @@ impl WindowWorkspace {
     /// What the worker does once the service of this computer has ended.
     #[doc(hidden)]
     pub fn ui_test_end_service(&mut self, reason: &str) {
-        self.end_service(reason);
+        self.end_service(reason, Vec::new());
     }
     /// What the worker does for another window of the client.
     #[doc(hidden)]

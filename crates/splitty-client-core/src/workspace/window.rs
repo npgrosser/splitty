@@ -104,6 +104,8 @@ pub struct WindowWorkspace {
     service_silent: bool,
     /// Why the service of this computer has ended, once it has.
     service_end: Option<Arc<str>>,
+    /// The hosts that are for the next application to open then.
+    hosts_left: Option<Arc<[String]>>,
     staged: Arc<Budget>,
     /// The windows of the client; `selected` is that of the one in view.
     windows: views::Windows,
@@ -122,6 +124,7 @@ impl WindowWorkspace {
             backend_version_failed: false,
             service_silent: false,
             service_end: None,
+            hosts_left: None,
             windows: views::Windows::default(),
         }
     }
@@ -181,7 +184,11 @@ impl WindowWorkspace {
     /// The service of this computer has ended. The connections to the hosts
     /// lead through it, so nothing is reached any more. What the windows show
     /// stays, and the user can go through it.
-    pub(crate) fn end_service(&mut self, reason: &str) {
+    ///
+    /// `returning` are hosts that were still to be opened again.
+    pub(crate) fn end_service(&mut self, reason: &str, mut returning: Vec<String>) {
+        returning.extend(self.open_hosts().map(str::to_owned));
+        self.hosts_left = Some(returning.into());
         self.service_end = Some(reason.into());
         self.service_silent = false;
         for source in &mut self.remotes {
@@ -329,8 +336,13 @@ impl WindowWorkspace {
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)
     }
-    /// The hosts that have Screens in the window.
-    pub fn open_hosts(&self) -> impl Iterator<Item = &str> {
+    /// The hosts that were open when the service of this computer ended, or
+    /// were still to be opened again. None while it runs.
+    pub fn hosts_left(&self) -> Option<&[String]> {
+        self.hosts_left.as_deref()
+    }
+    /// The hosts that have Screens in a window.
+    pub(crate) fn open_hosts(&self) -> impl Iterator<Item = &str> {
         let is_open = |id| {
             self.source(id)
                 .is_some_and(|host| !host.screens().is_empty())

@@ -39,28 +39,34 @@ async fn directory(updates: &mut mpsc::Receiver<Update>) -> HubUpdate {
     }
 }
 
-/// Each host is asked once, and what is only remembered is left alone.
+/// Each host is asked once, also where there are more than may be opened at
+/// once, and what is only remembered is left alone.
 #[tokio::test]
 async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
     if !splitty_core::pty::testing::pty_available() {
         return;
     }
-    let connector = Box::new(crate::embedded::offline::NoHosts);
+    let connector = Box::new(crate::embedded::offline::NoHosts::default());
     let (runtime, path) = crate::appearance::local::tests::fixture_with_connector(connector);
     std::fs::create_dir_all(&path).unwrap();
     let state = runtime.state.clone();
-    state.config.write().unwrap().remote.reconnect_hosts = vec!["chosen".into()];
-    let targets = ["chosen", "closed", "earlier", "lost", "named"];
-    for target in targets {
+    let chosen = ["chosen", "chosen-and-forgotten"].map(String::from);
+    state.config.write().unwrap().remote.reconnect_hosts = chosen.into();
+    let lost = ["lost-1", "lost-2", "lost-3", "lost-4"];
+    let targets = [&["chosen", "closed", "earlier"], &lost[..], &["named"]].concat();
+    for target in &targets {
         let known = json!({"target":target,"alias":target});
         state.hub.update_host_preference(known).unwrap();
     }
     let screen = |target: &&str| json!({"target":target,"screenId":"a","closed":*target=="closed"});
-    let screens: Vec<_> = targets.iter().map(screen).collect();
+    let forgotten = ["chosen-and-forgotten", "forgotten"];
+    let screens: Vec<_> = targets.iter().chain(&forgotten).map(screen).collect();
     let list = json!({"version":1,"screens":screens});
     state.hub.remember_screens(list).unwrap();
-    let open = json!({"target":"lost","screens":[{"screenId":"a"}]});
-    state.hub.remember_host_screens(open).unwrap();
+    for target in lost.iter().chain(&["forgotten"]) {
+        let open = json!({"target":target,"screens":[{"screenId":"a"}]});
+        state.hub.remember_host_screens(open).unwrap();
+    }
     state.hub.next_application();
 
     let (_commands, receiver) = mpsc::channel(64);
@@ -76,7 +82,7 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
         ["named", "closed", "unknown"].map(String::from).into(),
     ));
     let (mut asked, mut failed) = (std::collections::BTreeSet::new(), Vec::new());
-    while failed.len() < 3 {
+    while failed.len() < 7 {
         match next(&mut updates).await {
             Update::Workspace(model) => {
                 asked.extend(model.hosts().map(|h| h.action_target().target().to_owned()));
@@ -86,12 +92,66 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
         }
     }
     failed.sort();
-    assert_eq!(failed, ["chosen", "lost", "named"]);
+    // The service does not know it any more, so nobody asks it.
+    failed.retain(|target| target != "forgotten");
+    assert_eq!(failed, [&["chosen"], &lost[..], &["named"]].concat());
     assert_eq!(asked.into_iter().collect::<Vec<_>>(), failed);
     signals.stop.store(true, Ordering::Release);
     while updates.recv().await.is_some() {}
     worker.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(path);
+}
+
+/// The service can end before the worker has come to them, or while some are
+/// being opened and others wait for that.
+#[tokio::test]
+async fn hosts_that_are_not_back_yet_are_left_to_the_next_application() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let hosts = ["vm1", "vm2", "vm3", "vm4", "vm5"];
+    for opened in [0, 4] {
+        let connector = Box::new(crate::embedded::offline::NoHosts { silent: true });
+        let (runtime, path) = crate::appearance::local::tests::fixture_with_connector(connector);
+        std::fs::create_dir_all(&path).unwrap();
+        let state = runtime.state.clone();
+        for target in hosts {
+            let known = json!({"target":target,"alias":target});
+            state.hub.update_host_preference(known).unwrap();
+            let open = json!({"target":target,"screens":[{"screenId":"a"}]});
+            state.hub.remember_host_screens(open).unwrap();
+        }
+        let (_commands, receiver) = mpsc::channel(64);
+        let (sender, mut updates) = mpsc::channel(128);
+        let signals = Signals::default();
+        let worker = tokio::spawn(run_service_with_presence(
+            crate::EmbeddedService::from_runtime(runtime),
+            receiver,
+            sender,
+            signals.clone(),
+            ColorScheme::Dark,
+            WindowPresenceCell::default(),
+            hosts.map(String::from).into(),
+        ));
+        let left = loop {
+            let Update::Workspace(model) = next(&mut updates).await else {
+                continue;
+            };
+            if let Some(left) = model.hosts_left() {
+                break left.to_vec();
+            }
+            if model.local_source().catalog_initialized() && model.hosts().count() == opened {
+                for client in state.client_state.clients.lock().unwrap().values() {
+                    client.sender.close();
+                }
+            }
+        };
+        assert_eq!(left, hosts, "after {opened}");
+        signals.stop.store(true, Ordering::Release);
+        while updates.recv().await.is_some() {}
+        assert!(worker.await.unwrap().is_err(), "it did not end by itself");
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 #[tokio::test]

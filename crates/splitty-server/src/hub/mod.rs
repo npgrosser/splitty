@@ -289,9 +289,7 @@ pub struct Hub {
     config_dir: PathBuf,
     /// The user's SSH directory, for the configured hosts.
     ssh_dir: Option<PathBuf>,
-    /// Held while the remembered screens are written, so the list a `PUT`
-    /// answers with is the one in the file.
-    remembering: Mutex<remembered::OpenHosts>,
+    open_hosts: Mutex<remembered::OpenHosts>,
     forwards: forwards::Forwards,
     reverses: reverse::Reverses,
     domain: Mutex<Arc<admission::Domain>>,
@@ -326,7 +324,7 @@ impl Hub {
             connector,
             config_dir,
             ssh_dir,
-            remembering: Mutex::default(),
+            open_hosts: Mutex::default(),
             domain: Mutex::new(admission::Domain::new()),
             backends: Mutex::default(),
             authentication: splitty_remote::askpass::Sessions::default(),
@@ -348,7 +346,7 @@ impl Hub {
 
     /// Nobody comes back to the hosts that the application had open.
     pub(crate) fn forget_open_hosts(&self) {
-        *self.open_hosts() = remembered::OpenHosts::default();
+        self.open_hosts().quit();
     }
 
     /// Whether the application has a host open, or a lost one had.
@@ -356,10 +354,9 @@ impl Hub {
         !self.open_hosts().is_empty()
     }
 
-    // A poisoned lock only means that another write panicked; the rename
-    // leaves the file whole either way.
+    // Only for a moment: whoever waits for the next application asks as well.
     fn open_hosts(&self) -> std::sync::MutexGuard<'_, remembered::OpenHosts> {
-        self.remembering
+        self.open_hosts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -472,25 +469,26 @@ impl Hub {
         document: serde_json::Value,
     ) -> Result<Remembered, RememberError> {
         let remembered = remembered::check(document)?;
-        let _writing = self.open_hosts();
+        let _writing = hosts::lock(&self.config_dir)?;
         remembered::write(&self.config_dir, &remembered)?;
         Ok(remembered)
     }
 
     /// Replace the remembered Screens of one host with those a client sent,
     /// for `PUT /api/remote/screens/host`, and return the stored list. The
-    /// other hosts' entries stay as they are.
+    /// other hosts' entries stay as they are, also those that another service
+    /// with this configuration writes at the same time.
     pub fn remember_host_screens(
         &self,
         document: serde_json::Value,
     ) -> Result<Remembered, RememberError> {
         let host = remembered::check_host(document)?;
-        let mut open = self.open_hosts();
-        open.follow(&host);
+        self.open_hosts().follow(&host);
+        let _writing = hosts::lock(&self.config_dir)?;
         let mut stored = remembered::read(&self.config_dir);
         remembered::replace_host(&mut stored, &host);
         remembered::write(&self.config_dir, &stored)?;
-        stored.lost_hosts = open.lost();
+        stored.lost_hosts = self.open_hosts().lost();
         Ok(stored)
     }
 
@@ -1180,10 +1178,61 @@ mod tests {
         assert_eq!(fields, ["screens", "version"]);
 
         hub.forget_open_hosts();
+        // What the one that has quit wrote last arrives after its end.
+        assert!(write(&hub, "vm1", &["a"], false).is_empty());
         hub.next_application();
         let list = hub.remembered_screens();
         assert!(list.lost_hosts.is_empty() && !hub.has_open_hosts());
         assert_eq!(list.screens.len(), 5);
+        write(&hub, "vm1", &["a"], false);
+        hub.next_application();
+        assert_eq!(hub.remembered_screens().lost_hosts, ["vm1"]);
+    }
+
+    /// Each desktop has a service of its own, and all of them write one list.
+    /// The helper asks for the open hosts while nobody waits for the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_waits_for_another_service_and_keeps_what_that_has_written() {
+        use serde_json::json;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let config = dir.path().join("config");
+        let host = Box::new(testing::ScriptedHost::new(dir.path()));
+        let hub = Arc::new(Hub::new(host, config.clone(), None));
+        let entry = |target: &str, closed: bool| json!({"target": target, "screens": [{"screenId": "a"}], "closed": closed});
+        hub.remember_host_screens(entry("vm2", false))
+            .expect("a host");
+
+        let other = hosts::lock(&config).expect("the lock");
+        let (done, wait) = std::sync::mpsc::channel();
+        let (writing, written) = (hub.clone(), done.clone());
+        let host = entry("vm1", false);
+        std::thread::spawn(move || {
+            writing.remember_host_screens(host).expect("a host");
+            written.send("written")
+        });
+        assert!(wait.recv_timeout(Duration::from_millis(100)).is_err());
+        let asking = hub.clone();
+        std::thread::spawn(move || {
+            asking.next_application();
+            done.send("handed on")
+        });
+        let next = || wait.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next(), Ok("handed on"));
+        let mut list = remembered::read(&config);
+        let closed = remembered::check_host(entry("vm2", true)).expect("a host");
+        remembered::replace_host(&mut list, &closed);
+        remembered::write(&config, &list).expect("a list");
+        drop(other);
+        assert_eq!(next(), Ok("written"));
+        let list = hub.remembered_screens();
+        let has = |target: &str, closed| {
+            let mut screens = list.screens.iter();
+            screens.any(|screen| screen.target == target && screen.closed == closed)
+        };
+        assert!(has("vm1", false) && has("vm2", true));
+        assert_eq!(list.lost_hosts, ["vm1", "vm2"]);
     }
 
     #[cfg(unix)]

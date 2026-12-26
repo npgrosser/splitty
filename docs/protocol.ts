@@ -2330,11 +2330,11 @@ interface RemoteHostOrder {
  * (RememberedHostScreens) names one host, and the server replaces only that
  * host's entries, in the place of its first one (a new host goes last), with
  * `closed` on each when the body sets it; an empty `screens` forgets the host.
- * The replacement runs under the server's lock on the list it holds, so
- * windows that show different hosts never undo each other's entries. At most
- * 200 entries are kept. A window writes only the hosts it shows or showed: a
- * host whose last screen leaves the window is forgotten, a host the window
- * closed keeps its screens as `closed`. No window brings back `closed`
+ * The replacement runs under a file lock of all local servers with this
+ * configuration, so windows that show different hosts never undo each other's
+ * entries. At most 200 are kept. A window writes only the hosts it shows or
+ * showed: a host whose last screen leaves the window is forgotten, a host the
+ * window closed keeps its screens as `closed`. No window brings back `closed`
  * entries at start. Without hub-host-state-v1 a window writes nothing.
  * It also writes a host when it opens the first screen there and the entries
  * stay the same: the service of a desktop learns from the writes which hosts

@@ -138,8 +138,12 @@ impl RememberedClient {
             return;
         }
         // The service hears of an open host also where its list has it already.
-        let is_open = screens.iter().any(|screen| !screen.closed);
-        let is_news = is_open && self.told.insert(target.to_owned());
+        let is_news = if screens.iter().any(|screen| !screen.closed) {
+            self.told.insert(target.to_owned())
+        } else {
+            self.told.remove(target);
+            false
+        };
         if !is_news && self.settled(target, &screens) {
             return;
         }
@@ -419,6 +423,12 @@ mod tests {
         let list = next(&mut client).await;
         client.set("vm2", same());
         assert!(client.edits.is_empty());
+        // Meanwhile another desktop has put back what was closed here.
+        client.set("vm2", Vec::new());
+        client.edits.clear();
+        client.set("vm2", same());
+        assert_eq!(client.edits.len(), 1);
+        client.edits.clear();
         assert_eq!(
             list.on("vm1")
                 .map(|screen| screen.screen_id.as_str())

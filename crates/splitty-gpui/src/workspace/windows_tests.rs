@@ -712,9 +712,7 @@ fn the_application_starts_again_once_for_all_of_its_windows() {
     ask(&mut app, &second);
     app.run_until_parked();
     assert_eq!(left(), 1, "one was asked for");
-    let mut opens = HOSTS.take();
-    opens.sort();
-    assert_eq!(opens, hosts);
+    assert_eq!(HOSTS.take().unwrap(), hosts);
     assert!(!stopping.load(std::sync::atomic::Ordering::Acquire));
     for view in [&first, &second] {
         let said = app.update(|cx| view.read(cx).status.clone());
@@ -733,7 +731,7 @@ fn the_application_starts_again_once_for_all_of_its_windows() {
     drop(second);
     app.run_until_parked();
     assert_eq!((app.windows().len(), left()), (1, 0));
-    assert_eq!(HOSTS.take().len(), 2);
+    assert_eq!(HOSTS.take().unwrap(), hosts);
     assert!(stopping.load(std::sync::atomic::Ordering::Acquire));
 }
 

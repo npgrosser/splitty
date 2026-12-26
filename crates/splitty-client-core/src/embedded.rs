@@ -53,7 +53,7 @@ impl EmbeddedService {
             service::runtime::Home {
                 config_dir,
                 ssh_dir: None,
-                connector: Box::new(offline::NoHosts),
+                connector: Box::new(offline::NoHosts::default()),
             },
         );
         let control = control::spawn_at(runtime.state.clone(), path);
@@ -238,7 +238,8 @@ impl Drop for EmbeddedService {
 
 #[cfg(any(test, feature = "ui-test-support"))]
 pub(crate) mod offline {
-    //! A hub connector for isolated test services: every host is unreachable.
+    //! A hub connector for isolated test services: every host is unreachable,
+    //! or silent, which keeps whoever connects to it waiting until they give up.
     use splitty_remote::{
         bridge::NativeBridge,
         handshake::{Handshake, RunningDaemon},
@@ -252,7 +253,10 @@ pub(crate) mod offline {
 
     type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-    pub(crate) struct NoHosts;
+    #[derive(Default)]
+    pub(crate) struct NoHosts {
+        pub(crate) silent: bool,
+    }
 
     fn unreachable<'a, T: Send + 'a>(target: &SshTarget) -> BoxFuture<'a, Result<T, HubError>> {
         let host = target.as_str().to_owned();
@@ -265,9 +269,14 @@ pub(crate) mod offline {
             target: &'a SshTarget,
             _: splitty_remote::install::Running,
             _: Box<dyn FnOnce(&str) + Send + 'a>,
-            _: &'a queue::Context,
+            context: &'a queue::Context,
         ) -> BoxFuture<'a, Result<Prepared, HubError>> {
-            unreachable(target)
+            Box::pin(async move {
+                if self.silent {
+                    let _ = context.closing().wait_for(|closes| *closes).await;
+                }
+                unreachable(target).await
+            })
         }
         fn handshake<'a>(
             &'a self,

@@ -2,6 +2,7 @@
 //! timing, never a public fake source registry or an alternate runtime model.
 use super::*;
 use crate::workspace::SourceStatus;
+use splitty_core::native_api::directory::DirectoryHost;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
@@ -1421,6 +1422,39 @@ async fn a_host_restored_at_start_keeps_its_demand_until_it_settles() {
         .is_none_or(|host| !host.is_browsing()));
     remotes.finish(&mut window).await.unwrap();
     hub.finish().await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// It does not come up later, when the user has made room for something else.
+#[tokio::test]
+async fn a_host_without_a_place_is_given_up() {
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let open = |window: &mut WindowWorkspace, host: usize| {
+        let target = format!("host-{host}.test");
+        window.ui_test_screen_order_fixture(&[("work", "work")], Some(&target))
+    };
+    let places = (0..).take_while(|host| open(&mut window, *host).is_ok());
+    assert!(places.count() > 1);
+    let mut remotes = Remotes::new(&service);
+    for target in ["forgotten.test", "late.test"] {
+        remotes.waiting.push_back((target.into(), Vec::new()));
+    }
+    remotes.keep_waiting(&Directory::new(
+        Vec::new(),
+        vec![DirectoryHost::new("late.test")],
+    ));
+    let mut effects = SourceEffects::default();
+    remotes.restore_waiting(&mut window, &mut effects);
+    assert!(
+        matches!(effects.updates.as_slice(), [Update::HostReconnectFailed { target }] if target == "late.test")
+    );
+    assert!(remotes.waiting.is_empty() && remotes.hosts.is_empty());
+    remotes.finish(&mut window).await.unwrap();
     local.finish().await.unwrap();
     service.close().await.unwrap();
     let _ = std::fs::remove_dir_all(path);

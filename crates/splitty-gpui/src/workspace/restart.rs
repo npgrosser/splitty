@@ -33,16 +33,6 @@ impl Workspace {
         }
     }
 
-    /// The hosts that have Screens in any window.
-    fn open_hosts(&self, cx: &Context<Self>) -> Vec<String> {
-        let mut others = crate::windows::Windows::views(cx);
-        others.retain(|view| view.entity_id() != cx.entity_id());
-        let others = others.iter().map(|view| &view.read(cx).model);
-        let models = others.chain([&self.model]).flatten();
-        let hosts = models.flat_map(WindowWorkspace::open_hosts);
-        hosts.map(str::to_owned).collect()
-    }
-
     /// Starts the application again. This one ends once that runs. Until then it
     /// keeps what it shows.
     pub(super) fn start_again(&mut self, cx: &mut Context<Self>) {
@@ -51,7 +41,8 @@ impl Workspace {
         }
         cx.set_global(Starting);
         cx.refresh_windows();
-        let hosts = self.open_hosts(cx);
+        let hosts = self.model.as_ref().and_then(WindowWorkspace::hosts_left);
+        let hosts = hosts.map(<[String]>::to_vec);
         let start = cx.background_spawn(async move { start_again(hosts) });
         let stopping = self.stopping.clone();
         let this = cx.weak_entity();
@@ -85,11 +76,11 @@ thread_local! {
     pub(super) static STARTS: RefCell<std::collections::VecDeque<std::io::Result<()>>> =
         const { RefCell::new(std::collections::VecDeque::new()) };
     /// The hosts that the last start was to open again.
-    pub(super) static HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    pub(super) static HOSTS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
-fn start_again(hosts: Vec<String>) -> std::io::Result<()> {
+fn start_again(hosts: Option<Vec<String>>) -> std::io::Result<()> {
     HOSTS.set(hosts);
     let start = STARTS.with_borrow_mut(|starts| starts.pop_front());
     start.expect("a test says what comes of it")
