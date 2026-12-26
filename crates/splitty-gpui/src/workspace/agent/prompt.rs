@@ -151,6 +151,57 @@ pub(super) fn offer(screen: &Screen) -> Option<Offer> {
     })
 }
 
+/// What Claude runs with, as its start screen says. Its record names that only
+/// from the first answer on, and its settings can name an effort that does not
+/// apply to the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Setup {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+pub(super) fn setup(screen: &Screen) -> Option<Setup> {
+    const NAME: &str = "Claude Code v";
+    find("claude", screen)?;
+    // Further up can be the screen of one that has ended.
+    let head = screen.rows.iter().rposition(|row| {
+        let before = row.split_once(NAME).map(|(before, _)| before);
+        // Nothing but its picture, so it is no text of a conversation.
+        before.is_some_and(|text| text.chars().all(|c| c == ' ' || is_block(c)))
+    })?;
+    let start = screen.rows[head].split(NAME).next()?.chars().count();
+    let row: String = screen.rows.get(head + 1)?.chars().skip(start).collect();
+    let text = row.split(" · ").next()?.trim();
+    let (model, with) = text.split_once(" with ").unwrap_or((text, ""));
+    if model.is_empty() || model.chars().count() > 60 || model.contains('…') {
+        return None;
+    }
+    // A narrow terminal cuts the end off.
+    let stated = with.split_once(' ').map(|(level, _)| level);
+    Some(Setup {
+        model: model.to_owned(),
+        effort: stated.and_then(level).or_else(|| hinted(screen)),
+    })
+}
+
+/// For its first seconds Claude names the effort above the input line.
+fn hinted(screen: &Screen) -> Option<String> {
+    let line = usize::from(screen.cursor.1);
+    let top = screen.rows.get(..line)?.iter().rposition(|r| border(r))?;
+    let row = screen.rows[..top].last()?.trim_end();
+    let (_, effort) = row.strip_suffix(" · /effort")?.rsplit_once(' ')?;
+    level(effort)
+}
+
+fn level(word: &str) -> Option<String> {
+    let fits = (1..=12).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase());
+    fits.then(|| word.to_owned())
+}
+
+fn is_block(c: char) -> bool {
+    ('\u{2580}'..='\u{259f}').contains(&c)
+}
+
 pub(super) fn find(cli: &str, screen: &Screen) -> Option<Prompt> {
     match cli {
         "claude" => boxed(screen, '❯'),
@@ -518,6 +569,46 @@ mod tests {
     }
 
     const LINE: &str = "────────────────────────────────";
+
+    #[test]
+    fn a_start_screen_names_the_model_and_the_effort() {
+        const CWD: &str = " ▝▝   ▝▝   /w";
+        let read = |head: &[&str], hint: &str| {
+            let mut rows = head.to_vec();
+            rows.extend([CWD, "", hint, LINE, "❯ ", LINE]);
+            let line = u16::try_from(rows.len() - 2).unwrap();
+            let setup = setup(&screen(&rows, (2, line), true));
+            setup.map(|s| (s.model, s.effort.unwrap_or_default()))
+        };
+        let is = |model: &str, effort: &str| Some((model.to_owned(), effort.to_owned()));
+        let name = " ▐▛███▛█   Claude Code v2.1.358";
+        let plain = "▝▜██████▀  Opus 5.6 · API Usage Billing";
+        let hint = "                    ◐ medium · /effort";
+        assert_eq!(read(&[name, plain], hint), is("Opus 5.6", "medium"));
+        assert_eq!(read(&[name, plain], ""), is("Opus 5.6", ""));
+        let set = "▝▜██████▀  Opus 5.6 with max effort · API Usage Billing";
+        assert_eq!(read(&[name, set], ""), is("Opus 5.6", "max"));
+        // A narrow terminal has a row for each, and cuts it off.
+        let narrow = "           Claude Code v2.1.358";
+        for (row, effort) in [
+            (" ▐▛███▛█   Opus 5.6 with xhigh effort", "xhigh"),
+            (" ▐▛███▛█   Opus 5.6 with xhigh effo…", "xhigh"),
+            (" ▐▛███▛█   Opus 5.6 with xhi…", ""),
+        ] {
+            let head = [narrow, row, "▝▜██████▀  API Usage Billing"];
+            assert_eq!(read(&head, ""), is("Opus 5.6", effort), "{row}");
+        }
+        // The last one counts, and a conversation can quote one.
+        let other = "▝▜██████▀  Haiku 5.5 · API Usage Billing";
+        assert_eq!(
+            read(&[name, set, CWD, name, other], ""),
+            is("Haiku 5.5", "")
+        );
+        let quoted = "● It says: Claude Code v2.1.358";
+        assert_eq!(read(&[quoted, plain], hint), None);
+        // Without its input line it can be over.
+        assert_eq!(setup(&screen(&[name, set], (0, 1), true)), None);
+    }
 
     /// With the cursor in front of it a text looks like a hint, except the one
     /// that everybody knows.

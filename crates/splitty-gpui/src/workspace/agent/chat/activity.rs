@@ -516,6 +516,25 @@ impl Panel {
             .collect()
     }
 
+    /// What the record says, and before the first answer what the terminal of
+    /// this conversation has said.
+    pub(in crate::workspace) fn known_context(&self) -> Option<worker::SessionContext> {
+        let mut known = self.frame.context.clone();
+        let own = self.frame.target.as_ref().is_none_or(|t| t.automatic());
+        let setup = self
+            .live
+            .setup()
+            .filter(|_| own && self.cli() == Some("claude"));
+        if let Some(setup) = setup {
+            let known = known.get_or_insert_default();
+            let model = known.model.get_or_insert_with(|| setup.model.clone());
+            if *model == setup.model && known.effort.is_none() {
+                known.effort.clone_from(&setup.effort);
+            }
+        }
+        known
+    }
+
     /// In place of the composer: a subagent takes no messages from the user.
     pub(super) fn subagent_bar(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let context = self.frame.context.as_ref();
@@ -907,7 +926,7 @@ impl Panel {
         if unknown > 0 {
             summary.push(count(unknown, "subagent", "subagents"));
         }
-        let info = self.frame.context.as_ref().map(|ctx| settings(s, ctx));
+        let info = self.known_context().map(|ctx| settings(s, &ctx));
         let info = info.filter(|text| !text.is_empty());
         let context = self.frame.context.as_ref();
         // The open list names them as well.
@@ -946,7 +965,13 @@ impl Panel {
         }
         bar = bar.child(div().flex_1());
         if let Some(text) = info.as_ref().filter(|_| room_for_settings && !self.details) {
-            bar = bar.child(caption(cx).min_w_0().truncate().child(text.clone()));
+            bar = bar.child(
+                caption(cx)
+                    .debug_selector(|| "agent-settings".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(text.clone()),
+            );
         }
         bar = bar.children(context.and_then(|info| fill_view(info, cx)));
         bar = bar.children(self.limits_toggle(cx));

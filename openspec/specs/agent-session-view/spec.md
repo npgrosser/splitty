@@ -223,6 +223,10 @@ The conversation view SHALL distinguish native execution evidence, observed oper
 - **WHEN** a verified worker has descendants after a successful background launch
 - **THEN** the view can report those processes independently of the completed launch and groups matching observations of a shell task only once
 
+#### Scenario: A new conversation
+- **WHEN** Claude has started in the terminal and has not answered yet
+- **THEN** the view shows the model and the effort that its start screen names
+
 #### Scenario: A session has nested children
 - **WHEN** a parent has active and inactive descendants
 - **THEN** the view separates waiting, busy, stale and unknown evidence and excludes unrelated sessions

@@ -1177,6 +1177,50 @@ fn agent_chat_types_into_its_terminal_and_waits_for_the_record() {
     });
 }
 
+/// agent-session-view, Inspect activity of the selected conversation (A new
+/// conversation): its start screen names the model and the effort before the
+/// record does, and they are not taken for those of another conversation.
+#[test]
+fn a_new_conversation_shows_its_model_and_effort() {
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let show = |window: &mut VisualTestContext, shown| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.show_fixture(Some(shown), window, cx));
+            });
+        };
+        let mut start = |window: &mut VisualTestContext, model: &str, hint: &str| {
+            let rule = "─".repeat(40);
+            let screen = format!(
+                "\x1b[2J\x1b[H ▐▛███▛█   Claude Code v2.1.358\r\n▝▜██████▀  {model} · Plan\r\n\r\n{hint}\r\n{rule}\r\n❯\u{a0}\x1b7\r\n{rule}\x1b8"
+            );
+            window.update(|_, cx| {
+                terminal.update(cx, |t, cx| t.feed(screen.as_bytes(), false, cx));
+            });
+            cli.run(window, &mut receiver, &terminal);
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            let known = window.update(|_, cx| panel.read(cx).known_context());
+            let shown = window.debug_bounds("agent-settings").is_some();
+            assert_eq!(shown, known.is_some());
+            known.map(|k| (k.model.unwrap(), k.effort.unwrap_or_default()))
+        };
+        let is = |model: &str, effort: &str| Some((model.to_owned(), effort.to_owned()));
+        show(window, Shown::New);
+        assert_eq!(start(window, "Opus 5.6", ""), is("Opus 5.6", ""));
+        let hint = "◐ medium · /effort";
+        assert_eq!(start(window, "Opus 5.6", hint), is("Opus 5.6", "medium"));
+        // Claude takes the hint away after some seconds.
+        assert_eq!(start(window, "Opus 5.6", ""), is("Opus 5.6", "medium"));
+        let set = "Opus 5.6 with max effort";
+        assert_eq!(start(window, set, ""), is("Opus 5.6", "max"));
+        assert_eq!(start(window, "Haiku 5.5", ""), is("Haiku 5.5", ""));
+        show(window, Shown::Session);
+        assert_eq!(start(window, "Haiku 5.5", ""), None);
+    });
+}
+
 #[test]
 fn agent_chat_keeps_all_words_around_an_interrupted_message() {
     with_view(|window, view| {

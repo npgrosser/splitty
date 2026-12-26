@@ -201,6 +201,10 @@ that its service has loaded, Splitty asks the service, and the change applies
 from the next turn. Everywhere else the button runs the agent's command, for
 example `/effort high`.
 
+The line above the composer names the model and effort in use. In a new Claude
+conversation they come from Claude's start screen, so the effort is missing
+there if Claude does not name it.
+
 ## Usage limits
 
 After the tokens in the context stands how much of the subscription's usage

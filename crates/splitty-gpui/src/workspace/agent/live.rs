@@ -1,7 +1,7 @@
 //! The terminal behind a chat. It stays the only place that takes input, so
 //! the chat follows what it shows and brings it into view when the agent
 //! needs more than a message.
-use super::prompt::{self, Prompt};
+use super::prompt::{self, Prompt, Setup};
 use super::*;
 use crate::terminal::{pasted, Entered, Pasted};
 use splitty_client_core::workspace::{BlockedKind, ProgramState, ProgramStatus};
@@ -88,6 +88,8 @@ pub(super) struct Live {
     title: Option<String>,
     facts: tokio::sync::watch::Sender<Option<Facts>>,
     line: Option<Prompt>,
+    /// What the start screen has said, also once it is out of sight.
+    setup: Option<Setup>,
     /// The line has been missing for longer than a redraw takes.
     lost: bool,
     /// The CLI offers to take up at once what waits.
@@ -122,6 +124,23 @@ pub(super) struct Live {
 impl Live {
     pub fn no_line(&self) -> bool {
         self.line.is_none()
+    }
+
+    /// Takes up what the screen says now, and tells whether that is new.
+    fn set_up(&mut self, cli: &str, mut now: Option<Setup>) -> bool {
+        if let (Some(now), Some(before)) = (&mut now, &self.setup) {
+            // The effort is there only at first, and belongs to its model.
+            if now.effort.is_none() && now.model == before.model {
+                now.effort.clone_from(&before.effort);
+            }
+        } else if now.is_none() && cli == "claude" {
+            return false;
+        }
+        std::mem::replace(&mut self.setup, now.clone()) != now
+    }
+
+    pub fn setup(&self) -> Option<&Setup> {
+        self.setup.as_ref()
     }
 
     /// The screen has changed while nobody looked. What was on it says nothing
@@ -175,6 +194,7 @@ impl Live {
             title,
             facts,
             line: None,
+            setup: None,
             lost: false,
             now: false,
             pinned: false,
@@ -564,6 +584,10 @@ impl Panel {
         };
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
         let line = screen.as_ref().and_then(|s| prompt::find(&cli, s));
+        let setup = screen.as_ref().filter(|_| cli == "claude");
+        if self.live.set_up(&cli, setup.and_then(prompt::setup)) {
+            cx.notify();
+        }
         let now = cli == "claude" && screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
         if std::mem::replace(&mut self.live.now, now) != now {
             cx.notify();
