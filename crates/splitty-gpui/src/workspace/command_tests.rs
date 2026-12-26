@@ -5392,6 +5392,7 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
         show(window, &child);
         assert!(window.debug_bounds("agent-subagent-bar").is_some());
+        assert!(window.debug_bounds("agent-subagent-settings").is_some());
         assert!(window.debug_bounds("agent-composer").is_none());
         assert!(inputs(&press(window, &mut receiver, "h i enter")).is_empty());
 
@@ -5420,6 +5421,61 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         window.update(|window, cx| window.draw(cx).clear(cx));
         click(window, "agent-subagent");
         assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+    });
+}
+
+#[test]
+fn the_activity_line_counts_subagents_at_work_and_folds_those_that_are_over() {
+    use super::chrome::view_tests::click;
+    use agentctl_protocol::Status;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let draw = |window: &mut VisualTestContext| {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let show = |window: &mut VisualTestContext, states: &[Status]| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| p.subagents_fixture(states, window, cx));
+            });
+            draw(window);
+        };
+        let shown = |window: &mut VisualTestContext| {
+            [
+                "agent-subagents-waiting",
+                "agent-subagents-working",
+                "agent-subagent",
+                "agent-finished-subagents",
+                "agent-finished-subagent",
+                "agent-subagent-chip",
+            ]
+            .map(|part| window.debug_bounds(part).is_some())
+        };
+        show(window, &[Status::Idle, Status::Offline, Status::Failed]);
+        assert_eq!(shown(window), [false; 6]);
+        show(window, &[Status::Idle, Status::Busy, Status::Idle]);
+        assert_eq!(shown(window), [false, true, false, false, false, true]);
+        show(window, &[Status::Waiting, Status::Busy]);
+        assert_eq!(shown(window), [true, true, false, false, false, true]);
+
+        // The number opens the list, and a click shows those that are over.
+        show(window, &[Status::Idle, Status::Busy, Status::Idle]);
+        click(window, "agent-subagents-working");
+        draw(window);
+        assert_eq!(shown(window), [false, true, true, true, false, false]);
+        click(window, "agent-finished-subagents");
+        draw(window);
+        assert_eq!(shown(window), [false, true, true, true, true, false]);
+        for open in [false, true] {
+            click(window, "agent-activity");
+            draw(window);
+            assert_eq!(shown(window), [false, true, open, open, false, !open]);
+        }
+        show(window, &[Status::Idle]);
+        assert_eq!(shown(window), [false, false, false, true, false, false]);
     });
 }
 

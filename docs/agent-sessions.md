@@ -173,12 +173,15 @@ While a goal that you set with `/goal` is active, **Goal active** stands beside
 Next to the composer the chat shows the tokens in the context of the model.
 Codex also records the size of its window, so there a bar shows how full it is.
 
-Subagents at work stand above the composer. A click opens the history of a
-subagent, **Back** returns to the conversation. A subagent takes no messages, so
-there is no composer.
+Above the composer the chat says how many subagents work and how many need you,
+and names some of them. A click on a name opens the history of that subagent,
+**Back** returns to the conversation. A subagent takes no messages, so there is
+no composer. Its model and effort stand below its history. Where nobody knows
+what subagents do, as with Antigravity, the chat only says how many there are.
 
 **Activity** above the composer shows all subagents, child processes, recent
-commands and the last settings that the agent recorded. These are observations.
+commands and the last settings that the agent recorded. A click on **finished**
+lists the subagents that are over. These are observations.
 Process details need a session that runs on this host with a verified process,
 so shared services such as Codex and OpenCode show recent commands instead.
 

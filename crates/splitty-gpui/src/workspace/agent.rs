@@ -723,6 +723,8 @@ pub(super) struct Panel {
     compact: bool,
     problem: Option<SharedString>,
     details: bool,
+    /// The details also list the subagents that are over.
+    finished: bool,
     prompts: bool,
     searching: bool,
     scroll: ScrollHandle,
@@ -872,6 +874,7 @@ impl Panel {
             compact: false,
             problem: None,
             details: false,
+            finished: false,
             prompts: false,
             searching: false,
             scroll: ScrollHandle::new(),
@@ -1017,6 +1020,7 @@ impl Panel {
         if place != left {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.details = false;
+            self.finished = false;
             self.prompts = false;
             self.searching = false;
             self.open_tools.clear();
@@ -1336,11 +1340,33 @@ impl Panel {
         let kind = serde_json::json!("background");
         next.sessions[0].ext.insert("kind".into(), kind);
         next.context = Some(worker::SessionContext {
+            model: Some("Demo".into()),
+            effort: Some("high".into()),
             input_tokens: Some(80_000),
             window: Some(100_000),
             ..Default::default()
         });
         next.target = Some(worker::Target::manual(shown.clone()));
+        self.receive(Arc::new(next), window, cx);
+    }
+
+    /// One subagent for each of these states.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn subagents_fixture(
+        &mut self,
+        states: &[Status],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = (*self.frame).clone();
+        next.sessions.truncate(1);
+        for (n, status) in states.iter().enumerate() {
+            let address = Address::new("claude", &format!("test/subagent/a{n}")).unwrap();
+            let mut child = Session::new(address, SessionState::new(*status));
+            child.parent = Some(next.sessions[0].address.clone());
+            child.can_read = true;
+            next.sessions.push(child);
+        }
         self.receive(Arc::new(next), window, cx);
     }
 
@@ -1822,6 +1848,8 @@ fn status(s: &Session) -> String {
     }
     match s.state.status {
         _ if s.state.stale == Some(true) => "Not up to date",
+        // It takes no messages.
+        Status::Idle if worker::is_subagent(s) => "Finished",
         Status::Idle => "Ready",
         Status::Busy => "Working",
         Status::Failed => "Failed",

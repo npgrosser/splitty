@@ -9,6 +9,31 @@ fn current(s: &Session) -> bool {
         && s.state.status != Status::Offline
 }
 
+/// What a subagent does at present, in the order of the list.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Work {
+    Waiting,
+    Running,
+    /// Its agent does not say, or said it a while ago.
+    Unknown,
+    /// It has answered, failed or was stopped.
+    Over,
+}
+
+fn work(s: &Session, child: &Session) -> Work {
+    let known = current(s) && current(child);
+    match child.state.status {
+        Status::Idle | Status::Offline | Status::Failed if !waiting(child) => Work::Over,
+        _ if known && waiting(child) => Work::Waiting,
+        _ if known && working(child) => Work::Running,
+        _ => Work::Unknown,
+    }
+}
+
+fn number(s: &Session, agents: &[(&Session, &Session)], kind: Work) -> usize {
+    agents.iter().filter(|(_, a)| work(s, a) == kind).count()
+}
+
 fn children<'a>(s: &'a Session, sessions: &'a [Session]) -> Vec<(&'a Session, &'a Session)> {
     let mut by_parent = BTreeMap::<_, Vec<_>>::new();
     for child in sessions {
@@ -29,16 +54,10 @@ fn children<'a>(s: &'a Session, sessions: &'a [Session]) -> Vec<(&'a Session, &'
             }
         }
     }
-    result.sort_by_key(|(_, child)| {
-        if !current(child) {
-            3
-        } else if waiting(child) {
-            0
-        } else if working(child) {
-            1
-        } else {
-            2
-        }
+    result.sort_by_cached_key(|(_, child)| {
+        let started = child.started_at.as_deref();
+        let started = started.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+        (work(s, child), started)
     });
     result
 }
@@ -479,7 +498,7 @@ impl Panel {
         let busy = agents
             .into_iter()
             .map(|(_, a)| a)
-            .filter(|a| a.can_read && current(a) && (working(a) || waiting(a)));
+            .filter(|a| a.can_read && work(s, a) < Work::Unknown);
         busy.take(if self.compact { 1 } else { 3 })
             .map(|a| {
                 let address = a.address.clone();
@@ -500,10 +519,21 @@ impl Panel {
     /// In place of the composer: a subagent takes no messages from the user.
     pub(super) fn subagent_bar(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let context = self.frame.context.as_ref();
+        let settings = context.map(|info| settings(s, info));
+        let settings = settings.filter(|text| !text.is_empty()).map(|text| {
+            caption(cx)
+                .debug_selector(|| "agent-subagent-settings".into())
+                .max_w_full()
+                .truncate()
+                .child(text)
+        });
         centered(
+            // A narrow pane gives the settings a line of their own.
             row()
                 .debug_selector(|| "agent-subagent-bar".into())
-                .gap_2()
+                .flex_wrap()
+                .gap_x_2()
+                .gap_y_1()
                 .py_3()
                 .child(
                     Button::new("subagent-back")
@@ -523,11 +553,12 @@ impl Panel {
                 .child(
                     caption(cx)
                         .flex_1()
-                        .min_w_0()
+                        .min_w(chrome_rems(120.))
                         .truncate()
                         .child(format!("Subagent  ·  {}", excerpt(name(s), 120))),
                 )
                 .children(self.subagent_chips(s, cx))
+                .children(settings)
                 .children(context.and_then(|info| fill_view(info, cx))),
         )
     }
@@ -649,6 +680,204 @@ impl Panel {
         })
     }
 
+    fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        self.settings.open = false;
+        self.details = !self.details;
+        self.finished = false;
+        self.shell = None;
+        let _ = self.requests.try_send(Request::Details(self.details));
+        cx.notify();
+    }
+
+    /// How many subagents need the user and how many work. The line says
+    /// nothing about those that are over.
+    fn subagents_at_work(
+        &self,
+        s: &Session,
+        agents: &[(&Session, &Session)],
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let accent = agent_color(&s.backend, cx);
+        let label = |n: usize, word: &str| format!("{} {word}", count(n, "subagent", "subagents"));
+        let needing = number(s, agents, Work::Waiting);
+        let working = number(s, agents, Work::Running);
+        let needing = (needing > 0).then(|| {
+            let color = cx.theme().warning;
+            let dot = div().size(chrome_rems(7.)).rounded_full().bg(color);
+            let word = if needing == 1 {
+                "needs you"
+            } else {
+                "need you"
+            };
+            let text = label(needing, word);
+            (
+                "agent-subagents-waiting",
+                color,
+                text,
+                dot.into_any_element(),
+            )
+        });
+        let working = (working > 0).then(|| {
+            let size = px(12.);
+            let sign = crate::workspace::working::Turning {
+                size,
+                color: accent,
+            };
+            let text = label(working, "working");
+            (
+                "agent-subagents-working",
+                accent,
+                text,
+                sign.into_any_element(),
+            )
+        });
+        needing
+            .into_iter()
+            .chain(working)
+            .map(|(id, color, text, sign)| {
+                caption(cx)
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(color.opacity(0.15))
+                    .hover(move |badge| badge.bg(color.opacity(0.25)))
+                    .text_color(cx.theme().foreground)
+                    .child(sign)
+                    .child(text)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_activity(cx)))
+            })
+            .collect()
+    }
+
+    /// One subagent of the list. It opens its history if that can be read.
+    fn subagent_line(
+        &self,
+        s: &Session,
+        (parent, child): (&Session, &Session),
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut label = excerpt(name(child), 90).to_owned();
+        if let Some(role) = child.agent_role.as_deref().filter(|v| *v != name(child)) {
+            label.push_str(&format!(" · {}", excerpt(role, 40)));
+        }
+        if let Some(model) = child.ext.get("model").and_then(|v| v.as_str()) {
+            label.push_str(&format!(" · {}", excerpt(model, 50)));
+        }
+        if let Some(effort) = child.ext.get("effort").and_then(|v| v.as_str()) {
+            label.push_str(&format!(" · Effort {}", excerpt(effort, 20)));
+        }
+        if parent.address != s.address {
+            label.push_str(&format!(" · via {}", excerpt(name(parent), 45)));
+        }
+        let work = work(s, child);
+        let state = match work {
+            // They stand below their number, which says it.
+            Work::Over if child.state.status != Status::Failed => None,
+            Work::Unknown if child.state.status == Status::Unknown => {
+                Some("Activity unknown".to_owned())
+            }
+            Work::Unknown => Some("Last known · stale".to_owned()),
+            _ => Some(status(child)),
+        };
+        let size = chrome_rems(14.);
+        let sign = if work == Work::Running {
+            let color = agent_color(&s.backend, cx);
+            let size = px(14.);
+            crate::workspace::working::Turning { size, color }.into_any_element()
+        } else {
+            let color = match work {
+                Work::Waiting => cx.theme().warning,
+                _ => cx.theme().muted_foreground,
+            };
+            let icon = Icon::new(IconName::GitFork).size(size);
+            icon.text_color(color).into_any_element()
+        };
+        let address = child.address.clone();
+        let opens = child.can_read;
+        row()
+            .id(SharedString::from(format!("subagent-{address}")))
+            .debug_selector(move || match work {
+                Work::Over => "agent-finished-subagent".into(),
+                _ => "agent-subagent".into(),
+            })
+            .gap_2()
+            .px_1()
+            .rounded_md()
+            .when(opens, |line| {
+                line.cursor_pointer()
+                    .hover(|line| line.bg(cx.theme().muted))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_subagent(address.clone(), cx)),
+                    )
+            })
+            .child(sign)
+            .child(
+                div()
+                    .text_sm()
+                    .flex_1()
+                    .min_w_0()
+                    .when(work == Work::Over, |label| {
+                        label.text_color(cx.theme().muted_foreground)
+                    })
+                    .child(label),
+            )
+            .children(state.map(|state| caption(cx).child(state)))
+            .when(opens, |line| {
+                line.child(Icon::new(IconName::ChevronRight).size(size))
+            })
+    }
+
+    /// Those at work, and those that are over behind one line.
+    fn subagent_list(
+        &self,
+        mut area: Div,
+        s: &Session,
+        agents: &[(&Session, &Session)],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const SHOWN: usize = 100;
+        if agents.is_empty() {
+            return area;
+        }
+        area = area.child(section("Subagents", cx));
+        let over = agents.partition_point(|(_, a)| work(s, a) < Work::Over);
+        let (at_work, over) = agents.split_at(over);
+        for agent in at_work.iter().take(SHOWN) {
+            area = area.child(self.subagent_line(s, *agent, cx));
+        }
+        if !over.is_empty() {
+            let fold = Button::new("finished-subagents")
+                .ghost()
+                .xsmall()
+                .debug_selector(|| "agent-finished-subagents".into())
+                .icon(Icon::new(if self.finished {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                }))
+                .label(format!("{} finished", over.len()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.finished = !this.finished;
+                    cx.notify();
+                }));
+            area = area.child(row().child(fold));
+        }
+        let over = if self.finished { over } else { &[] };
+        for agent in over.iter().rev().take(SHOWN) {
+            area = area.child(self.subagent_line(s, *agent, cx));
+        }
+        if at_work.len().max(over.len()) > SHOWN {
+            area = area.child(caption(cx).child("Showing 100 of them"));
+        }
+        area
+    }
+
     pub(super) fn activity(&self, s: &Session, cx: &mut Context<Self>) -> Div {
         let agents = children(s, &self.frame.sessions);
         let mut summary = Vec::new();
@@ -667,38 +896,22 @@ impl Panel {
             .iter()
             .filter(|t| t.status == ActivityStatus::Started)
             .count();
-        if let Some(tree) = tree {
-            if !tree.shells.is_empty() {
-                summary.push(count(tree.shells.len(), "shell", "shells"));
-            }
-            if !tree.children.is_empty() {
-                summary.push(count(tree.children.len(), "process", "processes"));
-            }
+        // Other processes, such as MCP servers, run all the time.
+        if let Some(tree) = tree.filter(|tree| !tree.shells.is_empty()) {
+            summary.push(count(tree.shells.len(), "shell", "shells"));
         }
         if current(s) && running > 0 {
             summary.push(format!("{running} commands in progress"));
         }
-        if !agents.is_empty() {
-            let busy = agents
-                .iter()
-                .filter(|(_, a)| current(s) && current(a) && working(a))
-                .count();
-            let wait = agents
-                .iter()
-                .filter(|(_, a)| current(s) && current(a) && waiting(a))
-                .count();
-            summary.push(count(agents.len(), "subagent", "subagents"));
-            if busy > 0 {
-                summary.push(format!("{busy} working"));
-            }
-            if wait > 0 {
-                summary.push(format!("{wait} waiting"));
-            }
+        let unknown = number(s, &agents, Work::Unknown);
+        if unknown > 0 {
+            summary.push(count(unknown, "subagent", "subagents"));
         }
         let info = self.frame.context.as_ref().map(|ctx| settings(s, ctx));
         let info = info.filter(|text| !text.is_empty());
         let context = self.frame.context.as_ref();
-        let chips = self.subagent_chips(s, cx);
+        // The open list names them as well.
+        let chips = (!self.details).then(|| self.subagent_chips(s, cx));
         let toggle = Button::new("activity")
             .ghost()
             .xsmall()
@@ -710,13 +923,7 @@ impl Panel {
             }))
             .label("Activity")
             .tooltip("Processes, subagents and session details")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.settings.open = false;
-                this.details = !this.details;
-                this.shell = None;
-                let _ = this.requests.try_send(Request::Details(this.details));
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_activity(cx)));
         let summary = summary.join("  ·  ");
         let room_for_settings = !self.compact || summary.is_empty();
         // A narrow pane gives the chips lines of their own.
@@ -725,8 +932,9 @@ impl Panel {
             .gap_x_2()
             .gap_y_1()
             .child(toggle)
+            .children(self.subagents_at_work(s, &agents, cx))
             .children(self.goal_toggle(s, cx))
-            .children(chips);
+            .children(chips.into_iter().flatten());
         if !summary.is_empty() {
             bar = bar.child(
                 caption(cx)
@@ -753,58 +961,7 @@ impl Panel {
                     .child("Live activity unavailable · last observations only"),
             );
         }
-        for (index, (parent, child)) in agents.iter().take(100).enumerate() {
-            if index == 0 {
-                body = body.child(section("Subagents", cx));
-            }
-            let mut label = excerpt(name(child), 90).to_owned();
-            if let Some(role) = child.agent_role.as_deref().filter(|v| *v != name(child)) {
-                label.push_str(&format!(" · {}", excerpt(role, 40)));
-            }
-            if let Some(model) = child.ext.get("model").and_then(|v| v.as_str()) {
-                label.push_str(&format!(" · {}", excerpt(model, 50)));
-            }
-            if parent.address != s.address {
-                label.push_str(&format!(" · via {}", excerpt(name(parent), 45)));
-            }
-            let state = if !current(s) || child.state.stale == Some(true) {
-                "Last known · stale".to_string()
-            } else if child.state.status == Status::Unknown {
-                "Activity unknown".to_string()
-            } else {
-                status(child)
-            };
-            let address = child.address.clone();
-            let opens = child.can_read;
-            body = body.child(
-                row()
-                    .id(SharedString::from(format!("subagent-{address}")))
-                    .debug_selector(|| "agent-subagent".into())
-                    .gap_2()
-                    .px_1()
-                    .rounded_md()
-                    .when(opens, |line| {
-                        line.cursor_pointer()
-                            .hover(|line| line.bg(cx.theme().muted))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_subagent(address.clone(), cx)
-                            }))
-                    })
-                    .child(
-                        Icon::new(IconName::GitFork)
-                            .size(chrome_rems(14.))
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(div().text_sm().flex_1().min_w_0().child(label))
-                    .child(caption(cx).child(state))
-                    .when(opens, |line| {
-                        line.child(Icon::new(IconName::ChevronRight).size(chrome_rems(14.)))
-                    }),
-            );
-        }
-        if agents.len() > 100 {
-            body = body.child(caption(cx).child("Showing the first 100 subagents"));
-        }
+        body = self.subagent_list(body, s, &agents, cx);
         if let Some(tree) = tree {
             body = processes(self, body, tree, cx);
         } else {
@@ -861,8 +1018,8 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{
-        children, commands, current, settings, status, worker, working, Address, Session,
-        StateSource, Status,
+        children, commands, number, settings, status, work, worker, Address, Session, StateSource,
+        Status, Work,
     };
     use agentctl_protocol::SessionState;
 
@@ -885,23 +1042,42 @@ mod tests {
         let awaiting = session("waiting", Status::Waiting, Some(&busy));
         let other = session("different", Status::Busy, None);
         let unrelated = session("not-selected", Status::Busy, Some(&other));
+        let mut second = session("second", Status::Busy, Some(&root));
+        second.started_at = Some("2026-01-01T00:00:00Z".into());
+        let mut third = session("third", Status::Busy, Some(&root));
+        third.started_at = Some("2026-01-01T00:00:00.5Z".into());
         // Also tolerate a cycle coming from a provider.
         root.parent = Some(awaiting.address.clone());
-        let rows = [root.clone(), done, stale, busy, awaiting, other, unrelated];
+        let rows = [
+            root.clone(),
+            third,
+            second,
+            done,
+            stale,
+            busy,
+            awaiting,
+            other,
+            unrelated,
+        ];
         let found = children(&root, &rows);
         assert_eq!(
             found.iter().map(|(_, s)| s.id.as_str()).collect::<Vec<_>>(),
-            ["waiting", "writer", "done", "lost"]
+            ["waiting", "writer", "second", "third", "lost", "done"]
         );
         assert_eq!(found[0].0.id, "writer");
-        assert_eq!(
-            found
-                .iter()
-                .filter(|(_, s)| current(s) && working(s))
-                .count(),
-            1
-        );
+        let kinds = [Work::Waiting, Work::Running, Work::Unknown, Work::Over];
+        assert_eq!(kinds.map(|kind| number(&root, &found, kind)), [1, 3, 1, 1]);
         assert_eq!(status(found[1].1), "Working");
+        // Nobody can say who works while the listing is an old one.
+        let mut old = root.clone();
+        old.state.stale = Some(true);
+        assert_eq!(kinds.map(|kind| number(&old, &found, kind)), [0, 0, 5, 1]);
+        // Its process has ended, and with it what ran inside.
+        let mut over = found[1].1.clone();
+        for status in [Status::Offline, Status::Failed, Status::Idle] {
+            over.state.status = status;
+            assert_eq!(work(&root, &over), Work::Over);
+        }
         let ctx = worker::SessionContext {
             model: Some("Demo".into()),
             effort: Some("high".into()),
