@@ -324,6 +324,20 @@ impl SizeArbiter {
         }
     }
 
+    /// Make the processes of `session` redraw at the size that it has, as a
+    /// [`report`](Self::report) with `redraw` does. Nobody has shown a session
+    /// without a size, so there is nothing to redraw.
+    pub fn redraw(&self, session: &str, now: Instant) -> io::Result<()> {
+        let mut state = self.lock();
+        let Some(entry) = state.sessions.get_mut(session) else {
+            return Ok(());
+        };
+        match entry.applied {
+            Some(size) => nudge(&self.resize, session, entry, size, now),
+            None => Ok(()),
+        }
+    }
+
     /// `client`'s user acted. With `takeover`, every other connection is idle
     /// until its own next activity.
     pub fn activity(&self, client: ClientKey, takeover: bool, now: Instant) {

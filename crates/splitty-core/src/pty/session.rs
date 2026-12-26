@@ -159,6 +159,9 @@ pub struct TerminalSnapshot {
     pub cols: u16,
     pub rows: u16,
     pub bytes: Vec<u8>,
+    /// Whether these bytes make up the whole screen. The end of the output
+    /// alone does not where the program has drawn parts of it before that.
+    pub complete: bool,
 }
 
 pub struct TerminalSubscription {
@@ -345,6 +348,7 @@ impl Subscribers {
             cols,
             rows,
             bytes,
+            complete: true,
         }))
     }
 }
@@ -533,6 +537,7 @@ impl Output {
                     cols,
                     rows,
                     bytes,
+                    complete: false,
                 }
             })
             .ok()
@@ -3410,6 +3415,7 @@ mod spec_tests {
         let Some(TerminalInitial::Snapshot(new)) = subscribe().initial else {
             panic!("missing initial state")
         };
+        assert!(state.complete);
         assert_eq!(state.bytes, new.bytes, "what a new viewer gets");
         assert_eq!((state.cols, state.rows), (100, 30));
         let text = String::from_utf8_lossy(&state.bytes);
@@ -3447,7 +3453,7 @@ mod spec_tests {
         let CatchUp::Now(recent) = sub.requests.catch_up(false) else {
             panic!("an update that ended with its program is not waited for")
         };
-        assert!(recent.bytes.starts_with(b"\x1bPq~"));
+        assert!(!recent.complete && recent.bytes.starts_with(b"\x1bPq~"));
         assert!(
             recent.bytes.ends_with(b"\x1b[?2026hlast"),
             "a query in it is not answered again"

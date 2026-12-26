@@ -57,6 +57,31 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+    /// Make the processes of a session draw their screen again.
+    fn redraw(self: &Arc<Self>, sid: &str) {
+        if let Err(error) = self.sizes.redraw(sid, Instant::now()) {
+            tracing::debug!(session = sid, %error, "redraw failed");
+        }
+        self.end_redraw(sid);
+    }
+
+    /// A redraw holds the PTY one row off for a moment; without a runtime
+    /// (a synchronous test) the arbiter's tick sets it back.
+    fn end_redraw(self: &Arc<Self>, sid: &str) {
+        if !self.sizes.nudged(sid) {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let dispatcher = Arc::downgrade(self);
+            runtime.spawn(async move {
+                tokio::time::sleep(sizing::NUDGE).await;
+                if let Some(dispatcher) = dispatcher.upgrade() {
+                    dispatcher.sizes.restore(Instant::now());
+                }
+            });
+        }
+    }
+
     /// Create a new dispatcher for the given backend.
     pub fn new(backend: Arc<dyn Backend>) -> Self {
         let resizing = Arc::clone(&backend);
@@ -467,19 +492,7 @@ impl Connection {
                 format!("resize failed: {e}"),
             ));
         }
-        // A redraw holds the PTY one row off for a moment; without a runtime
-        // (a synchronous test) the arbiter's tick sets it back.
-        if self.dispatcher.sizes.nudged(&req.id) {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let dispatcher = Arc::downgrade(&self.dispatcher);
-                runtime.spawn(async move {
-                    tokio::time::sleep(sizing::NUDGE).await;
-                    if let Some(dispatcher) = dispatcher.upgrade() {
-                        dispatcher.sizes.restore(Instant::now());
-                    }
-                });
-            }
-        }
+        self.dispatcher.end_redraw(&req.id);
         let streamed = self.streams.lock().unwrap().contains_key(&req.id);
         if !reported.changed || !streamed {
             if let Some(requests) = self.terminal_requests(&req.id) {
@@ -681,6 +694,12 @@ impl Connection {
 
         let sender = Arc::clone(&self.sender);
         let notify = self.dispatcher.notify.clone();
+        let dispatcher = Arc::downgrade(&self.dispatcher);
+        let redraw = move |sid: &str| {
+            if let Some(dispatcher) = dispatcher.upgrade() {
+                dispatcher.redraw(sid);
+            }
+        };
         let session = Arc::clone(session);
         let task_cancel = cancel.clone();
         let handle = tokio::spawn(async move {
@@ -692,7 +711,7 @@ impl Connection {
                     return;
                 }
             }
-            stream_output(session, stream, sizes, sender, task_cancel, notify).await;
+            stream_output(session, stream, sizes, sender, task_cancel, notify, redraw).await;
         });
 
         let mut streams = self.streams.lock().unwrap();
@@ -992,6 +1011,11 @@ async fn forward(
     }
 }
 
+/// The least time between two redraws for a client that misses output. What a
+/// program draws can put the client behind again, and everybody who shows the
+/// session sees its PTY change.
+const REDRAW_PAUSE: Duration = Duration::from_secs(5);
+
 /// Background task that forwards a session's output subscription to the
 /// client and sends `closed` once the session has ended.
 ///
@@ -1004,12 +1028,14 @@ async fn stream_output(
     sender: Arc<dyn Sender>,
     cancel: CancellationToken,
     notify: Option<Arc<Mutex<NotificationEngine>>>,
+    redraw: impl Fn(&str),
 ) {
     let sid = session.session_id();
     let mut done_rx = session.done();
     let mut output_ended = false;
     let mut exited = false;
     let mut deadline = None;
+    let (mut redraw_at, mut redrawn) = (None, None);
 
     while !(output_ended && exited) {
         if cancel.is_cancelled() {
@@ -1023,6 +1049,13 @@ async fn stream_output(
                         sender.close();
                         return;
                     }
+                    // What the program has drawn before that end of its output
+                    // is missing on the client, and it will not come by itself.
+                    if matches!(&next.value, Next::Current(state) if !state.complete) {
+                        let now = tokio::time::Instant::now();
+                        let earliest = redrawn.map_or(now, |last| last + REDRAW_PAUSE);
+                        redraw_at.get_or_insert(earliest.max(now));
+                    }
                 }
                 None => {
                     if receiver.context().is_closed() { sender.close(); return; }
@@ -1035,6 +1068,12 @@ async fn stream_output(
             _ = async { let _ = done_rx.wait_for(|done| *done).await; }, if !exited => {
                 exited = true;
                 deadline.get_or_insert_with(|| tokio::time::Instant::now() + EXIT_GRACE);
+            }
+            _ = tokio::time::sleep_until(redraw_at.unwrap_or_else(tokio::time::Instant::now)),
+                if redraw_at.is_some() => {
+                redraw_at = None;
+                redrawn = Some(tokio::time::Instant::now());
+                redraw(sid);
             }
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if deadline.is_some() => break,
@@ -3130,6 +3169,7 @@ mod tests {
                 sender.clone(),
                 CancellationToken::new(),
                 None,
+                |_| {},
             )
             .await;
             assert!(text(&sender.output("direct-exit")).contains("final-output"));
@@ -3167,6 +3207,7 @@ mod tests {
             sender.clone(),
             CancellationToken::new(),
             None,
+            |_| {},
         ));
         let _ = session.done().wait_for(|done| *done).await;
         assert!(
@@ -3194,6 +3235,82 @@ mod tests {
             .events()
             .iter()
             .any(|event| matches!(event, ServerEvent::TerminalSnapshot { skipped: true, .. })));
+    }
+
+    /// terminal-sessions, A Viewer That Does Not Keep Pace (A session from before
+    /// a restart of the service). An image stands for all that keeps the server
+    /// from knowing the screen.
+    #[tokio::test]
+    async fn a_program_redraws_where_a_client_missed_output_and_gets_only_its_end() {
+        if !pty_available() {
+            return;
+        }
+        let backend = Arc::new(PtyBackend::new());
+        let dir = tempfile::tempdir().unwrap();
+        let flood = dir.path().join("flood");
+        let script = r#"printf '\033Pq~\033\\'; last=$(stty size)
+            trap 'now=$(stty size); if [ "$now" != "$last" ]; then echo "redraw $now"; last=$now; fi' WINCH
+            echo ready
+            while :; do if [ -e FLOOD ]; then echo line; else sleep 0.02; fi; done"#;
+        let script = script.replace("FLOOD", flood.to_str().unwrap());
+        let session = backend.create(sh_opts("missed", &script)).await.unwrap();
+        let printed = || text(&session.scrollback());
+        let sender = Arc::new(MockSender::new());
+        let conn = Arc::new(Dispatcher::new(backend.clone())).new_connection(sender.clone());
+        conn.handle(&Request {
+            terminal_state: true,
+            ..attach("missed")
+        })
+        .await;
+        assert!(wait_until(Duration::from_secs(5), || printed().contains("ready")).await);
+        conn.handle(&resize("missed", 100, 30)).await;
+        assert!(
+            wait_until(Duration::from_secs(5), || printed()
+                .contains("redraw 30 100"))
+            .await
+        );
+
+        let (busy, mut taken) = sender.context.outbound(queue::QUEUE_ITEMS);
+        let mut miss = async || {
+            (0..ROOM_ITEMS).for_each(|_| busy.send(1, false, || ()).unwrap());
+            std::fs::write(&flood, "").unwrap();
+            let is_behind = || conn.terminal_requests("missed").unwrap().is_behind();
+            assert!(wait_until(Duration::from_secs(10), is_behind).await);
+            std::fs::remove_file(&flood).unwrap();
+            for _ in 0..ROOM_ITEMS {
+                drop(taken.recv().await);
+            }
+        };
+        let partial = || {
+            let events = sender.events();
+            let partial = events
+                .iter()
+                .filter(|e| matches!(e, ServerEvent::TerminalSnapshot { skipped: true, .. }));
+            partial.count()
+        };
+        // The end of the output repeats what was drawn before it.
+        let redraws = || {
+            let after = text(&sender.output("missed"));
+            let last = after.rfind("line").map_or("", |at| &after[at..]).to_owned();
+            last.contains("redraw 31 100") && last.trim_end().ends_with("redraw 30 100")
+        };
+        miss().await;
+        assert!(
+            wait_until(Duration::from_secs(5), redraws).await,
+            "{:?}",
+            sender.order()
+        );
+        let first = Instant::now();
+        assert_eq!(partial(), 1);
+
+        // Whatever puts the client behind again, the next one takes its time.
+        miss().await;
+        assert!(wait_until(Duration::from_secs(5), || partial() == 2).await);
+        assert!(!redraws());
+        assert!(wait_until(REDRAW_PAUSE * 2, redraws).await);
+        assert!(first.elapsed() > REDRAW_PAUSE - Duration::from_secs(1));
+        conn.close();
+        backend.close_all();
     }
 
     /// client-connections, Bounded Delivery. The client takes nothing for a

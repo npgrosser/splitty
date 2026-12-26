@@ -224,6 +224,11 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   engine go to an address of more than 16 KiB, which `Home::address` cannot read, so the pane's field and
   "Open in browser" keep the one before. Follow a link with a fragment of 17 KiB to another server, and
   either refuse it or show the server.
+- **Open (2026-12-26). Sessions from before a restart of the service have no snapshot.** A keeper hands over the
+  last MiB of output, so for a session that has printed more `VirtualTerminal` stays without a screen until its
+  end. Each attach and each viewer that falls behind gets up to that MiB and a redraw instead of a few KiB.
+  Take the screen up again where a program clears all of it at a known size, and check that no part of the
+  state from before is missing (margins, character sets, the other screen).
 - **Open (2026-12-26). Height changes on the primary screen.** With history and the cursor above the
   last row, `avt` takes a row out of the history when the terminal grows, and drops the last row when
   it shrinks. Ghostty adds an empty row below. After one row more and one less, a program that has not
