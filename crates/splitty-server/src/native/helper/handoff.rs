@@ -15,7 +15,7 @@ use std::{
     process::Stdio,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::UnixStream,
 };
 
@@ -180,13 +180,25 @@ pub async fn launch(instance: Option<String>) -> io::Result<()> {
 }
 
 async fn relay(stream: UnixStream) -> io::Result<()> {
+    relay_between(stream, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// Until the helper has ended, which may be before the application has. An
+/// application that quits lets it end on its last word.
+async fn relay_between(
+    stream: UnixStream,
+    mut input: impl AsyncRead + Unpin,
+    mut output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
     let (mut read, mut write) = stream.into_split();
-    let mut input = tokio::io::stdin();
-    let mut output = tokio::io::stdout();
     let downstream = async {
         let mut buf = vec![0; 64 * 1024];
         loop {
-            let count = read.read(&mut buf).await?;
+            let count = match read.read(&mut buf).await {
+                // It has left something unread.
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => 0,
+                count => count?,
+            };
             if count == 0 {
                 return Ok(());
             }
@@ -194,13 +206,37 @@ async fn relay(stream: UnixStream) -> io::Result<()> {
             output.flush().await?;
         }
     };
+    let upstream = async {
+        // What the helper has sent still arrives if it reads nothing any more.
+        let _ = tokio::io::copy(&mut input, &mut write).await;
+        let _ = write.shutdown().await;
+    };
     tokio::pin!(downstream);
     tokio::select! {
-        result=&mut downstream=>result,
-        result=tokio::io::copy(&mut input,&mut write)=>{
-            result?;
-            write.shutdown().await?;
-            downstream.await
-        }
+        result = &mut downstream => result,
+        () = upstream => downstream.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As after a quit: the helper ends on the last word of the application,
+    /// and does not read what comes after that.
+    #[tokio::test]
+    async fn a_helper_that_ends_first_is_no_failure() {
+        let (stream, mut helper) = UnixStream::pair().unwrap();
+        let (mut application, input) = tokio::io::duplex(64);
+        let mut output = Vec::new();
+        let ends = async {
+            application.write_all(b"unread").await.unwrap();
+            helper.readable().await.unwrap();
+            helper.write_all(b"last").await.unwrap();
+            drop(helper);
+        };
+        let (relayed, ()) = tokio::join!(relay_between(stream, input, &mut output), ends);
+        relayed.unwrap();
+        assert_eq!(output, b"last");
     }
 }
