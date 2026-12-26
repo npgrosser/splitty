@@ -594,6 +594,12 @@ Hardening candidates, not open holes.
   text with paths of Splitty's own stored pictures is pasted into the composer, attach these pictures and put their
   marks in the place of the paths.
 
+- **"Load again" for a page that has never answered can fail on Windows** (seen on 2026-12-26 in CI, in one of
+  several runs of `tests/web_view.rs` since 07bc6cef: "asked again"). The first request hangs, the page is asked
+  for anew, the server would answer now, and nothing appears for 15 s. To find out: whether the second
+  navigation reaches the server at all. The engine may let it wait for the first request for the same address,
+  or the test may change the server's answer before the first request is through.
+
 ## Stale documentation
 
 - **`README.md` has no screenshots** (2026-11-15, `remove-browser-access`): the earlier ones showed the
