@@ -335,6 +335,7 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
         signals.clone(),
         ColorScheme::Dark,
         WindowPresenceCell::default(),
+        Vec::new(),
     ));
     let mut seen = Seen::default();
     until(&mut updates, &mut seen, |seen| {

@@ -2336,6 +2336,11 @@ interface RemoteHostOrder {
  * host whose last screen leaves the window is forgotten, a host the window
  * closed keeps its screens as `closed`. No window brings back `closed`
  * entries at start. Without hub-host-state-v1 a window writes nothing.
+ * It also writes a host when it opens the first screen there and the entries
+ * stay the same: the service of a desktop learns from the writes which hosts
+ * are open. If the application is lost without having quit, the answers to the
+ * one that takes the desktop over name them as `lostHosts`, and that one
+ * connects them at its start. They are kept in memory only.
  * The body is refused (400) under the rules below for its target and screens.
  *
  * PUT /api/remote/screens replaces the whole list with the body
@@ -2359,6 +2364,10 @@ interface RememberedScreens {
   version: 1;
   /** In the client's order. */
   screens: RememberedScreen[];
+  /** Targets that a lost application of this desktop had open. Only in the
+   * answers to GET and to PUT /api/remote/screens/host, absent when empty and
+   * not in the file. */
+  lostHosts?: string[];
 }
 
 interface RememberedScreen {

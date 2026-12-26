@@ -706,6 +706,7 @@ fn main() -> anyhow::Result<()> {
         web,
         screenshot,
         backend,
+        hosts,
         help,
     } = startup::Options::parse(
         std::env::args().skip(1),
@@ -714,7 +715,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     if help {
         println!(
-            "splitty-gpui [--resume-desktop INSTANCE] [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nChoose Keep Running After Quit on a local Screen to keep its terminals alive. Reopen Splitty to resume them. Other local Screens end on quit.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
+            "splitty-gpui [--resume-desktop INSTANCE] [--reconnect-host HOST]... [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nChoose Keep Running After Quit on a local Screen to keep its terminals alive. Reopen Splitty to resume them. Other local Screens end on quit.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\n--reconnect-host HOST connects that host at the start and opens the Screens that were last open there. Splitty adds it for the open hosts when it starts itself again.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
             key_help(splitty_client_core::keymap::Platform::current())
         );
         return Ok(());
@@ -865,6 +866,7 @@ fn main() -> anyhow::Result<()> {
                                             workspace_smoke,
                                             reported_outcome,
                                             backend,
+                                            hosts,
                                             window,
                                             cx,
                                         );

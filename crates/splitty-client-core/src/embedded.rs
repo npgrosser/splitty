@@ -237,7 +237,7 @@ impl Drop for EmbeddedService {
 }
 
 #[cfg(any(test, feature = "ui-test-support"))]
-mod offline {
+pub(crate) mod offline {
     //! A hub connector for isolated test services: every host is unreachable.
     use splitty_remote::{
         bridge::NativeBridge,
@@ -252,7 +252,7 @@ mod offline {
 
     type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-    pub(super) struct NoHosts;
+    pub(crate) struct NoHosts;
 
     fn unreachable<'a, T: Send + 'a>(target: &SshTarget) -> BoxFuture<'a, Result<T, HubError>> {
         let host = target.as_str().to_owned();

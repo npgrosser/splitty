@@ -212,6 +212,7 @@ mod tests {
             [Change::Set("one.test".into(), work())]
         );
         assert!(memory.observe(&window).is_empty(), "nothing changed");
+        assert_eq!(window.open_hosts().collect::<Vec<_>>(), ["one.test"]);
 
         // Closing the host takes its Screens out of the window only.
         memory.keep("one.test");
@@ -223,6 +224,7 @@ mod tests {
                 work().into_iter().map(RememberedScreen::closed).collect()
             )]
         );
+        assert_eq!(window.open_hosts().count(), 0);
         // While it is still connected, it says which Screens exist.
         assert_eq!(
             memory.observe(&window),

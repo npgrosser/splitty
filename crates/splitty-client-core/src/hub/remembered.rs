@@ -3,6 +3,9 @@
 //! names one host, and the service replaces only that host's Screens, so
 //! another window's hosts and a host closed here stay remembered. A service
 //! without `hub-host-state-v1` is only read.
+//!
+//! The service of a desktop learns from the writes which hosts are open. If the
+//! application is lost, it names them to the next one with the list.
 use super::valid_target;
 use crate::api_stream::{decode, ApiStream};
 pub use splitty_core::native_api::remembered::RememberedScreen;
@@ -10,7 +13,7 @@ use splitty_core::native_api::{
     remembered::{HostScreen, HostScreens, Remembered, FORMAT, MAX_ID, MAX_NAME, MAX_SCREENS},
     Operation,
 };
-use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::HashSet, future::Future, io, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 /// A failed read or write is not repeated before this has passed.
@@ -31,12 +34,16 @@ fn same(one: &RememberedScreen, other: &RememberedScreen) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RememberedScreens {
     screens: Vec<RememberedScreen>,
+    lost_hosts: Vec<String>,
 }
 impl RememberedScreens {
     #[cfg(feature = "ui-test-support")]
     #[doc(hidden)]
     pub fn ui_test_fixture(screens: Vec<RememberedScreen>) -> Self {
-        Self { screens }
+        Self {
+            screens,
+            ..Self::default()
+        }
     }
     /// The Screens remembered for `target`, in their order.
     pub fn on<'a>(&'a self, target: &'a str) -> impl Iterator<Item = &'a RememberedScreen> + 'a {
@@ -46,6 +53,10 @@ impl RememberedScreens {
     }
     pub fn count(&self, target: &str) -> usize {
         self.on(target).count()
+    }
+    /// Whether an application of this desktop was lost that had it open.
+    pub fn was_lost(&self, target: &str) -> bool {
+        self.lost_hosts.iter().any(|host| host == target)
     }
     /// The hosts that were open when the window went away, each with its
     /// Screens in their order. A host that was closed is not among them.
@@ -65,7 +76,7 @@ impl RememberedScreens {
 }
 
 type Edit = (String, Vec<RememberedScreen>);
-type Job = Pin<Box<dyn Future<Output = (ApiStream, io::Result<Vec<RememberedScreen>>)> + Send>>;
+type Job = Pin<Box<dyn Future<Output = (ApiStream, io::Result<RememberedScreens>)> + Send>>;
 
 /// One API stream that reads the list once and then writes coalesced
 /// per-host replacements. Nothing here connects a host.
@@ -80,6 +91,8 @@ pub(crate) struct RememberedClient {
     edits: Vec<Edit>,
     /// The edits of the write that is under way.
     writing: Vec<Edit>,
+    /// The hosts that the service was told to be open.
+    told: HashSet<String>,
     read_due: bool,
     retry_at: Option<Instant>,
     failures: u8,
@@ -94,6 +107,7 @@ impl RememberedClient {
             known: None,
             edits: Vec::new(),
             writing: Vec::new(),
+            told: HashSet::new(),
             read_due: true,
             retry_at: None,
             failures: 0,
@@ -120,7 +134,13 @@ impl RememberedClient {
     }
     /// Remember exactly `screens` for `target`; an empty list forgets it.
     pub(crate) fn set(&mut self, target: &str, screens: Vec<RememberedScreen>) {
-        if !self.writes || self.broken || self.settled(target, &screens) {
+        if !self.writes || self.broken {
+            return;
+        }
+        // The service hears of an open host also where its list has it already.
+        let is_open = screens.iter().any(|screen| !screen.closed);
+        let is_news = is_open && self.told.insert(target.to_owned());
+        if !is_news && self.settled(target, &screens) {
             return;
         }
         self.edits.retain(|(host, _)| host != target);
@@ -177,9 +197,8 @@ impl RememberedClient {
             self.stream = Some(stream);
             let written = std::mem::take(&mut self.writing);
             match result {
-                Ok(screens) => {
+                Ok(next) => {
                     self.failures = 0;
-                    let next = RememberedScreens { screens };
                     if self.known.as_deref() != Some(&next) {
                         let next = Arc::new(next);
                         self.known = Some(next.clone());
@@ -228,14 +247,19 @@ fn lost() -> io::Error {
 fn checked(
     client: &ApiStream,
     reply: &splitty_transport::wire::Reply,
-) -> io::Result<Vec<RememberedScreen>> {
+) -> io::Result<RememberedScreens> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid remembered Screens");
     if reply.uncertain {
         return Err(invalid());
     }
     let document = decode::<Remembered>(client, reply)?;
-    if document.version != FORMAT || document.screens.len() > MAX_SCREENS {
+    if document.version != FORMAT
+        || document.screens.len().max(document.lost_hosts.len()) > MAX_SCREENS
+    {
         return Err(invalid());
+    }
+    for target in &document.lost_hosts {
+        valid_target(target)?;
     }
     for screen in &document.screens {
         valid_target(&screen.target)?;
@@ -250,10 +274,13 @@ fn checked(
             return Err(invalid());
         }
     }
-    Ok(document.screens.clone())
+    Ok(RememberedScreens {
+        screens: document.screens.clone(),
+        lost_hosts: document.lost_hosts.clone(),
+    })
 }
 
-async fn read(client: &mut ApiStream) -> io::Result<Vec<RememberedScreen>> {
+async fn read(client: &mut ApiStream) -> io::Result<RememberedScreens> {
     let reply = client
         .request(Operation::RemoteScreensGet, serde_json::Map::new())
         .await
@@ -263,7 +290,7 @@ async fn read(client: &mut ApiStream) -> io::Result<Vec<RememberedScreen>> {
 
 /// Have the service replace the Screens of each edited host, one host per
 /// request; the list it returns last is the one it holds.
-async fn write(client: &mut ApiStream, edits: &[Edit]) -> io::Result<Vec<RememberedScreen>> {
+async fn write(client: &mut ApiStream, edits: &[Edit]) -> io::Result<RememberedScreens> {
     let mut stored = None;
     for (target, screens) in edits {
         let body = serde_json::to_value(host_screens(target, screens))?;
@@ -326,6 +353,7 @@ mod tests {
         .unwrap();
         let list = RememberedScreens {
             screens: list.screens,
+            ..RememberedScreens::default()
         };
         assert_eq!(
             list.open_hosts(),
@@ -352,12 +380,17 @@ mod tests {
         let (api, task, dir) = scripted_operations(
             vec![
                 (200, document(&stored), false),
+                (200, document(&stored), false),
                 (200, document(&written), false),
             ],
             None,
             None,
             Some(vec![
                 ("remoteScreens.get", json!({})),
+                (
+                    "remoteScreens.updateHost",
+                    json!({"body": {"target": "vm2", "screens": [{"screenId": "x"}]}}),
+                ),
                 (
                     "remoteScreens.updateHost",
                     json!({"body": {"target": "vm1", "screens": [
@@ -372,15 +405,20 @@ mod tests {
         assert_eq!(list.count("vm1"), 2);
         assert_eq!(list.count("vm2"), 1);
 
-        // What the service already holds is not written again.
-        client.set("vm2", vec![RememberedScreen::new("vm2", "x", None)]);
+        // What the service already holds is written once, when it is opened.
+        let same = || vec![RememberedScreen::new("vm2", "x", None)];
         client.retain("vm2", |id| id == "x");
         assert!(client.edits.is_empty());
+        client.set("vm2", same());
+        client.set("vm2", same());
+        assert_eq!(client.edits.len(), 1, "the service hears that it is open");
 
         client.set("vm1", vec![RememberedScreen::new("vm1", "s2", Some("api"))]);
         client.set("vm1", vec![RememberedScreen::new("vm1", "s2", Some("api"))]);
-        assert_eq!(client.edits.len(), 1);
+        assert_eq!(client.edits.len(), 2);
         let list = next(&mut client).await;
+        client.set("vm2", same());
+        assert!(client.edits.is_empty());
         assert_eq!(
             list.on("vm1")
                 .map(|screen| screen.screen_id.as_str())
@@ -395,11 +433,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_hosts_of_a_lost_application_come_with_the_list() {
+        let list = json!({"version": 1, "screens": [
+            {"target": "vm1", "screenId": "a"},
+            {"target": "vm2", "screenId": "b"},
+        ], "lostHosts": ["vm2"]});
+        let (api, task, dir) = scripted_operations(
+            vec![(200, list.to_string(), false)],
+            None,
+            None,
+            Some(vec![("remoteScreens.get", json!({}))]),
+        )
+        .await;
+        let mut client = RememberedClient::new(api, true);
+        let list = next(&mut client).await;
+        assert!(list.was_lost("vm2") && !list.was_lost("vm1"));
+        client.finish().await.unwrap();
+        task.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_refused_list_is_not_trusted_and_ended_screens_are_forgotten() {
+        for refused in [
+            json!({"version": 2, "screens": []}),
+            json!({"version": 1, "screens": [], "lostHosts": ["-oProxyCommand=x"]}),
+        ] {
+            is_not_trusted(refused.to_string()).await;
+        }
+    }
+
+    async fn is_not_trusted(refused: String) {
         let (api, task, dir) = scripted_operations(
             vec![
                 (200, document(&[("vm1", "s1"), ("vm1", "s2")]), false),
-                (200, r#"{"version":2,"screens":[]}"#.into(), false),
+                (200, refused, false),
             ],
             None,
             None,

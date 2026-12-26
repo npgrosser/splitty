@@ -291,7 +291,7 @@ pub struct Hub {
     ssh_dir: Option<PathBuf>,
     /// Held while the remembered screens are written, so the list a `PUT`
     /// answers with is the one in the file.
-    remembering: Mutex<()>,
+    remembering: Mutex<remembered::OpenHosts>,
     forwards: forwards::Forwards,
     reverses: reverse::Reverses,
     domain: Mutex<Arc<admission::Domain>>,
@@ -326,7 +326,7 @@ impl Hub {
             connector,
             config_dir,
             ssh_dir,
-            remembering: Mutex::new(()),
+            remembering: Mutex::default(),
             domain: Mutex::new(admission::Domain::new()),
             backends: Mutex::default(),
             authentication: splitty_remote::askpass::Sessions::default(),
@@ -336,12 +336,32 @@ impl Hub {
     }
 
     /// Another application has its own limits. What the last one had open may
-    /// still be coming to its end.
-    pub(crate) fn next_application(&self) {
+    /// still be coming to its end. If that one was lost, its hosts are for this
+    /// one to open again.
+    pub fn next_application(&self) {
         *self
             .domain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = admission::Domain::new();
+        self.open_hosts().hand_on();
+    }
+
+    /// Nobody comes back to the hosts that the application had open.
+    pub(crate) fn forget_open_hosts(&self) {
+        *self.open_hosts() = remembered::OpenHosts::default();
+    }
+
+    /// Whether the application has a host open, or a lost one had.
+    pub(crate) fn has_open_hosts(&self) -> bool {
+        !self.open_hosts().is_empty()
+    }
+
+    // A poisoned lock only means that another write panicked; the rename
+    // leaves the file whole either way.
+    fn open_hosts(&self) -> std::sync::MutexGuard<'_, remembered::OpenHosts> {
+        self.remembering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Read `remote.autoForwardPorts` from the service's current settings.
@@ -439,7 +459,10 @@ impl Hub {
 
     /// The remembered remote screens, for `GET /api/remote/screens`.
     pub fn remembered_screens(&self) -> Remembered {
-        remembered::read(&self.config_dir)
+        Remembered {
+            lost_hosts: self.open_hosts().lost(),
+            ..remembered::read(&self.config_dir)
+        }
     }
 
     /// Replace the remembered remote screens with the list a client sent,
@@ -449,12 +472,7 @@ impl Hub {
         document: serde_json::Value,
     ) -> Result<Remembered, RememberError> {
         let remembered = remembered::check(document)?;
-        // A poisoned lock only means that another write panicked; the rename
-        // leaves the file whole either way.
-        let _writing = self
-            .remembering
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = self.open_hosts();
         remembered::write(&self.config_dir, &remembered)?;
         Ok(remembered)
     }
@@ -467,13 +485,12 @@ impl Hub {
         document: serde_json::Value,
     ) -> Result<Remembered, RememberError> {
         let host = remembered::check_host(document)?;
-        let _writing = self
-            .remembering
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut open = self.open_hosts();
+        open.follow(&host);
         let mut stored = remembered::read(&self.config_dir);
         remembered::replace_host(&mut stored, &host);
         remembered::write(&self.config_dir, &stored)?;
+        stored.lost_hosts = open.lost();
         Ok(stored)
     }
 
@@ -1122,6 +1139,51 @@ mod tests {
                 {"target":"vm1","screenId":"s2","closed":true}
             ]})
         );
+    }
+
+    /// Only the hosts that an application had open when it was lost are for the
+    /// next one, not all that the list holds.
+    #[cfg(unix)]
+    #[test]
+    fn the_next_application_gets_the_hosts_of_a_lost_one() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let service = || {
+            let host = Box::new(testing::ScriptedHost::new(dir.path()));
+            Hub::new(host, dir.path().join("config"), None)
+        };
+        let write = |hub: &Hub, target: &str, screens: &[&str], closed: bool| {
+            let screens: Vec<_> = screens.iter().map(|id| json!({"screenId": id})).collect();
+            let host = json!({"target": target, "screens": screens, "closed": closed});
+            hub.remember_host_screens(host).expect("a host").lost_hosts
+        };
+        write(&service(), "earlier", &["a"], false);
+        let hub = service();
+        assert!(!hub.has_open_hosts());
+        for host in ["vm3", "vm1", "closed", "forgotten"] {
+            assert!(write(&hub, host, &["a"], false).is_empty());
+        }
+        write(&hub, "closed", &["a"], true);
+        write(&hub, "forgotten", &[], false);
+        assert!(hub.remembered_screens().lost_hosts.is_empty());
+
+        hub.next_application();
+        assert_eq!(hub.remembered_screens().lost_hosts, ["vm1", "vm3"]);
+        // This one is lost before it has connected all of them.
+        assert_eq!(write(&hub, "vm2", &["a"], false), ["vm1", "vm3"]);
+        assert_eq!(write(&hub, "vm3", &["a"], true), ["vm1"]);
+        hub.next_application();
+        assert_eq!(hub.remembered_screens().lost_hosts, ["vm1", "vm2"]);
+        let file = std::fs::read_to_string(dir.path().join("config").join(remembered::FILE));
+        let file: serde_json::Value = serde_json::from_str(&file.expect("a list")).expect("JSON");
+        let fields: Vec<_> = file.as_object().expect("an object").keys().collect();
+        assert_eq!(fields, ["screens", "version"]);
+
+        hub.forget_open_hosts();
+        hub.next_application();
+        let list = hub.remembered_screens();
+        assert!(list.lost_hosts.is_empty() && !hub.has_open_hosts());
+        assert_eq!(list.screens.len(), 5);
     }
 
     #[cfg(unix)]

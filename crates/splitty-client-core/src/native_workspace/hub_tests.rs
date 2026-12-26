@@ -39,6 +39,61 @@ async fn directory(updates: &mut mpsc::Receiver<Update>) -> HubUpdate {
     }
 }
 
+/// Each host is asked once, and what is only remembered is left alone.
+#[tokio::test]
+async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let connector = Box::new(crate::embedded::offline::NoHosts);
+    let (runtime, path) = crate::appearance::local::tests::fixture_with_connector(connector);
+    std::fs::create_dir_all(&path).unwrap();
+    let state = runtime.state.clone();
+    state.config.write().unwrap().remote.reconnect_hosts = vec!["chosen".into()];
+    let targets = ["chosen", "closed", "earlier", "lost", "named"];
+    for target in targets {
+        let known = json!({"target":target,"alias":target});
+        state.hub.update_host_preference(known).unwrap();
+    }
+    let screen = |target: &&str| json!({"target":target,"screenId":"a","closed":*target=="closed"});
+    let screens: Vec<_> = targets.iter().map(screen).collect();
+    let list = json!({"version":1,"screens":screens});
+    state.hub.remember_screens(list).unwrap();
+    let open = json!({"target":"lost","screens":[{"screenId":"a"}]});
+    state.hub.remember_host_screens(open).unwrap();
+    state.hub.next_application();
+
+    let (_commands, receiver) = mpsc::channel(64);
+    let (sender, mut updates) = mpsc::channel(128);
+    let signals = Signals::default();
+    let worker = tokio::spawn(run_service_with_presence(
+        crate::EmbeddedService::from_runtime(runtime),
+        receiver,
+        sender,
+        signals.clone(),
+        ColorScheme::Dark,
+        WindowPresenceCell::default(),
+        ["named", "closed", "unknown"].map(String::from).into(),
+    ));
+    let (mut asked, mut failed) = (std::collections::BTreeSet::new(), Vec::new());
+    while failed.len() < 3 {
+        match next(&mut updates).await {
+            Update::Workspace(model) => {
+                asked.extend(model.hosts().map(|h| h.action_target().target().to_owned()));
+            }
+            Update::HostReconnectFailed { target } => failed.push(target),
+            _ => {}
+        }
+    }
+    failed.sort();
+    assert_eq!(failed, ["chosen", "lost", "named"]);
+    assert_eq!(asked.into_iter().collect::<Vec<_>>(), failed);
+    signals.stop.store(true, Ordering::Release);
+    while updates.recv().await.is_some() {}
+    worker.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
 #[tokio::test]
 async fn passive_directory_refresh_keeps_local_worker_and_cleanup_independent() {
     if !splitty_core::pty::testing::pty_available() {

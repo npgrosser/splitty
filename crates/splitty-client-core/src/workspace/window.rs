@@ -329,6 +329,17 @@ impl WindowWorkspace {
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)
     }
+    /// The hosts that have Screens in the window.
+    pub fn open_hosts(&self) -> impl Iterator<Item = &str> {
+        let is_open = |id| {
+            self.source(id)
+                .is_some_and(|host| !host.screens().is_empty())
+        };
+        let actions = self.hosts().map(HostPresentation::action_target);
+        actions
+            .filter(move |action| is_open(action.source_id()))
+            .map(HostActionTarget::target)
+    }
     pub fn host(&self, id: SourceId) -> Option<&HostPresentation> {
         self.remotes
             .iter()

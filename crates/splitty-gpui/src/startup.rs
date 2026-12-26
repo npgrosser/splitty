@@ -12,6 +12,8 @@ pub struct Options {
     pub web: bool,
     pub screenshot: Option<PathBuf>,
     pub backend: LocalBackend,
+    /// The hosts that an application had open which has started this one.
+    pub hosts: Vec<String>,
     pub help: bool,
 }
 
@@ -39,15 +41,15 @@ pub fn remember_executable() {
 }
 
 /// Starts the application once more beside this one, as an ordinary launch in
-/// the same place. Returns once it runs.
+/// the same place that opens the Screens of `hosts` again. Returns once it runs.
 #[cfg_attr(
     test,
     expect(dead_code, reason = "a test must not start the application")
 )]
-pub fn start_again() -> io::Result<()> {
+pub fn start_again(hosts: Vec<String>) -> io::Result<()> {
     let executable = EXECUTABLE.get();
     let executable = executable.ok_or_else(|| io::Error::other("its file is unknown"))?;
-    let options = options_again(std::env::args_os().skip(1));
+    let options = options_again(std::env::args_os().skip(1), hosts);
     let is_macos = cfg!(target_os = "macos");
     let mut command = command_again(executable, options, is_macos);
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -67,18 +69,28 @@ pub fn start_again() -> io::Result<()> {
     command.spawn().map(drop)
 }
 
+const RECONNECT: &str = "--reconnect-host";
+
 /// A desktop that was resumed by its identity has ended with its service. An
-/// ordinary launch takes what is left of it.
-fn options_again(options: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+/// ordinary launch takes what is left of it. The hosts that this application was
+/// started with may still be to connect.
+fn options_again(
+    options: impl IntoIterator<Item = OsString>,
+    hosts: impl IntoIterator<Item = String>,
+) -> Vec<OsString> {
     let mut options = options.into_iter();
     let mut again = Vec::new();
+    let mut hosts: std::collections::BTreeSet<_> = hosts.into_iter().map(Into::into).collect();
     while let Some(option) = options.next() {
         if option == "--resume-desktop" {
             options.next();
+        } else if option == RECONNECT {
+            hosts.extend(options.next());
         } else {
             again.push(option);
         }
     }
+    again.extend(hosts.into_iter().flat_map(|host| [RECONNECT.into(), host]));
     again
 }
 
@@ -156,6 +168,7 @@ impl Options {
             web: false,
             screenshot: None,
             backend: LocalBackend::Embedded,
+            hosts: Vec::new(),
             help: false,
         };
         let mut distro = None;
@@ -190,6 +203,7 @@ impl Options {
                 "--screenshot" => {
                     result.screenshot = Some(PathBuf::from(value(&mut arguments, &argument)?));
                 }
+                RECONNECT => result.hosts.push(value(&mut arguments, &argument)?),
                 "--wsl-distro" => {
                     assign(&mut distro, value(&mut arguments, &argument)?, &argument)?
                 }
@@ -292,11 +306,13 @@ mod tests {
 
     #[test]
     fn the_application_starts_again_as_an_ordinary_launch_in_the_same_place() {
-        let again = |options: &[&str]| -> Vec<String> {
-            let options = super::options_again(options.iter().map(Into::into));
+        let with_hosts = |options: &[&str], hosts: &[&str]| -> Vec<String> {
+            let hosts = hosts.iter().map(ToString::to_string);
+            let options = super::options_again(options.iter().map(Into::into), hosts);
             let options = options.into_iter().map(|option| option.into_string());
             options.map(Result::unwrap).collect()
         };
+        let again = |options: &[&str]| with_hosts(options, &[]);
         let instance = "0123456789abcdef0123456789abcdef";
         let target = [
             "--wsl-distro",
@@ -312,6 +328,18 @@ mod tests {
         assert_eq!(again(&resumed.concat()), target);
         let launch = parse(&target, true).unwrap().backend.handoff();
         assert_eq!(launch, Some(DesktopHandoff::Open));
+
+        // The hosts that are open now, and those that it was to open itself.
+        let first = with_hosts(&target, &["vm2", "me@vm1:2222"]);
+        assert_eq!(first[..target.len()], target);
+        let first: Vec<_> = first.iter().map(String::as_str).collect();
+        let launch = parse(&first, true).unwrap();
+        assert_eq!(launch.hosts, ["me@vm1:2222", "vm2"]);
+        let second = with_hosts(&first, &["vm2", "vm3"]);
+        let second: Vec<_> = second.iter().map(String::as_str).collect();
+        let launch = parse(&second, true).unwrap();
+        assert_eq!(launch.hosts, ["me@vm1:2222", "vm2", "vm3"]);
+        assert!(parse(&["--reconnect-host"], true).is_err());
     }
 
     #[test]

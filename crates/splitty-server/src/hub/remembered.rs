@@ -15,7 +15,11 @@
 //! wrong. A file read back is checked entry by entry, like the recent hosts:
 //! an entry that is wrong or repeated is left out, and a file that is missing,
 //! unreadable or not in the format is an empty list.
+//!
+//! What a window writes also says which hosts it has open ([`OpenHosts`]). That
+//! is only kept in memory, for the application that comes after a lost one.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -70,6 +74,34 @@ fn same_screen(one: &RememberedScreen, other: &RememberedScreen) -> bool {
     one.target == other.target && one.screen_id == other.screen_id
 }
 
+/// The hosts that the application of this service has open, as it writes them.
+#[derive(Default)]
+pub(super) struct OpenHosts {
+    now: BTreeSet<String>,
+    /// Those of applications that were lost.
+    lost: BTreeSet<String>,
+}
+impl OpenHosts {
+    pub(super) fn follow(&mut self, host: &splitty_core::native_api::remembered::HostScreens) {
+        if host.closed || host.screens.is_empty() {
+            self.now.remove(&host.target);
+            self.lost.remove(&host.target);
+        } else if self.now.len() < MAX_SCREENS {
+            self.now.insert(host.target.clone());
+        }
+    }
+    /// The application is lost, and another one is there.
+    pub(super) fn hand_on(&mut self) {
+        self.lost.append(&mut self.now);
+    }
+    pub(super) fn lost(&self) -> Vec<String> {
+        self.lost.iter().take(MAX_SCREENS).cloned().collect()
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        self.now.is_empty() && self.lost.is_empty()
+    }
+}
+
 /// Why a list cannot be remembered.
 #[derive(Debug, thiserror::Error)]
 pub enum RememberError {
@@ -109,8 +141,8 @@ pub fn read(config_dir: &Path) -> Remembered {
     }
     screens.truncate(MAX_SCREENS);
     Remembered {
-        version: FORMAT,
         screens,
+        ..Remembered::default()
     }
 }
 
@@ -124,6 +156,7 @@ pub fn check(document: serde_json::Value) -> Result<Remembered, RememberError> {
     let remembered = Remembered {
         version: remembered.version,
         screens: remembered.screens.into_iter().map(Into::into).collect(),
+        ..Remembered::default()
     };
     if remembered.version != FORMAT {
         return Err(invalid(format!(
@@ -386,6 +419,7 @@ mod tests {
                 screen("vm1", "c"),
                 screen("vm3", "d"),
             ],
+            ..Remembered::default()
         };
         replace_host(
             &mut remembered,
@@ -482,6 +516,7 @@ mod tests {
         let remembered = Remembered {
             version: FORMAT,
             screens: vec![screen("vm1", "s1"), screen("user@vm2:2222", "s1")],
+            ..Remembered::default()
         };
         write(&config, &remembered).expect("write");
         assert_eq!(read(&config), remembered);

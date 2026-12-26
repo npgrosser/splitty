@@ -1473,16 +1473,19 @@ impl Worker {
             updates,
             scheme,
             crate::owned_service::LocalBackend::default(),
+            Vec::new(),
         )
     }
 
+    /// `hosts` are those that an application had open which starts this one.
     pub fn start_with_backend(
         commands: mpsc::Receiver<Command>,
         updates: mpsc::Sender<Update>,
         scheme: ColorScheme,
         backend: crate::owned_service::LocalBackend,
+        hosts: Vec<String>,
     ) -> Self {
-        Self::spawn(commands, updates, scheme, Origin::Backend(backend))
+        Self::spawn(commands, updates, scheme, Origin::Backend(backend), hosts)
     }
 
     /// A worker on a service of its own that touches no user configuration.
@@ -1491,7 +1494,8 @@ impl Worker {
         commands: mpsc::Receiver<Command>,
         updates: mpsc::Sender<Update>,
     ) -> Self {
-        Self::spawn(commands, updates, ColorScheme::Dark, Origin::Isolated)
+        let (scheme, origin) = (ColorScheme::Dark, Origin::Isolated);
+        Self::spawn(commands, updates, scheme, origin, Vec::new())
     }
 
     fn spawn(
@@ -1499,6 +1503,7 @@ impl Worker {
         updates: mpsc::Sender<Update>,
         scheme: ColorScheme,
         origin: Origin,
+        hosts: Vec<String>,
     ) -> Self {
         let signals = Signals::default();
         let shared = signals.clone();
@@ -1530,6 +1535,7 @@ impl Worker {
                     scheme,
                     origin,
                     window_presence,
+                    hosts,
                 )
                 .await;
                 if let Err(error) = &result {
@@ -1600,12 +1606,13 @@ async fn run(
     scheme: ColorScheme,
     origin: Origin,
     presence: WindowPresenceCell,
+    hosts: Vec<String>,
 ) -> anyhow::Result<()> {
     let backend = match origin.into_backend() {
         Ok(backend) => backend,
         Err(service) => {
             return run_service_with_presence(
-                *service, commands, updates, signals, scheme, presence,
+                *service, commands, updates, signals, scheme, presence, hosts,
             )
             .await
         }
@@ -1655,7 +1662,7 @@ async fn run(
     // Reported without waiting: the service is owned now and must reach
     // `run_service`, which joins it on every path.
     let _ = updates.try_send(Update::Startup(StartupPhase::Connecting));
-    run_service_with_presence(service, commands, updates, signals, scheme, presence).await
+    run_service_with_presence(service, commands, updates, signals, scheme, presence, hosts).await
 }
 
 /// Pending metadata and recent source admissions share one request identity.
@@ -1743,8 +1750,8 @@ async fn run_service(
         cleanup_complete,
         ..Signals::default()
     };
-    let presence = WindowPresenceCell::default();
-    run_service_with_presence(service, commands, updates, signals, scheme, presence).await
+    let (presence, hosts) = (WindowPresenceCell::default(), Vec::new());
+    run_service_with_presence(service, commands, updates, signals, scheme, presence, hosts).await
 }
 
 async fn run_service_with_presence(
@@ -1754,6 +1761,7 @@ async fn run_service_with_presence(
     signals: Signals,
     scheme: ColorScheme,
     presence: WindowPresenceCell,
+    hosts: Vec<String>,
 ) -> anyhow::Result<()> {
     let Signals {
         stop,
@@ -1791,7 +1799,8 @@ async fn run_service_with_presence(
     let mut host_reports = host_catalog::HostCatalogReports::default();
     let mut shares = None::<shares::RuntimeShares<'_>>;
     let mut prompts = None::<ssh_prompts::RuntimeSshPrompts<'_>>;
-    // `remote.reconnectHosts` as first read; those hosts are reconnected once.
+    // `remote.reconnectHosts` as first read. Those hosts are reconnected once,
+    // and so are the ones that a lost application had open.
     let mut reconnect = None::<Vec<String>>;
     let mut reconnect_settled = false;
     let mut remotes = remote::Remotes::new(&service).with_window_presence(presences.clone());
@@ -2280,8 +2289,10 @@ async fn run_service_with_presence(
                 if let (Some(chosen),Some(list),Some(known))=(reconnect.as_ref(),list,known.clone()) {
                     reconnect_settled=true;
                     let mut changed=false;
-                    for (target,screens) in list.open_hosts().into_iter().filter(|(target,_)|chosen.contains(target)) {
-                        changed|=remotes.restore(&mut window,owner,&target,screens,&known).is_ok();
+                    for (target,screens) in list.open_hosts() {
+                        if chosen.contains(&target) || hosts.contains(&target) || list.was_lost(&target) {
+                            changed|=remotes.restore(&mut window,owner,&target,screens,&known).is_ok();
+                        }
                     }
                     if changed {publish_model(&updates,&mut window,&stop).await?;}
                 }
@@ -3028,6 +3039,7 @@ mod close_tests {
             },
             ColorScheme::Dark,
             presence.clone(),
+            Vec::new(),
         ));
         let model = stable_model(&mut updates).await;
         let source = model.source_token();
@@ -3134,6 +3146,7 @@ mod close_tests {
             },
             ColorScheme::Dark,
             presence.clone(),
+            Vec::new(),
         ));
         let first = stable_model(&mut updates).await;
         let scope = first.source_token();
@@ -3687,6 +3700,7 @@ mod startup_tests {
             sender,
             ColorScheme::Dark,
             LocalBackend::Preparing(preparation),
+            Vec::new(),
         );
         let mut received = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -3724,7 +3738,8 @@ mod startup_tests {
             })
             .unwrap();
             let backend = LocalBackend::Preparing(preparation);
-            let worker = Worker::start_with_backend(receiver, sender, ColorScheme::Dark, backend);
+            let scheme = ColorScheme::Dark;
+            let worker = Worker::start_with_backend(receiver, sender, scheme, backend, Vec::new());
             fails.recv_timeout(Duration::from_secs(5)).unwrap();
             // Long enough for the worker to have the failure as well.
             std::thread::sleep(Duration::from_millis(200));
@@ -3764,6 +3779,7 @@ mod startup_tests {
             sender,
             ColorScheme::Dark,
             LocalBackend::Preparing(preparation),
+            Vec::new(),
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {

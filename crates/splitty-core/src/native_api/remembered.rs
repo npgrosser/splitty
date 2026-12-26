@@ -23,9 +23,14 @@ pub const MAX_NAME: usize = 200;
 
 /// The remembered list, as the hub returns it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Remembered {
     pub version: u32,
     pub screens: Vec<RememberedScreen>,
+    /// The hosts that an application of this desktop had open when it was
+    /// lost. The stored list does not have them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost_hosts: Vec<String>,
 }
 
 impl Default for Remembered {
@@ -33,6 +38,7 @@ impl Default for Remembered {
         Self {
             version: FORMAT,
             screens: Vec::new(),
+            lost_hosts: Vec::new(),
         }
     }
 }

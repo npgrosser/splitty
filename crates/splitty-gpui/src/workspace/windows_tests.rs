@@ -678,16 +678,23 @@ fn a_window_closes_after_its_question_though_the_service_has_ended() {
 // The new instance is there for all windows, whichever has asked for it.
 #[test]
 fn the_application_starts_again_once_for_all_of_its_windows() {
-    use super::restart::STARTS;
+    use super::restart::{HOSTS, STARTS};
     let (mut app, _commands) = application();
     let mut model = WindowWorkspace::new(Uuid::new_v4());
-    let keys = model
+    let mut keys = model
         .ui_test_local_screens_fixture(&["work", "notes"])
         .unwrap();
+    let hosts = ["one.test", "two.test"];
+    for host in hosts {
+        let screens = model.ui_test_screen_order_fixture(&[("api", "api")], Some(host));
+        keys.extend(screens.unwrap());
+    }
     model_for(&mut app, &model, WindowId::FIRST);
     run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
     model.ui_test_open_window(SECOND).unwrap();
-    model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+    for moved in [1, 3] {
+        model.ui_test_move_screen(&keys[moved], SECOND).unwrap();
+    }
     model.ui_test_end_service("ended");
     model_for(&mut app, &model, WindowId::FIRST);
     model_for(&mut app, &model, SECOND);
@@ -705,6 +712,9 @@ fn the_application_starts_again_once_for_all_of_its_windows() {
     ask(&mut app, &second);
     app.run_until_parked();
     assert_eq!(left(), 1, "one was asked for");
+    let mut opens = HOSTS.take();
+    opens.sort();
+    assert_eq!(opens, hosts);
     assert!(!stopping.load(std::sync::atomic::Ordering::Acquire));
     for view in [&first, &second] {
         let said = app.update(|cx| view.read(cx).status.clone());
@@ -723,6 +733,7 @@ fn the_application_starts_again_once_for_all_of_its_windows() {
     drop(second);
     app.run_until_parked();
     assert_eq!((app.windows().len(), left()), (1, 0));
+    assert_eq!(HOSTS.take().len(), 2);
     assert!(stopping.load(std::sync::atomic::Ordering::Acquire));
 }
 

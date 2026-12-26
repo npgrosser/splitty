@@ -1382,7 +1382,7 @@ The launcher relays the native owner stream. The helper owns the control socket,
 
 The local drawer reads `desktopHandoff.get` and sends `desktopHandoff.update` with a Screen revision and a member session. Only the local main connection has this authority. The helper validates both at the lifetime decision, shared with the CLI.
 
-The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. An application that quits writes the control frame `Closed` with the code `closed` (`Owner::quit`), also when the system ends it and the toolkit announces that (`Life::end` in `main.rs`). It does not after a failure of its own (`Worker::fail`). The helper then revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. After any other end of the owner's connection (`Lifetime::lose`) it goes on with everything for two minutes, in which the next launch can take it over, and departs in the same way after that. The loss of an owner that stayed for less than ten seconds does not extend the time, so that a Screen which brings each application down does not keep the desktop alive. The next owner need not wait for the end of what the last one had open, such as the connection to a host that does not answer (`helper::owner::Gone`). A daemon restart leaves the helper running. A helper crash ends its terminals.
+The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. An application that quits writes the control frame `Closed` with the code `closed` (`Owner::quit`), also when the system ends it and the toolkit announces that (`Life::end` in `main.rs`). It does not after a failure of its own (`Worker::fail`). The helper then revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. After any other end of the owner's connection (`Lifetime::lose`) it goes on with everything for two minutes, in which the next launch can take it over, and departs in the same way after that. The loss of an owner that stayed for less than ten seconds does not extend the time, so that a Screen which brings each application down does not keep the desktop alive. The next owner need not wait for the end of what the last one had open, such as the connection to a host that does not answer (`helper::owner::Gone`). It learns which hosts that one had open and connects them again (`Hub::next_application`, see the remembered Screens below), so the helper also waits when hosts are all that was open. A daemon restart leaves the helper running. A helper crash ends its terminals.
 
 ### Managed-job restore
 
@@ -1605,6 +1605,14 @@ when the remembered list and the host directory are known it connects the listed
 hosts whose entries are not closed; each such host holds its own demand, which a closing
 panel does not release, until its catalog is known and its remaining Screens
 are opened, or until it fails and leaves the window with one notice.
+The hosts that a lost application had open come back in the same way without
+that choice. The hub notes from the writes which hosts are open
+(`remembered::OpenHosts`, in memory), so the worker also writes a host once whose
+entries are the same as before. When another application takes the helper over
+after a loss, the answers with the list name those hosts (`lostHosts`). A quit or
+the end of the wait drops them (`depart` in `handoff/lifetime.rs`). An application
+that starts the next one itself, because its service has ended, passes its hosts
+as `--reconnect-host` (`startup::options_again`), since the helper may be gone.
 Port rows expose direct local settings. Unknown TCP services offer Forward or Copy
 address; Open as HTTP is explicit, while terminal URLs preserve their HTTP/HTTPS
 scheme and path through verified browser activation. Native requests preserve the

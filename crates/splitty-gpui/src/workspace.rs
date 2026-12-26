@@ -1666,6 +1666,7 @@ impl Workspace {
         smoke: bool,
         outcome: Arc<AtomicBool>,
         backend: splitty_client_core::owned_service::LocalBackend,
+        hosts: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Self, Worker, WorkerLink, mpsc::Receiver<Update>) {
@@ -1677,8 +1678,8 @@ impl Workspace {
         }
         let (commands, receiver) = mpsc::channel(64);
         let (sender, updates) = mpsc::channel(64);
-        let worker =
-            Worker::start_with_backend(receiver, sender, Self::window_scheme(window), backend);
+        let scheme = Self::window_scheme(window);
+        let worker = Worker::start_with_backend(receiver, sender, scheme, backend, hosts);
         let link = WorkerLink {
             window: WindowId::FIRST,
             commands: Commands::new(commands, WindowId::FIRST),

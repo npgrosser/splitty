@@ -226,6 +226,7 @@ impl Lifetime {
 
 /// Ends what is not held. A desktop that holds nothing ends as a whole.
 async fn depart(state: &Arc<State>, policy: &Mutex<Lifetime>) -> io::Result<()> {
+    state.hub.forget_open_hosts();
     {
         let mut policy = policy.lock().unwrap();
         policy.detached = true;
@@ -321,10 +322,12 @@ async fn serve(
     let mut active = None::<Instant>;
     let mut negotiating = true;
     loop {
+        let has_hosts = owners.is_empty() && state.hub.has_open_hosts();
         let (waits_until, holds) = state.mux_store.inspect(|ws| {
             let policy = policy.lock().unwrap();
-            // Without a Screen there is nothing to come back to.
-            let waits_until = policy.waits_until.filter(|_| !ws.screens.is_empty());
+            // Without a Screen or a host there is nothing to come back to.
+            let has_any = has_hosts || !ws.screens.is_empty();
+            let waits_until = policy.waits_until.filter(|_| has_any);
             (waits_until, !policy.held.is_empty())
         });
         if owners.is_empty() && waits_until.is_none() && !holds {
@@ -664,6 +667,14 @@ mod tests {
             let op = serde_json::from_value(op).unwrap();
             operations::post_mux_op(&self.state, op).await.status
         }
+        /// The application has a Screen of the host open.
+        fn open_host(&self, target: &str) {
+            let host = serde_json::json!({"target":target,"screens":[{"screenId":"a"}]});
+            self.state.hub.remember_host_screens(host).unwrap();
+        }
+        fn lost_hosts(&self) -> Vec<String> {
+            self.state.hub.remembered_screens().lost_hosts
+        }
         fn screens(&self) -> Vec<String> {
             let mut screens: Vec<_> = self.state.mux_store.inspect(|ws| {
                 let screens = ws.screens.keys();
@@ -699,7 +710,13 @@ mod tests {
                 lost,
             };
             let (stream, _) = broker::exchange(stream, &claim).await?;
-            Ok(super::super::super::owner::test_application(stream).await)
+            let mut application = super::super::super::owner::test_application(stream).await;
+            // An answer shows that it is served.
+            let nowhere = serde_json::json!({"type":"open","id":1,"target":"-"});
+            let kind = splitty_transport::wire::Kind::Text;
+            application.sender.json(kind, &nowhere).unwrap();
+            application.recv().await.expect("an answer");
+            Ok(application)
         }
         async fn end(self) {
             let served = tokio::time::timeout(Duration::from_secs(20), self.serving).await;
@@ -731,16 +748,20 @@ mod tests {
             let refused = helper.take_over(lost).await.is_err();
             assert!(refused, "there is one already");
         }
+        helper.open_host("vm1");
         application.shutdown().await;
         let application = helper.take_over_soon().await;
         assert_eq!(helper.screens(), ["held", "private"]);
+        assert_eq!(helper.lost_hosts(), ["vm1"]);
         application.shutdown().await;
         // Nobody is there, and a program in a terminal does not notice.
         assert_eq!(helper.open("another").await, 200);
         let application = helper.take_over_soon().await;
         assert_eq!(helper.screens(), ["another", "held", "private"]);
+        assert_eq!(helper.lost_hosts(), ["vm1"]);
         quit(application).await;
         helper.become_only(&["held"]).await;
+        assert!(helper.lost_hosts().is_empty());
         assert_ne!(helper.open("late").await, 200);
         let close = serde_json::json!({"screenId":"held","op":{"type":"close_screen"}});
         let close = serde_json::from_value(close).unwrap();
@@ -808,10 +829,13 @@ mod tests {
         }
         let moment = Duration::from_millis(50);
         let (helper, application) = Helper::start(&["held", "private"], moment).await;
+        helper.open_host("vm1");
         application.shutdown().await;
         helper.become_only(&["held"]).await;
         assert!(helper.take_over(true).await.is_err(), "it waits no more");
-        quit(helper.take_over(false).await.unwrap()).await;
+        let application = helper.take_over(false).await.unwrap();
+        assert!(helper.lost_hosts().is_empty());
+        quit(application).await;
         assert_eq!(helper.screens(), ["held"]);
         helper.serving.abort();
         helper.runtime.close().await.unwrap();
@@ -823,6 +847,13 @@ mod tests {
         let hour = Duration::from_secs(3600);
         let (helper, application) = Helper::start(&[], hour).await;
         application.shutdown().await;
+        helper.end().await;
+        let (helper, application) = Helper::start(&[], hour).await;
+        helper.open_host("vm1");
+        application.shutdown().await;
+        let application = helper.take_over_soon().await;
+        assert_eq!(helper.lost_hosts(), ["vm1"]);
+        quit(application).await;
         helper.end().await;
     }
 }
