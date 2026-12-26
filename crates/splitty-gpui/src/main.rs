@@ -746,6 +746,10 @@ fn main() -> anyhow::Result<()> {
         && !startup_window_decoration.native(startup_title_bar_style);
     let worker = Rc::new(RefCell::new(None));
     let launched_worker = worker.clone();
+    let quitting_worker = worker.clone();
+    // How it has ended, if the application quit before `run` came back.
+    let worker_end = Rc::new(RefCell::new(None));
+    let reported_worker_end = worker_end.clone();
     let window_error = Rc::new(RefCell::new(None));
     let reported_window_error = window_error.clone();
     let outcome = Arc::new(AtomicBool::new(false));
@@ -753,6 +757,15 @@ fn main() -> anyhow::Result<()> {
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
+        // The system can end the application without a question and without a
+        // return to here, as the Dock of macOS and signing out of Windows do.
+        // The service has to hear also then that the application quits.
+        cx.on_app_quit(move |_| {
+            let worker = quitting_worker.borrow_mut().take();
+            *reported_worker_end.borrow_mut() = worker.map(OwnedWorker::shutdown);
+            async {}
+        })
+        .detach();
         if handoff.is_some() {
             cx.set_global(workspace::HandoffDesktop);
         }
@@ -888,8 +901,10 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
     });
-    if let Some(worker) = worker.borrow_mut().take() {
-        worker.shutdown()?;
+    let end = worker_end.borrow_mut().take();
+    let end = end.or_else(|| worker.borrow_mut().take().map(OwnedWorker::shutdown));
+    if let Some(end) = end {
+        end?;
         if smoke || workspace_smoke {
             eprintln!("{{\"probeShutdown\":\"complete\"}}");
         }

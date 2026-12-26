@@ -26,6 +26,10 @@ The writer drops what is queued once a connection closes. The word therefore wai
 
 The worker closes its connection also when its own loop has failed. The windows then offer to start again, so the helper has to wait for that. The worker says the word only where it has been told to stop or a close was approved.
 
+### The system can end the application as well
+
+The Dock of macOS and signing out of Windows end the application without its own way of closing. The toolkit announces such an end, and the application then stops its worker and waits for it, as it does after any other end. The time for that is the known one of a clean-up. An end that the toolkit does not announce, such as a signal, is a loss.
+
 ### Everything goes on during the wait
 
 The helper changes nothing during the wait: Screens with viewers and jobs, restarts of jobs, grants, forwards and shared ports go on. After the wait the present departure follows: no new sessions, jobs and grants end, private Screens close.
@@ -61,7 +65,7 @@ A desktop without Screens does not wait. The time only runs while no application
 | The application crashes or is killed | the end of the connection | waits |
 | `wsl.exe` or the relay is killed | the end of the connection | waits |
 | The worker of the application fails | the end of the connection | waits, the windows offer the restart |
-| The user quits | `closed`, then the end | ends what is not kept |
+| The user quits, also through the Dock, or signs out | `closed`, then the end | ends what is not kept |
 | The user quits while the helper stands still | nothing until it goes on, then what has been written | ends or waits, the application is gone after its known limits |
 | A take-over fails before it is connected | nothing | the time of the loss still counts |
 | WSL ends | nothing | the helper is gone, as before |
