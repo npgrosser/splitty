@@ -34,7 +34,11 @@
 
 ## 6. Review
 
-- [ ] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - Reviewer: `gpt-6.3-astra` (high), read only, with probes in the tests that it put back. Reviewed c41f5faf, rechecked 044b31f2.
+  - Eight findings, seven of them shown with probes, all accepted. A web page could load again through a forward that had ended. A chat helper could start WSL again where the windows heard of the end late. Two windows started two applications, and a window that closed kept the old one from ending. A close that waited for its assessment still asked. A start that failed after the first, still empty workspace offered nothing. A window that opened late stayed empty. A template dialog waited for good. The specification promised the same WSL target where the options name none.
+  - The recheck found the eight gone but for one remainder and named two more cases, all shown and corrected: an open question whose answer no longer counted once the clean-up was done, a failed start that only a closed window heard of, and a form for hosts that could not be opened again.
+  - Each correction was taken out once more, and a test noticed it every time.
 
 ## 7. Before the merge
 

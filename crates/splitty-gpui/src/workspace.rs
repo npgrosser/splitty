@@ -5670,7 +5670,7 @@ impl Workspace {
                 // never answered.
                 self.pending_close = None;
                 self.end_application(cx);
-            } else if clean && self.pending_close.take().is_some() {
+            } else if clean && (self.pending_close.take_if(|close| !close.prompting)).is_some() {
                 self.status = "Local service ended after close cleanup".into();
                 self.focus_current(window, cx);
                 cx.notify();

@@ -49,7 +49,11 @@ fn connect_options(
 }
 
 impl Workspace {
-    pub(super) fn open_host_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn open_host_connect(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.destination != Destination::Hosts || self.hosts.connect.is_some() {
             return;
         }

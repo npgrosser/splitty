@@ -197,6 +197,16 @@ impl HostsView {
     pub(super) fn has_open_form(&self) -> bool {
         self.connect.is_some() || self.alias_editor.is_some() || self.update_prompt.is_some()
     }
+    /// Forgets the form whose dialog closes. Whether there was one.
+    pub(super) fn drop_form(&mut self) -> bool {
+        let was_open = self.has_open_form();
+        self.connect = None;
+        self.connect_subscription = None;
+        self.alias_editor = None;
+        self.alias_subscription = None;
+        self.update_prompt = None;
+        was_open
+    }
     pub(super) fn set_owner(&mut self, owner: Uuid) {
         if self.owner == Some(owner) {
             return;
@@ -214,12 +224,8 @@ impl HostsView {
         self.reconnect.clear();
         self.unopened_only = false;
         self.section = HostSection::Host;
-        self.connect = None;
-        self.connect_subscription = None;
-        self.alias_editor = None;
-        self.alias_subscription = None;
         self.mutations.clear();
-        self.update_prompt = None;
+        self.drop_form();
     }
 
     pub(super) fn accept(&mut self, update: HubUpdate) -> bool {

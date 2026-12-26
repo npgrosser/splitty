@@ -619,6 +619,62 @@ fn a_window_closes_when_the_service_ends_before_it_has_answered() {
     assert_eq!(shown(&mut app, WindowId::FIRST), Some(keys[0].clone()));
 }
 
+// The question is open when the service ends. The answer still counts.
+#[test]
+fn a_window_closes_after_its_question_though_the_service_has_ended() {
+    for (answer, closes) in [
+        ("Close", true),
+        ("Move to Other Window", true),
+        ("Keep open", false),
+    ] {
+        let (mut app, mut commands) = application();
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let keys = model
+            .ui_test_local_screens_fixture(&["work", "notes"])
+            .unwrap();
+        model_for(&mut app, &model, WindowId::FIRST);
+        run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+        model.ui_test_open_window(SECOND).unwrap();
+        model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+        model_for(&mut app, &model, WindowId::FIRST);
+        model_for(&mut app, &model, SECOND);
+        sent(&mut commands);
+        run(&mut app, SECOND, KeyCommand::CloseWindow);
+        let asked = sent(&mut commands);
+        let request_id = asked.iter().find_map(|command| match command.kind() {
+            CommandKind::AssessClose { request_id, .. } => Some(*request_id),
+            _ => None,
+        });
+        let (handle, second) = app
+            .update(|cx| Windows::ui_test_window(SECOND, cx))
+            .unwrap();
+        let assessed = Update::CloseAssessed {
+            source: model.lifecycle_token(),
+            request_id: request_id.unwrap(),
+            impact: splitty_client_core::workspace::CloseImpact::Unknown,
+        };
+        let assessed = Update::ForWindow {
+            window: SECOND,
+            update: Box::new(assessed),
+        };
+        app.update(|cx| Windows::ui_test_deliver(assessed, cx));
+        app.run_until_parked();
+        let window = gpui_kit::VisualTestContext::from_window(handle, &app);
+        assert!(window.has_pending_prompt());
+
+        app.update(|cx| {
+            let done = &second.read(cx).cleanup_complete;
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        model.ui_test_end_service("ended");
+        model_for(&mut app, &model, SECOND);
+        assert!(window.has_pending_prompt());
+        window.simulate_prompt_answer(answer);
+        app.run_until_parked();
+        assert_eq!(view(&mut app, SECOND).is_none(), closes, "{answer}");
+    }
+}
+
 // The new instance is there for all windows, whichever has asked for it.
 #[test]
 fn the_application_starts_again_once_for_all_of_its_windows() {
@@ -650,6 +706,10 @@ fn the_application_starts_again_once_for_all_of_its_windows() {
     app.run_until_parked();
     assert_eq!(left(), 1, "one was asked for");
     assert!(!stopping.load(std::sync::atomic::Ordering::Acquire));
+    for view in [&first, &second] {
+        let said = app.update(|cx| view.read(cx).status.clone());
+        assert_eq!(said, "Splitty could not be started again: it is gone");
+    }
     ask(&mut app, &second);
     app.update(|cx| {
         let (handle, _) = Windows::ui_test_window(SECOND, cx).unwrap();

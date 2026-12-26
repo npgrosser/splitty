@@ -5,7 +5,7 @@ use crate::web_view::fake::Document;
 use crate::workspace::chrome::view_tests::{click, with_view};
 use crate::workspace::command_tests::{attached_model, inputs, press, setup};
 use crate::workspace::restart::STARTS;
-use crate::workspace::{Command, Update, WorkerCommand, Workspace};
+use crate::workspace::{Command, Destination, Update, WorkerCommand, Workspace};
 use gpui_kit::{px, size, Context, Entity, VisualTestContext, Window};
 use splitty_client_core::appearance::test_support::settings_snapshot_for_html;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
@@ -282,14 +282,21 @@ fn what_needs_the_own_service_goes_with_it() {
         let is_open = |window: &mut VisualTestContext| {
             window.update(|_, cx| {
                 let view = view.read(cx);
-                view.template_dialog.is_some() || view.drawer_popover.is_some()
+                let has_panel = view.template_dialog.is_some() || view.drawer_popover.is_some();
+                has_panel || view.hosts.has_open_form()
             })
         };
         let running = model.projection(WindowId::FIRST).unwrap();
         model.ui_test_end_service("killed");
-        for opens in [Workspace::toggle_templates as Opens, |view, window, cx| {
-            view.toggle_hosts_popover(window, cx)
-        }] {
+        let connects: Opens = |view, window, cx| {
+            view.destination = Destination::Hosts;
+            view.open_host_connect(window, cx);
+        };
+        for opens in [
+            Workspace::toggle_templates,
+            Workspace::toggle_hosts_popover,
+            connects,
+        ] {
             show(window, &view, &running);
             window.update(|window, cx| view.update(cx, |view, cx| opens(view, window, cx)));
             wait(window, 1000);

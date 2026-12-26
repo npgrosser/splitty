@@ -27,7 +27,8 @@ impl Workspace {
         agent::service_ended(cx);
         self.dismiss_templates(window, cx);
         self.close_drawer_popover(window, cx);
-        if self.hosts.has_open_form() || self.ports.has_open_form() {
+        self.leave_ports(window, cx);
+        if self.hosts.drop_form() {
             window.close_dialog(cx);
         }
     }
@@ -43,7 +44,8 @@ impl Workspace {
         let start = cx.background_spawn(async { start_again() });
         let stopping = self.stopping.clone();
         let this = cx.weak_entity();
-        // This window may close before the other instance runs.
+        // This window may close before the other instance runs, so all of them
+        // hear of a failure.
         let app: &mut App = cx;
         app.spawn(async move |cx| {
             let started = start.await;
@@ -51,10 +53,14 @@ impl Workspace {
                 Ok(()) => end_application(&stopping, cx),
                 Err(error) => {
                     cx.remove_global::<Starting>();
-                    cx.refresh_windows();
-                    let _ = this.update(cx, |this, _| {
-                        this.status = format!("Splitty could not be started again: {error}");
-                    });
+                    let mut views = crate::windows::Windows::views(cx);
+                    views.extend(this.upgrade());
+                    for view in views {
+                        view.update(cx, |view, cx| {
+                            view.status = format!("Splitty could not be started again: {error}");
+                            cx.notify();
+                        });
+                    }
                 }
             });
         })

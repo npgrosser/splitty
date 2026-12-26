@@ -127,6 +127,15 @@ impl Windows {
             .map_or(1, |windows| windows.entries.len().max(1))
     }
 
+    /// What every open window shows.
+    pub(crate) fn views(cx: &App) -> Vec<Entity<Workspace>> {
+        let windows = cx.try_global::<Self>();
+        let entries = windows.iter().flat_map(|windows| &windows.entries);
+        entries
+            .filter_map(|entry| entry.workspace.upgrade())
+            .collect()
+    }
+
     /// The other windows, the one active last first, each with its title.
     pub(crate) fn others(id: WindowId, cx: &App) -> Vec<(WindowId, String)> {
         let Some(windows) = cx.try_global::<Self>() else {
