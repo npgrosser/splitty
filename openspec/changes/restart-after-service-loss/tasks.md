@@ -42,4 +42,4 @@
 
 ## 7. Before the merge
 
-- [ ] 7.1 Full check as in AGENTS.md, with the view tests, and `openspec validate --specs`.
+- [x] 7.1 Full check as in AGENTS.md, with the view tests, and `openspec validate --specs`. The registry tests of `splitty-remote` first refused a checkout that its group may write to, and passed once it was not.

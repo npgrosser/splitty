@@ -33,8 +33,9 @@ None.
 
 ## Impact
 
-- `crates/splitty-client-core`: the model of a window after the end of the service, and the delivery of that news.
+- `crates/splitty-client-core`: the model of a window after the end of the service, the delivery of that news, and the end of the forwards.
 - `crates/splitty-gpui`: the sign, the page of a failed start, the start of another instance.
+- `crates/splitty-remote`: a plainer reason for a helper that has stopped.
 - `docs/native-ui-handoff.md`, `openspec/open-decisions.md`, the backlog.
 - No protocol change, no new dependency, no stored data, no roadmap milestone.
 
