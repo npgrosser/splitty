@@ -708,3 +708,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-26, restart-after-service-loss RSL-2 (provisional, tbd). It takes a click, since an application that starts its service again by itself would bring back a WSL that somebody has just shut down. The alternative is an attempt by itself after the loss.
 
 - 2026-12-26, restart-after-service-loss RSL-3 (provisional, tbd). The new instance starts beside the old one, so that a start that fails is noticed in time. The alternative is the toolkit's own restart, which ends the application first and needs a shell or PowerShell for the rest.
+
+- 2026-12-26, desktop-waits-after-crash DWC-1 (provisional, tbd). A desktop whose application is gone without having quit goes on with all of its Screens for two minutes. The alternative is a longer time, for a loss that nobody sees at once.
+
+- 2026-12-26, desktop-waits-after-crash DWC-2 (provisional, tbd). During that time everything goes on, also jobs, forwards and ports that are shared with a host. The alternative is to end at once what reaches beyond the machine.
+
+- 2026-12-26, desktop-waits-after-crash DWC-3 (provisional, tbd). An application that is lost again within ten seconds does not extend that time. The alternative is to give the desktop up at the second loss.
