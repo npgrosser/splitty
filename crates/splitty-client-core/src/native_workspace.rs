@@ -1803,6 +1803,9 @@ async fn run_service_with_presence(
     // and so are the ones that a lost application had open.
     let mut reconnect = None::<Vec<String>>;
     let mut reconnect_settled = false;
+    // What an application before this one had open, until it is open here. If
+    // the service ends before that, it is for the next one.
+    let mut lost = hosts;
     let mut remotes = remote::Remotes::new(&service).with_window_presence(presences.clone());
     let mut known = None::<Arc<HostDirectorySnapshot>>;
     let mut host_connects = HostConnects::default();
@@ -1887,7 +1890,6 @@ async fn run_service_with_presence(
                         let snapshot=match &update.state {HostDirectoryState::Ready(snapshot)=>Some(snapshot.clone()),HostDirectoryState::Loading {previous}|HostDirectoryState::Failed {previous,..}=>previous.clone(),HostDirectoryState::Unavailable=>None};
                         if let Some(snapshot)=snapshot.filter(|snapshot|known.as_ref().is_none_or(|old|snapshot.generation()>=old.generation())) {
                             window.set_host_order(owner,&snapshot.directory().order)?;
-                            remotes.keep_waiting(snapshot.directory());
                             known=Some(snapshot);
                             publish_model(&updates,&mut window,&stop).await?;
                         }
@@ -2287,35 +2289,32 @@ async fn run_service_with_presence(
             }
             if !reconnect_settled {
                 let list=remembered.as_ref().and_then(|memory|memory.known()).cloned();
-                if let (Some(chosen),Some(list),Some(known))=(reconnect.as_ref(),list,known.clone()) {
+                if let (Some(chosen),Some(list),Some(known))=(reconnect.as_ref(),list,known.as_ref()) {
                     reconnect_settled=true;
-                    let mut changed=false;
+                    let named=std::mem::take(&mut lost);
                     for (target,screens) in list.open_hosts() {
-                        let was_open=hosts.contains(&target) || list.was_lost(&target);
-                        if !was_open && !chosen.contains(&target) {continue;}
-                        match remotes.restore(&mut window,owner,&target,screens,&known) {
-                            Ok(())=>changed=true,
-                            Err(_) if was_open=>publish(&updates,Update::HostReconnectFailed {target},&stop).await?,
-                            // The user may have forgotten the host since it was chosen.
-                            Err(_)=>{}
+                        // The user may have forgotten a host since it was chosen.
+                        let is_known=||known.directory().hosts.iter().any(|host|host.target==target);
+                        if named.contains(&target) || list.was_lost(&target) {
+                            lost.push(target.clone());
+                        } else if !(chosen.contains(&target) && is_known()) {
+                            continue;
                         }
+                        remotes.restore(target,screens);
                     }
-                    if changed {publish_model(&updates,&mut window,&stop).await?;}
                 }
             }
+            if let Some(known)=&known {
+                let effects=remotes.restore_waiting(&mut window,known);
+                publish_source_effects(&mut window,effects,&updates,&stop).await?;
+            }
+            lost.retain(|target|!window.open_hosts().any(|open|open==target));
         }
         Ok::<(),anyhow::Error>(())
     }.await;
     service_lost.store(result.is_err(), Ordering::Release);
     // The cleanup takes the hosts out of the model.
-    let left = (result.is_err() && local.welcomed).then(|| {
-        let returning = if reconnect_settled {
-            remotes.returning()
-        } else {
-            hosts
-        };
-        (window.clone(), returning)
-    });
+    let left = (result.is_err() && local.welcomed).then(|| (window.clone(), lost));
     service.end_soon();
     let handoff_cleanup = match handoff.take() {
         Some(runtime) => runtime.finish().await.map_err(anyhow::Error::from),
@@ -2403,10 +2402,10 @@ async fn run_service_with_presence(
         &fails,
     )
     .await;
-    if let (Err(error), Some((left, returning))) = (&ended, left) {
+    if let (Err(error), Some((left, lost))) = (&ended, left) {
         let reason = format!("{error:#}");
         // It fails only when the application ends.
-        let _ = ended::show_what_is_left(left, returning, commands, &updates, &reason, &stop).await;
+        let _ = ended::show_what_is_left(left, lost, commands, &updates, &reason, &stop).await;
     }
     ended
 }

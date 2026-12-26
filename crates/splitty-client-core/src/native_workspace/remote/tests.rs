@@ -2,7 +2,6 @@
 //! timing, never a public fake source registry or an alternate runtime model.
 use super::*;
 use crate::workspace::SourceStatus;
-use splitty_core::native_api::directory::DirectoryHost;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
@@ -1354,7 +1353,6 @@ async fn a_host_restored_at_start_keeps_its_demand_until_it_settles() {
     let service: OwnedService = crate::EmbeddedService::from_runtime(runtime).into();
     let local = service.connect().await.unwrap();
     let mut window = WindowWorkspace::new(local.connection_id());
-    let owner = window.lifecycle_token();
     let mut hub = HubClient::new(service.api_stream().await.unwrap(), local.connection_id());
     let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1366,29 +1364,13 @@ async fn a_host_restored_at_start_keeps_its_demand_until_it_settles() {
     .await
     .unwrap();
     let mut remotes = Remotes::new(&service);
-    assert!(remotes
-        .restore(&mut window, owner, "unknown.test", Vec::new(), &snapshot)
-        .is_err());
-    remotes
-        .restore(
-            &mut window,
-            owner,
-            "known.test",
-            vec!["work".into()],
-            &snapshot,
-        )
-        .unwrap();
     // A host that is already in the window is not restored a second time.
-    remotes
-        .restore(
-            &mut window,
-            owner,
-            "known.test",
-            vec!["other".into()],
-            &snapshot,
-        )
-        .unwrap();
-    assert_eq!(remotes.restoring.len(), 1);
+    for (target, screen) in [("known.test", "work"), ("known.test", "other")] {
+        remotes.restore(target.into(), vec![screen.into()]);
+    }
+    let started = remotes.restore_waiting(&mut window, &snapshot);
+    assert!(started.changed && started.updates.is_empty());
+    assert!(matches!(remotes.restoring.as_slice(), [(_, screens)] if *screens == ["work"]));
     let action = remotes.hosts[0].action.clone();
     // No SSH is started: this attempt fails as an unreachable host does.
     remotes.hosts[0].setup = Some(Box::pin(async {
@@ -1429,11 +1411,14 @@ async fn a_host_restored_at_start_keeps_its_demand_until_it_settles() {
 
 /// It does not come up later, when the user has made room for something else.
 #[tokio::test]
-async fn a_host_without_a_place_is_given_up() {
+async fn a_host_waits_only_while_a_place_may_become_free() {
     let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
     let (service, path) = service();
     let local = service.connect().await.unwrap();
     let mut window = WindowWorkspace::new(local.connection_id());
+    let coming = window
+        .admit_remote(window.lifecycle_token(), "coming.test")
+        .unwrap();
     let open = |window: &mut WindowWorkspace, host: usize| {
         let target = format!("host-{host}.test");
         window.ui_test_screen_order_fixture(&[("work", "work")], Some(&target))
@@ -1441,19 +1426,28 @@ async fn a_host_without_a_place_is_given_up() {
     let places = (0..).take_while(|host| open(&mut window, *host).is_ok());
     assert!(places.count() > 1);
     let mut remotes = Remotes::new(&service);
-    for target in ["forgotten.test", "late.test"] {
-        remotes.waiting.push_back((target.into(), Vec::new()));
+    let waiting = ["forgotten.test", "late.test"];
+    for target in waiting {
+        remotes.restore(target.into(), Vec::new());
     }
-    remotes.keep_waiting(&Directory::new(
-        Vec::new(),
-        vec![DirectoryHost::new("late.test")],
-    ));
-    let mut effects = SourceEffects::default();
-    remotes.restore_waiting(&mut window, &mut effects);
-    assert!(
-        matches!(effects.updates.as_slice(), [Update::HostReconnectFailed { target }] if target == "late.test")
-    );
-    assert!(remotes.waiting.is_empty() && remotes.hosts.is_empty());
+    let mut failed = |window: &mut WindowWorkspace, known: &[&str]| {
+        let connection = window.lifecycle_token().connection_id();
+        let known = HostDirectorySnapshot::ui_test_fixture(connection, 1, known).unwrap();
+        let updates = remotes.restore_waiting(window, &known).updates;
+        let target = |update| match update {
+            Update::HostReconnectFailed { target } => target,
+            _ => panic!("another update"),
+        };
+        updates.into_iter().map(target).collect::<Vec<_>>()
+    };
+    // The one that is still on its way in may leave its place.
+    assert!(failed(&mut window, &waiting).is_empty());
+    assert_eq!(failed(&mut window, &["late.test"]), ["forgotten.test"]);
+    window.disconnect(coming).unwrap();
+    window.finish_attempt(coming).unwrap();
+    assert_eq!(failed(&mut window, &["late.test"]), ["late.test"]);
+    assert!(failed(&mut window, &["late.test"]).is_empty());
+    assert!(remotes.hosts.is_empty());
     remotes.finish(&mut window).await.unwrap();
     local.finish().await.unwrap();
     service.close().await.unwrap();

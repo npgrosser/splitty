@@ -267,7 +267,11 @@ impl Workspace {
                 key: format!("reconnect-{target}"),
                 source,
                 title: format!("Could not reconnect {}", super::hosts::display(target)).into(),
-                detail: "Its Screens are still offered under Hosts.".into(),
+                detail: if self.hosts.is_saved(target) {
+                    "Its Screens are still offered under Hosts.".into()
+                } else {
+                    "It is no longer listed under Hosts.".into()
+                },
                 kind: NoticeKind::Failed,
                 until: None,
             },
@@ -1548,6 +1552,34 @@ mod view_tests {
                 "a download of a lost connection cannot be cancelled into it"
             );
             assert!(window.debug_bounds("file-notice-Dismiss").is_some());
+        });
+    }
+    #[test]
+    fn a_host_that_is_not_back_is_said_to_be_listed_only_where_it_is() {
+        use splitty_client_core::hub::{HostDirectorySnapshot, HostDirectoryState, HubUpdate};
+        with_view(|window, view| {
+            let owner = Uuid::new_v4();
+            let listed = HostDirectorySnapshot::ui_test_fixture(owner, 1, &["listed.test"]);
+            let directory = HubUpdate {
+                connection_id: owner,
+                generation: 1,
+                state: HostDirectoryState::Ready(listed.unwrap().into()),
+            };
+            let details = window.update(|_, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace.model = Some(WindowWorkspace::new(owner));
+                    workspace.hosts.set_owner(owner);
+                    assert!(workspace.hosts.accept(directory));
+                    for target in ["listed.test", "gone.test"] {
+                        workspace.host_reconnect_failed(target, cx);
+                    }
+                    let notices = workspace.file_notices.iter();
+                    let details = notices.map(|notice| notice.detail.to_string());
+                    details.collect::<Vec<_>>()
+                })
+            });
+            let listed = "Its Screens are still offered under Hosts.";
+            assert_eq!(details, [listed, "It is no longer listed under Hosts."]);
         });
     }
     #[test]

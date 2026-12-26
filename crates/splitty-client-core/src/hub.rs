@@ -38,7 +38,7 @@ pub struct HostDirectorySnapshot {
     directory: Charged<Directory>,
 }
 impl HostDirectorySnapshot {
-    #[cfg(feature = "ui-test-support")]
+    #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
     pub fn ui_test_fixture(
         connection_id: Uuid,
@@ -49,7 +49,7 @@ impl HostDirectorySnapshot {
         Self::ui_test_fixture_with_aliases(connection_id, generation, &entries)
     }
 
-    #[cfg(feature = "ui-test-support")]
+    #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
     pub fn ui_test_fixture_with_aliases(
         connection_id: Uuid,

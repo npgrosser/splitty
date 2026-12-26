@@ -185,10 +185,10 @@ impl WindowWorkspace {
     /// lead through it, so nothing is reached any more. What the windows show
     /// stays, and the user can go through it.
     ///
-    /// `returning` are hosts that were still to be opened again.
-    pub(crate) fn end_service(&mut self, reason: &str, mut returning: Vec<String>) {
-        returning.extend(self.open_hosts().map(str::to_owned));
-        self.hosts_left = Some(returning.into());
+    /// `lost` are the hosts that had not come back from an earlier end.
+    pub(crate) fn end_service(&mut self, reason: &str, mut lost: Vec<String>) {
+        lost.extend(self.open_hosts().map(str::to_owned));
+        self.hosts_left = Some(lost.into());
         self.service_end = Some(reason.into());
         self.service_silent = false;
         for source in &mut self.remotes {
@@ -337,7 +337,7 @@ impl WindowWorkspace {
         self.remotes.iter().map(|source| &source.presentation)
     }
     /// The hosts that were open when the service of this computer ended, or
-    /// were still to be opened again. None while it runs.
+    /// had not come back from before that. None while it runs.
     pub fn hosts_left(&self) -> Option<&[String]> {
         self.hosts_left.as_deref()
     }
@@ -660,6 +660,13 @@ impl WindowWorkspace {
             open_order: None,
         });
         Ok(id)
+    }
+    /// Whether a host is on its way in or out, which may leave a place for
+    /// another one.
+    pub(crate) fn has_moving_host(&self) -> bool {
+        let is_closing = |host: &HostPresentation| host.status == SourceStatus::Closing;
+        let mut remotes = self.remotes.iter();
+        remotes.any(|source| source.opening || is_closing(&source.presentation))
     }
     /// Bind only the Client that the fixed-target adapter actually negotiated.
     pub fn bind_remote(&mut self, id: SourceId, client: &Client) -> io::Result<()> {

@@ -456,8 +456,10 @@ impl Hub {
 
     /// The remembered remote screens, for `GET /api/remote/screens`.
     pub fn remembered_screens(&self) -> Remembered {
+        // By itself, since the note would stay locked for a whole expression.
+        let lost_hosts = self.open_hosts().lost();
         Remembered {
-            lost_hosts: self.open_hosts().lost(),
+            lost_hosts,
             ..remembered::read(&self.config_dir)
         }
     }
@@ -1187,6 +1189,24 @@ mod tests {
         write(&hub, "vm1", &["a"], false);
         hub.next_application();
         assert_eq!(hub.remembered_screens().lost_hosts, ["vm1"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_list_does_not_hold_up_the_next_application() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let host = Box::new(testing::ScriptedHost::new(dir.path()));
+        let hub = Arc::new(Hub::new(host, dir.path().into(), None));
+        let list = dir.path().join(remembered::FILE);
+        nix::unistd::mkfifo(&list, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        let reading = hub.clone();
+        let read = std::thread::spawn(move || reading.remembered_screens());
+        // It opens once the other side is there, which reads until this closes.
+        let slow = std::fs::OpenOptions::new().write(true).open(&list);
+        let is_free = hub.open_hosts.try_lock().is_ok();
+        drop(slow.expect("the fifo"));
+        read.join().expect("a read");
+        assert!(is_free);
     }
 
     /// Each desktop has a service of its own, and all of them write one list.

@@ -12,7 +12,6 @@ use crate::{
     },
     Client,
 };
-use splitty_core::native_api::directory::Directory;
 use splitty_core::protocol::capability;
 use splitty_core::protocol::message_type::MessageType;
 use splitty_remote::ssh::SshTarget;
@@ -292,24 +291,17 @@ impl<'a> Host<'a> {
     }
 }
 
-/// The attempt of a host that the window has just taken in.
-fn admitted(window: &WindowWorkspace, target: &str) -> HostActionTarget {
-    let host = window.source_for_target(target);
-    let host = host.and_then(|id| window.host(id)).expect("admitted host");
-    host.action_target().clone()
-}
-
 pub(super) struct Remotes<'a> {
     service: &'a OwnedService,
     hosts: Vec<Host<'a>>,
     update_plan: Option<Arc<HostUpdatePlan>>,
     cursor: usize,
     cleanup_error: Option<io::Error>,
-    /// Hosts connected at start, each with the Screens to open once its
-    /// catalog is known. This demand is not a view's to release.
-    restoring: Vec<(HostActionTarget, Vec<String>)>,
-    /// More of them, for which there was no place yet.
+    /// Hosts to connect at start, each with the Screens to open there.
     waiting: std::collections::VecDeque<(String, Vec<String>)>,
+    /// Those that are connected, until the catalog is known. This demand is not
+    /// a view's to release.
+    restoring: Vec<(HostActionTarget, Vec<String>)>,
     /// The windows' presence, which each host connection greets its welcome with.
     presence: super::WindowPresences,
 }
@@ -321,8 +313,8 @@ impl<'a> Remotes<'a> {
             update_plan: None,
             cursor: 0,
             cleanup_error: None,
-            restoring: Vec::new(),
             waiting: std::collections::VecDeque::new(),
+            restoring: Vec::new(),
             presence: super::WindowPresences::default(),
         }
     }
@@ -406,67 +398,41 @@ impl<'a> Remotes<'a> {
         }
         self.connect_explicit(window, owner, target)
     }
-    /// Connect a known host and, once its catalog is known, open the listed
-    /// Screens it still has. A host already in the window is left as it is. Only
-    /// some may be opened at once, and the others follow them.
-    pub fn restore(
+    /// Bring a host back with those of the listed Screens that it still has.
+    pub fn restore(&mut self, target: String, screens: Vec<String>) {
+        self.waiting.push_back((target, screens));
+    }
+    /// Connect the hosts that are to come back. One that is already in the
+    /// window is left as it is. Only some can be opened at once, and the others
+    /// wait as long as a place may still become free.
+    pub fn restore_waiting(
         &mut self,
         window: &mut WindowWorkspace,
-        owner: SourceToken,
-        target: &str,
-        screens: Vec<String>,
         known: &HostDirectorySnapshot,
-    ) -> io::Result<()> {
-        if window.source_for_target(target).is_some() {
-            return Ok(());
-        }
-        match self.connect(window, owner, target, known) {
-            Ok(()) => self.restoring.push((admitted(window, target), screens)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                self.waiting.push_back((target.to_owned(), screens));
-            }
-            Err(error) => return Err(error),
-        }
-        Ok(())
-    }
-    /// The hosts that are still to be opened again.
-    pub fn returning(&self) -> Vec<String> {
-        let restoring = self.restoring.iter().map(|(action, _)| action.target());
-        let waiting = self.waiting.iter().map(|(target, _)| target.as_str());
-        restoring.chain(waiting).map(str::to_owned).collect()
-    }
-    /// A host that the user has forgotten meanwhile waits no longer.
-    pub fn keep_waiting(&mut self, known: &Directory) {
-        self.waiting
-            .retain(|(target, _)| known.hosts.iter().any(|host| host.target == *target));
-    }
-    /// The hosts that wait get the places which others have left. If no place
-    /// is to become free by itself, they are given up.
-    fn restore_waiting(&mut self, window: &mut WindowWorkspace, out: &mut SourceEffects) {
-        let is_moving = |host: &Host<'_>| {
-            host.setup.is_some()
-                || host.prepared.is_some()
-                || host.closing.is_some()
-                || host.closed_due
-        };
+    ) -> SourceEffects {
+        let mut out = SourceEffects::default();
         while let Some((target, screens)) = self.waiting.pop_front() {
-            // The user may have been faster.
             if window.source_for_target(&target).is_some() {
                 continue;
             }
-            match self.connect_explicit(window, window.lifecycle_token(), &target) {
-                Ok(()) => self.restoring.push((admitted(window, &target), screens)),
+            match self.connect(window, window.lifecycle_token(), &target, known) {
+                Ok(()) => {
+                    let id = window.source_for_target(&target);
+                    let host = id.and_then(|id| window.host(id)).expect("admitted host");
+                    self.restoring.push((host.action_target().clone(), screens));
+                }
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock
-                        && (!self.restoring.is_empty() || self.hosts.iter().any(is_moving)) =>
+                        && (!self.restoring.is_empty() || window.has_moving_host()) =>
                 {
                     self.waiting.push_front((target, screens));
-                    return;
+                    break;
                 }
                 Err(_) => out.updates.push(Update::HostReconnectFailed { target }),
             }
             out.changed = true;
         }
+        out
     }
     /// Open what a restored host still has and give up its browse demand; a
     /// host that did not come up leaves the window with a notice.
@@ -1337,7 +1303,6 @@ impl<'a> Remotes<'a> {
             }
         }
         self.settle_restores(window, &mut out);
-        self.restore_waiting(window, &mut out);
         self.drain_close_outcomes(&mut out);
         Ok(out)
     }

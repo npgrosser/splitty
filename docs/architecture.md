@@ -1615,8 +1615,8 @@ name those hosts (`lostHosts`). A quit or the end of the wait drops them (`depar
 in `handoff/lifetime.rs`). An application that starts the next one itself, because
 its service has ended, passes its hosts as `--reconnect-host`
 (`WindowWorkspace::hosts_left`, `startup::options_again`), since the helper may be
-gone. Only four hosts are opened at once. The others wait until one of those has
-settled (`Remotes::restore_waiting`).
+gone. Every host that is to come back waits in one queue, because only four are
+opened at once (`Remotes::restore_waiting`).
 Port rows expose direct local settings. Unknown TCP services offer Forward or Copy
 address; Open as HTTP is explicit, while terminal URLs preserve their HTTP/HTTPS
 scheme and path through verified browser activation. Native requests preserve the

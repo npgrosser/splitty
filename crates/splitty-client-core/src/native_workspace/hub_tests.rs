@@ -91,6 +91,11 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
             _ => {}
         }
     }
+    // If the service ends now, the next application tries the lost ones again.
+    end_service(&state);
+    let mut left = hosts_left(&mut updates).await;
+    left.sort();
+    assert_eq!(left, [&["forgotten"], &lost[..], &["named"]].concat());
     failed.sort();
     // The service does not know it any more, so nobody asks it.
     failed.retain(|target| target != "forgotten");
@@ -98,8 +103,24 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
     assert_eq!(asked.into_iter().collect::<Vec<_>>(), failed);
     signals.stop.store(true, Ordering::Release);
     while updates.recv().await.is_some() {}
-    worker.await.unwrap().unwrap();
+    assert!(worker.await.unwrap().is_err(), "it did not end by itself");
     let _ = std::fs::remove_dir_all(path);
+}
+
+fn end_service(state: &splitty_server::service::State) {
+    for client in state.client_state.clients.lock().unwrap().values() {
+        client.sender.close();
+    }
+}
+
+async fn hosts_left(updates: &mut mpsc::Receiver<Update>) -> Vec<String> {
+    loop {
+        if let Update::Workspace(model) = next(updates).await {
+            if let Some(hosts) = model.hosts_left() {
+                return hosts.to_vec();
+            }
+        }
+    }
 }
 
 /// The service can end before the worker has come to them, or while some are
@@ -133,20 +154,16 @@ async fn hosts_that_are_not_back_yet_are_left_to_the_next_application() {
             WindowPresenceCell::default(),
             hosts.map(String::from).into(),
         ));
-        let left = loop {
-            let Update::Workspace(model) = next(&mut updates).await else {
-                continue;
-            };
-            if let Some(left) = model.hosts_left() {
-                break left.to_vec();
-            }
-            if model.local_source().catalog_initialized() && model.hosts().count() == opened {
-                for client in state.client_state.clients.lock().unwrap().values() {
-                    client.sender.close();
+        loop {
+            if let Update::Workspace(model) = next(&mut updates).await {
+                let is_ready = model.local_source().catalog_initialized();
+                if is_ready && model.hosts().count() == opened {
+                    break;
                 }
             }
-        };
-        assert_eq!(left, hosts, "after {opened}");
+        }
+        end_service(&state);
+        assert_eq!(hosts_left(&mut updates).await, hosts, "after {opened}");
         signals.stop.store(true, Ordering::Release);
         while updates.recv().await.is_some() {}
         assert!(worker.await.unwrap().is_err(), "it did not end by itself");
