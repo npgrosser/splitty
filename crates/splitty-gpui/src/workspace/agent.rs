@@ -11,6 +11,7 @@ mod moved;
 mod outgoing;
 mod picture;
 mod prompt;
+mod reading;
 mod typing;
 use super::picture::Shows as _;
 use super::*;
@@ -979,7 +980,11 @@ impl Panel {
     }
 
     /// A new picture of the session from its agent host.
-    fn receive(&mut self, next: Arc<Frame>, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive(&mut self, mut next: Arc<Frame>, window: &mut Window, cx: &mut Context<Self>) {
+        let reads_end = at_chat_end(&self.scroll) && self.flash.is_none();
+        if !reads_end && place(&self.frame).is_some() && place(&self.frame) == place(&next) {
+            reading::keep(&self.frame, &mut next);
+        }
         // Process samples change every second and concern the activity only.
         let old = Arc::make_mut(&mut self.frame);
         old.processes.clone_from(&next.processes);
@@ -1029,7 +1034,7 @@ impl Panel {
         if next.selected().is_some()
             && !self.searching
             && !self.prompts
-            && at_chat_end(&self.scroll)
+            && reads_end
             && (self.frame.entries != next.entries
                 || self.frame.writing != next.writing
                 || self.frame.tools != next.tools

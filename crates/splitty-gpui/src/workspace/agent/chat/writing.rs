@@ -310,4 +310,77 @@ mod view_tests {
             assert!(first.top() < body(window, "agent-viewport").top() + px(160.));
         });
     }
+
+    /// The host tells the last records only, so a new one can push out the
+    /// first. Whoever reads further up keeps the text where it is.
+    #[test]
+    fn what_is_read_stays_while_the_page_of_the_history_moves_on() {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, _, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.simulate_resize(size(px(700.), px(600.)));
+            let text = "Some words of an answer.\n\n".repeat(4);
+            window.update(|_, cx| panel.update(cx, |panel, cx| panel.fixture_long(&text, cx)));
+            pass(window, 0);
+            // What the host has, whatever the panel shows of it.
+            let mut page = window.update(|_, cx| panel.read(cx).frame.entries.clone());
+            let mut go_on = |window: &mut VisualTestContext, id: &str| {
+                let mut entry = page.remove(0);
+                entry.id = id.into();
+                page.push(entry);
+                host(window, &panel, |frame| frame.entries.clone_from(&page));
+            };
+            for (jumps, ids) in [(false, ["n1", "n2", "n3"]), (true, ["n4", "n5", "n6"])] {
+                window.update(|_, cx| {
+                    panel.update(cx, |panel, cx| {
+                        let at = panel.frame.entries.iter().position(|e| e.id == "m50");
+                        panel.jump(at, cx);
+                        if !jumps {
+                            panel.anchor = None;
+                        }
+                    })
+                });
+                pass(window, 0);
+                if jumps {
+                    // The jump itself holds as well.
+                    let there = body(window, "agent-body-m50");
+                    go_on(window, "n0");
+                    assert_eq!(body(window, "agent-body-m50"), there);
+                }
+                pass(window, 1200);
+                // Reading on from there.
+                window.update(|_, cx| {
+                    panel.update(cx, |panel, cx| {
+                        let further = panel.scroll.offset() - point(px(0.), px(150.));
+                        panel.scroll.set_offset(further);
+                        cx.notify();
+                    })
+                });
+                pass(window, 0);
+                let before = body(window, "agent-body-m51");
+                for id in ids {
+                    go_on(window, id);
+                    assert_eq!(body(window, "agent-body-m51"), before, "{jumps} {id}");
+                }
+            }
+            // Back at the end the chat follows again, whatever was jumped to.
+            window.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    let end = point(px(0.), -panel.scroll.max_offset().y);
+                    panel.scroll.set_offset(end);
+                    cx.notify();
+                })
+            });
+            pass(window, 0);
+            for id in ["e1", "e2"] {
+                go_on(window, id);
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    assert!(panel.at_end());
+                    assert_eq!(panel.frame.entries.len(), 100);
+                });
+            }
+        });
+    }
 }

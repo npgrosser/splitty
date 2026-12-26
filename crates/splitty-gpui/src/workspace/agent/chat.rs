@@ -843,16 +843,8 @@ impl Panel {
         let Some(id) = self.anchor.as_ref() else {
             return;
         };
-        let index = next.entries.iter().position(|e| &e.id == id);
-        if let Some(i) = index {
-            if !self.prompts
-                && !self.searching
-                && self.frame.entries.get(i).is_none_or(|e| &e.id != id)
-            {
-                self.scroll
-                    .scroll_to_top_of_item(list_row(&next.entries, i));
-            }
-        } else {
+        // Where the reader is by now is another matter: it does not scroll.
+        if next.entries.iter().all(|e| &e.id != id) {
             self.anchor = None;
             self.flash = None;
         }
