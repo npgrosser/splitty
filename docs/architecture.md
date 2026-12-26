@@ -1370,9 +1370,10 @@ The native annotation implementation is described under Native functions added a
 ### Local Screen lifetime
 
 The [desktop](desktop-handoff.md) uses an embedded runtime in a detached helper.
-On ordinary startup, `desktop-handoff open` tries local instance directories in
-stable order with a bounded discovery budget. The private helper authorizes the
-existing resume request only when it has kept Screens and no owner. A successful
+On ordinary startup, `desktop-handoff open` tries local instance directories with
+a bounded discovery budget, the one first whose application was lost last (the time
+of its directory). The private helper authorizes the existing resume request only
+without an owner, and when it has kept Screens or still waits. A successful
 claim recovers the whole desktop. If no claim succeeds, the launcher creates a
 fresh helper. Recovery by ID targets only that instance. SSH Screen restoration
 runs independently of this choice.
@@ -1381,7 +1382,7 @@ The launcher relays the native owner stream. The helper owns the control socket,
 
 The local drawer reads `desktopHandoff.get` and sends `desktopHandoff.update` with a Screen revision and a member session. Only the local main connection has this authority. The helper validates both at the lifetime decision, shared with the CLI.
 
-The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. On owner loss the helper revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. A daemon restart leaves the helper running. A helper crash ends its terminals.
+The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. An application that quits writes the control frame `Closed` with the code `closed` (`Owner::quit`). The helper then revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. After any other end of the owner's connection (`Lifetime::lose`) it goes on with everything for two minutes, in which the next launch can take it over, and departs in the same way after that. The loss of an owner that stayed for less than ten seconds does not extend the time, so that a Screen which brings each application down does not keep the desktop alive. The next owner need not wait for the end of what the last one had open, such as the connection to a host that does not answer (`helper::owner::Gone`). A daemon restart leaves the helper running. A helper crash ends its terminals.
 
 ### Managed-job restore
 
@@ -1400,7 +1401,7 @@ Ordinary embedded and daemon startup use the following lifetime rules.
 
 | Mode | `serverMode` | Behavior |
 |------|-------------|----------|
-| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The helper closes ordinary Screens on desktop exit and retains explicitly kept Screens until closed or returned. |
+| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The helper closes ordinary Screens when the app quits, or two minutes after it was lost, and retains explicitly kept Screens until closed or returned. |
 | **Daemon** | `"daemon"` | Server runs as background process. State persisted to `state.json` after every dispatch. Sessions run in keepers, which outlive the daemon and which the next daemon adopts; only sessions whose keeper is gone are respawned |
 
 The desktop app connects to a private helper over framed pipes without a terminal-service TCP listener. Startup leaves independent daemon discovery and keeper sockets alone. Choosing to keep a Screen uses the local daemon to broker same-account access. Ending retention goes directly to the private helper, which still checks the Screen, membership and active attachments when the broker has stopped.
@@ -1425,7 +1426,7 @@ Native client completion also joins its owned embedded service task. Client and 
 
 SSH setup receives a native owner context for each attempt. It checks revocation before spawning, shares that owner's byte budget, and kills and waits for its setup command on cancellation. The native preparation loop signals cancellation and await setup completion instead of dropping the opening future. A backend peer has a child context: it shares the parent's budget and synchronously rejects new or queued work after parent revocation, but a host protocol failure does not revoke the owner before it can report that failure. A retained watcher wakes blocked IO and is joined during cleanup; pending receives and every resumed write also check the parent directly so watcher scheduling cannot admit stale input.
 
-On Windows the native app reaches its WSL backend through `splitty-remote`'s `owner::Owner` over `wsl.exe` pipes. The owner client shares one embedded helper across independent streams; each inner stream has separate framing, credit and cancellation. App EOF closes the owner and ordinary local Screens. Kept Screens stay with the helper. On exit the app closes input, waits up to 3 seconds and then terminates only its bridge, never the distribution.
+On Windows the native app reaches its WSL backend through `splitty-remote`'s `owner::Owner` over `wsl.exe` pipes. The owner client shares one embedded helper across independent streams; each inner stream has separate framing, credit and cancellation. The end of the app closes the owner. Ordinary local Screens end with an app that has said that it quits, and wait for the next one otherwise. Kept Screens stay with the helper. On exit the app says that it quits, closes input, waits up to 3 seconds and then terminates only its bridge, never the distribution.
 
 The memory contract covers application-owned transport buffers, including retained native output. Generic framework replies, unrelated engine storage and total process RSS are excluded. Application transport limits and delivery ownership remain enforced; they do not claim framework-wide memory bounds.
 
@@ -1507,7 +1508,7 @@ The app cannot see whether the hub's link to a host is silent, since its own lin
 
 A host that is lost and reached again changes its windows once. The worker binds the new connection to an empty workspace and keeps the one of the lost connection beside it (`RemoteSource::last`) until every Screen of the new one is there (`show_current`). Every command is checked against the current workspace. Only `WindowWorkspace::presented`, which makes the model for a window, shows the last one, as a host that is being reached again. Which Screens a window has open and which tab it shows are its own choice, also in that picture, and go along. A document that a program has shown in the meantime differs between the two and arrives with the change (`ScreenModel::note_missed`). The terminals are attached after the change. In the window, a view whose pane and session are still there goes over to the new connection (`Terminal::lose`, `rejoin`): it takes no input until its state has arrived, which is built beside the old picture as after left-out output. A document goes over the same way and is read again with the version that it has. `workspace::host_sign` says what the window waits for, over the content and only once a host has been away for half a second or something is typed.
 
-When the service of the app itself ends, the worker cleans up and goes on without it (`native_workspace::ended`). Its model names the reason (`WindowWorkspace::service_end`), no source is ready any more and every host is offline. The forwards end with it (`ForwardSnapshot::ended`), and so do the pages that came through one, and SSH questions are taken back. The worker still brings another Screen or tab to the front, so that the user can go through what is left, and refuses everything else.
+When the service of the app itself ends, the worker cleans up, without telling a helper that is still there that the app quits, and goes on without it (`native_workspace::ended`). Its model names the reason (`WindowWorkspace::service_end`), no source is ready any more and every host is offline. The forwards end with it (`ForwardSnapshot::ended`), and so do the pages that came through one, and SSH questions are taken back. The worker still brings another Screen or tab to the front, so that the user can go through what is left, and refuses everything else.
 
 The native client retains explicit remote Screen references, reconnects at once after a connection that has lasted and else with bounded backoff, and marks absent IDs as missing. Detach and window close preserve host sessions; deliberate Terminate sends `close_screen`. Host metadata and the window's connection demand are described below.
 

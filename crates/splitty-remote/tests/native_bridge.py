@@ -69,6 +69,18 @@ try:
         # The owner must let cleanup finish, while a relay may be killed.
         while True:
             read_frame()
+    if sys.argv[2] == "__LAST_WORDS__":
+        # What the owner says before its end.
+        words = []
+        try:
+            while True:
+                kind, body = read_frame()
+                if kind == 12:
+                    words.append(json.loads(body))
+        except EOFError:
+            with open(sys.argv[3], "w") as output:
+                json.dump(words, output)
+            sys.exit(0)
     if sys.argv[2] == "__IGNORE_EOF__":
         import time
         time.sleep(30)

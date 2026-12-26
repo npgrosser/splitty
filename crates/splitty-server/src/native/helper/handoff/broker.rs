@@ -84,7 +84,10 @@ pub(super) async fn respond(stream: &mut UnixStream, result: io::Result<Reply>) 
     });
     timeout(DEADLINE, write(stream, &message, RESPONSE)).await?
 }
-async fn exchange(mut stream: UnixStream, request: &Request) -> io::Result<(UnixStream, Reply)> {
+pub(super) async fn exchange(
+    mut stream: UnixStream,
+    request: &Request,
+) -> io::Result<(UnixStream, Reply)> {
     timeout(DEADLINE, async {
         write(&mut stream, request, REQUEST).await?;
         let reply: Reply = read(&mut stream, RESPONSE).await?;
@@ -140,6 +143,8 @@ pub(super) async fn call(request: Request) -> io::Result<(UnixStream, Reply)> {
 // two launchers reading the same list have not established ownership.
 // The existing Resume transaction checks the instance and grants the
 // stream exclusively inside the helper, including for legacy helpers.
+// A helper that has lost its application marks the time on its directory.
+// The latest comes first, since it does not wait for long.
 pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
     // Leave time for the owner handshake even with abandoned socket files.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -155,11 +160,12 @@ pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
         }
         let name = entry.file_name();
         if let Some(id) = name.to_str().filter(|v| valid_instance(v)) {
-            candidates.push(id.to_owned());
+            let marked = entry.metadata().await.and_then(|data| data.modified());
+            candidates.push((marked.ok(), id.to_owned()));
         }
     }
     candidates.sort_unstable();
-    for instance in candidates {
+    for (_, instance) in candidates.into_iter().rev() {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             break;

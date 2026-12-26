@@ -270,7 +270,7 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         // Even a failed assertion after keep must release the detached helper.
         if let Some(path) = self.control.as_ref().filter(|path| path.exists()) {
-            for screen in [WORK, "second"] {
+            for screen in [WORK, "second", "private"] {
                 let _ = self
                     .command(&["close-screen", "--screen", screen])
                     .env("SPLITTY_SOCK", path)
@@ -500,19 +500,81 @@ async fn crash(owner: &Owner) {
 }
 
 #[tokio::test]
-async fn launcher_death_without_a_keep_releases_private_shells_offline() {
+async fn private_shells_wait_for_another_launch_after_a_crash_and_end_with_a_quit() {
     if !splitty_core::pty::testing::pty_available() {
         return;
     }
     let mut sandbox = Sandbox::new();
     let (owner, mut client) = sandbox.start().await;
+    let instance = client.ready().instance.clone();
     let private = sandbox.create(&mut client, "private").await;
+    let layout = request(&mut client, "mux.screen", json!({"id":"private"})).await;
     crash(&owner).await;
+    drop(client);
+
+    let second = sandbox.launch(&["desktop-handoff", "open"]).await.unwrap();
+    let mut resumed = connect(&second).await;
+    assert_eq!(resumed.ready().instance, instance);
+    let restored = request(&mut resumed, "mux.screen", json!({"id":"private"})).await;
+    assert_eq!(restored, layout);
+    let control = sandbox.control.as_ref().unwrap();
+    let identity = format!("{} {}", private.pid, control.display());
+    assert_eq!(
+        sandbox.run(&mut resumed, &private.session, IDENTITY).await,
+        identity
+    );
+    assert!(!sandbox.config.join("daemon.json").exists());
+    resumed.finish().await.unwrap();
+    timeout(LIMIT, second.quit()).await.unwrap().unwrap();
     wait("private shell and control socket to end", || {
-        !private.alive() && !sandbox.control.as_ref().unwrap().exists()
+        !private.alive() && !control.exists()
     })
     .await;
-    assert!(!sandbox.config.join("daemon.json").exists());
+}
+
+#[tokio::test]
+async fn a_launch_takes_the_desktop_first_that_was_lost_last() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let mut desktops = Vec::new();
+    for _ in 0..2 {
+        let owner = sandbox.launch(&["desktop-handoff", "start"]).await.unwrap();
+        let client = connect(&owner).await;
+        desktops.push((client.ready().instance.clone(), owner, client));
+    }
+    // By identity the one that was left would come first.
+    desktops.sort_by(|a, b| a.0.cmp(&b.0));
+    let (lost, lost_owner, mut lost_client) = desktops.pop().unwrap();
+    let (left, left_owner, mut left_client) = desktops.pop().unwrap();
+    let control = |instance: &str| Some(sandbox.config.join("run/d").join(instance).join("c"));
+    let (left_control, lost_control) = (control(&left), control(&lost));
+    sandbox.control = left_control;
+    let kept = sandbox.create(&mut left_client, WORK).await;
+    sandbox.handoff(&mut left_client, &kept, "keep").await;
+    left_client.finish().await.unwrap();
+    left_owner.quit().await.unwrap();
+    sandbox.control = lost_control;
+    let private = sandbox.create(&mut lost_client, "private").await;
+    crash(&lost_owner).await;
+    drop(lost_client);
+
+    for instance in [&lost, &left] {
+        let owner = sandbox.launch(&["desktop-handoff", "open"]).await.unwrap();
+        let client = connect(&owner).await;
+        assert_eq!(&client.ready().instance, instance);
+        desktops.push((instance.clone(), owner, client));
+    }
+    assert!(private.alive() && kept.alive());
+    for (_, owner, mut client) in desktops {
+        if client.ready().instance == left {
+            sandbox.handoff(&mut client, &kept, "take").await;
+        }
+        client.finish().await.unwrap();
+        owner.quit().await.unwrap();
+    }
+    wait("both desktops to end", || !private.alive() && !kept.alive()).await;
 }
 
 #[tokio::test]
@@ -573,7 +635,7 @@ async fn keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_take
 
     crash(&first).await;
     drop(client);
-    wait("private shell shutdown", || !private.alive()).await;
+    sandbox.attach(&instance, &private, false).await;
     sandbox.assert_work(&instance, &shells);
     sandbox.cli(&["daemon", "stop"]);
     let state: Value =
@@ -599,8 +661,9 @@ async fn keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_take
     assert_eq!(resumed.ready().instance, instance);
     assert_eq!(
         request(&mut resumed, "mux.status", json!({})).await["screens"],
-        1
+        2
     );
+    assert!(private.alive());
     timeout(LIMIT, assert_snapshot(&second, &shells[0]))
         .await
         .expect("restored desktop snapshot");
@@ -628,18 +691,17 @@ async fn keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_take
         )
         .await;
     let screens: Value = serde_json::from_str(&screens).unwrap();
-    assert_eq!(screens.as_array().unwrap().len(), 1);
-    assert_eq!(screens[0]["id"], WORK);
+    let ids: Vec<_> = screens.as_array().unwrap().iter().collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.iter().any(|screen| screen["id"] == WORK));
     sandbox.handoff(&mut resumed, &shells[0], "take").await;
     assert_eq!(sandbox.list(), json!([]));
     sandbox.attach(&instance, &shells[0], false).await;
     resumed.finish().await.unwrap();
-    timeout(LIMIT, second.close_result())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(LIMIT, second.quit()).await.unwrap().unwrap();
     wait("returned shells and helper control socket to end", || {
-        shells.iter().all(|s| !s.alive()) && !sandbox.control.as_ref().unwrap().exists()
+        let mut shells = shells.iter().chain([&private]);
+        shells.all(|s| !s.alive()) && !sandbox.control.as_ref().unwrap().exists()
     })
     .await;
     assert!(
@@ -669,7 +731,7 @@ async fn graceful_quit_retains_work_until_the_last_screen_is_explicitly_closed()
     assert!(!sandbox.config.join("daemon.json").exists());
     sandbox.handoff(&mut client, &shell, "keep").await;
     client.finish().await.unwrap();
-    timeout(LIMIT, owner.close_result()).await.unwrap().unwrap();
+    timeout(LIMIT, owner.quit()).await.unwrap().unwrap();
     wait("private shell on orderly exit", || !private.alive()).await;
     let rejected = sandbox
         .command(&["handoff", "take", "--screen", WORK])
@@ -755,7 +817,7 @@ async fn local_desktop_menu_and_cli_share_one_decision_and_reject_stale_targets(
     );
     assert_eq!(sandbox.list(), json!([]));
     client.finish().await.unwrap();
-    owner.close_result().await.unwrap();
+    owner.quit().await.unwrap();
     wait("returned menu shell to exit", || !shell.alive()).await;
 }
 
@@ -813,7 +875,7 @@ while read -r line; do printf '%s\n' "$line"; done
     let private = sandbox.create(&mut client, "private").await;
     sandbox.handoff(&mut client, &shell, "keep").await;
     client.finish().await.unwrap();
-    owner.close_result().await.unwrap();
+    owner.quit().await.unwrap();
     wait("desktop departure", || !private.alive()).await;
     fs::write(sandbox.home.path().join("owner-gone"), b"").unwrap();
     wait("unattended agent output", || {
@@ -839,7 +901,7 @@ while read -r line; do printf '%s\n' "$line"; done
     let change = json!({"body":{"screen":WORK,"keep":false,"revision":restored["revision"],"session":session}});
     request(&mut resumed, "desktopHandoff.update", change).await;
     resumed.finish().await.unwrap();
-    second.close_result().await.unwrap();
+    second.quit().await.unwrap();
     wait("returned agent and helper exit", || {
         !sandbox.control.as_ref().unwrap().exists()
     })
@@ -874,11 +936,11 @@ async fn ordinary_start_reclaims_the_whole_desktop_once_without_a_daemon() {
         0
     );
     independent.finish().await.unwrap();
-    other.close_result().await.unwrap();
+    other.quit().await.unwrap();
 
     sandbox.cli(&["daemon", "stop"]);
     client.finish().await.unwrap();
-    owner.close_result().await.unwrap();
+    owner.quit().await.unwrap();
     wait("private pane shutdown", || !private.alive()).await;
     // A previous crash may leave an unresponsive or dead socket first.
     let dir = sandbox.config.join("run/d").join("0".repeat(32));
@@ -926,8 +988,8 @@ async fn ordinary_start_reclaims_the_whole_desktop_once_without_a_daemon() {
     assert!(!sandbox.config.join("daemon.json").exists());
     left.finish().await.unwrap();
     right.finish().await.unwrap();
-    a.close_result().await.unwrap();
-    b.close_result().await.unwrap();
+    a.quit().await.unwrap();
+    b.quit().await.unwrap();
     wait("ordinary closure after return", || {
         !first.alive() && !second.alive()
     })

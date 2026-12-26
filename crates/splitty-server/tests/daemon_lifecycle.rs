@@ -2522,7 +2522,7 @@ esac
         drop(message);
         connection.finish().await.unwrap();
     }
-    owner.close_result().await.unwrap();
+    owner.quit().await.unwrap();
     assert!(!root.join("unexpected").exists(), "unexpected SSH command");
     let after = host.json(&["remote-handshake", "--json"]);
     assert_eq!(after["daemon"]["instance"], handshake["daemon"]["instance"]);

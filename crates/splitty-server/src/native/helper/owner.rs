@@ -57,6 +57,26 @@ impl Stream {
     }
 }
 
+/// An app that is gone. What it had open is closed, but may take a moment to
+/// end, as the connection to a host that does not answer.
+pub(super) struct Gone {
+    /// Whether the app has said that it quits.
+    pub quits: bool,
+    result: io::Result<()>,
+    streams: JoinSet<(u32, io::Result<()>)>,
+}
+impl Gone {
+    /// Joins what the app had open. How its connection has ended.
+    pub async fn finish(mut self) -> io::Result<()> {
+        let ended = async { while self.streams.join_next().await.is_some() {} };
+        let ended = tokio::time::timeout(wire::HANDSHAKE_TIMEOUT, ended).await;
+        if ended.is_err() {
+            self.streams.shutdown().await;
+        }
+        self.result
+    }
+}
+
 pub async fn embedded<R, W>(
     mut read: R,
     mut write: W,
@@ -82,19 +102,24 @@ where
     );
     #[cfg(unix)]
     let control = crate::control::spawn_at(runtime.state.clone(), control_path);
-    let result = negotiated(read, write, context, runtime.state.clone(), shutdown, None).await;
+    let gone = negotiated(read, write, context, runtime.state.clone(), shutdown, None).await;
+    let result = match gone {
+        Ok(gone) => gone.finish().await,
+        Err(error) => Err(error),
+    };
     let cleanup = runtime.close().await;
     #[cfg(unix)]
     control.shutdown();
     cleanup.and(result)
 }
 
+/// Serves an app until it is gone.
 #[cfg(unix)]
 pub(super) async fn attach_desktop(
     stream: tokio::net::UnixStream,
     state: Arc<crate::service::State>,
     active: tokio::sync::oneshot::Sender<()>,
-) -> io::Result<()> {
+) -> io::Result<Gone> {
     let admission = admission::Admission::global();
     let _carrier = admission.carrier().map_err(native::busy)?;
     let context = queue::Context::default().local();
@@ -118,7 +143,7 @@ async fn negotiated(
     state: Arc<crate::service::State>,
     shutdown: impl std::future::Future<Output = ()>,
     active: Option<tokio::sync::oneshot::Sender<()>>,
-) -> io::Result<()> {
+) -> io::Result<Gone> {
     let ready = wire::Ready {
         generation: 1,
         instance: state.instance.clone(),
@@ -134,14 +159,14 @@ async fn negotiated(
     if let Some(active) = active {
         let _ = active.send(());
     }
-    serve(peer, state, shutdown).await
+    Ok(serve(peer, state, shutdown).await)
 }
 
 async fn serve(
     mut peer: Peer,
     state: Arc<crate::service::State>,
     shutdown: impl std::future::Future<Output = ()>,
-) -> io::Result<()> {
+) -> Gone {
     let mut streams = HashMap::<u32, Stream>::new();
     let mut tasks = JoinSet::new();
     let domain = admission::Domain::new();
@@ -262,20 +287,17 @@ async fn serve(
         }
         Ok(())
     }.await;
+    let last_word = peer.closed_reason();
+    let quits = last_word.is_some_and(|word| word.code == wire::CloseCode::Closed);
     for stream in streams.values() {
         stream.close();
     }
     peer.shutdown().await;
-    if tokio::time::timeout(wire::HANDSHAKE_TIMEOUT, async {
-        while tasks.join_next().await.is_some() {}
-    })
-    .await
-    .is_err()
-    {
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
+    Gone {
+        quits,
+        result,
+        streams: tasks,
     }
-    result
 }
 
 async fn relay_stream(
@@ -322,6 +344,26 @@ async fn relay_stream(
     result
 }
 
+/// The application's end of a connection.
+#[cfg(all(test, unix))]
+pub(super) async fn test_application(io: impl AsyncRead + AsyncWrite + Send + 'static) -> Peer {
+    let context = queue::Context::default().local();
+    let (mut read, mut write) = tokio::io::split(io);
+    negotiation::client(&mut read, &mut write, &context.budget)
+        .await
+        .unwrap();
+    let expected = negotiation::Expected {
+        instance: None,
+        purpose: &wire::Purpose::Owner,
+        mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
+        preparation: wire::HANDSHAKE_TIMEOUT,
+    };
+    let ready = negotiation::accept(&mut read, &mut write, &context.budget, expected, |_| {})
+        .await
+        .unwrap();
+    Peer::start(read, write, &ready, context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,9 +404,9 @@ mod tests {
                 }
             }
         }
-        let expected = |purpose| negotiation::Expected {
+        let expected = negotiation::Expected {
             instance: None,
-            purpose,
+            purpose: &wire::Purpose::Direct,
             mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
             preparation: wire::HANDSHAKE_TIMEOUT,
         };
@@ -387,21 +429,7 @@ mod tests {
         let serving = tokio::spawn(attach_desktop(service, runtime.state.clone(), active));
 
         // The app's end: the carrier, and one stream of the service in it.
-        let context = queue::Context::default().local();
-        let (mut read, mut write) = tokio::io::split(app);
-        negotiation::client(&mut read, &mut write, &context.budget)
-            .await
-            .unwrap();
-        let ready = negotiation::accept(
-            &mut read,
-            &mut write,
-            &context.budget,
-            expected(&wire::Purpose::Owner),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        let mut carrier = Peer::start(read, write, &ready, context);
+        let mut carrier = test_application(app).await;
         carrier
             .sender
             .json(Kind::Text, &serde_json::json!({"type": "open", "id": 1}))
@@ -427,15 +455,9 @@ mod tests {
         negotiation::client(&mut read, &mut write, &context.budget)
             .await
             .unwrap();
-        let ready = negotiation::accept(
-            &mut read,
-            &mut write,
-            &context.budget,
-            expected(&wire::Purpose::Direct),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        let ready = negotiation::accept(&mut read, &mut write, &context.budget, expected, |_| {})
+            .await
+            .unwrap();
         let mut client = Peer::start(read, write, &ready, context);
         let welcome = client.recv().await.expect("welcome");
         assert_eq!(welcome.frame.kind, Kind::Text);

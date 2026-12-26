@@ -183,6 +183,21 @@ impl Owner {
             None => Err(io::Error::other("owned helper cleanup was not observed")),
         }
     }
+    /// The same because the app quits. The helper hears of that first, since it
+    /// waits for another app where this one is merely gone.
+    pub async fn quit(&self) -> io::Result<()> {
+        let word = wire::Closed {
+            code: wire::CloseCode::Closed,
+            message: "The application has quit".into(),
+            retryable: false,
+        };
+        // Closing drops what has not been written.
+        let word = self.sender.control(Kind::Closed, &word);
+        if let Ok(written) = word.and_then(|()| self.sender.flush()) {
+            let _ = tokio::time::timeout(wire::HANDSHAKE_TIMEOUT, written).await;
+        }
+        self.close_result().await
+    }
     pub async fn open_context(
         &self,
         target: Option<SshTarget>,
@@ -951,6 +966,59 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+    /// Only a helper that hears it ends what the user does not keep.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_helper_hears_of_a_quit_before_the_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let heard = directory.path().join("heard");
+        let ready = wire::Ready {
+            generation: 1,
+            instance: "a".repeat(32),
+            mux_protocol: 1,
+            purpose: wire::Purpose::Owner,
+            limits: wire::Limits::default(),
+        };
+        for quits in [true, false] {
+            let mut command = Command::new("python3");
+            command
+                .args(["-u", "-c", include_str!("../tests/native_bridge.py")])
+                .arg(serde_json::to_string(&ready).unwrap())
+                .arg("__LAST_WORDS__")
+                .arg(&heard);
+            let owner = Owner::spawn(command, 1).await.unwrap();
+            if quits {
+                owner.quit().await.unwrap();
+            } else {
+                owner.close_result().await.unwrap();
+            }
+            let words = std::fs::read(&heard).unwrap();
+            let words: Vec<wire::Closed> = serde_json::from_slice(&words).unwrap();
+            let codes: Vec<_> = words.into_iter().map(|word| word.code).collect();
+            let expected = quits.then_some(wire::CloseCode::Closed);
+            assert_eq!(codes, Vec::from_iter(expected));
+        }
+    }
+    /// The helper stands still and reads nothing more.
+    #[tokio::test(start_paused = true)]
+    async fn a_quit_does_not_wait_for_a_helper_that_stands_still() {
+        let ready = wire::Ready {
+            generation: 1,
+            instance: "a".repeat(32),
+            mux_protocol: 1,
+            purpose: wire::Purpose::Owner,
+            limits: wire::Limits::default(),
+        };
+        let (io, _unread) = tokio::io::duplex(16);
+        let (read, write) = tokio::io::split(io);
+        let physical = Peer::start(read, write, &ready, queue::Context::default().local());
+        let owner = owner(&physical);
+        let started = tokio::time::Instant::now();
+        owner.quit().await.unwrap();
+        assert_eq!(started.elapsed(), wire::HANDSHAKE_TIMEOUT);
+        assert!(owner.is_closed());
+        physical.shutdown().await;
     }
     #[tokio::test]
     async fn byte_exact_chunks_wait_for_receipts_and_cancellation_is_independent() {

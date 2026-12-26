@@ -382,7 +382,7 @@ impl OwnedService {
                 result = &mut opening => {
                     let owner = result?;
                     if stop.load(Ordering::Acquire) {
-                        owner.close_result().await?;
+                        owner.quit().await?;
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "workspace startup cancelled"));
                     }
                     return Ok(Self::Owned { owner, handoff });
@@ -465,12 +465,46 @@ impl OwnedService {
             owner.end_soon();
         }
     }
+    /// The app quits, and what the user does not keep ends.
+    pub async fn quit(self) -> io::Result<()> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            Self::Embedded(service) => service.close().await,
+            Self::Owned { owner, .. } => owner.quit().await,
+        }
+    }
+    /// Only the connection ends. A helper that is still there waits for
+    /// another app, with all it has.
     pub async fn close(self) -> io::Result<()> {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.close().await,
             Self::Owned { owner, .. } => owner.close_result().await,
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+impl OwnedService {
+    /// Whose helper is a script. That writes to `heard` which closing frames
+    /// have come before the end of its input.
+    pub(crate) async fn with_last_words(heard: &std::path::Path) -> Self {
+        let ready = wire::Ready {
+            generation: 1,
+            instance: "a".repeat(32),
+            mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
+            purpose: wire::Purpose::Owner,
+            limits: wire::Limits::default(),
+        };
+        let script = include_str!("../../splitty-remote/tests/native_bridge.py");
+        let mut command = tokio::process::Command::new("python3");
+        command
+            .args(["-u", "-c", script])
+            .arg(serde_json::to_string(&ready).unwrap())
+            .arg("__LAST_WORDS__")
+            .arg(heard);
+        let stop = AtomicBool::new(false);
+        Self::start_owner(command, true, &stop).await.unwrap()
     }
 }
 

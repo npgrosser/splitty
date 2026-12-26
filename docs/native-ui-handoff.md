@@ -232,8 +232,10 @@ shows and says so with the sign of a host that is away
 (`workspace/host_sign.rs`). The button there starts the application again
 (`workspace/restart.rs`, `startup::start_again`): the same file and options
 without `--resume-desktop`, on macOS through `open -n` for a bundle. The old
-instance ends once the new one runs. The provisional choices are RSL-1 to
-RSL-3.
+instance ends once the new one runs. Where only the connection to the helper
+broke, the helper waits for that with all of its Screens
+(`docs/desktop-handoff.md`). The provisional choices are RSL-1 to RSL-3 and
+DWC-1 to DWC-3.
 
 The page is drawn in the appearance the last window applied. The settings
 live with the local service, on Windows inside the WSL distribution, so the

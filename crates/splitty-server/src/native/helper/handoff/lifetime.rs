@@ -11,13 +11,23 @@ use splitty_core::{
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::task::JoinSet;
+use tokio::{task::JoinSet, time::Instant};
+
+/// How long everything goes on after an application is gone that has not quit.
+const WAIT: Duration = Duration::from_secs(120);
+/// How long another one has to stay for its loss to start that time anew. A
+/// Screen may be what brings each of them down.
+const STAY: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Lifetime {
     held: HashSet<ScreenId>,
+    /// Nobody comes back to what is not held.
     detached: bool,
+    /// Until when an application that was lost may come back to everything.
+    waits_until: Option<Instant>,
     attached: HashMap<SessionId, ScreenId>,
 }
 
@@ -100,6 +110,17 @@ impl Lifetime {
         }
         self.held.retain(|id| new.screens.contains_key(id));
         Ok(())
+    }
+
+    /// An application is gone after it was connected for the time `stayed`, or
+    /// before it was at all.
+    fn lose(&mut self, stayed: Option<Duration>, quits: bool, until: Instant) {
+        self.waits_until = match (self.waits_until, stayed) {
+            _ if quits => None,
+            (Some(first), Some(stayed)) if stayed < STAY => Some(first),
+            (_, Some(_)) => Some(until),
+            (first, None) => first,
+        };
     }
 
     fn contains(&self, ws: &WorkspaceState, session: &SessionId) -> Option<ScreenId> {
@@ -188,7 +209,8 @@ impl Lifetime {
                 self.attached.insert(session, screen);
             }
             Request::Resume { instance: target }
-                if target == instance && self.detached && !self.held.is_empty() => {}
+                if target == instance
+                    && (self.waits_until.is_some() || self.detached && !self.held.is_empty()) => {}
             _ => {
                 return Err(invalid(
                     "desktop identity or owner state does not allow this operation",
@@ -199,7 +221,16 @@ impl Lifetime {
     }
 }
 
+/// Ends what is not held. A desktop that holds nothing ends as a whole.
 async fn depart(state: &Arc<State>, policy: &Mutex<Lifetime>) -> io::Result<()> {
+    {
+        let mut policy = policy.lock().unwrap();
+        policy.detached = true;
+        policy.waits_until = None;
+        if policy.held.is_empty() {
+            return Ok(());
+        }
+    }
     state.client_state.jobs.shutdown().await;
     let private: Vec<_> = state.mux_store.inspect(|ws| {
         let guard = policy.lock().unwrap();
@@ -253,7 +284,7 @@ pub(super) async fn run(first: UnixStream) -> io::Result<()> {
     state
         .mux_store
         .set_transition_guard(move |old, new| guard.lock().unwrap().transition(old, new));
-    let result = serve(first, bound.listener, state, policy).await;
+    let result = serve(first, bound.listener, state, policy, WAIT).await;
     let cleanup = runtime.close().await;
     control.shutdown();
     bound.guard.release_ephemeral();
@@ -261,17 +292,31 @@ pub(super) async fn run(first: UnixStream) -> io::Result<()> {
     result.and(cleanup)
 }
 
+/// The next launch asks the desktop first whose application was lost last.
+fn mark_loss(instance: &str) {
+    let marked = directory(instance)
+        .and_then(std::fs::File::open)
+        .and_then(|directory| directory.set_modified(std::time::SystemTime::now()));
+    if let Err(error) = marked {
+        tracing::warn!(%error, "the time of a loss could not be marked");
+    }
+}
+
 async fn serve(
     first: UnixStream,
     listener: tokio::net::UnixListener,
     state: Arc<State>,
     policy: Arc<Mutex<Lifetime>>,
+    wait: Duration,
 ) -> io::Result<()> {
     let mut retry = None;
     let mut requests = JoinSet::new();
     let mut attachments = JoinSet::new();
     let mut responses = JoinSet::new();
     let mut owners = JoinSet::new();
+    // What applications had open that are gone. The next one does not wait
+    // for its end.
+    let mut leaving = JoinSet::new();
     let (signal, mut started) = tokio::sync::oneshot::channel();
     owners.spawn(super::super::owner::attach_desktop(
         first,
@@ -279,26 +324,41 @@ async fn serve(
         signal,
     ));
     let mut changes = state.mux_store.changes();
-    let mut active = false;
+    // Since when an application is connected.
+    let mut active = None::<Instant>;
     let mut negotiating = true;
     loop {
-        if owners.is_empty() && policy.lock().unwrap().held.is_empty() {
+        let (waits_until, holds) = state.mux_store.inspect(|ws| {
+            let policy = policy.lock().unwrap();
+            // Without a Screen there is nothing to come back to.
+            let waits_until = policy.waits_until.filter(|_| !ws.screens.is_empty());
+            (waits_until, !policy.held.is_empty())
+        });
+        if owners.is_empty() && waits_until.is_none() && !holds {
             break;
         }
         tokio::select! { biased;
-            Some(_) = owners.join_next() => {
-                active = false;
+            Some(gone) = owners.join_next() => {
                 negotiating = false;
-                policy.lock().unwrap().detached = true;
-                if policy.lock().unwrap().held.is_empty() { break }
-                depart(&state, &policy).await?;
+                let stayed = active.take().map(|since| since.elapsed());
+                let quits = matches!(&gone, Ok(Ok(gone)) if gone.quits);
+                if let Ok(Ok(gone)) = gone {
+                    leaving.spawn(gone.finish());
+                }
+                policy.lock().unwrap().lose(stayed, quits, Instant::now() + wait);
+                if policy.lock().unwrap().waits_until.is_some() {
+                    mark_loss(&state.instance);
+                } else {
+                    depart(&state, &policy).await?;
+                }
             }
+            Some(_) = leaving.join_next() => {}
             ready = &mut started, if negotiating => {
                 negotiating = false;
                 if ready.is_ok() {
                     policy.lock().unwrap().detached = false;
                     state.client_state.jobs.resume_desktop();
-                    active = true;
+                    active = Some(Instant::now());
                 }
             }
             Some(done) = attachments.join_next() => {
@@ -307,7 +367,7 @@ async fn serve(
             Some(_) = responses.join_next() => {}
             Some(parsed) = requests.join_next() => {
                 let Ok(Ok((mut stream, request))) = parsed else { continue };
-                let reply = decide(&state, &policy, &request, active);
+                let reply = decide(&state, &policy, &request, active.is_some());
                 match request {
                     Request::Resume { .. } if reply.is_ok() && owners.is_empty() => {
                         let (signal, ready) = tokio::sync::oneshot::channel();
@@ -333,9 +393,16 @@ async fn serve(
             stream = accept(&listener, &mut retry), if requests.len() + responses.len() + attachments.len() < 64 => {
                 requests.spawn(broker::receive(stream));
             }
+            // After the claims, so that one that has come in time counts.
+            () = tokio::time::sleep_until(waits_until.unwrap_or_else(Instant::now)),
+                if owners.is_empty() && waits_until.is_some() =>
+            {
+                depart(&state, &policy).await?;
+            }
             _ = changes.changed() => {}
         }
     }
+    while leaving.join_next().await.is_some() {}
     attachments.shutdown().await;
     Ok(())
 }
@@ -399,6 +466,10 @@ async fn attach_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::{
+        testing::{ForwardGate, ScriptedHost},
+        Hub,
+    };
     use splitty_core::{
         ids::PaneId,
         mux::{Axis, Op, ScreenOp, Store},
@@ -521,5 +592,223 @@ mod tests {
         lifetime.lock().unwrap().detached = false;
         store.dispatch(new_screen()).unwrap();
         assert!(lifetime.lock().unwrap().held.is_empty());
+    }
+    #[test]
+    fn the_first_loss_counts_until_an_application_has_stayed() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let (short, long) = (Some(Duration::from_secs(9)), Some(STAY));
+        let mut policy = Lifetime::default();
+        // The first one never got through to the desktop.
+        policy.lose(None, false, at(1));
+        assert_eq!(policy.waits_until, None);
+        policy.lose(short, false, at(2));
+        assert_eq!(policy.waits_until, Some(at(2)));
+        for stayed in [short, None] {
+            policy.lose(stayed, false, at(3));
+            assert_eq!(policy.waits_until, Some(at(2)));
+        }
+        policy.lose(long, false, at(4));
+        assert_eq!(policy.waits_until, Some(at(4)));
+        policy.lose(short, true, at(5));
+        assert_eq!(policy.waits_until, None);
+    }
+
+    struct Helper {
+        state: Arc<State>,
+        runtime: crate::service::runtime::Runtime,
+        serving: tokio::task::JoinHandle<io::Result<()>>,
+        directory: tempfile::TempDir,
+    }
+    impl Helper {
+        /// With an application, that has opened `screens` and holds "held".
+        async fn start(screens: &[&str], wait: Duration) -> (Self, splitty_transport::peer::Peer) {
+            let directory = tempfile::tempdir().unwrap();
+            let host = ScriptedHost::new(directory.path());
+            Self::with_host(host, directory, screens, wait).await
+        }
+        async fn with_host(
+            host: ScriptedHost,
+            directory: tempfile::TempDir,
+            screens: &[&str],
+            wait: Duration,
+        ) -> (Self, splitty_transport::peer::Peer) {
+            let mut runtime = crate::service::runtime::build(
+                "embedded",
+                None,
+                Arc::new(LocalTerminals),
+                &directory.path().join("c"),
+            );
+            let hub = Hub::new(Box::new(host), directory.path().join("config"), None);
+            Arc::make_mut(&mut runtime.state).hub = Arc::new(hub);
+            let state = runtime.state.clone();
+            let policy = Arc::new(Mutex::new(Lifetime::default()));
+            let guard = policy.clone();
+            state
+                .mux_store
+                .set_transition_guard(move |old, new| guard.lock().unwrap().transition(old, new));
+            let listener = tokio::net::UnixListener::bind(directory.path().join("s")).unwrap();
+            let (application, end) = UnixStream::pair().unwrap();
+            let served = serve(end, listener, state.clone(), policy.clone(), wait);
+            let serving = tokio::spawn(served);
+            let application = super::super::super::owner::test_application(application).await;
+            let helper = Self {
+                state,
+                runtime,
+                serving,
+                directory,
+            };
+            for screen in screens {
+                assert_eq!(helper.open(screen).await, 200);
+            }
+            if screens.contains(&"held") {
+                policy.lock().unwrap().held.insert("held".into());
+            }
+            (helper, application)
+        }
+        async fn open(&self, screen: &str) -> u16 {
+            let op = serde_json::json!({"screenId":screen,"op":{
+                "type":"create_screen","screenId":screen,"newPaneId":screen
+            }});
+            let op = serde_json::from_value(op).unwrap();
+            operations::post_mux_op(&self.state, op).await.status
+        }
+        fn screens(&self) -> Vec<String> {
+            let mut screens: Vec<_> = self.state.mux_store.inspect(|ws| {
+                let screens = ws.screens.keys();
+                screens.map(ToString::to_string).collect()
+            });
+            screens.sort();
+            screens
+        }
+        async fn become_only(&self, screens: &[&str]) {
+            let changed = async {
+                while self.screens() != screens {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let changed = tokio::time::timeout(Duration::from_secs(20), changed).await;
+            changed.unwrap_or_else(|_| panic!("{:?} are left", self.screens()));
+        }
+        /// As soon as the end of the one before has arrived.
+        async fn take_over_soon(&self) -> splitty_transport::peer::Peer {
+            let started = Instant::now();
+            loop {
+                match self.take_over().await {
+                    Ok(application) => return application,
+                    Err(error) if started.elapsed() > Duration::from_secs(2) => panic!("{error}"),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        }
+        async fn take_over(&self) -> io::Result<splitty_transport::peer::Peer> {
+            let stream = UnixStream::connect(self.directory.path().join("s")).await?;
+            let claim = Request::Resume {
+                instance: self.state.instance.clone(),
+            };
+            let (stream, _) = broker::exchange(stream, &claim).await?;
+            Ok(super::super::super::owner::test_application(stream).await)
+        }
+        async fn end(self) {
+            let served = tokio::time::timeout(Duration::from_secs(20), self.serving).await;
+            served.expect("a helper that ends").unwrap().unwrap();
+            self.runtime.close().await.unwrap();
+        }
+    }
+    async fn quit(application: splitty_transport::peer::Peer) {
+        use splitty_transport::wire;
+        let word = wire::Closed {
+            code: wire::CloseCode::Closed,
+            message: String::new(),
+            retryable: false,
+        };
+        let sender = &application.sender;
+        sender.control(wire::Kind::Closed, &word).unwrap();
+        let _ = sender.flush().unwrap().await;
+        application.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn everything_goes_on_until_another_application_comes_and_quits() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let hour = Duration::from_secs(3600);
+        let (helper, application) = Helper::start(&["held", "private"], hour).await;
+        assert!(helper.take_over().await.is_err(), "there is one already");
+        application.shutdown().await;
+        let application = helper.take_over_soon().await;
+        assert_eq!(helper.screens(), ["held", "private"]);
+        application.shutdown().await;
+        // Nobody is there, and a program in a terminal does not notice.
+        assert_eq!(helper.open("another").await, 200);
+        let application = helper.take_over_soon().await;
+        assert_eq!(helper.screens(), ["another", "held", "private"]);
+        quit(application).await;
+        helper.become_only(&["held"]).await;
+        assert_ne!(helper.open("late").await, 200);
+        let close = serde_json::json!({"screenId":"held","op":{"type":"close_screen"}});
+        let close = serde_json::from_value(close).unwrap();
+        operations::post_mux_op(&helper.state, close).await;
+        helper.end().await;
+    }
+
+    /// A host that does not answer holds up the end of its connection. The
+    /// next application is there before that.
+    #[tokio::test]
+    async fn what_the_lost_application_had_open_keeps_nobody_away() {
+        use splitty_transport::{codec, wire};
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (reached, held_up) = (Arc::default(), Arc::<ForwardGate>::default());
+        let directory = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(directory.path())
+            .with_preparation_gate(Arc::<ForwardGate>::clone(&reached))
+            .with_preparation_cleanup(held_up.clone());
+        let hour = Duration::from_secs(3600);
+        let (helper, application) = Helper::with_host(host, directory, &["private"], hour).await;
+        let open = serde_json::json!({"type":"open","id":1,"target":"vm"});
+        application.sender.json(wire::Kind::Text, &open).unwrap();
+        let mut greeting = [&1_u32.to_be_bytes()[..], wire::MAGIC].concat();
+        let hello = wire::Hello {
+            transport_version: wire::VERSION,
+        };
+        let hello = codec::Frame::json(wire::Kind::Hello, &hello).unwrap();
+        codec::write(&mut greeting, &hello).await.unwrap();
+        let sender = &application.sender;
+        sender.data(wire::Kind::Binary, &greeting).unwrap();
+        reached.entered().await;
+        application.shutdown().await;
+        held_up.entered().await;
+        let application = helper.take_over_soon().await;
+        assert_eq!(helper.screens(), ["private"]);
+        held_up.release();
+        quit(application).await;
+        helper.end().await;
+    }
+
+    #[tokio::test]
+    async fn what_is_not_held_ends_when_nobody_comes() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let moment = Duration::from_millis(50);
+        let (helper, application) = Helper::start(&["held", "private"], moment).await;
+        application.shutdown().await;
+        helper.become_only(&["held"]).await;
+        quit(helper.take_over().await.unwrap()).await;
+        assert_eq!(helper.screens(), ["held"]);
+        helper.serving.abort();
+        helper.runtime.close().await.unwrap();
+
+        let (helper, application) = Helper::start(&["private"], moment).await;
+        application.shutdown().await;
+        helper.end().await;
+        // There is nothing to come back to.
+        let hour = Duration::from_secs(3600);
+        let (helper, application) = Helper::start(&[], hour).await;
+        application.shutdown().await;
+        helper.end().await;
     }
 }

@@ -21,9 +21,10 @@ Use a matching CLI and daemon in the same Linux, WSL or macOS account and privat
 
 - Only complete Screens of ordinary running terminals qualify. Choose **End on Quit…** before adding panes, moving sessions across the Screen boundary or opening viewers and managed jobs.
 - Retention lasts while the private helper runs. Stopping that helper, shutting down WSL or rebooting the machine ends its processes. The daemon can restart independently. Its saved workspace cannot recreate a kept desktop terminal.
-- When the service ends while Splitty is open, for example because WSL was shut down, the window says so and keeps what it shows. **Restart Splitty** there starts the application again like an ordinary launch. Kept Screens return with it if only the application lost its helper, and not if the helper itself has ended.
+- After a crash of Splitty all local Screens go on for two minutes, kept or not. Open Splitty again in that time and they return with their processes. After that, only kept Screens are left. A desktop that brings Splitty down again and again is gone after two minutes, and the next start has a fresh workspace.
+- When the service ends while Splitty is open, for example because WSL was shut down, the window says so and keeps what it shows. **Restart Splitty** there starts the application again like an ordinary launch. If only the connection to the helper broke, the same two minutes count. If the helper itself has ended, its Screens are gone, also the kept ones.
 - A desktop that is still closing or slow to respond may be skipped. Retry after shutdown completes. For targeted recovery, choose **Copy Desktop ID** on a kept Screen or use the `instance` in `splitty handoff list`. After the original desktop closes, run `splitty-gpui --resume-desktop INSTANCE` with the same configuration. On Windows use `& "$env:LOCALAPPDATA\Splitty\Splitty.exe" --resume-desktop INSTANCE` in PowerShell with the default installation.
-- The old `--handoff` shortcut opens the ordinary desktop. A helper from a compatible earlier build can resume kept Screens. Already running older apps retain their original lifetime rules. End retention before downgrading.
+- The old `--handoff` shortcut opens the ordinary desktop. A helper from a compatible earlier build can resume kept Screens. It ends all others at once, also after a crash. Already running older apps retain their original lifetime rules. End retention before downgrading.
 
 ## Integration checks
 

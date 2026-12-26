@@ -1421,7 +1421,14 @@ async fn finish_owned_run(
     cleanup_complete: &AtomicBool,
     stop: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let cleanup = service.close().await;
+    // After a failure the windows offer to start again, so what is still there
+    // has to wait for that.
+    let quits = stop.load(Ordering::Acquire) || result.is_ok();
+    let cleanup = if quits {
+        service.quit().await
+    } else {
+        service.close().await
+    };
     if cleanup.is_ok() && prior_cleanup.is_ok() {
         cleanup_complete.store(true, Ordering::Release);
     }
@@ -3379,6 +3386,29 @@ mod close_tests {
             completed.load(Ordering::Acquire),
             "actual service.close completed before failure returned"
         );
+    }
+
+    /// After a failure the windows offer another start, which finds the
+    /// terminals only if the helper has waited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_an_app_that_quits_tells_its_helper_so() {
+        let failed = || Err(anyhow::anyhow!("the connection broke"));
+        for (result, stopped, quits) in [
+            (Ok(()), false, true),
+            (failed(), true, true),
+            (failed(), false, false),
+        ] {
+            let heard =
+                std::env::temp_dir().join(format!("splitty-heard-{}", uuid::Uuid::new_v4()));
+            let service = crate::owned_service::OwnedService::with_last_words(&heard).await;
+            let (completed, stop) = (AtomicBool::new(false), AtomicBool::new(stopped));
+            let ended = finish_owned_run(service, result, Ok(()), &completed, &stop).await;
+            assert_eq!(ended.is_ok(), quits);
+            let words = std::fs::read_to_string(&heard).unwrap();
+            assert_eq!(words.contains("closed"), quits, "{words}");
+            std::fs::remove_file(heard).unwrap();
+        }
     }
 
     #[tokio::test]
