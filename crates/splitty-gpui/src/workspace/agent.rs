@@ -709,6 +709,10 @@ pub(super) struct Panel {
     images: HashMap<String, Arc<gpui_kit::RenderImage>>,
     viewer: Option<crate::workspace::picture::Viewer>,
     picture_load: Option<gpui::Task<()>>,
+    /// The one in `viewer`, by where it comes from and its key.
+    open_picture: Option<(picture::Source, String)>,
+    /// The pictures of the chat in the last frame, in their order.
+    shown_pictures: RefCell<Vec<picture::Shown>>,
     picture_files: picture::Files,
     /// Records of messages from here.
     settled: HashSet<String>,
@@ -860,6 +864,8 @@ impl Panel {
             images: HashMap::new(),
             viewer: None,
             picture_load: None,
+            open_picture: None,
+            shown_pictures: RefCell::default(),
             picture_files: Default::default(),
             settled: HashSet::new(),
             doubtful: HashSet::new(),

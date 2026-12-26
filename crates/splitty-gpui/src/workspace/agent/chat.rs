@@ -584,8 +584,12 @@ impl Panel {
             .gap_2();
         for (index, (t, number, source)) in images.into_iter().enumerate() {
             let (width, height) = picture_size(t.width, t.height, several);
-            let (image, full) = (t.image.clone(), t.full);
             let expected = source.clone();
+            let shown = picture::Shown {
+                preview: t.clone(),
+                source,
+            };
+            self.shown_pictures.borrow_mut().push(shown.clone());
             pictures = pictures.child(
                 div()
                     .id(SharedString::from(format!("image-{id}-{index}-{}", t.key)))
@@ -622,7 +626,7 @@ impl Panel {
                         this.expect_picture(&expected, *rests, cx)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_picture(image.clone(), full, source.clone(), window, cx)
+                        this.open_picture(shown.clone(), window, cx)
                     })),
             );
         }
@@ -1051,6 +1055,7 @@ impl Panel {
         // A drag redraws the window with every move of the mouse and passes
         // over all caches. What is out of sight only has to keep its place.
         let still = !filtered && cx.has_active_drag();
+        let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
         let n = self.frame.entries.len();
@@ -1141,6 +1146,9 @@ impl Panel {
         list = list.children(under_way);
         if !filtered {
             self.rows.replace(shown);
+        }
+        if still {
+            self.shown_pictures.replace(shown_before);
         }
         text::History {
             mode,
@@ -1538,8 +1546,8 @@ impl Panel {
                         let Some(preview) = photo.map(|(_, p)| p.preview.clone()) else {
                             return;
                         };
-                        let source = picture::Source::Draft(preview.key);
-                        panel.open_picture(preview.image, preview.full, source, window, cx);
+                        let source = picture::Source::Draft(preview.key.clone());
+                        panel.open_picture(picture::Shown { preview, source }, window, cx);
                     });
                 };
             let photos = self.draft_images();
@@ -1633,9 +1641,10 @@ impl Panel {
                         let mut strip = row().gap_2().flex_wrap();
                         for (number, photo) in &photos {
                             let key = photo.preview.key.clone();
-                            let image = photo.preview.image.clone();
-                            let full = photo.preview.full;
-                            let source = picture::Source::Draft(key.clone());
+                            let shown = picture::Shown {
+                                preview: photo.preview.clone(),
+                                source: picture::Source::Draft(key.clone()),
+                            };
                             // Every picture gets a tile of the same height. A wide or
                             // tall one shows its middle, a click all of it.
                             let shape = photo.preview.width as f32 / photo.preview.height as f32;
@@ -1665,13 +1674,7 @@ impl Panel {
                                                     .object_fit(gpui_kit::ObjectFit::Cover),
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_picture(
-                                                    image.clone(),
-                                                    full,
-                                                    source.clone(),
-                                                    window,
-                                                    cx,
-                                                )
+                                                this.open_picture(shown.clone(), window, cx)
                                             })),
                                     )
                                     .child(

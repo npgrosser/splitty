@@ -206,6 +206,14 @@ pub(super) trait Shows: Sized + 'static {
     fn viewer(&mut self) -> Option<&mut Viewer>;
     fn close_picture(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
+    /// Which of how many pictures this is, where others are beside it.
+    fn picture_place(&self, _: &gpui_kit::App) -> Option<(usize, usize)> {
+        None
+    }
+
+    /// Goes on to the picture beside it. The last one leads to the first.
+    fn turn_picture(&mut self, _forward: bool, _: &mut Window, _: &mut Context<Self>) {}
+
     fn zoom_picture(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         if let Some(Viewer { view, .. }) = self.viewer() {
             let middle = Point {
@@ -233,6 +241,8 @@ pub(super) trait Shows: Sized + 'static {
             "+" | "=" => self.zoom_picture(Some(STEP), cx),
             "-" => self.zoom_picture(Some(1. / STEP), cx),
             "0" => self.zoom_picture(None, cx),
+            "left" => self.turn_picture(false, window, cx),
+            "right" => self.turn_picture(true, window, cx),
             _ => {}
         }
         true
@@ -244,6 +254,7 @@ pub(super) trait Shows: Sized + 'static {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let room = window.viewport_size();
+        let place = self.picture_place(cx).filter(|(_, count)| *count > 1);
         let viewer = self.viewer()?;
         viewer.view.room = room.map(f32::from);
         viewer.view.drag(0., 0.);
@@ -307,6 +318,31 @@ pub(super) trait Shows: Sized + 'static {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().background)
                     .text_sm()
+                    .when_some(place, |bar, (at, count)| {
+                        bar.child(
+                            button(
+                                "picture-previous",
+                                IconName::ChevronLeft,
+                                "Previous picture",
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.turn_picture(false, window, cx),
+                            )),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("picture-{}-of-{count}", at + 1))
+                                .min_w(super::chrome_rems(46.))
+                                .text_center()
+                                .child(format!("{} / {count}", at + 1)),
+                        )
+                        .child(
+                            button("picture-next", IconName::ChevronRight, "Next picture")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.turn_picture(true, window, cx)
+                                })),
+                        )
+                    })
                     .children(viewer.note.map(|note| {
                         div()
                             .px_1()

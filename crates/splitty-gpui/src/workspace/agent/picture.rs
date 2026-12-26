@@ -3,11 +3,11 @@
 use super::*;
 use crate::workspace::picture::{natural, Shows, Viewer, FADE};
 use futures::{future::Shared, FutureExt as _};
-use gpui_kit::{RenderImage, Size};
+use gpui_kit::Size;
 use std::collections::VecDeque;
 
 /// Where the full size of a picture comes from.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Source {
     /// Entry and key of a thumbnail in the history.
     History(String, String),
@@ -15,6 +15,19 @@ pub(super) enum Source {
     Draft(String),
     /// A message on its way. Nothing larger than its preview is left.
     Preview,
+}
+
+/// A picture as the chat shows it.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub preview: media::Preview,
+    pub source: Source,
+}
+
+impl Shown {
+    fn is(&self, (source, key): &(Source, String)) -> bool {
+        self.source == *source && self.preview.key == *key
+    }
 }
 
 type File = Shared<Task<Option<Arc<Vec<u8>>>>>;
@@ -104,15 +117,34 @@ impl Panel {
         }
     }
 
+    /// The pictures to leaf through from the open one, and its place in them:
+    /// those of the draft, or those that the chat has on display.
+    fn beside_picture(&self) -> Option<(usize, Vec<Shown>)> {
+        let open = self.open_picture.as_ref()?;
+        let all = match open.0 {
+            Source::Draft(_) => {
+                let photos = self.draft_images().into_iter();
+                let shown = photos.map(|(_, photo)| Shown {
+                    preview: photo.preview.clone(),
+                    source: Source::Draft(photo.preview.key.clone()),
+                });
+                shown.collect()
+            }
+            _ => self.shown_pictures.borrow().clone(),
+        };
+        let at = all.iter().position(|shown| shown.is(open))?;
+        Some((at, all))
+    }
+
     pub(super) fn open_picture(
         &mut self,
-        image: Arc<RenderImage>,
-        full: Option<(u32, u32)>,
-        source: Source,
+        shown: Shown,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_picture(window, cx);
+        self.open_picture = Some((shown.source.clone(), shown.preview.key.clone()));
+        let (image, full, source) = (shown.preview.image, shown.preview.full, shown.source);
         let bytes = match source {
             Source::Preview => None,
             Source::Draft(key) => self
@@ -202,7 +234,27 @@ impl Shows for Panel {
         self.viewer.as_mut()
     }
 
+    fn picture_place(&self, _: &App) -> Option<(usize, usize)> {
+        self.beside_picture().map(|(at, all)| (at, all.len()))
+    }
+
+    fn turn_picture(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((at, mut all)) = self.beside_picture().filter(|(_, all)| all.len() > 1) else {
+            return;
+        };
+        let step = if forward { 1 } else { all.len() - 1 };
+        let beside = |at: usize| (at + step) % all.len();
+        let (next, after) = (beside(at), beside(beside(at)));
+        // Whoever leafs through them goes on in the same direction.
+        let after = all[after].source.clone();
+        self.open_picture(all.swap_remove(next), window, cx);
+        if let Source::History(entry, key) = after {
+            self.picture_file(entry, key, cx);
+        }
+    }
+
     fn close_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picture = None;
         let Some(viewer) = self.viewer.take() else {
             return;
         };

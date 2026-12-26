@@ -5485,6 +5485,38 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
         assert!(inputs(&press(window, &mut receiver, "escape")).is_empty());
         draw(window);
         assert!(state(window).is_none() && window.debug_bounds("agent-picture").is_none());
+        // The keys and the bar lead through all that the chat has on display.
+        let place = |window: &mut VisualTestContext| {
+            draw(window);
+            let places = ["picture-1-of-2", "picture-2-of-2"];
+            let found = places.map(|place| window.debug_bounds(place).is_some());
+            found.iter().position(|found| *found)
+        };
+        // The last thumbnail.
+        click(window, "agent-thumbnail");
+        assert_eq!(place(window), Some(1));
+        assert!(inputs(&press(window, &mut receiver, "left")).is_empty());
+        assert_eq!(place(window), Some(0));
+        press(window, &mut receiver, "left");
+        assert_eq!(place(window), Some(1), "around");
+        press(window, &mut receiver, "right");
+        assert_eq!(place(window), Some(0));
+        click(window, "picture-next");
+        assert_eq!(place(window), Some(1));
+        click(window, "picture-previous");
+        assert_eq!(place(window), Some(0));
+        press(window, &mut receiver, "escape");
+        // What is folded is left out, and one alone has nothing beside it.
+        click(window, "agent-viewed-images");
+        draw(window);
+        click(window, "agent-thumbnail");
+        assert_eq!(place(window), None);
+        assert!(state(window).is_some());
+        press(window, &mut receiver, "right");
+        assert!(state(window).is_some());
+        press(window, &mut receiver, "escape");
+        click(window, "agent-viewed-images");
+        while requests.try_recv().is_ok() {}
         press(window, &mut receiver, "h i");
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "hi"));
 
