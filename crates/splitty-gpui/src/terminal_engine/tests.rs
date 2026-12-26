@@ -1170,9 +1170,11 @@ fn a_row_that_comes_and_goes_leaves_the_text_in_its_place() -> Result<()> {
     for start in ["", "\x1b[?1049h"] {
         for cursor in [1, 6, 10] {
             let mut engine = Engine::new(20, 10)?;
-            let rows = (1..=10).map(|n| format!("\x1b[{n};1Hrow {n}"));
+            let earlier = "earlier\r\n".repeat(30);
+            let rows = (1..=10).map(|n| format!("\x1b[{n};1Hrow {n}  "));
             let rows = rows.collect::<String>();
-            engine.feed(format!("{start}{rows}\x1b[{cursor};3H").as_bytes(), false)?;
+            let text = format!("{earlier}{start}{rows}\x1b[{cursor};3H");
+            engine.feed(text.as_bytes(), false)?;
             let (before, row) = (screen(&mut engine)?, engine.cursor_row()?);
             engine.resize(20, 11, 10, 20)?;
             engine.resize(20, 10, 10, 20)?;

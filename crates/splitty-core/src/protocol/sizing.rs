@@ -455,7 +455,8 @@ fn settle(
     Some(result)
 }
 
-/// Give the PTY one row more (one less at the limit) until
+/// Give the PTY one row more (one less where the server could not restore its
+/// screen any more, or no size is larger) until
 /// [`SizeArbiter::restore`]. A program can miss both changes, as on a loaded
 /// machine, and then draws nothing anew. A terminal that gets a row and loses it
 /// again shows what it did before. One that loses a row first has all of its
@@ -468,7 +469,7 @@ fn nudge(
     now: Instant,
 ) -> io::Result<()> {
     let rows = match size.rows {
-        u16::MAX => size.rows - 1,
+        crate::pty::MAX_ROWS | u16::MAX => size.rows - 1,
         rows => rows + 1,
     };
     resize(
@@ -756,6 +757,24 @@ mod tests {
         );
         assert!(!arbiter.nudged(SID));
         assert!(!sizes.has_changed().unwrap(), "nothing published");
+    }
+
+    #[test]
+    fn a_redraw_stays_where_the_screen_can_be_restored() {
+        for (rows, off) in [
+            (1, 2),
+            (499, 500),
+            (500, 499),
+            (501, 502),
+            (u16::MAX, u16::MAX - 1),
+        ] {
+            let (arbiter, resizes) = arbiter(SizePolicy::Active);
+            let now = Instant::now();
+            let size = PtySize { cols: 100, rows };
+            arbiter.report(SID, A, size, false, now);
+            arbiter.report(SID, A, size, true, now);
+            assert_eq!(last_resize(&resizes).unwrap().rows, off);
+        }
     }
 
     #[test]

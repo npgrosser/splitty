@@ -331,3 +331,25 @@ fn a_snapshot_ends_with_the_character_that_was_printed_last() {
         compare(&source, &replay(&source));
     }
 }
+
+/// A client that attaches after a redraw gets the text where the program put it.
+#[test]
+fn a_row_that_comes_and_goes_leaves_the_text_in_its_place() {
+    // Above the last row of the primary screen avt takes a row out of the
+    // history and drops one below, whichever way the size goes.
+    let alternate = [1, 6, 10].map(|cursor| ("\x1b[?1049h", cursor));
+    for (start, cursor) in alternate.into_iter().chain([("", 10)]) {
+        let mut source = VirtualTerminal::new(20, 10, 1 << 20);
+        source.feed("earlier\r\n".repeat(30).as_bytes(), 0);
+        source.feed(start.as_bytes(), 0);
+        for row in 1..=10 {
+            source.feed(format!("\x1b[{row};1Hrow {row}  ").as_bytes(), 0);
+        }
+        source.feed(format!("\x1b[{cursor};3H").as_bytes(), 0);
+        let before = replay(&source);
+        source.resize(20, 11);
+        source.resize(20, 10);
+        compare(&source, &before);
+        compare(&replay(&source), &before);
+    }
+}

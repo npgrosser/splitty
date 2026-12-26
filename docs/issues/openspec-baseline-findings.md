@@ -215,8 +215,14 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 - **Open (2026-12-18, `server-terminal-state`). Keeper resize timeout.** If the keeper applies the
   temporary redraw size but its acknowledgement times out, the resize policy may skip the restore
-  and leave the PTY one row short. Delay the acknowledgement and check the actual PTY size against
+  and leave the PTY one row too tall. Delay the acknowledgement and check the actual PTY size against
   the policy after reconnecting.
+- **Open (2026-12-26). Height changes on the primary screen.** With history and the cursor above the
+  last row, `avt` takes a row out of the history when the terminal grows, and drops the last row when
+  it shrinks. Ghostty adds an empty row below. After one row more and one less, a program that has not
+  redrawn stands one row lower in the server's snapshot than in a window that was there all along.
+  The alternate screen is not affected. Compare both at the same boundary and give the server's
+  terminal Ghostty's rule.
 - **Open (2026-12-18, `server-terminal-state`). Saved autowrap.** After `CSI ?7l ESC 7 CSI ?7h ESC 8`,
   output after a snapshot can overwrite the last column where uninterrupted Ghostty wraps.
   Compare the next line on both paths with autowrap initially enabled and disabled.

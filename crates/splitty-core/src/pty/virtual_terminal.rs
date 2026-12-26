@@ -12,7 +12,8 @@ use unicode_width::UnicodeWidthChar;
 
 const MAX_SNAPSHOT: usize = 4 << 20;
 const MAX_COLS: u16 = 1000;
-const MAX_ROWS: u16 = 500;
+/// Nobody can restore the screen of a taller terminal.
+pub(crate) const MAX_ROWS: u16 = 500;
 
 pub(super) struct VirtualTerminal {
     modes: ModeTracker,

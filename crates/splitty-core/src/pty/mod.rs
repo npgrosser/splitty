@@ -43,6 +43,7 @@ pub mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod virtual_terminal;
+pub(crate) use virtual_terminal::MAX_ROWS;
 
 use async_trait::async_trait;
 use std::io;
