@@ -1076,6 +1076,12 @@ impl Panel {
         }
     }
 
+    /// The agent has ended a moment ago. The pane shows its terminal already,
+    /// and the chat stays around it in case the agent is back at once.
+    fn ends(&self) -> bool {
+        self.seen && self.ending.is_some() && self.stage() == Stage::Nothing
+    }
+
     /// The agent that was here has ended, so the pane is a terminal again. A
     /// chat that was opened without an agent stays.
     fn leave_ended(&mut self, ended: bool, window: &mut Window, cx: &mut Context<Self>) {

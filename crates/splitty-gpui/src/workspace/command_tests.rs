@@ -2474,10 +2474,17 @@ fn the_terminal_comes_back_when_the_agent_has_ended() {
                 panel.update(cx, |p, cx| p.show_fixture(Some(what), window, cx));
             });
         };
-        // A restart of the CLI is no end.
+        let inside = |window: &mut VisualTestContext| {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.debug_bounds("agent-terminal").is_some()
+        };
+        // A restart of the CLI is no end. The terminal is in sight meanwhile.
         show(window, Shown::Nothing);
+        assert!(inside(window));
         pass(window, 500);
+        assert!(inside(window));
         show(window, Shown::Session);
+        assert!(!inside(window));
         pass(window, 2000);
         assert!(shown(window));
 
@@ -2493,6 +2500,7 @@ fn the_terminal_comes_back_when_the_agent_has_ended() {
         show(window, Shown::Nothing);
         pass(window, 3000);
         assert!(shown(window));
+        assert!(!inside(window));
     });
 }
 

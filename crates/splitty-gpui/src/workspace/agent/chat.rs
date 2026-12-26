@@ -1344,6 +1344,7 @@ impl Panel {
             Stage::Nothing if self.launch.is_some() && !self.seen => {
                 ("Starting…".into(), theme.muted_foreground)
             }
+            Stage::Nothing if self.ends() => return None,
             Stage::Nothing => ("Not running".into(), theme.muted_foreground),
             Stage::List => ("Session list".into(), theme.muted_foreground),
             Stage::Dialog if !self.blocked() => (self.question().0.into(), theme.info),
@@ -2308,6 +2309,9 @@ impl Render for Panel {
         let Some(s) = session else {
             if awaits.is_some() {
                 return root;
+            }
+            if self.ends() {
+                return root.child(self.terminal(None, cx));
             }
             let owner = self.owner.clone();
             let route = self.route.clone();

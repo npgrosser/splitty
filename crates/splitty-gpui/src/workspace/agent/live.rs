@@ -441,6 +441,7 @@ impl Panel {
     /// The terminal is part of the chat while it needs the user.
     pub(super) fn shows_terminal(&self) -> bool {
         matches!(self.stage(), Stage::List | Stage::Dialog)
+            || self.ends()
             || (self.live.pinned && self.stage() == Stage::Chat)
     }
 
