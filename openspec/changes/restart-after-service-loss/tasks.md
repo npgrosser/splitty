@@ -3,7 +3,7 @@
 ## 1. The end reaches every window
 
 - [x] 1.1 A window's model after the end of the service: no source is ready, every host is offline and cannot be tried again, and another Screen or tab can still be looked at. Unit test `the_pictures_of_every_source_outlast_the_service`.
-- [x] 1.2 The worker goes on after the end: it tells every window, brings another Screen or tab to the front and refuses the rest. In-process test `windows_can_be_looked_through_once_their_service_has_ended`.
+- [x] 1.2 The worker goes on after the end: it tells every window, takes back open SSH questions, brings another Screen or tab to the front and refuses the rest. In-process test `windows_can_be_looked_through_once_their_service_has_ended`.
 - [x] 1.3 The news of a start that failed waits for room in the window's queue, and no longer than until the application ends. In-process test `a_failure_waits_for_a_window_that_is_behind`, which failed before.
 
 ## 2. What a window says
@@ -23,8 +23,13 @@
 
 ## 5. Trials
 
-- [ ] 5.1 Linux: a window with a kept Screen, a private one and the Screen of an SSH host. End the service, start again from the sign, and check what returns and that the old process is gone. Test homes and processes only.
-- [ ] 5.2 Windows: the same with the service in WSL, and a start that failed.
+- [x] 5.1 Linux: a window with a kept Screen, a private one and the Screen of an SSH host. End the service, start again from the sign, and check what returns and that the old process is gone. Test homes and processes only.
+  - The link to the service cut: the sign after about 0.1 s, another Screen can be looked at, nothing that is typed arrives. After the click the old process was gone within 0.6 s, and the new one showed the kept Screen with its running shell and the host with its Screen.
+  - The service itself ended: the kept Screen is gone, the host returns.
+  - A click 0.35 s after the loss, while two terminals that were not kept ignored their hangup: the kept Screen returned as well.
+- [x] 5.2 Windows: the same with the service in WSL, and a start that failed.
+  - `wsl.exe` ended: the sign, then the kept Screen with the same shell in a new process, and the old process gone.
+  - The service in WSL ended and its program missing: the page of the failed start with the reason. "Try again" with the program back opened a workspace.
 
 ## 6. Review
 

@@ -22,6 +22,8 @@ struct Seen {
     close_rejected: Vec<(WindowId, u64, String)>,
     /// The windows that were told that what was typed reached nobody.
     refused: Vec<WindowId>,
+    /// The hosts that SSH asks about, as last told.
+    questions: Vec<String>,
 }
 impl Seen {
     fn listed(&self, window: WindowId) -> Vec<String> {
@@ -115,6 +117,9 @@ async fn until(
                 request_id, reason, ..
             } => seen.close_rejected.push((window, request_id, reason)),
             Update::InputRefused { .. } => seen.refused.push(window),
+            Update::SshPrompts(list) => {
+                seen.questions = list.iter().map(|prompt| prompt.target.clone()).collect();
+            }
             _ => {}
         }
     }
@@ -351,6 +356,12 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
     until(&mut updates, &mut seen, |seen| seen.ready(SECOND, 1)).await;
     let shown = |seen: &Seen, window| seen.models[&window].shown_key().unwrap();
     let last = shown(&seen, WindowId::FIRST);
+    let host = format!("ended-{}@client-core", uuid::Uuid::new_v4().simple());
+    let _answer = splitty_remote::askpass::testing::ask(&host, "demo@host's password:");
+    until(&mut updates, &mut seen, |seen| {
+        seen.questions.contains(&host)
+    })
+    .await;
 
     for client in state.client_state.clients.lock().unwrap().values() {
         client.sender.close();
@@ -360,7 +371,8 @@ async fn windows_can_be_looked_through_once_their_service_has_ended() {
         model.is_some_and(|model| model.service_end().is_some())
     };
     until(&mut updates, &mut seen, |seen| {
-        has_ended(seen, WindowId::FIRST) && has_ended(seen, SECOND)
+        let every = has_ended(seen, WindowId::FIRST) && has_ended(seen, SECOND);
+        every && seen.questions.is_empty()
     })
     .await;
     for (window, screens) in [(WindowId::FIRST, 2), (SECOND, 1)] {

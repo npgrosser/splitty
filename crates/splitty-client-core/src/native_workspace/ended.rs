@@ -14,6 +14,8 @@ pub(super) async fn show_what_is_left(
     window.end_service(reason);
     updates.enter(None);
     publish_model(updates, &mut window, stop).await?;
+    // The SSH connections that asked have ended, and so have their questions.
+    publish(updates, Update::SshPrompts(Arc::default()), stop).await?;
     while !stop.load(Ordering::Acquire) {
         let command = tokio::select! {
             command = commands.recv() => command,
