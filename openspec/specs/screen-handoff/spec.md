@@ -60,7 +60,7 @@ The desktop SHALL show the confirmed retention state for its local Screens. The 
 - **THEN** it preserves existing terminals and resumes accepting connections after recovery
 
 ### Requirement: Desktop without its application
-An application that quits, by a command of its own or because the system ends it in an orderly way, SHALL say so to its desktop with a `closed` control frame of the code `closed` before it ends the connection. It SHALL NOT say so where nobody has asked for its end: after a failure of its connection, of its own work with the desktop, or of the display. A desktop whose connection ends without that word SHALL go on for two minutes as if the application were there, with all Screens, viewers, managed jobs, forwards and shared ports. An application that takes the desktop over in that time SHALL get all of it, and SHALL NOT have to wait for what the lost one had open. After that time the desktop SHALL end as if the application had quit. An application that is lost again within ten seconds SHALL NOT extend the time. A desktop without Screens SHALL NOT wait.
+An application that quits, by a command of its own or because the system ends it in an orderly way, SHALL say so to its desktop with a `closed` control frame of the code `closed` before it ends the connection. It SHALL NOT say so where nobody has asked for its end: after a failure of its connection, of its own work with the desktop, or of the display. A desktop whose connection ends without that word SHALL go on for two minutes as if the application were there, with all Screens, viewers, managed jobs, forwards and shared ports. An application that takes the desktop over in that time SHALL get all of it, and SHALL NOT have to wait for what the lost one had open. After that time the desktop SHALL end as if the application had quit. An application that is lost again within ten seconds SHALL NOT extend the time. A desktop that has neither a Screen nor an open host (see `remote-screens`, Hosts Of A Lost Application) SHALL NOT wait.
 
 #### Scenario: A crash
 - **WHEN** the application dies and another one is launched within two minutes
@@ -89,3 +89,7 @@ An application that quits, by a command of its own or because the system ends it
 #### Scenario: An application of an earlier version
 - **WHEN** an application that does not say that it quits leaves the desktop
 - **THEN** what is not kept ends two minutes later
+
+#### Scenario: Only the Screens of a host
+- **WHEN** the application is lost with Screens of `vm1` open and without a local Screen, and another one is launched within two minutes
+- **THEN** that one takes the desktop over and connects `vm1`
