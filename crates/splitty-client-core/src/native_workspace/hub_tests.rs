@@ -92,7 +92,9 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
         }
     }
     // If the service ends now, the next application tries the lost ones again.
-    end_service(&state);
+    for client in state.client_state.clients.lock().unwrap().values() {
+        client.sender.close();
+    }
     let mut left = hosts_left(&mut updates).await;
     left.sort();
     assert_eq!(left, [&["forgotten"], &lost[..], &["named"]].concat());
@@ -105,12 +107,6 @@ async fn a_start_connects_the_hosts_that_were_open_in_a_lost_application() {
     while updates.recv().await.is_some() {}
     assert!(worker.await.unwrap().is_err(), "it did not end by itself");
     let _ = std::fs::remove_dir_all(path);
-}
-
-fn end_service(state: &splitty_server::service::State) {
-    for client in state.client_state.clients.lock().unwrap().values() {
-        client.sender.close();
-    }
 }
 
 async fn hosts_left(updates: &mut mpsc::Receiver<Update>) -> Vec<String> {
@@ -162,7 +158,9 @@ async fn hosts_that_are_not_back_yet_are_left_to_the_next_application() {
                 }
             }
         }
-        end_service(&state);
+        for client in state.client_state.clients.lock().unwrap().values() {
+            client.sender.close();
+        }
         assert_eq!(hosts_left(&mut updates).await, hosts, "after {opened}");
         signals.stop.store(true, Ordering::Release);
         while updates.recv().await.is_some() {}

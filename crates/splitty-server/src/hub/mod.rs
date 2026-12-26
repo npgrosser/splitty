@@ -1176,7 +1176,8 @@ mod tests {
         assert_eq!(hub.remembered_screens().lost_hosts, ["vm1", "vm2"]);
         let file = std::fs::read_to_string(dir.path().join("config").join(remembered::FILE));
         let file: serde_json::Value = serde_json::from_str(&file.expect("a list")).expect("JSON");
-        let fields: Vec<_> = file.as_object().expect("an object").keys().collect();
+        let mut fields: Vec<_> = file.as_object().expect("an object").keys().collect();
+        fields.sort();
         assert_eq!(fields, ["screens", "version"]);
 
         hub.forget_open_hosts();
