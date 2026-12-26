@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. The service names the hosts
+
+- [ ] 1.1 The hub remembers from the writes which hosts are open, and answers with `lostHosts` after a loss. The file stays as it is. Test (unit, `hub/mod.rs`): open, closed and forgotten hosts, two losses in a row, a quit, and the stored file.
+- [ ] 1.2 The private helper hands the hosts on after a loss, drops them after a quit or the wait, and waits for them without a Screen. Test (in-process, `lifetime.rs`): each of these.
+
+## 2. The client connects them
+
+- [ ] 2.1 The client writes each host that it opens at least once, and reads `lostHosts`. Test (unit, `crates/splitty-client-core/src/hub/remembered.rs`, with the scripted service): the first write of an unchanged host and no second one, and an answer with a name that is no target.
+- [ ] 2.2 The worker connects the hosts that the service or its own start names, once, and no others. Test (in-process, `crates/splitty-client-core/src/native_workspace`, with a service whose hosts cannot be reached): one host of each kind, and one that is only remembered.
+
+## 3. Starting again
+
+- [ ] 3.1 The option `--reconnect-host`, and its use when the application starts again. Test (unit, `startup.rs`): the options of the next launch, with hosts from the command line and from the windows. Test (view, `windows_tests.rs`): the hosts of all windows.
+
+## 4. Documents
+
+- [ ] 4.1 `docs/protocol.ts` (`lostHosts`), `docs/architecture.md`, `docs/remote.md`, `docs/desktop-handoff.md`, the help text of the application, `openspec/open-decisions.md` (HRC-1, HRC-2).
+
+## 5. Trials
+
+- [ ] 5.1 Linux, real windows on a display of their own, with an SSH server of its own: after a kill of the application the next launch has the host's Screen with the same shell, one that was closed before stays closed, and after a quit nothing connects.
+- [ ] 5.2 Windows with WSL, on a desktop of its own: the same after a kill, and "Restart Splitty" with the helper gone.
+
+## 6. Review
+
+- [ ] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+
+## 7. Completion
+
+- [ ] 7.1 Full check as in AGENTS.md, with the view tests, and `openspec validate --specs`.

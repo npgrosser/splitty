@@ -714,3 +714,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-26, desktop-waits-after-crash DWC-2 (provisional, tbd). During that time everything goes on, also jobs, forwards and ports that are shared with a host. The alternative is to end at once what reaches beyond the machine.
 
 - 2026-12-26, desktop-waits-after-crash DWC-3 (provisional, tbd). An application that is lost again within ten seconds does not extend that time. The alternative is to give the desktop up at the second loss.
+
+- 2026-12-26, hosts-return-after-crash HRC-1 (provisional, tbd). After a loss of the application the hosts that it had open are connected again without a question, also without "Reconnect at start". The alternative is a notice that offers it.
+
+- 2026-12-26, hosts-return-after-crash HRC-2 (provisional, tbd). After the end of the machine, or of WSL together with the application, they do not return by themselves. The alternative is to keep on disk which hosts are open, which would also bring them back days later.
