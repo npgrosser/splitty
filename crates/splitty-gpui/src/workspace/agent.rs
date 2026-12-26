@@ -1224,6 +1224,11 @@ impl Panel {
         rx
     }
 
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn entries_fixture(&self) -> Vec<Entry> {
+        self.frame.entries.clone()
+    }
+
     /// The next frame of the host differs in this.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn frame_fixture(

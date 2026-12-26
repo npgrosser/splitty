@@ -1207,6 +1207,7 @@ fn a_new_conversation_shows_its_model_and_effort() {
             known.map(|k| (k.model.unwrap(), k.effort.unwrap_or_default()))
         };
         let is = |model: &str, effort: &str| Some((model.to_owned(), effort.to_owned()));
+        let all = window.update(|_, cx| panel.read(cx).entries_fixture());
         show(window, Shown::New);
         assert_eq!(start(window, "Opus 5.6", ""), is("Opus 5.6", ""));
         let hint = "◐ medium · /effort";
@@ -1215,8 +1216,34 @@ fn a_new_conversation_shows_its_model_and_effort() {
         assert_eq!(start(window, "Opus 5.6", ""), is("Opus 5.6", "medium"));
         let set = "Opus 5.6 with max effort";
         assert_eq!(start(window, set, ""), is("Opus 5.6", "max"));
-        assert_eq!(start(window, "Haiku 5.5", ""), is("Haiku 5.5", ""));
+        // One that was stated is not kept once Claude states none any more.
+        assert_eq!(start(window, "Opus 5.6", ""), is("Opus 5.6", ""));
+        assert_eq!(start(window, "Haiku 5.5", hint), is("Haiku 5.5", "medium"));
+        // Another conversation has a setup of its own.
         show(window, Shown::Session);
+        assert_eq!(start(window, "Haiku 5.5", ""), None);
+        show(window, Shown::New);
+        assert_eq!(start(window, "Haiku 5.5", hint), is("Haiku 5.5", "medium"));
+        // It gets its address with its first message, before an answer. One that
+        // was resumed there has answers.
+        let entries = |window: &mut VisualTestContext, count: usize| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let change = |frame: &mut Frame| {
+                        let address = frame.sessions[0].address.clone();
+                        let process = super::agent::fixture_process(1);
+                        let target = serde_json::json!({"address":address, "process":process});
+                        frame.target = Some(serde_json::from_value(target).unwrap());
+                        frame.shown = Some(Shown::Session);
+                        frame.entries = all[..count].to_vec();
+                    };
+                    p.frame_fixture(change, window, cx);
+                });
+            });
+        };
+        entries(window, 1);
+        assert_eq!(start(window, "Haiku 5.5", ""), is("Haiku 5.5", "medium"));
+        entries(window, 2);
         assert_eq!(start(window, "Haiku 5.5", ""), None);
     });
 }

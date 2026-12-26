@@ -88,8 +88,9 @@ pub(super) struct Live {
     title: Option<String>,
     facts: tokio::sync::watch::Sender<Option<Facts>>,
     line: Option<Prompt>,
-    /// What the start screen has said, also once it is out of sight.
-    setup: Option<Setup>,
+    /// What the start screen of this conversation has said, also once it is out
+    /// of sight. A new one has no address at first.
+    setup: Option<(Option<Address>, Setup)>,
     /// The line has been missing for longer than a redraw takes.
     lost: bool,
     /// The CLI offers to take up at once what waits.
@@ -126,21 +127,29 @@ impl Live {
         self.line.is_none()
     }
 
-    /// Takes up what the screen says now, and tells whether that is new.
-    fn set_up(&mut self, cli: &str, mut now: Option<Setup>) -> bool {
-        if let (Some(now), Some(before)) = (&mut now, &self.setup) {
-            // The effort is there only at first, and belongs to its model.
-            if now.effort.is_none() && now.model == before.model {
-                now.effort.clone_from(&before.effort);
+    /// Takes up what the screen says now of this conversation, and tells
+    /// whether that is new.
+    fn set_up(&mut self, address: Option<&Address>, now: Option<Setup>) -> bool {
+        let before = self.setup.take();
+        let same = before
+            .as_ref()
+            .filter(|(of, _)| of.is_none() || of.as_ref() == address);
+        let setup = match (now, same) {
+            (Some(mut now), Some((_, before))) => {
+                // Claude takes the hint away. It belongs to its model.
+                if now.effort.is_none() && before.hinted && now.model == before.model {
+                    now.clone_from(before);
+                }
+                Some(now)
             }
-        } else if now.is_none() && cli == "claude" {
-            return false;
-        }
-        std::mem::replace(&mut self.setup, now.clone()) != now
+            (now, same) => now.or_else(|| same.map(|(_, before)| before.clone())),
+        };
+        self.setup = setup.map(|setup| (address.cloned(), setup));
+        self.setup.as_ref().map(|(_, now)| now) != before.as_ref().map(|(_, before)| before)
     }
 
     pub fn setup(&self) -> Option<&Setup> {
-        self.setup.as_ref()
+        self.setup.as_ref().map(|(_, setup)| setup)
     }
 
     /// The screen has changed while nobody looked. What was on it says nothing
@@ -580,13 +589,19 @@ impl Panel {
             return;
         }
         let Some(cli) = self.cli().map(str::to_owned) else {
+            self.live.setup = None;
             return;
         };
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
         let line = screen.as_ref().and_then(|s| prompt::find(&cli, s));
-        let setup = screen.as_ref().filter(|_| cli == "claude");
-        if self.live.set_up(&cli, setup.and_then(prompt::setup)) {
-            cx.notify();
+        if cli == "claude" {
+            let setup = screen.as_ref().and_then(prompt::setup);
+            let address = self.frame.selected().map(|s| &s.address);
+            if self.live.set_up(address, setup) {
+                cx.notify();
+            }
+        } else {
+            self.live.setup = None;
         }
         let now = cli == "claude" && screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
         if std::mem::replace(&mut self.live.now, now) != now {

@@ -520,7 +520,11 @@ impl Panel {
     /// this conversation has said.
     pub(in crate::workspace) fn known_context(&self) -> Option<worker::SessionContext> {
         let mut known = self.frame.context.clone();
-        let own = self.frame.target.as_ref().is_none_or(|t| t.automatic());
+        // One that was resumed has its own from before.
+        let is_answer = |e: &Entry| e.role == Some(ConversationRole::Assistant);
+        let is_new = self.frame.ready && !self.frame.entries.iter().any(is_answer);
+        let target = self.frame.target.as_ref();
+        let own = is_new && target.is_none_or(|t| t.automatic());
         let setup = self
             .live
             .setup()
