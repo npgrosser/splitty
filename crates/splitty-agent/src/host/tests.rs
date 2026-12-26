@@ -674,6 +674,161 @@ async fn claude_sessions_are_listed_and_linked_while_its_command_fails() {
     }
 }
 
+/// A subagent that was stopped leaves no final answer. Claude's note beside its
+/// transcript names the end, and stays when its parent wakes it, at times at
+/// once. Its records name the model and the effort.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_claude_subagent_tells_whether_it_works_and_with_which_effort() {
+    use serde_json::json;
+    let Some(terminal) = Foreground::start("claude", false) else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let owner = ancestry(terminal.pid()).await.remove(0);
+    let id = "a08d586d-bfda-57f4-b650-d812b66cf95f";
+    let record = json!({"pid":owner.pid,"procStart":owner.start.to_string(),"sessionId":id,
+        "cwd":"/work/app","startedAt":1,"kind":"interactive","status":"busy"});
+    let subagents = home.path().join(format!("projects/example/{id}/subagents"));
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::create_dir(home.path().join("sessions")).unwrap();
+    let path = home.path().join(format!("sessions/{}.json", owner.pid));
+    std::fs::write(path, record.to_string()).unwrap();
+    let prompt = json!({"type":"user","uuid":"one","sessionId":id,"message":{"content":"go"}});
+    let path = home.path().join(format!("projects/example/{id}.jsonl"));
+    std::fs::write(path, format!("{prompt}\n")).unwrap();
+    let step = json!({"type":"user","message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":"call","content":"done"}]}});
+    let answer = json!({"type":"assistant","perTurnEffort":"high","message":{"role":"assistant",
+        "model":"claude-one","stop_reason":"end_turn","content":[{"type":"text","text":"Done"}],
+        "usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":1}}});
+    let mut call = answer.clone();
+    call["message"]["stop_reason"] = "tool_use".into();
+    let prompt = json!({"type":"user","message":{"role":"user","content":"go"}});
+    let written = OffsetDateTime::parse("2026-01-01T12:00:00Z", &Rfc3339).unwrap();
+    // The records with their age in seconds, and the age of the note.
+    let cases = [
+        ("a1", vec![(9, &call), (0, &answer)], Some(0), Status::Idle),
+        ("a2", vec![(9, &call), (0, &step)], None, Status::Busy),
+        // The last records can come a moment after the note.
+        ("a3", vec![(9, &call), (0, &step)], Some(1), Status::Idle),
+        ("a4", vec![(9, &call), (0, &step)], Some(60), Status::Busy),
+        // Woken before the note was written, and three seconds after it.
+        (
+            "a5",
+            vec![(1, &answer), (0, &prompt)],
+            Some(0),
+            Status::Busy,
+        ),
+        (
+            "a6",
+            vec![(3, &answer), (2, &prompt), (0, &call)],
+            Some(3),
+            Status::Busy,
+        ),
+        // Stopped in its second turn, and right at the beginning of it.
+        (
+            "a8",
+            vec![(20, &answer), (0, &prompt)],
+            Some(0),
+            Status::Idle,
+        ),
+        (
+            "a7",
+            vec![(90, &answer), (80, &prompt), (0, &call)],
+            Some(0),
+            Status::Idle,
+        ),
+    ];
+    let write = |name: &str, rows: &[(u64, &serde_json::Value)], ended: Option<u64>| {
+        let first = [(99, &prompt)];
+        let rows = first.iter().chain(rows).enumerate();
+        let rows = rows.map(|(n, (age, row))| {
+            let mut row = (*row).clone();
+            let at = written - Duration::from_secs(*age);
+            row["uuid"] = format!("{name}-{n}").into();
+            row["sessionId"] = id.into();
+            row["agentId"] = name.into();
+            row["isSidechain"] = true.into();
+            row["timestamp"] = at.format(&Rfc3339).unwrap().into();
+            format!("{row}\n")
+        });
+        let transcript = subagents.join(format!("agent-{name}.jsonl"));
+        std::fs::write(&transcript, rows.collect::<String>()).unwrap();
+        let note = subagents.join(format!("agent-{name}.meta.json"));
+        let mut meta = json!({"agentType":"general-purpose","spawnDepth":1});
+        if ended.is_some() {
+            meta["finished"] = true.into();
+        }
+        std::fs::write(&note, meta.to_string()).unwrap();
+        let before = Duration::from_secs(ended.unwrap_or(60));
+        for (path, at) in [(transcript, written), (note, written - before)] {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(at.into()).unwrap();
+        }
+    };
+    for (name, rows, ended, _) in &cases {
+        write(name, rows, *ended);
+    }
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    options.executable = "/bin/bash".into();
+    let host = Host::new(
+        vec![Arc::new(libagentctl::ClaudeBackend::new(options))],
+        receipts::Store(None),
+    )
+    .unwrap();
+    let list = host.ctl.list(SessionListInput::default()).await.unwrap();
+    for (name, .., status) in cases {
+        let child = |s: &&Session| s.id == format!("{id}/subagent/{name}");
+        let found = list.sessions.iter().find(child).unwrap();
+        assert!(is_subagent(found));
+        assert_eq!(found.state.status, status, "{name}");
+        assert_eq!(found.ext["effort"], "high", "{name}");
+        let mut query = ReadQuery::default();
+        query.include_context = true;
+        let page = host.adapter("claude").unwrap().read(found, &query).await;
+        let context = page.unwrap().context;
+        assert_eq!(context.model.as_deref(), Some("claude-one"), "{name}");
+        assert_eq!(context.effort.as_deref(), Some("high"), "{name}");
+        assert_eq!(context.input_tokens, Some(100), "{name}");
+    }
+
+    // Large results hide the last answer. What it told stays.
+    let mut large = step.clone();
+    large["message"]["content"][0]["content"] = "x".repeat(600 << 10).into();
+    write("a2", &[(9, &call), (1, &large), (0, &large)], None);
+    let list = host.ctl.list(SessionListInput::default()).await.unwrap();
+    let hidden = |s: &&Session| s.id == format!("{id}/subagent/a2");
+    let hidden = list.sessions.iter().find(hidden).unwrap();
+    assert_eq!(hidden.state.status, Status::Busy);
+    assert_eq!(hidden.ext["effort"], "high");
+
+    // Its first answer tells the effort, and it goes on to work.
+    let mut silent = call.clone();
+    silent["perTurnEffort"].take();
+    let (catalog, mut events) = watch::channel(Catalog::default());
+    let observer = tokio::spawn(observe(host.ctl.clone(), catalog, "claude".into()));
+    for (rows, effort) in [
+        (vec![], None),
+        (vec![(1, &silent)], None),
+        (vec![(1, &silent), (0, &call)], Some("high")),
+    ] {
+        write("b1", &rows, None);
+        let known = events.wait_for(|c| {
+            let mut sessions = c.sessions.values();
+            let child = sessions.find(|s| s.id == format!("{id}/subagent/b1"));
+            child.is_some_and(|child| {
+                assert_eq!(child.state.status, Status::Busy);
+                child.ext.get("effort").and_then(|v| v.as_str()) == effort
+            })
+        });
+        let known = tokio::time::timeout(Duration::from_secs(10), known).await;
+        assert!(known.is_ok(), "{effort:?}");
+    }
+    observer.abort();
+}
+
 /// `←` in Claude Code moves the conversation to the background under a new
 /// ID. The new session has no transcript before its next prompt.
 #[tokio::test]

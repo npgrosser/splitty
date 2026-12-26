@@ -18,7 +18,7 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::io::AsyncWriteExt;
@@ -1121,6 +1121,9 @@ enum Turn {
     Finished,
     /// The person stopped it mid-turn.
     Interrupted,
+    /// Claude noted its end, but it gave no final answer: it failed, or its
+    /// parent stopped it.
+    Ended,
     /// Between a prompt or tool result and its final answer.
     Running,
 }
@@ -1128,10 +1131,10 @@ enum Turn {
 /// Bound the entire search, including any trailing bookkeeping.
 const TURN_RECORD_LIMIT: usize = 1 << 20;
 
-fn last_turn(file: &mut File) -> Option<Turn> {
+/// Shows the complete records from the last one on backwards, until `more` says
+/// no or one of them cannot be read.
+fn records_back(file: &mut File, mut more: impl FnMut(&Value) -> bool) -> Option<()> {
     let length = file.metadata().ok()?.len();
-    // An attachment (e.g. prompt_snapshot) often follows the final answer.
-    // A later user row can wake the same agent even after a finished flag.
     let mut end = complete_end(file, length).ok()?.checked_sub(1)?;
     let mut budget = TURN_RECORD_LIMIT;
     let mut tail = Vec::new();
@@ -1151,29 +1154,45 @@ fn last_turn(file: &mut File) -> Option<Turn> {
                 break;
             }
             let row = &chunk[at.map_or(0, |i| i + 1)..];
-            let record: Value = serde_json::from_slice(row).ok()?;
-            match record["type"].as_str()? {
-                "assistant" => {
-                    return Some(
-                        if is_final_stop_reason(record["message"]["stop_reason"].as_str()) {
-                            Turn::Finished
-                        } else {
-                            Turn::Running
-                        },
-                    );
-                }
-                "user" => {
-                    return Some(if interrupted(&record["message"]["content"]) {
-                        Turn::Interrupted
-                    } else {
-                        Turn::Running
-                    });
-                }
-                _ => chunk.truncate(at?),
+            if !more(&serde_json::from_slice(row).ok()?) {
+                return Some(());
             }
+            chunk.truncate(at?);
         }
     }
     None
+}
+
+fn answered(record: &Value) -> bool {
+    record["type"] == "assistant" && is_final_stop_reason(record["message"]["stop_reason"].as_str())
+}
+
+/// The turn, and the effort of the last answer.
+fn last_turn(file: &mut File) -> (Option<Turn>, Option<String>) {
+    let (mut turn, mut level) = (None, None);
+    // An attachment (e.g. prompt_snapshot) often follows the final answer.
+    // A later user row can wake the same agent even after a finished flag.
+    records_back(file, |record| match record["type"].as_str() {
+        Some("assistant") => {
+            turn.get_or_insert(if answered(record) {
+                Turn::Finished
+            } else {
+                Turn::Running
+            });
+            level = effort(record);
+            false
+        }
+        Some("user") => {
+            turn.get_or_insert(if interrupted(&record["message"]["content"]) {
+                Turn::Interrupted
+            } else {
+                Turn::Running
+            });
+            true
+        }
+        kind => kind.is_some(),
+    });
+    (turn, level)
 }
 
 /// Claude's marker for a turn the person stopped.
@@ -1186,8 +1205,35 @@ fn interrupted(content: &Value) -> bool {
     text.is_some_and(|text| text.starts_with("[Request interrupted by user"))
 }
 
+/// How far apart Claude's note of a subagent's end and its last records can be.
+const SAME_MOMENT: Duration = Duration::from_secs(5);
+
+fn long_after(later: SystemTime, earlier: SystemTime) -> bool {
+    later
+        .duration_since(earlier)
+        .is_ok_and(|between| between > SAME_MOMENT)
+}
+
+/// Whether Claude's `note` of an end belongs to the last turn, which has no
+/// final answer. Its parent can wake a subagent at once, and the note is then
+/// still that of the turn before. `written` is the time of the last record.
+fn ended(file: &mut File, note: SystemTime, written: SystemTime) -> bool {
+    if long_after(written, note) {
+        return false;
+    }
+    let mut woken = false;
+    records_back(file, |record| {
+        let earlier = time_of(&record["timestamp"]).is_none_or(|at| long_after(note, at.into()));
+        woken = !earlier && answered(record);
+        !earlier && !woken
+    });
+    !woken
+}
+
 /// Subagents run inside their parent's process: none works once it has ended.
-fn child_state(parent: &Session, turn: Option<Turn>) -> SessionState {
+/// The first answer, which tells the `effort`, counts as a change, since a watch
+/// says nothing about a change in `ext` alone.
+fn child_state(parent: &Session, turn: Option<Turn>, effort: bool) -> SessionState {
     let running = !matches!(parent.state.status, Status::Offline | Status::Failed);
     let (status, raw) = match (running, turn) {
         (_, None) => (
@@ -1197,7 +1243,11 @@ fn child_state(parent: &Session, turn: Option<Turn>) -> SessionState {
         (false, Some(_)) => (Status::Offline, "subagent transcript; parent session ended"),
         (true, Some(Turn::Finished)) => (Status::Idle, "subagent transcript; final answer written"),
         (true, Some(Turn::Interrupted)) => (Status::Idle, "subagent transcript; interrupted"),
-        (true, Some(Turn::Running)) => (Status::Busy, "subagent transcript; turn in progress"),
+        (true, Some(Turn::Ended)) => (Status::Idle, "subagent transcript; ended without an answer"),
+        (true, Some(Turn::Running)) if effort => {
+            (Status::Busy, "subagent transcript; turn in progress")
+        }
+        (true, Some(Turn::Running)) => (Status::Busy, "subagent transcript; effort not known yet"),
     };
     let mut state = SessionState::new(status);
     state.source = Some(StateSource::Transcript);
@@ -1277,16 +1327,15 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
         let meta_path = directory.join(format!("agent-{id}.meta.json"));
         let metadata = entry.metadata().map_err(|_| Error::unavailable("claude"))?;
         let identity = util::FileIdentity::from(&metadata);
-        let meta_identity = fs::symlink_metadata(&meta_path)
-            .ok()
-            .map(|m| util::FileIdentity::from(&m));
+        let note = fs::symlink_metadata(&meta_path).ok();
+        let meta_identity = note.as_ref().map(util::FileIdentity::from);
         let owned = metadata.uid() == rustix::process::geteuid().as_raw();
         if let Some(cached) = known
             .get(id)
             .filter(|k| owned && k.transcript == identity && k.meta == meta_identity)
         {
             let mut child = cached.child.clone();
-            child.state = child_state(parent, cached.turn);
+            child.state = child_state(parent, cached.turn, child.ext.contains_key("effort"));
             children.push(child);
             seen.insert(id.to_owned(), cached.clone());
             continue;
@@ -1324,9 +1373,29 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
             Err(_) if !meta_path.exists() => Value::Null,
             Err(error) => return Err(error),
         };
-        let turn =
-            last_turn(&mut file).or_else(|| (meta["finished"] == true).then_some(Turn::Finished));
-        let mut child = Session::new(child_address(&parent.id, id)?, child_state(parent, turn));
+        let note = note.filter(|_| meta["finished"] == true);
+        let note = note.and_then(|note| note.modified().ok().zip(metadata.modified().ok()));
+        let (turn, effort) = last_turn(&mut file);
+        // Large results can hide the last answer.
+        let before = || {
+            known
+                .get(id)?
+                .child
+                .ext
+                .get("effort")?
+                .as_str()
+                .map(str::to_owned)
+        };
+        let effort = effort.or_else(before);
+        let turn = match (turn, note) {
+            (Some(Turn::Running), Some((note, written))) if ended(&mut file, note, written) => {
+                Some(Turn::Ended)
+            }
+            (None, Some((note, written))) if !long_after(written, note) => Some(Turn::Finished),
+            (turn, _) => turn,
+        };
+        let state = child_state(parent, turn, effort.is_some());
+        let mut child = Session::new(child_address(&parent.id, id)?, state);
         child.parent = if let Some(ancestor) = meta["parentAgentId"].as_str() {
             if ancestor == id {
                 return Err(Error::incompatible("claude", "self-parent subagent"));
@@ -1352,6 +1421,9 @@ fn child_sessions(parent: &Session, transcript: &Path, known: &mut Known) -> Res
         child.ext.insert("kind".into(), "subagent".into());
         if let Some(model) = crate::NativeContext::label(&meta["model"]) {
             child.ext.insert("model".into(), model.into());
+        }
+        if let Some(effort) = effort {
+            child.ext.insert("effort".into(), effort.into());
         }
         child
             .ext
@@ -1676,13 +1748,24 @@ fn complete_end(file: &mut File, length: u64) -> Result<u64> {
     }
     Ok(0)
 }
+/// With which effort an answer was given.
+fn effort(answer: &Value) -> Option<String> {
+    let label = crate::NativeContext::label;
+    label(&answer["perTurnEffort"]).or_else(|| label(&answer["effort"]))
+}
+
 fn observe_context(
     obs: &mut crate::NativeContext,
     titles: &mut HashMap<String, String>,
     value: &Value,
     session: &Session,
 ) {
-    if value["sessionId"] != session.id || value["isSidechain"] == true {
+    // The records of a subagent name the session that it belongs to.
+    let own = match session.id.split_once("/subagent/") {
+        Some((root, child)) => value["sessionId"] == root && value["agentId"] == child,
+        None => value["sessionId"] == session.id && value["isSidechain"] != true,
+    };
+    if !own {
         return;
     }
     let label = crate::NativeContext::label;
@@ -1735,8 +1818,8 @@ fn observe_context(
         }
         if let Some(model) = label(&value["message"]["model"]).filter(|s| !s.starts_with('<')) {
             obs.model = Some(model);
-            obs.effort = label(&value["perTurnEffort"]).or_else(|| label(&value["effort"]));
-            obs.input_tokens = usage_record(value, false).map(|u| {
+            obs.effort = effort(value);
+            obs.input_tokens = usage_record(value, true).map(|u| {
                 u.input
                     .saturating_add(u.cache_read)
                     .saturating_add(u.cache_write)
@@ -2675,7 +2758,7 @@ mod activity_tests {
             serde_json::json!({"type":"user","message":{"content":"go"}})
         )
         .unwrap();
-        assert_eq!(last_turn(&mut file), Some(Turn::Running));
+        assert_eq!(last_turn(&mut file).0, Some(Turn::Running));
         file.seek(SeekFrom::End(0)).unwrap();
         for row in [
             serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn"}}),
@@ -2683,7 +2766,7 @@ mod activity_tests {
         ] {
             writeln!(file, "{row}").unwrap();
         }
-        assert_eq!(last_turn(&mut file), Some(Turn::Finished));
+        assert_eq!(last_turn(&mut file).0, Some(Turn::Finished));
         file.seek(SeekFrom::End(0)).unwrap();
         write!(
             file,
@@ -2691,9 +2774,9 @@ mod activity_tests {
             serde_json::json!({"type":"user","message":{"content":"more"}})
         )
         .unwrap();
-        assert_eq!(last_turn(&mut file), Some(Turn::Finished));
+        assert_eq!(last_turn(&mut file).0, Some(Turn::Finished));
         file.seek(SeekFrom::End(0)).unwrap();
         writeln!(file).unwrap();
-        assert_eq!(last_turn(&mut file), Some(Turn::Running));
+        assert_eq!(last_turn(&mut file).0, Some(Turn::Running));
     }
 }
