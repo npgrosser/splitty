@@ -645,6 +645,33 @@ fn quit_closes_the_window_after_its_assessment() {
             assert!(!ends(workspace), "its cleanup goes on");
             workspace.worker_finished.store(true, Ordering::Release);
             assert!(ends(workspace));
+
+            // The same where the worker goes on to show what is left.
+            workspace.stopping = std::sync::Arc::default();
+            workspace.worker_finished = std::sync::Arc::default();
+            let model = workspace.local_model().unwrap();
+            workspace.pending_close = Some(super::PendingClose {
+                plan: model.assess_close(1, CloseTarget::Window).unwrap(),
+                prompting: false,
+                queued: Default::default(),
+                confirmed: true,
+            });
+            let (_worker, mut updates) = mpsc::channel(1);
+            workspace.poll(None, &mut updates, window, cx);
+            assert!(!workspace.stopping.load(Ordering::Acquire));
+            workspace
+                .model
+                .as_mut()
+                .unwrap()
+                .ui_test_end_service("ended");
+            workspace.poll(None, &mut updates, window, cx);
+            assert!(workspace.stopping.load(Ordering::Acquire));
+            workspace.stopping = std::sync::Arc::default();
+            workspace.request_window_close(window, cx);
+            assert!(
+                workspace.stopping.load(Ordering::Acquire),
+                "without a question"
+            );
         });
     });
 }

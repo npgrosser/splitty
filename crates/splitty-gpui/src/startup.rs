@@ -1,6 +1,9 @@
 //! Process startup configuration, parsed before creating a window.
 use splitty_client_core::owned_service::{DesktopHandoff, LocalBackend, WslLaunch};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::io::{self, IsTerminal as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub struct Options {
     pub smoke: bool,
@@ -23,6 +26,80 @@ pub mod wsl;
 /// the question as unanswered. `var` reads the environment.
 pub fn stale_askpass_call(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     var("SPLITTY_SSH_ASKPASS").is_some_and(|value| value == "1")
+}
+
+static EXECUTABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Call it at the start: Linux no longer names a file that an update has
+/// replaced since.
+pub fn remember_executable() {
+    if let Ok(executable) = std::env::current_exe() {
+        let _ = EXECUTABLE.set(executable);
+    }
+}
+
+/// Starts the application once more beside this one, as an ordinary launch in
+/// the same place. Returns once it runs.
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "a test must not start the application")
+)]
+pub fn start_again() -> io::Result<()> {
+    let executable = EXECUTABLE.get();
+    let executable = executable.ok_or_else(|| io::Error::other("its file is unknown"))?;
+    let options = options_again(std::env::args_os().skip(1));
+    let is_macos = cfg!(target_os = "macos");
+    let mut command = command_again(executable, options, is_macos);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    // The terminal of this one may be closed under the new one.
+    if io::stderr().is_terminal() {
+        command.stderr(Stdio::null());
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    if command.get_program() == OPEN {
+        let status = command.status()?;
+        return status
+            .success()
+            .then_some(())
+            .ok_or_else(|| io::Error::other(format!("the system could not open it ({status})")));
+    }
+    command.spawn().map(drop)
+}
+
+/// A desktop that was resumed by its identity has ended with its service. An
+/// ordinary launch takes what is left of it.
+fn options_again(options: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut options = options.into_iter();
+    let mut again = Vec::new();
+    while let Some(option) = options.next() {
+        if option == "--resume-desktop" {
+            options.next();
+        } else {
+            again.push(option);
+        }
+    }
+    again
+}
+
+/// How macOS starts what is in a bundle: as an application of its own that
+/// comes to the front.
+const OPEN: &str = "/usr/bin/open";
+
+fn command_again(executable: &Path, options: Vec<OsString>, is_macos: bool) -> Command {
+    let is_bundle = |path: &&Path| path.extension().is_some_and(|kind| kind == "app");
+    let bundle = executable.ancestors().find(is_bundle);
+    let Some(bundle) = bundle.filter(|_| is_macos) else {
+        let mut command = Command::new(executable);
+        command.args(options);
+        return command;
+    };
+    let mut command = Command::new(OPEN);
+    command.arg("-n").arg(bundle);
+    if !options.is_empty() {
+        command.arg("--args").args(options);
+    }
+    command
 }
 
 static WSL_LAUNCH: std::sync::OnceLock<WslLaunch> = std::sync::OnceLock::new();
@@ -211,6 +288,54 @@ mod tests {
         assert!(!stale_askpass_call(env(&[])));
         assert!(!stale_askpass_call(env(&[("SPLITTY_SSH_ASKPASS", "0")])));
         assert!(!stale_askpass_call(env(&[("SPLITTY_SSH_ASKPASS", "")])));
+    }
+
+    #[test]
+    fn the_application_starts_again_as_an_ordinary_launch_in_the_same_place() {
+        let again = |options: &[&str]| -> Vec<String> {
+            let options = super::options_again(options.iter().map(Into::into));
+            let options = options.into_iter().map(|option| option.into_string());
+            options.map(Result::unwrap).collect()
+        };
+        let instance = "0123456789abcdef0123456789abcdef";
+        let target = [
+            "--wsl-distro",
+            "Ubuntu 24.04",
+            "--wsl-backend",
+            "/opt/splitty",
+            "--wsl-config-dir",
+            "/tmp/config",
+        ];
+        assert!(again(&[]).is_empty());
+        assert_eq!(again(&target), target);
+        let resumed = [&target[..2], &["--resume-desktop", instance], &target[2..]];
+        assert_eq!(again(&resumed.concat()), target);
+        let launch = parse(&target, true).unwrap().backend.handoff();
+        assert_eq!(launch, Some(DesktopHandoff::Open));
+    }
+
+    #[test]
+    fn a_bundle_is_opened_by_its_system_and_any_other_file_is_run() {
+        let command = |file: &str, options: &[&str], is_macos| {
+            let options = options.iter().map(Into::into).collect();
+            let command = super::command_again(std::path::Path::new(file), options, is_macos);
+            let words = std::iter::once(command.get_program()).chain(command.get_args());
+            let words: Vec<_> = words
+                .map(|word| word.to_str().unwrap().to_owned())
+                .collect();
+            words
+        };
+        let bundled = "/Applications/My Splitty.app/Contents/MacOS/splitty-gpui";
+        let bundle = "/Applications/My Splitty.app";
+        assert_eq!(command(bundled, &[], true), ["/usr/bin/open", "-n", bundle]);
+        assert_eq!(
+            command(bundled, &["--handoff"], true),
+            ["/usr/bin/open", "-n", bundle, "--args", "--handoff"]
+        );
+        for (file, is_macos) in [("/opt/splitty-gpui", true), (bundled, false)] {
+            let run = command(file, &["--handoff", "a b"], is_macos);
+            assert_eq!(run, [file, "--handoff", "a b"]);
+        }
     }
 
     fn parse(args: &[&str], windows: bool) -> anyhow::Result<Options> {

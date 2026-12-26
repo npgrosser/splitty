@@ -20,6 +20,8 @@ struct Seen {
     elsewhere: Vec<(WindowId, ScreenKey, WindowId)>,
     close_settled: Vec<(WindowId, u64)>,
     close_rejected: Vec<(WindowId, u64, String)>,
+    /// The windows that were told that what was typed reached nobody.
+    refused: Vec<WindowId>,
 }
 impl Seen {
     fn listed(&self, window: WindowId) -> Vec<String> {
@@ -112,6 +114,7 @@ async fn until(
             Update::CloseRejected {
                 request_id, reason, ..
             } => seen.close_rejected.push((window, request_id, reason)),
+            Update::InputRefused { .. } => seen.refused.push(window),
             _ => {}
         }
     }
@@ -301,6 +304,113 @@ async fn windows_share_one_connection_and_a_moved_screen_stays_attached() {
     .await;
     assert_eq!(seen.listed(WindowId::FIRST).len(), 2);
     worker.shutdown().unwrap();
+}
+
+// Every window hears why the service has ended, after all that came before, and
+// can still go through what it has.
+#[tokio::test]
+async fn windows_can_be_looked_through_once_their_service_has_ended() {
+    const THIRD: WindowId = WindowId::new(2);
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let (runtime, path) = crate::appearance::local::tests::fixture();
+    let state = runtime.state.clone();
+    let (commands, receiver) = mpsc::channel(64);
+    let (sender, mut updates) = mpsc::channel(64);
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = tokio::spawn(run_service(
+        crate::embedded::EmbeddedService::from_runtime(runtime),
+        receiver,
+        sender,
+        stop.clone(),
+        Arc::default(),
+        ColorScheme::Dark,
+    ));
+    let mut seen = Seen::default();
+    until(&mut updates, &mut seen, |seen| {
+        seen.ready(WindowId::FIRST, 1)
+    })
+    .await;
+    let scope = seen.models[&WindowId::FIRST].lifecycle_token();
+    let send = |window: WindowId, kind| {
+        let command = Command::new(scope, kind).in_window(window);
+        commands.try_send(command).unwrap();
+    };
+    let opens = |window, start| CommandKind::OpenWindow {
+        window,
+        presence: WindowPresenceCell::default(),
+        start,
+    };
+    send(WindowId::FIRST, CommandKind::CreateScreen(None));
+    until(&mut updates, &mut seen, |seen| {
+        seen.ready(WindowId::FIRST, 2)
+    })
+    .await;
+    send(WindowId::FIRST, opens(SECOND, WindowStart::NewScreen));
+    until(&mut updates, &mut seen, |seen| seen.ready(SECOND, 1)).await;
+    let shown = |seen: &Seen, window| seen.models[&window].shown_key().unwrap();
+    let last = shown(&seen, WindowId::FIRST);
+
+    for client in state.client_state.clients.lock().unwrap().values() {
+        client.sender.close();
+    }
+    let has_ended = |seen: &Seen, window| {
+        let model = seen.models.get(&window);
+        model.is_some_and(|model| model.service_end().is_some())
+    };
+    until(&mut updates, &mut seen, |seen| {
+        has_ended(seen, WindowId::FIRST) && has_ended(seen, SECOND)
+    })
+    .await;
+    for (window, screens) in [(WindowId::FIRST, 2), (SECOND, 1)] {
+        let model = &seen.models[&window];
+        assert_eq!(seen.listed(window).len(), screens);
+        assert_eq!(model.execution_token(scope.source_id()), None);
+        assert!(model.shown().unwrap().snapshot().is_some());
+    }
+
+    // The other Screen of the first window, and back.
+    let step = TabStep::Previous;
+    send(WindowId::FIRST, CommandKind::CycleScreen { step });
+    until(&mut updates, &mut seen, |seen| {
+        shown(seen, WindowId::FIRST) != last
+    })
+    .await;
+    assert!(seen.models[&WindowId::FIRST].service_end().is_some());
+    send(WindowId::FIRST, CommandKind::SwitchScreen(last.clone()));
+    until(&mut updates, &mut seen, |seen| {
+        shown(seen, WindowId::FIRST) == last
+    })
+    .await;
+
+    // The rest is refused, without a word where nobody waits for one: the
+    // windows say all the time that the service has ended.
+    let said = seen.statuses.len();
+    send(SECOND, CommandKind::CreateScreen(None));
+    send(
+        SECOND,
+        typed(&seen.models[&SECOND], &shown(&seen, SECOND), "ONE"),
+    );
+    send(SECOND, opens(THIRD, WindowStart::NewScreen));
+    let plan = ClosePlan::startup_window(7);
+    let confirmed = false;
+    send(SECOND, CommandKind::RequestClose { plan, confirmed });
+    until(&mut updates, &mut seen, |seen| {
+        !seen.close_rejected.is_empty()
+    })
+    .await;
+    let refused = (SECOND, 7, "The terminal service has ended".to_owned());
+    assert_eq!(seen.close_rejected, [refused]);
+    assert!(seen.position((THIRD, None), 0).is_some(), "no empty window");
+    assert_eq!(seen.refused, [SECOND]);
+    assert_eq!(seen.statuses.len(), said);
+    assert_eq!(seen.listed(SECOND).len(), 1);
+
+    stop.store(true, Ordering::Release);
+    let ended = tokio::time::timeout(Duration::from_secs(5), worker).await;
+    assert!(ended.unwrap().unwrap().is_err(), "it did not end by itself");
+    let _ = std::fs::remove_file(path);
 }
 
 // The application opens the window itself and then tells the worker, so the

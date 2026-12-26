@@ -3,11 +3,14 @@ use crate::terminal::Terminal;
 use crate::web_view::fake::Document;
 use crate::workspace::chrome::view_tests::{click, with_view};
 use crate::workspace::command_tests::{attached_model, inputs, press, setup};
+use crate::workspace::restart::STARTS;
 use crate::workspace::{Command, Update, WorkerCommand, Workspace};
 use gpui_kit::{px, size, Entity, VisualTestContext};
 use splitty_client_core::appearance::test_support::settings_snapshot_for_html;
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::{SourceId, TerminalToken, WindowId, WindowWorkspace};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -223,24 +226,82 @@ fn a_sign_appears_after_a_moment_and_leaves_the_content_in_place() {
     });
 }
 
-/// The size of a terminal cannot reach a service that has ended. That must not
-/// hide why it has.
+/// The way to every host leads through the service of this computer. A window
+/// says that it has ended over whatever it shows, and keeps that.
 #[test]
-fn the_reason_stays_when_the_own_service_has_ended() {
+fn the_end_of_the_own_service_is_told_over_every_screen() {
+    let empty = || {
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        model.ui_test_screen_order_fixture(&[], None).unwrap();
+        model
+    };
+    for (name, mut model) in [
+        ("here", attached_model()),
+        ("on a host", host().0),
+        ("nowhere", empty()),
+    ] {
+        with_view(|window, view| {
+            let mut commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+            window.simulate_resize(size(px(900.), px(560.)));
+            wait(window, 1000);
+            assert!(!shows(window, "host-sign"), "{name}");
+            let place = window.debug_bounds("workspace-viewport");
+            assert_eq!(place.is_some(), name != "nowhere");
+
+            model.ui_test_end_service("killed");
+            show(window, &view, &model);
+            wait(window, 60_000);
+            assert!(shows(window, "host-sign") && shows(window, "host-sign-retry"));
+            assert_eq!(window.debug_bounds("workspace-viewport"), place);
+            assert_eq!(shows(window, "terminal-dimmed"), place.is_some(), "{name}");
+            assert!(!shows(window, "startup-page") && !shows(window, "workspace-status"));
+            assert!(inputs(&press(window, &mut commands, "a")).is_empty());
+            // What the user looks at is still the user's choice.
+            if name == "on a host" {
+                window.update(|window, cx| {
+                    view.update(cx, |workspace, cx| workspace.select("p1", window, cx));
+                });
+                let sent = sent(&mut commands);
+                let looks = |c: &WorkerCommand| matches!(c.kind(), Command::Select { .. });
+                assert!(sent.iter().any(looks));
+            }
+        });
+    }
+}
+
+/// One click starts one application, and this one stays until that runs.
+#[test]
+fn the_application_starts_again_from_the_sign() {
     with_view(|window, view| {
-        drop(setup(window, &view, attached_model()));
-        let poll = |window: &mut VisualTestContext, update| {
-            let (_, mut updates) = mpsc::channel(1);
-            window.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                view.update(cx, |w, cx| w.poll(update, &mut updates, window, cx));
-            });
+        let mut model = attached_model();
+        let _commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+        model.ui_test_end_service("killed");
+        show(window, &view, &model);
+        let running = Arc::<AtomicBool>::default();
+        window.update(|_, cx| view.update(cx, |w, _| w.stopping = running.clone()));
+        let comes_to = |window: &mut VisualTestContext, start| {
+            STARTS.with_borrow_mut(|starts| starts.push_back(start));
+            click(window, "host-sign-retry");
+            wait(window, 0);
+            assert!(STARTS.with_borrow(|starts| starts.is_empty()));
+            running.load(Ordering::Acquire)
         };
-        let ended = Update::LocalServiceFailed("ended".into());
-        poll(window, Some(ended));
-        window.simulate_resize(size(px(900.), px(500.)));
-        poll(window, None);
-        window.update(|_, cx| assert_eq!(view.read(cx).status, "Local service: ended"));
+        let gone = std::io::Error::other("it is gone");
+        assert!(!comes_to(window, Err(gone)));
+        assert!(shows(window, "host-sign") && shows(window, "workspace-status"));
+        let said = window.update(|_, cx| view.read(cx).status.clone());
+        assert_eq!(said, "Splitty could not be started again: it is gone");
+
+        window.update(|_, cx| {
+            STARTS.with_borrow_mut(|starts| starts.push_back(Ok(())));
+            view.update(cx, |workspace, cx| {
+                workspace.start_again(cx);
+                workspace.start_again(cx);
+            });
+        });
+        assert!(!running.load(Ordering::Acquire));
+        wait(window, 0);
+        assert!(running.load(Ordering::Acquire));
     });
 }
 

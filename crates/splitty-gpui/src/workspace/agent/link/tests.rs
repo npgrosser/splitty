@@ -7,7 +7,7 @@ use crate::workspace::command_tests::{agent_model, copy_picture, found, pass, se
 use crate::workspace::{Command, WorkerCommand, Workspace};
 use gpui_kit::{Entity, VisualTestContext, WindowVisibility};
 use splitty_client_core::appearance::test_support::{settings_snapshot, Availability};
-use splitty_client_core::native_workspace::{FileUpdate, Update};
+use splitty_client_core::native_workspace::FileUpdate;
 use splitty_client_core::workspace::{SourceId, SourceToken, WindowId, WindowWorkspace};
 use worker::{Frame, Hub, Index, Request, Row, Script, Shown, View};
 
@@ -1519,20 +1519,15 @@ fn no_helper_is_started_for_a_service_that_has_ended() {
         with_view(|window, view| {
             let mut lab = open_here(first, window, &view);
             let chat = lab.chat(window, &view).unwrap();
-            let ends = |window: &mut VisualTestContext| {
-                let ended = Update::LocalServiceFailed("ended".into());
-                let (_, mut updates) = mpsc::channel(1);
-                update(window, &view, |w, window, cx| {
-                    w.poll(Some(ended), &mut updates, window, cx)
-                });
-            };
             if first_ends == "service" {
-                ends(window);
+                lab.model.ui_test_end_service("ended");
+                lab.show(window, &view);
             }
             (lab.script, lab.host) = (None, None);
             pass(window, 0);
             if first_ends == "helper" {
-                ends(window);
+                lab.model.ui_test_end_service("ended");
+                lab.show(window, &view);
             }
             pass(window, 2000);
             assert!(shows(window, "agent-state-Offline"), "{first_ends}");
@@ -1547,6 +1542,27 @@ fn no_helper_is_started_for_a_service_that_has_ended() {
         });
         NEXT.with_borrow_mut(|next| next.clear());
     }
+}
+
+/// The way to a host leads through the service of this computer.
+#[test]
+fn the_chat_of_a_host_is_offline_once_the_own_service_has_ended() {
+    with_view(|window, view| {
+        let mut lab = Lab::open(window, &view);
+        let chat = lab.chat(window, &view).unwrap();
+        window.simulate_keystrokes("o n e");
+        (lab.script, lab.host) = (None, None);
+        lab.model.ui_test_end_service("ended");
+        lab.show(window, &view);
+        pass(window, 60_000);
+        assert!(shows(window, "agent-state-Offline"));
+        assert!(shows(window, "agent-body-answer"));
+        window.simulate_keystrokes("enter");
+        pass(window, 60_000);
+        assert!(lab.typed().is_empty());
+        let notice = "Not sent. The terminal is not connected.";
+        assert_eq!(words(window, &chat), ("one".into(), notice.into()));
+    });
 }
 
 /// After five helpers that ended at once the chat says that nobody reads its

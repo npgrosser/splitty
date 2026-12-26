@@ -1209,6 +1209,58 @@ fn a_lost_host_is_offline_only_once_it_is_given_up() {
     assert_eq!(seen(&window), (SourceStatus::Offline, false));
 }
 
+/// Every connection leads through the service of this computer. Its end takes
+/// nothing from what the windows show, and all of it can still be looked at.
+#[test]
+fn the_pictures_of_every_source_outlast_the_service() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let local = window.local_source().source_id();
+    catalog(&mut window, local, &["x", "y"]);
+    snapshot(&mut window, local, "y", 2).unwrap();
+    let (here, _) = host_with(&mut window, &["a", "b"]);
+    let owner = window.lifecycle_token();
+    // One that is on its way back shows its last picture.
+    lose(&mut window, here);
+    reach(&mut window, here);
+    window.set_service_silent(true);
+    let before = picture(&window.presented()).1.expect("a terminal is shown");
+    assert!(window.presented().service_end().is_none());
+
+    window.end_service("killed");
+    let shown = window.presented();
+    assert_eq!(shown.service_end().map(|why| &**why), Some("killed"));
+    assert_eq!(picture(&shown).1, Some(before));
+    assert_eq!(listed(&shown), ["x", "y", "a", "b"]);
+    for id in [local, here] {
+        assert_eq!(shown.source_status(id), Some(SourceStatus::Offline));
+        assert_eq!(shown.execution_token(id), None);
+        assert_eq!(shown.silence(id), None);
+    }
+    assert!(!shown.host(here).unwrap().can_retry());
+
+    // Another Screen, and another tab of it.
+    let key = window.local_source().screen_key("y");
+    window.select(owner, &key).unwrap();
+    let source = window.local_source().source_token();
+    let tab = |window: &WindowWorkspace| {
+        let screen = window.shown().unwrap();
+        (
+            screen.displayed_panes(),
+            screen.focused_pane().map(str::to_owned),
+        )
+    };
+    assert_eq!(tab(&window).0, ["p0"]);
+    let chosen = window.select_tab_while_away(source, &key, "p1");
+    assert_eq!(chosen, Some(true));
+    assert_eq!(tab(&window), (vec!["p1".to_owned()], Some("p1".to_owned())));
+
+    // Nothing else is possible any more.
+    assert!(window.set_host_order(owner, &[]).is_err());
+    assert!(window.admit_remote(owner, "vm2").is_err());
+    let stranger = SourceToken::new(owner.source_id(), Uuid::new_v4());
+    assert!(window.select(stranger, &key).is_err());
+}
+
 #[test]
 fn the_last_picture_of_a_host_follows_what_its_user_opens_closes_and_shows() {
     let mut window = WindowWorkspace::new(Uuid::new_v4());

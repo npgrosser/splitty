@@ -50,9 +50,9 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   "Local connection closed", and `finish_owned_run` closes the service with every Screen that is not kept. Open a
   new stream to the service instead and keep the picture meanwhile, as for a host that returns. Check with a test
   in the process that ends only the stream.
-- **A service of the own machine that has ended comes back only with a restart of the app** (2026-12-24,
-  `calm-remote-reconnect`, seen on Windows). The window says so and names the reason, but offers no way on. One
-  button could start it again and bring back the kept Screens, as `--resume-desktop` does for a new app.
+- **Fixed (2026-12-26, `restart-after-service-loss`): a window offered no way on after the end of the service of
+  its own machine.** It now says so over its content and starts the application again after a click. What ran in
+  terminals that were not kept is gone, which `workspace-restore` is about.
 - **A second Enter can meet what a command has opened** (2026-12-25, `calm-remote-reconnect`, with a simulated
   CLI). After a command such as `/model` the chat presses Enter up to three times, 900 ms apart, while the line
   still shows the command, since a completion menu can take the first one (`enter` in

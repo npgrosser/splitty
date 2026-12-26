@@ -1,0 +1,35 @@
+# Tasks
+
+## 1. The end reaches every window
+
+- [x] 1.1 A window's model after the end of the service: no source is ready, every host is offline and cannot be tried again, and another Screen or tab can still be looked at. Unit test `the_pictures_of_every_source_outlast_the_service`.
+- [x] 1.2 The worker goes on after the end: it tells every window, brings another Screen or tab to the front and refuses the rest. In-process test `windows_can_be_looked_through_once_their_service_has_ended`.
+- [x] 1.3 The news of a start that failed waits for room in the window's queue, and no longer than until the application ends. In-process test `a_failure_waits_for_a_window_that_is_behind`, which failed before.
+
+## 2. What a window says
+
+- [x] 2.1 The sign with the reason over a local Screen, over the Screen of a host and over a window without Screens; dimmed terminals, no input. The status line no longer repeats it. View test `the_end_of_the_own_service_is_told_over_every_screen`.
+- [x] 2.2 Chats of the own machine and of a host are offline after the end. View tests beside `no_helper_is_started_for_a_service_that_has_ended`.
+- [x] 2.3 A window closes and the application quits without a question once nobody is left to answer it. View tests, extending `quit_closes_the_window_after_its_assessment`, and `one_of_two_windows_closes_at_once_when_the_service_has_ended`.
+
+## 3. Starting again
+
+- [x] 3.1 The options of the new instance: the same ones without `--resume-desktop` and its value. The command per platform, with the application bundle on macOS. Unit tests in `startup.rs`.
+- [x] 3.2 The offer in the sign and on the page of a failed start: one start per click, the old application ends after it, and a failure leaves the window as it was and says why. View tests `the_application_starts_again_from_the_sign` and the one of the page.
+
+## 4. Documents
+
+- [x] 4.1 `docs/architecture.md`, `docs/native-ui-handoff.md`, `docs/desktop-handoff.md`, the provisional decisions with NSP-1 replaced, and the backlog.
+
+## 5. Trials
+
+- [ ] 5.1 Linux: a window with a kept Screen, a private one and the Screen of an SSH host. End the service, start again from the sign, and check what returns and that the old process is gone. Test homes and processes only.
+- [ ] 5.2 Windows: the same with the service in WSL, and a start that failed.
+
+## 6. Review
+
+- [ ] 6.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+
+## 7. Before the merge
+
+- [ ] 7.1 Full check as in AGENTS.md, with the view tests, and `openspec validate --specs`.

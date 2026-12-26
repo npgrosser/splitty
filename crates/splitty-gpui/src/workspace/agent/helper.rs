@@ -106,6 +106,9 @@ impl Helper {
 /// Without the service no chat of this computer can go on. Another helper would
 /// only bring back a WSL that somebody has shut down.
 pub(in crate::workspace) fn service_ended(cx: &mut App) {
+    if cx.has_global::<ServiceEnded>() {
+        return;
+    }
     cx.set_global(ServiceEnded);
     if let Some(Helper::Pauses { .. }) = cx.try_global() {
         cx.set_global(Helper::GivenUp);

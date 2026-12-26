@@ -221,10 +221,19 @@ runs two `wsl.exe` calls one after the other: the inspection and the
 backend itself;
 listing the distributions (no remembered one) and installing (first start of
 a version) add one each. A failure stays on the page instead of ending the
-app; closing the window kills a running `wsl.exe` call of the preparation.
+app, with a button that starts the application again; closing the window
+kills a running `wsl.exe` call of the preparation.
 The hidden Windows window still waits up to one second for the backend's
 appearance before it shows. Not yet seen in a real Windows window; the
-provisional choices are NSP-1 to NSP-3 in `openspec/open-decisions.md`.
+provisional choices are NSP-2 and NSP-3 in `openspec/open-decisions.md`.
+
+When the service ends under a running application, every window keeps what it
+shows and says so with the sign of a host that is away
+(`workspace/host_sign.rs`). The button there starts the application again
+(`workspace/restart.rs`, `startup::start_again`): the same file and options
+without `--resume-desktop`, on macOS through `open -n` for a bundle. The old
+instance ends once the new one runs. The provisional choices are RSL-1 to
+RSL-3.
 
 The page is drawn in the appearance the last window applied. The settings
 live with the local service, on Windows inside the WSL distribution, so the

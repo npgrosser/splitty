@@ -4272,8 +4272,15 @@ impl Workspace {
                         .child("No Screens yet"),
                 );
             }
-        } else {
-            list = list.child(div().px_2().py_3().text_color(muted).child("Connecting…"));
+        } else if !self.startup.has_failed() {
+            let connecting = div().debug_selector(|| "drawer-connecting".into());
+            list = list.child(
+                connecting
+                    .px_2()
+                    .py_3()
+                    .text_color(muted)
+                    .child("Connecting…"),
+            );
         }
         let weak = cx.entity().downgrade();
         let templates_active = self.template_dialog.is_some();

@@ -565,6 +565,33 @@ fn a_new_window_is_open_before_the_worker_hears_of_it() {
     assert_eq!(app.windows().len(), 2, "no window is left without a worker");
 }
 
+// Nobody is left to ask, and nothing is left to end.
+#[test]
+fn one_of_two_windows_closes_at_once_when_the_service_has_ended() {
+    let (mut app, mut commands) = application();
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    let keys = model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+    model.ui_test_open_window(SECOND).unwrap();
+    model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+    model.ui_test_end_service("ended");
+    model_for(&mut app, &model, WindowId::FIRST);
+    model_for(&mut app, &model, SECOND);
+    sent(&mut commands);
+
+    run(&mut app, SECOND, KeyCommand::CloseWindow);
+    assert_eq!(app.windows().len(), 1);
+    assert!(view(&mut app, SECOND).is_none());
+    assert_eq!(shown(&mut app, WindowId::FIRST), Some(keys[0].clone()));
+    let first = view(&mut app, WindowId::FIRST).unwrap();
+    let stops = app.update(|cx| first.read(cx).stopping.clone());
+    let stops = stops.load(std::sync::atomic::Ordering::Acquire);
+    assert!(!stops, "the application stays");
+}
+
 #[test]
 fn a_window_asks_before_its_screens_close_and_can_hand_them_over_instead() {
     let (mut app, mut commands) = application();

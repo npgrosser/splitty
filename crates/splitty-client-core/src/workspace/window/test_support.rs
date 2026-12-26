@@ -462,6 +462,11 @@ impl WindowWorkspace {
             host.silent = silent;
         }
     }
+    /// What the worker does once the service of this computer has ended.
+    #[doc(hidden)]
+    pub fn ui_test_end_service(&mut self, reason: &str) {
+        self.end_service(reason);
+    }
     /// What the worker does for another window of the client.
     #[doc(hidden)]
     pub fn ui_test_open_window(&mut self, id: WindowId) -> io::Result<()> {

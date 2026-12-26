@@ -102,6 +102,8 @@ pub struct WindowWorkspace {
     backend_version: Option<Arc<splitty_transport::budget::Charged<String>>>,
     backend_version_failed: bool,
     service_silent: bool,
+    /// Why the service of this computer has ended, once it has.
+    service_end: Option<Arc<str>>,
     staged: Arc<Budget>,
     /// The windows of the client; `selected` is that of the one in view.
     windows: views::Windows,
@@ -119,6 +121,7 @@ impl WindowWorkspace {
             backend_version: None,
             backend_version_failed: false,
             service_silent: false,
+            service_end: None,
             windows: views::Windows::default(),
         }
     }
@@ -170,6 +173,31 @@ impl WindowWorkspace {
     }
     pub(crate) fn set_service_silent(&mut self, silent: bool) -> bool {
         std::mem::replace(&mut self.service_silent, silent) != silent
+    }
+    /// Why the service of this computer has ended. None while it runs.
+    pub fn service_end(&self) -> Option<&Arc<str>> {
+        self.service_end.as_ref()
+    }
+    /// The service of this computer has ended. The connections to the hosts
+    /// lead through it, so nothing is reached any more. What the windows show
+    /// stays, and the user can go through it.
+    pub(crate) fn end_service(&mut self, reason: &str) {
+        self.service_end = Some(reason.into());
+        self.service_silent = false;
+        for source in &mut self.remotes {
+            source.opening = false;
+            source.presentation.status = SourceStatus::Offline;
+            source.presentation.retry_available = false;
+            source.presentation.progress = None;
+        }
+        let hosts = self.remotes.iter_mut();
+        let hosts = hosts.flat_map(|h| h.workspace.iter_mut().chain(h.last.as_deref_mut()));
+        for workspace in std::iter::once(&mut self.local).chain(hosts) {
+            workspace.ready = false;
+            workspace.remote_creation_lost();
+            workspace.clear_port_observation();
+            workspace.clear_program_status();
+        }
     }
     pub(crate) fn validate_remote_creation_owner(
         &self,
@@ -716,11 +744,13 @@ impl WindowWorkspace {
     /// last picture, which accepts no command, until the new one is complete.
     pub(crate) fn presented(&self) -> Self {
         let mut shown = self.clone();
+        let has_service = self.service_end.is_none();
         for source in &mut shown.remotes {
             // Whether a lost host is opened again shows once its connection
             // is cleaned up. Until then it does not count as given up.
             let state = &mut source.presentation;
             let ends = state.status == SourceStatus::Offline && !state.retry_available;
+            let ends = ends && has_service;
             let picture = source.workspace.as_ref().filter(|w| w.shows_a_screen());
             if ends && state.update_state == HostUpdateState::Idle && picture.is_some() {
                 state.status = SourceStatus::Reconnecting;
@@ -872,7 +902,10 @@ impl WindowWorkspace {
         Ok(())
     }
     pub fn select(&mut self, owner: SourceToken, key: &ScreenKey) -> io::Result<()> {
-        self.check_owner(owner)?;
+        // To look at another picture takes no service.
+        if self.service_end.is_none() || owner != self.lifecycle_token() {
+            self.check_owner(owner)?;
+        }
         self.show_held(key)
     }
     /// Open the listed Screens of one host that its catalog still has, in

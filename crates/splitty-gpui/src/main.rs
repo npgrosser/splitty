@@ -679,6 +679,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(code) = offscreen::subprocess_exit() {
         std::process::exit(code);
     }
+    startup::remember_executable();
     let startup::Options {
         smoke,
         probe,

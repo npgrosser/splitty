@@ -2,6 +2,7 @@
 mod capability_gate;
 mod editor_uri;
 mod editors;
+mod ended;
 mod files;
 mod handoff;
 mod host_catalog;
@@ -627,7 +628,8 @@ pub enum Update {
     /// The phase the start of the local backend entered; the window shows
     /// it until its workspace arrives.
     Startup(crate::owned_service::StartupPhase),
-    /// The local service could not start or ended, with the reason.
+    /// The local service could not start, with the reason. Where a window shows
+    /// its workspace already, that says why the service has ended.
     LocalServiceFailed(String),
     CloseSubmitted {
         request_id: u64,
@@ -1475,6 +1477,7 @@ impl Worker {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let is_stopping = stop.clone();
         let cleanup_complete = Arc::new(AtomicBool::new(false));
         let completed = cleanup_complete.clone();
         let finished = Arc::new(AtomicBool::new(false));
@@ -1508,7 +1511,9 @@ impl Worker {
                 )
                 .await;
                 if let Err(error) = &result {
-                    let _ = updates.try_send(Update::LocalServiceFailed(format!("{error:#}")));
+                    let failed = Update::LocalServiceFailed(format!("{error:#}"));
+                    // Also where the window has yet to read what was before.
+                    let _ = outbox::send(&updates, failed, &is_stopping).await;
                 }
                 result
             })
@@ -2256,6 +2261,8 @@ async fn run_service_with_presence(
         }
         Ok::<(),anyhow::Error>(())
     }.await;
+    // The cleanup takes the hosts out of the model.
+    let left = (result.is_err() && local.welcomed).then(|| window.clone());
     service.end_soon();
     let handoff_cleanup = match handoff.take() {
         Some(runtime) => runtime.finish().await.map_err(anyhow::Error::from),
@@ -2326,7 +2333,7 @@ async fn run_service_with_presence(
     drop(handoff);
     drop(shares);
     drop(prompts);
-    finish_owned_run(
+    let ended = finish_owned_run(
         service,
         result,
         settings_cleanup
@@ -2341,7 +2348,13 @@ async fn run_service_with_presence(
         &cleanup_complete,
         &stop,
     )
-    .await
+    .await;
+    if let (Err(error), Some(left)) = (&ended, left) {
+        let reason = format!("{error:#}");
+        // It fails only when the application ends.
+        let _ = ended::show_what_is_left(left, commands, &updates, &reason, &stop).await;
+    }
+    ended
 }
 
 fn validate_worker_command_source(
@@ -3632,6 +3645,39 @@ mod startup_tests {
             ]
         );
         assert!(worker.shutdown().is_err(), "the start failed");
+    }
+
+    /// The reason is not lost where the window has yet to read what was before,
+    /// and it holds up nobody once the window reads nothing more.
+    #[test]
+    fn a_failure_waits_for_a_window_that_is_behind() {
+        for reads in [true, false] {
+            let (_commands, receiver) = mpsc::channel(1);
+            let (sender, mut updates) = mpsc::channel(1);
+            let (failed, fails) = std::sync::mpsc::channel();
+            let preparation = WslPreparation::spawn(move |progress| {
+                progress.phase(StartupPhase::FindingDistribution);
+                failed.send(()).unwrap();
+                Err("WSL is not installed.".into())
+            })
+            .unwrap();
+            let backend = LocalBackend::Preparing(preparation);
+            let worker = Worker::start_with_backend(receiver, sender, ColorScheme::Dark, backend);
+            fails.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Long enough for the worker to have the failure as well.
+            std::thread::sleep(Duration::from_millis(200));
+            if reads {
+                let phase = updates.blocking_recv();
+                assert!(matches!(phase, Some(Update::Startup(_))));
+                let reason = updates.blocking_recv();
+                assert!(
+                    matches!(reason, Some(Update::LocalServiceFailed(why)) if why == "WSL is not installed.")
+                );
+            }
+            let since = std::time::Instant::now();
+            assert!(worker.shutdown().is_err());
+            assert!(since.elapsed() < Duration::from_secs(2));
+        }
     }
 
     /// Closing the window during the preparation is no failure: the worker

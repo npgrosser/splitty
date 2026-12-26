@@ -189,8 +189,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **RES-3:** points of this file that concerned only the Electron shell (the Electron part of `desktop-login-path`, `remote-window` D10 and D16, the electron-builder deb/rpm packages, NDD-2) were removed, since nothing is left to decide; points that named Electron next to other shells keep their other content. Alternative: keep them, marked as moot.
   - **RES-4:** drafts that mention Electron get a carried-over note instead of a rewrite, and the completed, unarchived `native-client-transports` lost the Electron channel names in its delta specs. Alternative: rewrite the drafts now.
 
-- **`native-startup-progress` NSP-1/NSP-2/NSP-3** (2026-11-13, provisional, tbd; recorded in the change's proposal):
-  - **NSP-1:** a failed start keeps its page with the reason and the failed phase and offers no action; the window is closed to end it. Alternatives: a retry action that restarts the preparation, or a "Connect to host" entry as on the legacy setup page.
+- **`native-startup-progress` NSP-2/NSP-3** (2026-11-13, provisional, tbd; recorded in the change's proposal; NSP-1, a failed start without an action, was replaced by RSL-1):
   - **NSP-2:** the hidden Windows window keeps its wait for the backend's appearance, at most one second, before it shows the startup page. Showing it at once would flash the fallback theme on warm starts.
   - **NSP-3:** with several WSL distributions the choice stays a sequence of system dialogs, kept on top of the window. Alternative: an in-window chooser.
 
@@ -703,3 +702,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-25, calm-remote-reconnect CRR-5 (provisional, tbd). A key for a question of an agent that is on display is dropped until the host has confirmed the question after its return. The alternative is that the composer takes it, as after a rest.
 
 - 2026-12-25, calm-remote-reconnect CRR-6 (provisional, tbd). A message whose connection ended while it was typed goes on by itself only in an empty input line, and never after its Enter. Otherwise it is in the composer again and needs a click. The alternative is to go on from what stands in the line, which saves clicks and has to tell the message from any other text by its looks.
+
+- 2026-12-26, restart-after-service-loss RSL-1 (provisional, tbd). Once the service of the own machine has ended or could not be started, the whole application starts again, as an ordinary launch. The alternative is a new service under the open windows, which would keep their arrangement and the drafts of their chats.
+
+- 2026-12-26, restart-after-service-loss RSL-2 (provisional, tbd). It takes a click, since an application that starts its service again by itself would bring back a WSL that somebody has just shut down. The alternative is an attempt by itself after the loss.
+
+- 2026-12-26, restart-after-service-loss RSL-3 (provisional, tbd). The new instance starts beside the old one, so that a start that fails is noticed in time. The alternative is the toolkit's own restart, which ends the application first and needs a shell or PowerShell for the rest.

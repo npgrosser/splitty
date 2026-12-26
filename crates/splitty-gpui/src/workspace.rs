@@ -31,6 +31,7 @@ mod program_status;
 mod prompt;
 mod pty_size;
 mod remote_screen_create;
+mod restart;
 mod scratchpad;
 mod screen_drag;
 mod screen_motion;
@@ -126,10 +127,6 @@ impl Commands {
                 mpsc::error::TrySendError::Full(_) => NotSent::Full,
                 mpsc::error::TrySendError::Closed(_) => NotSent::Closed,
             })
-    }
-    /// The worker has ended, and with it the service of this computer.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.sender.is_closed()
     }
     /// The same queue, as another window writes to it.
     pub(crate) fn for_window(&self, window: WindowId) -> Self {
@@ -1430,6 +1427,8 @@ pub struct Workspace {
     panes: HashMap<PaneKey, PaneView>,
     /// The hosts whose Screens show what was there before.
     away: HashMap<SourceId, host_sign::Away>,
+    /// Another instance of the application is being started, see `restart`.
+    starts_again: bool,
     /// The window this view is, among the windows of the application.
     window_id: WindowId,
     /// Whether the window held a Screen since it opened or last emptied.
@@ -2065,6 +2064,7 @@ impl Workspace {
             agents: Default::default(),
             panes: HashMap::new(),
             away: HashMap::new(),
+            starts_again: false,
             window_id,
             held_screens: false,
             commands,
@@ -2951,8 +2951,9 @@ impl Workspace {
         if crate::windows::Windows::count(cx) > 1 && self.model.is_some() {
             if self.cleanup_complete.load(Ordering::Acquire)
                 || self.worker_finished.load(Ordering::Acquire)
+                || self.service_has_ended()
             {
-                // No worker is left to close or hand over anything.
+                // Nobody is left to close or hand over anything.
                 self.park_terminals(window, cx);
                 crate::windows::Windows::closed(self.window_id, window, cx);
             } else {
@@ -3173,6 +3174,7 @@ impl Workspace {
         if target == CloseTarget::Window
             && (self.cleanup_complete.load(Ordering::Acquire)
                 || self.worker_finished.load(Ordering::Acquire)
+                || self.service_has_ended()
                 || (self.model.is_none() && self.startup.preparing()))
         {
             self.stop();
@@ -4015,6 +4017,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window_model.service_end().is_some() {
+            agent::service_ended(cx);
+        }
         self.notifications.reconcile(&window_model);
         self.program_status_seen.reconcile(&window_model);
         self.prepare_screen_motion(&window_model, window, cx);
@@ -4465,10 +4470,8 @@ impl Workspace {
         }
         self.search_owner = next;
     }
-    // Why the service has ended stays in the status line. Nobody has asked for
-    // what the window sends by itself.
     fn flush_visible(&mut self, cx: &mut Context<Self>) {
-        if self.visible_pending && !self.commands.is_closed() {
+        if self.visible_pending {
             let Some(source) = self.visible_owner else {
                 return;
             };
@@ -4493,9 +4496,6 @@ impl Workspace {
         }
     }
     fn flush_resizes(&mut self, cx: &mut Context<Self>) {
-        if self.commands.is_closed() {
-            return;
-        }
         for pane in &self.visible {
             let Some(view) = self.panes.get(pane) else {
                 continue;
@@ -5430,13 +5430,11 @@ impl Workspace {
                     cx.notify();
                 }
                 Update::LocalServiceFailed(reason) => {
+                    // Where there is a workspace, its model says so.
                     if self.model.is_none() {
                         self.startup.failed(reason);
-                    } else {
-                        self.status = format!("Local service: {reason}");
-                        agent::service_ended(cx);
+                        cx.notify();
                     }
-                    cx.notify();
                 }
                 Update::CloseAssessed {
                     source,
@@ -5639,11 +5637,12 @@ impl Workspace {
         self.flush_visible(cx);
         self.flush_resizes(cx);
         self.flush_scheme();
-        if updates.ended() {
+        let has_ended = self.service_has_ended();
+        if updates.ended() || has_ended {
             let quits = (self.pending_close.as_ref())
                 .is_some_and(|pending| pending.plan.target == CloseTarget::Window);
             let clean = self.cleanup_complete.load(Ordering::Acquire);
-            if quits && (clean || self.worker_finished.load(Ordering::Acquire)) {
+            if quits && (clean || has_ended || self.worker_finished.load(Ordering::Acquire)) {
                 // Nobody is left to approve it, also where the service has
                 // never answered.
                 self.pending_close = None;
@@ -8183,15 +8182,14 @@ impl Render for Workspace {
                 let wait = waits.then(|| working::Wait("Loading the Screen…".into()));
                 main_content = main_content.child(div().relative().flex_1().children(wait));
             }
-            main_content = main_content.children(self.render_host_sign(cx));
         } else if self.model.as_ref().is_some_and(|window| {
             window.opened().is_empty() && window.local_source().catalog_initialized()
         }) {
             main_content = main_content.child(self.render_no_screens_page(cx));
         } else {
-            main_content = main_content.child(self.render_startup_page());
+            main_content = main_content.child(self.render_startup_page(cx));
         }
-        content = content.child(main_content);
+        content = content.child(main_content.children(self.render_host_sign(cx)));
         let clip_covered = self.appearance.is_translucent() && covered_left > reserved_width;
         let content_el: AnyElement = if clip_covered {
             ClipLeft::new(chrome_rems(covered_left), content).into_any_element()

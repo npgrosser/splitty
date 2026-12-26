@@ -1,6 +1,6 @@
-//! What a window says where it does not reach a host: a sign over the content
-//! of a Screen, which keeps its place. Most losses end before anybody has to
-//! know about them.
+//! What a window says where it does not reach a host, or has lost the service of
+//! this computer: a sign over the content of a Screen, which keeps its place.
+//! Most losses end before anybody has to know about them.
 use super::drawer_ports::{self, HostIndicator};
 use super::*;
 use splitty_client_core::workspace::{OpenedScreenState, Silence, SourceStatus};
@@ -19,6 +19,8 @@ pub(super) struct Away {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Sign {
+    /// The service of this computer has ended, and with it every connection.
+    Ended,
     Missing,
     Reconnecting,
     Offline,
@@ -45,7 +47,8 @@ impl Workspace {
         for view in self.panes.values() {
             let owner = view.route.source_token();
             let id = owner.source_id();
-            let away = model.host(id).is_some() && model.execution_token(id) != Some(owner);
+            let can_be_away = model.host(id).is_some() || model.service_end().is_some();
+            let away = can_be_away && model.execution_token(id) != Some(owner);
             if away && !view.terminal.read(cx).is_away() {
                 view.terminal.update(cx, |terminal, cx| terminal.lose(cx));
             }
@@ -86,7 +89,13 @@ impl Workspace {
 
     /// The window says that this host is away.
     pub(super) fn is_told_away(&self, id: SourceId) -> bool {
-        self.away.get(&id).is_some_and(|away| away.told)
+        self.service_has_ended() || self.away.get(&id).is_some_and(|away| away.told)
+    }
+
+    /// Whether the service of this computer has ended under this window.
+    pub(super) fn service_has_ended(&self) -> bool {
+        let model = self.model.as_ref();
+        model.is_some_and(|model| model.service_end().is_some())
     }
 
     /// Whether the controls of a source look as they do while it is there.
@@ -129,6 +138,9 @@ impl Workspace {
 
     fn host_sign(&self) -> Option<Sign> {
         let model = self.model.as_ref()?;
+        if model.service_end().is_some() {
+            return Some(Sign::Ended);
+        }
         let key = self.current_screen_key()?;
         let id = key.source_id();
         if let Some(silence) = model.silence(id) {
@@ -147,18 +159,21 @@ impl Workspace {
 
     /// Whether the shown Screen has no content and waits for none.
     pub(super) fn waits_for_nothing(&self) -> bool {
-        matches!(self.host_sign(), Some(Sign::Offline | Sign::Unread))
+        let sign = self.host_sign();
+        matches!(sign, Some(Sign::Ended | Sign::Offline | Sign::Unread))
     }
 
     /// The sign lies below the tabs and the bar of a chat, and lets everything
     /// through to what is under it, but for its button.
     pub(super) fn render_host_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sign = self.host_sign()?;
-        let id = self.current_screen_key()?.source_id();
-        let host = self.model.as_ref()?.host(id);
+        let model = self.model.as_ref()?;
+        let shown = self.current_screen_key();
+        let host = shown.and_then(|key| model.host(key.source_id()));
         let name = host.map(|host| hosts::display(host.action_target().target()));
         let name = name.unwrap_or_default();
         let words = match sign {
+            Sign::Ended => "The terminal service has ended".into(),
             Sign::Missing => "This Screen is missing on its host. Detach it from Screens.".into(),
             Sign::Reconnecting => format!("Reconnecting to {name}…"),
             Sign::Offline => format!("{name} is offline"),
@@ -166,18 +181,24 @@ impl Workspace {
             Sign::Silent(Silence::Host) => format!("{name} does not answer"),
             Sign::Silent(Silence::Service) => "The terminal service does not answer".into(),
         };
-        let reason = host.and_then(|host| match sign {
+        let diagnostic = host.and_then(|host| match sign {
             Sign::Offline => host.diagnostic(),
             Sign::Unread => host.catalog_error(),
             _ => None,
         });
-        let reason = reason.map(|reason| hosts::display(reason.message()));
-        let retry = host.and_then(|host| match sign {
-            Sign::Offline => Some(("Reconnect", host.can_retry(), host.action_target())),
-            Sign::Unread => Some(("Try again", true, host.action_target())),
+        let reason = match sign {
+            Sign::Ended => model.service_end().map(|reason| &**reason),
+            _ => diagnostic.map(|diagnostic| diagnostic.message()),
+        };
+        let reason = reason.map(hosts::display);
+        // Without a host it is the application that starts again.
+        let target = host.map(|host| host.action_target().clone());
+        let retry = match (sign, host) {
+            (Sign::Ended, _) => Some(("Restart Splitty", !self.starts_again, None)),
+            (Sign::Offline, Some(host)) => Some(("Reconnect", host.can_retry(), target)),
+            (Sign::Unread, Some(_)) => Some(("Try again", true, target)),
             _ => None,
-        });
-        let retry = retry.map(|(label, enabled, target)| (label, enabled, target.clone()));
+        };
         let waits = matches!(sign, Sign::Reconnecting | Sign::Silent(_));
         let color = rgb(self.appearance.secondary);
         let sign = menu_style::panel(&self.appearance)
@@ -218,8 +239,11 @@ impl Workspace {
                     .h(chrome_rems(24.))
                     .label(label)
                     .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.host_action(hosts::HostAction::Retry(target.clone()), cx);
+                    .on_click(cx.listener(move |this, _, _, cx| match &target {
+                        Some(host) => {
+                            this.host_action(hosts::HostAction::Retry(host.clone()), cx);
+                        }
+                        None => this.start_again(cx),
                     }))
             }));
         let place = div()

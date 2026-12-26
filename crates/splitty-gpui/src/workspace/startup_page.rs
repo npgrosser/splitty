@@ -2,8 +2,7 @@
 //! start of the local backend is in, as plain text, or why the start failed.
 //! On Windows the phases include starting the WSL distribution and
 //! installing the backend there; elsewhere the page passes quickly. A
-//! failure stays on the page: the window keeps no retry and offers nothing
-//! but closing it (provisional, see `openspec/open-decisions.md`).
+//! failure stays on the page, which offers to start the application again.
 use super::*;
 use splitty_client_core::owned_service::StartupPhase;
 
@@ -68,6 +67,10 @@ impl Startup {
         *self = Self::Failed { during, reason };
     }
 
+    pub(super) fn has_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+
     /// The WSL target is still being prepared: no backend exists yet, so
     /// closing the window needs no answer from one.
     pub(super) fn preparing(&self) -> bool {
@@ -112,7 +115,7 @@ impl Startup {
 const FAILURE_WIDTH: f32 = 520.;
 
 impl Workspace {
-    pub(super) fn render_startup_page(&self) -> Div {
+    pub(super) fn render_startup_page(&self, cx: &mut Context<Self>) -> Div {
         let text = self.startup.text();
         let appearance = &self.appearance;
         let icon = if text.failed {
@@ -143,7 +146,19 @@ impl Workspace {
                 empty_page::MAX_WIDTH
             },
         });
-        frame.child(column.when_some(text.during, |column, during| {
+        let again = text.failed.then(|| {
+            div().mt(chrome_rems(empty_page::ACTION_GAP)).child(
+                Button::new("startup-try-again")
+                    .debug_selector(|| "startup-try-again".into())
+                    .label("Try again")
+                    .primary()
+                    .small()
+                    .focus_ring(focus_visible(cx))
+                    .disabled(self.starts_again)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_again(cx))),
+            )
+        });
+        let column = column.when_some(text.during, |column, during| {
             column.child(
                 div()
                     .mt(chrome_rems(empty_page::ACTION_GAP))
@@ -152,7 +167,8 @@ impl Workspace {
                     .text_center()
                     .child(during),
             )
-        }))
+        });
+        frame.child(column.children(again))
     }
 }
 
@@ -234,7 +250,8 @@ mod tests {
 #[cfg(all(test, feature = "ui-test-support"))]
 mod view_tests {
     use crate::workspace::{
-        chrome::view_tests::{with_prepared_view, with_view},
+        chrome::view_tests::{click, with_prepared_view, with_view},
+        restart::STARTS,
         Update, Workspace,
     };
     use gpui_kit::component::ActiveTheme as _;
@@ -247,6 +264,7 @@ mod view_tests {
         owned_service::StartupPhase,
         workspace::WindowWorkspace,
     };
+    use std::sync::{atomic::Ordering, Arc};
     use tokio::sync::mpsc;
     use uuid::Uuid;
 
@@ -266,6 +284,8 @@ mod view_tests {
             window.simulate_resize(size(px(900.), px(560.)));
             window.update(|window, cx| window.draw(cx).clear(cx));
             assert!(window.debug_bounds("startup-page").is_some());
+            assert!(window.debug_bounds("startup-try-again").is_none());
+            assert!(window.debug_bounds("drawer-connecting").is_some());
             deliver(
                 window,
                 &view,
@@ -287,10 +307,30 @@ mod view_tests {
             );
             assert!(window.debug_bounds("startup-page").is_none());
             assert!(window.debug_bounds("startup-failed-page").is_some());
+            assert!(window.debug_bounds("drawer-connecting").is_none());
             assert!(
                 window.debug_bounds("workspace-status").is_none(),
                 "the failure is on the page, not in the status line"
             );
+            // The user can start the application again, more than once.
+            let failed = std::io::Error::other("it is gone");
+            for start in [Err(failed), Ok(())] {
+                let starts = start.is_ok();
+                window.update(|_, cx| {
+                    view.update(cx, |workspace, _| workspace.stopping = Arc::default());
+                });
+                STARTS.with_borrow_mut(|starts| starts.push_back(start));
+                click(window, "startup-try-again");
+                window.run_until_parked();
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                let ends = window.update(|_, cx| {
+                    let stopping = &view.read(cx).stopping;
+                    stopping.load(Ordering::Acquire)
+                });
+                assert_eq!(ends, starts);
+                assert!(window.debug_bounds("startup-failed-page").is_some());
+                assert!(window.debug_bounds("workspace-status").is_some());
+            }
         });
     }
 
@@ -366,20 +406,5 @@ mod view_tests {
             );
         });
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn a_failure_after_the_workspace_arrived_is_a_status_line() {
-        with_view(|window, view| {
-            let mut model = WindowWorkspace::new(Uuid::new_v4());
-            model
-                .ui_test_screen_order_fixture(&[], None)
-                .expect("empty local catalog");
-            deliver(window, &view, Update::Workspace(Box::new(model)));
-            assert!(window.debug_bounds("startup-page").is_none());
-            deliver(window, &view, Update::LocalServiceFailed("ended".into()));
-            assert!(window.debug_bounds("startup-failed-page").is_none());
-            assert!(window.debug_bounds("workspace-status").is_some());
-        });
     }
 }
