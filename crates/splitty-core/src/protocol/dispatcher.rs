@@ -2498,13 +2498,13 @@ mod tests {
             .await;
         assert_eq!(
             *session.resizes.lock().unwrap(),
-            [(100, 29)],
+            [(100, 31)],
             "one row off, not back at once"
         );
         tokio::time::sleep(sizing::NUDGE * 3).await;
-        assert_eq!(*session.resizes.lock().unwrap(), [(100, 29), (100, 30)]);
+        assert_eq!(*session.resizes.lock().unwrap(), [(100, 31), (100, 30)]);
         for sender in &senders {
-            assert!(!sizes(sender, "sess-1").contains(&(100, 29)));
+            assert!(!sizes(sender, "sess-1").contains(&(100, 31)));
         }
     }
 
@@ -2815,9 +2815,9 @@ mod tests {
             "the program drew again and ended at its size: {}",
             printed(&second)
         );
-        assert!(printed(&second).contains("redraw 29 100"));
+        assert!(printed(&second).contains("redraw 31 100"));
         assert!(
-            !sizes(&second, "redraw").contains(&(100, 29)),
+            !sizes(&second, "redraw").contains(&(100, 31)),
             "the size in between is not published"
         );
 

@@ -522,7 +522,7 @@ interface SessionResize {
   rows: number;
   /**
    * "pty-size-v1": the first report after byte replay. Omit after a snapshot. When the PTY size does not
-   * change, the server resizes the PTY by one row and back, so its processes
+   * change, the server gives the PTY one row more and takes it back, so its processes
    * redraw after the replay (older servers: the client sends both resizes).
    */
   redraw?: boolean;

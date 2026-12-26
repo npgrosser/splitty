@@ -455,8 +455,11 @@ fn settle(
     Some(result)
 }
 
-/// Set the PTY one row short (one more for a single row) until
-/// [`SizeArbiter::restore`]: what is drawn meanwhile still fits the clients.
+/// Give the PTY one row more (one less at the limit) until
+/// [`SizeArbiter::restore`]. A program can miss both changes, as on a loaded
+/// machine, and then draws nothing anew. A terminal that gets a row and loses it
+/// again shows what it did before. One that loses a row first has all of its
+/// text one row higher afterwards.
 fn nudge(
     resize: &ResizeFn,
     id: &str,
@@ -464,10 +467,9 @@ fn nudge(
     size: PtySize,
     now: Instant,
 ) -> io::Result<()> {
-    let rows = if size.rows > 1 {
-        size.rows - 1
-    } else {
-        size.rows + 1
+    let rows = match size.rows {
+        u16::MAX => size.rows - 1,
+        rows => rows + 1,
     };
     resize(
         id,
@@ -736,7 +738,7 @@ mod tests {
             SID.to_string(),
             PtySize {
                 cols: 100,
-                rows: 29,
+                rows: 31,
             },
         );
         assert_eq!(
@@ -792,7 +794,7 @@ mod tests {
                     SID.to_string(),
                     PtySize {
                         cols: 120,
-                        rows: 39
+                        rows: 41
                     }
                 ),
                 (SID.to_string(), WIDE)

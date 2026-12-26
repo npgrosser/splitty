@@ -3607,7 +3607,7 @@ mod tests {
 
         /// [`Self::stty`] for the session of `pane`, shown or not.
         async fn stty_in(&mut self, pane: &str, session: &str, marker: &str) -> (u16, u16) {
-            // A redraw after an attach holds the PTY one row short for a
+            // A redraw after an attach gives the PTY one row more for a
             // moment; the size asked for is the one it settles at.
             redraw_settled().await;
             let command = format!("printf '{marker}_%s_\\n' \"$(stty size)\"\n");
