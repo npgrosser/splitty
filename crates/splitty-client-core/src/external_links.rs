@@ -47,9 +47,10 @@ impl WebUrl {
     }
 }
 
-/// The addresses of the machine itself that a message names, each once and in
-/// its order. A development server is often named without a scheme.
-pub fn local_addresses(text: &str) -> Vec<WebUrl> {
+/// The web addresses that a message names, each once: first those of the machine
+/// itself, then all others, both in the message's order. A development server is
+/// often named without a scheme.
+pub fn named_addresses(text: &str) -> Vec<WebUrl> {
     let mut found = Vec::new();
     let ends_word = |c: char| c.is_whitespace() || "<>()[]{}\"'`*|".contains(c);
     for word in text.split(ends_word) {
@@ -62,9 +63,9 @@ pub fn local_addresses(text: &str) -> Vec<WebUrl> {
             (names_port("localhost:") || names_port("127.0.0.1:"))
                 .then(|| WebUrl::parse(&format!("http://{word}")))?
         });
-        let address = address.filter(WebUrl::is_loopback_or_unspecified);
         found.extend(address.filter(|address| !found.contains(address)));
     }
+    found.sort_by_key(|address| !address.is_loopback_or_unspecified());
     found
 }
 
@@ -92,13 +93,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_message_names_addresses_of_its_machine() {
-        let text = "The server runs at **http://localhost:5173/**, see \
+    fn a_message_names_addresses_and_those_of_its_machine_first() {
+        let text = "Like https://example.com/docs, it runs at **http://localhost:5173/**, see \
             [the shop](http://localhost:5173/shop?a=1#top) and `localhost:8080`.\n\
-            It is http://localhost:5173/ again, https://example.com/ is not, nor is \
-            localhost:next, http://localhost.example/ or file:///etc/passwd. \
+            It is http://localhost:5173/ again, https://example.com/docs too, not \
+            localhost:next, example.com, or file:///etc/passwd. \
             http://[::1]:3000 and 127.0.0.1:9000/a!";
-        let found = local_addresses(text);
+        let found = named_addresses(text);
         let found: Vec<_> = found.iter().map(WebUrl::as_str).collect();
         assert_eq!(
             found,
@@ -107,6 +108,7 @@ mod tests {
                 "http://localhost:5173/shop?a=1#top",
                 "http://localhost:8080/",
                 "http://127.0.0.1:9000/a",
+                "https://example.com/docs",
             ]
         );
     }

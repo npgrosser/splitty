@@ -534,12 +534,16 @@ impl SourceRuntime {
                 }
                 return Ok(out);
             }
-            CommandKind::ReadViewer { pane, if_version } => {
+            CommandKind::ReadViewer {
+                pane,
+                picture,
+                if_version,
+            } => {
                 if self.viewer_known(window, pane) {
                     self.viewers.read(
                         &self.client,
                         self.owner,
-                        pane,
+                        (pane, *picture),
                         if_version.as_deref(),
                         &mut out.updates,
                     );
@@ -547,6 +551,7 @@ impl SourceRuntime {
                     out.push(Update::Viewer(viewers::ViewerUpdate {
                         source: self.owner,
                         pane: pane.clone(),
+                        picture: *picture,
                         content: viewers::ViewerContent::Failed {
                             code: "gone".into(),
                             error: "This document is no longer on its Screen".into(),

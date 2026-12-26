@@ -35,6 +35,7 @@ splitty open PLAN.md              # rendered Markdown, switchable to its source
 splitty open report.html          # the page itself; on Linux rendered without its scripts
 splitty open src/main.rs          # source with syntax highlighting
 splitty open --split build.log    # beside the terminal instead of in front of it
+splitty open shots/*.png          # several pictures in one pane, one at a time
 ```
 
 Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Nothing needs confirming, since only the file is shown. Files up to 8 MB.
@@ -53,6 +54,8 @@ Rendered documents run no scripts and load nothing. Their links open nothing.
 
 A viewer pane splits, stacks, floats and moves like a terminal. Splitting it opens a terminal in the file's folder.
 
+Several pictures share one pane: the arrows in its bar and the Left and Right keys lead from one to the next, also in the large view that a click on the picture opens. It takes up to 100 PNG, JPEG, GIF, WebP and SVG files.
+
 ## Show a web page in a pane
 
 On Windows and macOS a pane can show a web page, above all the running application of your development server:
@@ -60,13 +63,14 @@ On Windows and macOS a pane can show a web page, above all the running applicati
 ```sh
 splitty open http://localhost:5173
 splitty open localhost:5173/admin
+splitty open https://example.com/docs
 ```
 
-Or right-click a link in a terminal and choose **Open Link in Pane**, right-click an answer of an agent that names a `localhost` address, or choose the globe beside a port of the host you are looking at. The page opens as a tab in front of its terminal; drag it to a side to have both in view.
+Or right-click a link in a terminal and choose **Open Link in Pane**, right-click an answer of an agent that names a web address, choose the globe beside a port of the host you are looking at, or type or paste an address in the command palette. The page opens as a tab in front of its terminal; drag it to a side to have both in view.
 
 It is the page itself, loaded from its server, so its hot reload works as in a browser. When the server does not listen yet, or restarts, the pane says so and shows the page as soon as it answers. The pane's bar goes back and forward, loads the page again, takes another address and opens the page in your browser.
 
-**On an SSH host** `localhost` means that host. The pane forwards the port by itself, also when you follow a link to another port of the host. A page that a program on a host opens is loaded only after you choose **Open page**: it runs on your computer and can reach what your browser can. That holds for the port until you stop forwarding it or close the app. The same question comes when a page goes to another port by itself, on macOS also after a click. When you stop forwarding a port, the pages that came through it end. One thing works only where the port has the same number on your computer, which Splitty tries first: requests that a page makes to *another* port of `localhost` by itself, for example to an API.
+**On an SSH host** `localhost` means that host. The pane forwards the port by itself, also when you follow a link to another port of the host. A page that a program on a host opens is loaded only after you choose **Open page**: it runs on your computer and can reach what your browser can. That holds for the port until you stop forwarding it or close the app. The same question comes when a page goes to another port by itself, on macOS also after a click. For a page on the web that a program on a host opens the pane asks once for each server until you close the app. When you stop forwarding a port, the pages that came through it end. One thing works only where the port has the same number on your computer, which Splitty tries first: requests that a page makes to *another* port of `localhost` by itself, for example to an API.
 
 The page gets nothing of Splitty: no files except those that you pick for it, no terminals, no camera, microphone, location or notifications. Links that ask for a window open in your browser, and files are not saved. Logins last, in a store of its own for each host, and are not those of your browser. On Windows the browser's developer tools are in the page's context menu; on macOS use those of Safari. A page's `alert`, `confirm` and `prompt` do not appear on macOS, and a file input opens no dialog there.
 

@@ -1,9 +1,9 @@
 //! Web pages in viewer panes (`page-panes`). The service checks an address and
-//! keeps it, and never requests it.
+//! keeps it, and never requests it. Also how `open_viewer` names documents.
 //!
 //! In a record a page is a `text` that is its address, so a version that knows
 //! no pages still reads the record. `open_viewer` names a page as a kind of
-//! its own, which such a version refuses.
+//! its own, which such a version refuses. So it does with several pictures.
 use super::state::{TextFormat, ViewerSource, VIEWER_PATH_LIMIT, VIEWER_TITLE_LIMIT};
 use super::validate::is_invisible;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -108,6 +108,9 @@ enum Opened {
     File {
         path: String,
     },
+    Pictures {
+        paths: Vec<String>,
+    },
     Text {
         title: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -125,7 +128,11 @@ pub(super) fn serialize<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match source.clone() {
-        ViewerSource::File { path } => Opened::File { path },
+        ViewerSource::File { path, more } if more.is_empty() => Opened::File { path },
+        ViewerSource::File { path, mut more } => {
+            more.insert(0, path);
+            Opened::Pictures { paths: more }
+        }
         ViewerSource::Text {
             text: address,
             page: true,
@@ -149,7 +156,14 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<ViewerSource, D::Error> {
     Ok(match Opened::deserialize(deserializer)? {
-        Opened::File { path } => ViewerSource::File { path },
+        Opened::File { path } => ViewerSource::file(path),
+        Opened::Pictures { mut paths } if paths.len() > 1 => ViewerSource::File {
+            path: paths.remove(0),
+            more: paths,
+        },
+        Opened::Pictures { .. } => {
+            return Err(serde::de::Error::custom("pictures are two or more"));
+        }
         Opened::Text {
             title,
             text,
@@ -271,6 +285,26 @@ mod tests {
         let read: ScreenOp = serde_json::from_value(op.clone()).unwrap();
         assert!(matches!(&read, ScreenOp::OpenViewer { source, .. } if *source == page));
         assert_eq!(serde_json::to_value(&read).unwrap(), op);
+
+        // So it is with several pictures.
+        let pictures = ViewerSource::File {
+            path: "/w/a.png".into(),
+            more: vec!["/w/b.png".into()],
+        };
+        let record = json!({"kind": "file", "path": "/w/a.png", "more": ["/w/b.png"]});
+        assert_eq!(serde_json::to_value(&pictures).unwrap(), record);
+        let op = json!({
+            "type": "open_viewer",
+            "source": {"kind": "pictures", "paths": ["/w/a.png", "/w/b.png"]},
+        });
+        let read: ScreenOp = serde_json::from_value(op.clone()).unwrap();
+        assert!(matches!(&read, ScreenOp::OpenViewer { source, .. } if *source == pictures));
+        assert_eq!(serde_json::to_value(&read).unwrap(), op);
+        for paths in [json!([]), json!(["/w/a.png"])] {
+            let source = json!({"kind": "pictures", "paths": paths});
+            let op = json!({"type": "open_viewer", "source": source});
+            assert!(serde_json::from_value::<ScreenOp>(op).is_err());
+        }
 
         let text = json!({"kind": "text", "title": "Plan", "text": "1.", "format": "markdown"});
         let op = json!({"type": "open_viewer", "source": text});

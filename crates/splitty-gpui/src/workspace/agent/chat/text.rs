@@ -10,7 +10,8 @@ use gpui_kit::{
         text::{TextView, TextViewState, TextViewStyle},
     },
 };
-use splitty_client_core::external_links::{local_addresses, WebUrl};
+use splitty_client_core::external_links::{named_addresses, WebUrl};
+use splitty_client_core::pages::opens_in_pane;
 
 pub(super) fn plain(text: impl Into<SharedString>) -> impl IntoElement {
     SelectableText::new("plain", text)
@@ -207,7 +208,29 @@ impl Panel {
 }
 
 /// The addresses of one message that its menu offers at most.
-const OFFERED_PAGES: usize = 3;
+const OFFERED_PAGES: usize = 5;
+/// What a menu shows of an address before it cuts its end off.
+const PAGE_NAME: usize = 48;
+
+/// An address for the menu. The user's word is for its server, so of a long name
+/// the end is there, which tells whose it is, and so is a way that is not
+/// encrypted, except to the machine itself.
+fn page_name(address: &WebUrl) -> String {
+    let name = address.as_str().trim_end_matches('/');
+    let (scheme, name) = name.split_once("://").unwrap_or(("", name));
+    let is_plain = scheme == "http" && !address.is_loopback_or_unspecified();
+    let scheme = if is_plain { "http://" } else { "" };
+    let path = name.find(['/', '?', '#']).unwrap_or(name.len());
+    let (server, path) = name.split_at(path);
+    let room = PAGE_NAME - scheme.len();
+    if server.len() > room {
+        // The address is parsed, so its server is ASCII.
+        return format!("{scheme}…{}", &server[server.len() - room..]);
+    }
+    let shown = excerpt(path, room - server.len());
+    let rest = if shown.len() < path.len() { "…" } else { "" };
+    format!("{scheme}{server}{shown}{rest}")
+}
 
 pub(super) fn selectable(
     key: &str,
@@ -233,13 +256,12 @@ pub(super) fn selectable(
                 owner.is_some_and(|owner| owner.read(cx).shows_pages(pane))
             });
             let named = opener.into_iter().flat_map(|opener| {
-                let addresses = local_addresses(&full).into_iter().take(OFFERED_PAGES);
+                let addresses = named_addresses(&full).into_iter();
+                let addresses = addresses.filter(opens_in_pane).take(OFFERED_PAGES);
                 addresses.map(move |address| (opener.clone(), address))
             });
             let menu = named.fold(menu, |menu, ((owner, pane), address)| {
-                let name = address.as_str().trim_end_matches('/');
-                let name = name.trim_start_matches("http://");
-                let label = format!("Open {} in Pane", excerpt(name, 60));
+                let label = format!("Open {} in Pane", page_name(&address));
                 menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |workspace, cx| {
                         workspace.open_page(&pane, address.clone(), cx)
@@ -344,5 +366,30 @@ impl Panel {
 
     pub(in crate::workspace) fn fixture_scroll(&self) -> Point<Pixels> {
         self.scroll.offset()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{page_name, WebUrl};
+
+    /// The user's word is for the server, so none can hide behind another.
+    #[test]
+    fn a_page_is_named_with_its_whole_server() {
+        let name = |address: &str| page_name(&WebUrl::parse(address).unwrap());
+        assert_eq!(name("https://example.com/docs/"), "example.com/docs");
+        assert_eq!(name("http://example.com/"), "http://example.com");
+        assert_eq!(name("http://localhost:5173/a"), "localhost:5173/a");
+        let long = |end: &str| format!("https://{}.{end}/a", "a".repeat(60));
+        let (one, other) = (name(&long("example")), name(&long("example.other.test")));
+        assert!(one.starts_with('…') && one.ends_with("a.example"), "{one}");
+        assert!(other.ends_with("a.example.other.test"), "{other}");
+        let plain = name(&long("example").replace("https", "http"));
+        assert!(plain.starts_with("http://…") && plain.ends_with("a.example"));
+        let path = name(&format!("https://example.com/{}", "b".repeat(80)));
+        assert!(path.starts_with("example.com/bbb") && path.ends_with("b…"));
+        for shown in [one, other, plain, path] {
+            assert!(shown.chars().count() <= 49, "{shown}");
+        }
     }
 }

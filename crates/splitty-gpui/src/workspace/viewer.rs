@@ -4,6 +4,7 @@
 //! in an HTML document, which runs apart from the window ([`running`]).
 mod notes;
 mod page;
+mod pictures;
 mod running;
 mod syntax;
 use super::picture::{natural, Shows, Viewer};
@@ -99,6 +100,7 @@ pub(super) struct ViewerPane {
     /// The document with its scripts running.
     running: Option<running::Running>,
     choice: running::Choice,
+    pictures: pictures::Pictures,
 }
 impl ViewerPane {
     #[cfg(all(test, feature = "ui-test-support"))]
@@ -158,6 +160,7 @@ impl ViewerPane {
             html: false,
             running: None,
             choice: Default::default(),
+            pictures: Default::default(),
         }
     }
 }
@@ -169,10 +172,11 @@ struct Described {
     markdown_text: bool,
 }
 
-fn describe(source: &ViewerSource) -> Described {
+/// `picture` is the place of the file in view among several.
+fn describe(source: &ViewerSource, picture: usize) -> Described {
     match source {
-        ViewerSource::File { path } => Described {
-            name: path.clone(),
+        ViewerSource::File { path, .. } => Described {
+            name: source.files().nth(picture).unwrap_or(path).to_owned(),
             file: true,
             markdown_text: false,
         },
@@ -277,6 +281,8 @@ fn source_lines(text: &str) -> Arc<Vec<SharedString>> {
 /// The picture of this pane is over the whole window.
 pub(super) struct OpenPicture {
     pane: PaneKey,
+    /// Its place among the pane's pictures.
+    at: usize,
     image: Arc<Image>,
     viewer: Viewer,
 }
@@ -284,6 +290,17 @@ pub(super) struct OpenPicture {
 impl Shows for Workspace {
     fn viewer(&mut self) -> Option<&mut Viewer> {
         self.picture.as_mut().map(|open| &mut open.viewer)
+    }
+
+    fn picture_place(&self, _: &App) -> Option<(usize, usize)> {
+        let pane = &self.picture.as_ref()?.pane;
+        self.viewers.get(pane)?.pictures.place()
+    }
+
+    fn turn_picture(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.picture.as_ref().map(|open| open.pane.clone()) {
+            self.turn_viewer(&pane, forward, cx);
+        }
     }
 
     fn close_picture(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -305,8 +322,10 @@ impl Workspace {
             return;
         };
         let size = natural(&decoded, window);
+        let entry = self.viewers.get(pane);
         self.picture = Some(OpenPicture {
             pane: pane.clone(),
+            at: entry.map_or(0, |entry| entry.pictures.at),
             image: image.clone(),
             viewer: Viewer::new(decoded, size, window),
         });
@@ -341,21 +360,39 @@ impl Workspace {
                 let mut panes = model.displayed_panes().into_iter();
                 panes.any(|pane| model.pane_key(&pane) == open.pane)
             });
-        let now = self.viewers.get(&open.pane).filter(|_| shown);
-        let Some(Shown::Image(now)) = now.and_then(|entry| entry.shown.as_ref()) else {
-            self.picture = None;
-            return None;
+        let entry = self.viewers.get(&open.pane).filter(|_| shown);
+        let at = entry.map_or(open.at, |entry| entry.pictures.at);
+        let broken = entry.and_then(|entry| entry.pictures.broken.get());
+        let now = match entry.map(|entry| (&entry.shown, &entry.failure)) {
+            Some((Some(Shown::Image(now)), _)) if broken != Some(now.id()) => Some(now.clone()),
+            // The user has gone on to one that is still being read.
+            Some((None, None)) if at != open.at => None,
+            _ => {
+                self.picture = None;
+                return None;
+            }
         };
-        let changed = (!Arc::ptr_eq(now, &open.image)).then(|| now.clone());
+        let is_same = now
+            .as_ref()
+            .is_some_and(|now| Arc::ptr_eq(now, &open.image));
         // Until the new one is decoded the old one stays.
-        let decoded = changed.and_then(|now| {
+        let decoded = now.filter(|_| !is_same).and_then(|now| {
             let decoded = now.clone().use_render_image(window, cx)?;
             Some((now, decoded))
         });
-        if let Some(((now, decoded), open)) = decoded.zip(self.picture.as_mut()) {
-            open.viewer.view.replace(natural(&decoded, window));
-            open.viewer.image = decoded;
-            open.image = now;
+        let open = self.picture.as_mut().expect("looked up above");
+        match decoded {
+            Some((now, decoded)) => {
+                let size = natural(&decoded, window);
+                if at == open.at {
+                    open.viewer.view.replace(size);
+                    open.viewer.image = decoded;
+                } else {
+                    open.viewer = Viewer::new(decoded, size, window);
+                }
+                (open.image, open.at) = (now, at);
+            }
+            None => open.viewer.loading = !is_same && at != open.at,
         }
         self.picture_viewer(window, cx)
     }
@@ -402,11 +439,16 @@ impl Workspace {
                     let key = model.pane_key(&pane);
                     live.insert(key.clone());
                     if ready && self.destination == Destination::Screens {
+                        let entry = self.viewers.get(&key);
+                        let is_known = entry.is_some_and(|it| it.pictures.are(&record.source));
+                        let files = record.source.files().map(str::to_owned);
+                        let others = (!is_known).then(|| files.collect::<Vec<_>>());
                         due.push((
                             key,
                             source,
                             record.revision,
                             matches!(record.source, ViewerSource::File { .. }),
+                            others,
                         ));
                     }
                 }
@@ -431,37 +473,53 @@ impl Workspace {
                         && self.viewers[&key].source == model.source_token()
                 });
             if !kept {
-                self.viewers.remove(&key);
+                if let Some(mut entry) = self.viewers.remove(&key) {
+                    entry.pictures.forget(cx);
+                }
             }
         }
         for key in &live {
             self.refresh_viewer_notes(key, cx);
         }
         let now = Instant::now();
-        for (key, source, revision, file) in due {
+        for (key, source, revision, file, others) in due {
             let entry = self
                 .viewers
                 .entry(key.clone())
                 .or_insert_with(|| ViewerPane::new(source));
+            if let Some(files) = others {
+                entry.follow_files(files, cx);
+            }
             let waited = entry.last_read.map(|at| now.saturating_duration_since(at));
             let wanted = match waited {
                 None => true,
-                Some(waited) if entry.reading => waited >= ANSWER_TIMEOUT,
+                // Nothing that is read ahead holds up what was opened again.
+                Some(waited) if entry.reading => {
+                    let is_newer = entry.pictures.reads_ahead() && revision > entry.revision;
+                    is_newer || waited >= ANSWER_TIMEOUT
+                }
                 Some(_) => {
                     let is_due = entry.rereads_at().is_some_and(|at| now >= at);
                     revision > entry.revision || (file && is_due)
                 }
             };
-            if !visible || !wanted {
+            let is_settled = entry.shown.is_some() || entry.failure.is_some();
+            let ahead = entry.pictures.ahead();
+            let ahead = ahead.filter(|_| !wanted && !entry.reading && is_settled);
+            if !visible || (!wanted && ahead.is_none()) {
                 continue;
             }
+            if entry.reading {
+                entry.pictures.miss();
+            }
+            let picture = ahead.unwrap_or(entry.pictures.at);
             let command = Command::ReadViewer {
                 pane: key.pane_id().to_owned(),
+                picture,
                 // A newer record is read whatever version the file has.
-                if_version: entry
-                    .version
-                    .clone()
-                    .filter(|_| revision == entry.revision && entry.shown.is_some()),
+                if_version: entry.version.clone().filter(|_| {
+                    ahead.is_none() && revision == entry.revision && entry.shown.is_some()
+                }),
             };
             if self
                 .commands
@@ -470,8 +528,11 @@ impl Workspace {
             {
                 let entry = self.viewers.get_mut(&key).expect("entry inserted");
                 entry.reading = true;
-                entry.revision = revision;
-                entry.last_read = Some(now);
+                entry.pictures.asked = picture;
+                if ahead.is_none() {
+                    entry.revision = revision;
+                    entry.last_read = Some(now);
+                }
                 cx.notify();
             }
         }
@@ -497,7 +558,8 @@ impl Workspace {
             })
             .and_then(|entry| entry.viewer.as_ref());
         let revision = viewer.map(|viewer| viewer.revision);
-        let described = viewer.map(|viewer| describe(&viewer.source));
+        let in_view = self.viewers.get(&key).map_or(0, |entry| entry.pictures.at);
+        let described = viewer.map(|viewer| describe(&viewer.source, in_view));
         let wait = self.viewer_wait(&key).map(|(id, _)| id);
         let Some(entry) = self
             .viewers
@@ -506,7 +568,11 @@ impl Workspace {
         else {
             return;
         };
-        entry.reading = false;
+        entry.reading &= entry.pictures.asked != update.picture;
+        if update.picture != in_view {
+            entry.pictures.arrives(update.picture, update.content, cx);
+            return cx.notify();
+        }
         if revision.is_some_and(|revision| revision > entry.revision) {
             // The record has moved on since the question, maybe to another
             // file. It is read next.
@@ -515,6 +581,10 @@ impl Workspace {
         entry.name = described.as_ref().map(|it| it.name.clone());
         match update.content {
             ViewerContent::Unchanged => entry.is_unchanged(cx),
+            // The service still reads what the user has leafed past. It is asked
+            // again like a file that may have changed.
+            ViewerContent::Failed { code, .. }
+                if code == "busy" && entry.pictures.place().is_some() => {}
             ViewerContent::Failed { code, error } => {
                 if code == "changed" {
                     entry.changed_while_read(wait);
@@ -523,6 +593,7 @@ impl Workspace {
                         return;
                     }
                 }
+                entry.pictures.release(in_view, cx);
                 entry.shown = None;
                 entry.version = None;
                 entry.text = None;
@@ -539,7 +610,7 @@ impl Workspace {
                 let Some(described) = described else {
                     return;
                 };
-                entry.version = Some(version);
+                entry.version = Some(version.clone());
                 entry.failure = None;
                 // The text the service anchors annotations in: its ranges
                 // index this text.
@@ -600,6 +671,9 @@ impl Workspace {
                         }
                     },
                 );
+                if let Some(Shown::Image(image)) = &entry.shown {
+                    entry.pictures.keep(in_view, version, image.clone(), cx);
+                }
                 entry.html = described.file && is_html(&described.name);
                 entry.keep_running(&described.name, cx);
                 // Colors follow on a worker; the plain lines show meanwhile.
@@ -814,10 +888,11 @@ impl Workspace {
         {
             return self.render_page(&key, cx);
         }
-        let name = source
-            .map(|source| describe(&source).name)
-            .unwrap_or_default();
         let entry = self.viewers.get(&key);
+        let in_view = entry.map_or(0, |entry| entry.pictures.at);
+        let name = source
+            .map(|source| describe(&source, in_view).name)
+            .unwrap_or_default();
         // Whether there is something to see besides the source.
         let runs = entry.is_some_and(|entry| {
             let is_front = entry.running.is_some() && !entry.covers_running();
@@ -846,7 +921,9 @@ impl Workspace {
                     .text_ellipsis()
                     .child(super::hosts::display(&name)),
             );
-        header = header.children(self.render_run_toggle(&key, cx));
+        header = header
+            .children(self.render_picture_place(&key, cx))
+            .children(self.render_run_toggle(&key, cx));
         if rendered {
             let toggle_key = key.clone();
             header = header.child(
@@ -962,6 +1039,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
+                    // The next one is decoded meanwhile.
+                    .children(entry.pictures.coming().map(|next| {
+                        let next = img(next).absolute().size_0();
+                        next.debug_selector(|| "viewer-coming".into())
+                    }))
                     .child(
                         img(image.clone())
                             .id(SharedString::from(format!("viewer-picture-{key}")))
@@ -969,6 +1051,19 @@ impl Workspace {
                             .max_w_full()
                             .max_h_full()
                             .object_fit(ObjectFit::Contain)
+                            .with_fallback({
+                                let broken = entry.pictures.broken.clone();
+                                let (image, color) = (image.id(), colors.secondary);
+                                move || {
+                                    broken.set(Some(image));
+                                    div()
+                                        .debug_selector(|| "viewer-broken".into())
+                                        .text_size(chrome_rems(12.))
+                                        .text_color(rgb(color))
+                                        .child("This picture cannot be shown.")
+                                        .into_any_element()
+                                }
+                            })
                             .cursor_pointer()
                             .on_click({
                                 let (key, image) = (key.clone(), image.clone());

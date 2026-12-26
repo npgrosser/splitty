@@ -489,7 +489,7 @@ pub fn build_review(
 
     let mut sections = Vec::new();
     match source {
-        ViewerSource::File { path } => {
+        ViewerSource::File { path, .. } => {
             let path = review_safe_text(path);
             sections.push(format!("# Review of {}", document_name(&path)));
             sections.push(format!("Document: {path}"));
@@ -608,7 +608,7 @@ mod tests {
     use serde_json::json;
 
     fn file(path: &str) -> ViewerSource {
-        ViewerSource::File { path: path.into() }
+        ViewerSource::file(path)
     }
 
     fn text_document(title: &str) -> ViewerSource {

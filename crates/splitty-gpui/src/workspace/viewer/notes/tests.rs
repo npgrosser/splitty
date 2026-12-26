@@ -59,6 +59,7 @@ fn a_review_asked_for_before_the_first_read_is_about_what_that_read_brings() {
                     let update = ViewerUpdate {
                         source: view.selected_model().unwrap().source_token(),
                         pane: "p1".into(),
+                        picture: 0,
                         content: ViewerContent::Document {
                             version: version.into(),
                             bytes: b"# Plan".to_vec().into(),
@@ -100,6 +101,7 @@ fn a_document_that_changes_under_its_first_read_is_not_the_one_to_review() {
                         let update = ViewerUpdate {
                             source: view.selected_model().unwrap().source_token(),
                             pane: "p1".into(),
+                            picture: 0,
                             content,
                         };
                         view.viewer_update(update, cx);
@@ -214,6 +216,7 @@ fn a_passage_of_a_rendered_html_file_is_found_in_its_source() {
                     let update = ViewerUpdate {
                         source: view.selected_model().unwrap().source_token(),
                         pane: "p1".into(),
+                        picture: 0,
                         content: ViewerContent::Document {
                             version: version.into(),
                             bytes: text.as_bytes().to_vec().into(),

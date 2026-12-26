@@ -143,9 +143,8 @@ fn document_pane(screen: &ScreenState, document: &str) -> Result<PaneId, Failure
     let showing: Vec<PaneId> = viewer_panes(screen)
         .into_iter()
         .filter(|id| {
-            viewer_of(screen, id).is_some_and(
-                |viewer| matches!(&viewer.source, ViewerSource::File { path } if path == document),
-            )
+            viewer_of(screen, id)
+                .is_some_and(|viewer| viewer.source.files().any(|path| path == document))
         })
         .collect();
     match showing.as_slice() {
@@ -288,7 +287,7 @@ fn readable(annotation: &ViewerAnnotation, all: bool) -> Option<Value> {
 /// what an agent may read of its annotations, by number.
 fn document(pane_id: &PaneId, viewer: &ViewerState, all: bool) -> Value {
     let source = match &viewer.source {
-        ViewerSource::File { path } => json!({"kind": "file", "path": path}),
+        ViewerSource::File { path, .. } => json!({"kind": "file", "path": path}),
         ViewerSource::Text { title, .. } => json!({"kind": "text", "title": title}),
     };
     let mut annotations: Vec<&ViewerAnnotation> = viewer.annotations.iter().collect();

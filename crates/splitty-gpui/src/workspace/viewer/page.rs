@@ -104,6 +104,11 @@ impl PagePane {
         mapping(self.host.as_deref()?, &self.address)
     }
 
+    /// Whether its address is no port of the pane's machine.
+    fn is_elsewhere(&self) -> bool {
+        pages::own_port(&self.address).is_none()
+    }
+
     /// Goes to an address, once it may.
     fn head_for(&mut self, address: WebUrl) {
         self.address = address;
@@ -162,7 +167,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let source = pane.source_token();
-        let Some(model) = self.model_for_source(source.source_id()) else {
+        let model = self.model_for_source(source.source_id());
+        // The service would refuse it, and no word would be taken back.
+        let Some(model) = model.filter(|_| pages::opens_in_pane(&address)) else {
             return;
         };
         let Some(screen) = model.screen_for(pane.pane_id()).map(str::to_owned) else {
@@ -721,10 +728,15 @@ impl Workspace {
             Stage::Unasked => self.page_message(
                 key,
                 "page-unasked",
-                vec![
-                    format!("A program on {host} wants to show this page:").into(),
-                    address.into(),
-                ],
+                {
+                    let mut lines: Vec<SharedString> = vec![
+                        format!("A program on {host} wants to show this page:").into(),
+                        address.into(),
+                    ];
+                    let elsewhere = "This computer loads it, without the logins of your browser.";
+                    lines.extend(page.is_elsewhere().then(|| elsewhere.into()));
+                    lines
+                },
                 &[PageAction::Open, PageAction::Browse],
                 cx,
             ),
@@ -736,7 +748,10 @@ impl Workspace {
                 cx,
             ),
             Stage::Connecting => {
-                let wait = Wait(format!("Connecting to {server} on {host}…").into());
+                let wait = Wait(match page.is_elsewhere() {
+                    true => format!("Connecting to {server}…").into(),
+                    false => format!("Connecting to {server} on {host}…").into(),
+                });
                 let place = div().debug_selector(|| "page-connecting".into());
                 let place = place.relative().size_full().child(wait);
                 place.into_any_element()

@@ -85,7 +85,7 @@ async fn open_viewer_answers_its_pane_and_shows_the_same_file_there_again() {
                 .viewer
                 .as_ref()
                 .map(|viewer| viewer.source.clone()),
-            Some(ViewerSource::File { path: PLAN.into() })
+            Some(ViewerSource::file(PLAN))
         );
 
         let (code, again) = submit(&state, control.as_ref(), &op).await;
@@ -360,7 +360,7 @@ async fn splitty_open_shows_a_file_as_a_tab_again_in_the_same_pane_or_beside_its
             .viewer
             .as_ref()
             .map(|viewer| (viewer.source.clone(), viewer.revision)),
-        Some((ViewerSource::File { path: resolved }, 1))
+        Some((ViewerSource::file(resolved), 1))
     );
 
     let again = open(plan, false).await;

@@ -103,6 +103,12 @@ fn at(address: &WebUrl, host: &str, port: u16) -> Option<WebUrl> {
     WebUrl::parse(url.as_str())
 }
 
+/// Whether a pane may have this address: one with a user name or a password may
+/// not get into a record.
+pub fn opens_in_pane(address: &WebUrl) -> bool {
+    splitty_core::mux::page_address_is_valid(address.as_str())
+}
+
 /// The port of the pane's own machine that an address leads to, if it does.
 pub fn own_port(address: &WebUrl) -> Option<u16> {
     address

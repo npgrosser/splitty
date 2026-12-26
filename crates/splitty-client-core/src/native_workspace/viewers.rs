@@ -113,12 +113,15 @@ pub enum ViewerContent {
 pub struct ViewerUpdate {
     pub source: SourceToken,
     pub pane: String,
+    /// The place of what was read among the pane's pictures.
+    pub picture: usize,
     pub content: ViewerContent,
 }
 
 #[derive(Default)]
 pub(super) struct Viewers {
-    reads: Vec<(String, DocumentRead)>,
+    /// Reads under way: pane, picture, read.
+    reads: Vec<(String, usize, DocumentRead)>,
     /// Anchor and review requests under way: request ID, pane, what.
     asks: Vec<(String, String, Ask)>,
 }
@@ -128,24 +131,25 @@ impl Viewers {
         &mut self,
         client: &Client,
         source: SourceToken,
-        pane: &str,
+        (pane, picture): (&str, usize),
         if_version: Option<&str>,
         out: &mut Vec<Update>,
     ) {
-        self.reads.retain(|(held, _)| held != pane);
+        self.reads.retain(|(held, _, _)| held != pane);
         let result = if self.reads.len() >= MAX_READS {
             Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "Too many documents are being read",
             ))
         } else {
-            client.read_document_if(pane, if_version)
+            client.read_document_if(pane, picture, if_version)
         };
         match result {
-            Ok(read) => self.reads.push((pane.to_owned(), read)),
+            Ok(read) => self.reads.push((pane.to_owned(), picture, read)),
             Err(error) => out.push(Update::Viewer(ViewerUpdate {
                 source,
                 pane: pane.to_owned(),
+                picture,
                 content: ViewerContent::Failed {
                     code: "not_sent".into(),
                     error: error.to_string(),
@@ -305,16 +309,21 @@ impl Viewers {
                 return;
             }
         }
-        let Some(index) = self.reads.iter().position(|(_, read)| read.answers(event)) else {
+        let Some(index) = self
+            .reads
+            .iter()
+            .position(|(_, _, read)| read.answers(event))
+        else {
             return;
         };
-        let Some(outcome) = self.reads[index].1.settle(client, event) else {
+        let Some(outcome) = self.reads[index].2.settle(client, event) else {
             return;
         };
-        let (pane, _) = self.reads.remove(index);
+        let (pane, picture, _) = self.reads.remove(index);
         out.push(Update::Viewer(ViewerUpdate {
             source,
             pane,
+            picture,
             content: match outcome {
                 ReadOutcome::Document(document) => ViewerContent::Document {
                     version: document.version().to_owned(),

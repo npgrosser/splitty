@@ -159,6 +159,7 @@ impl Viewer<'_> {
                     ViewerUpdate {
                         source,
                         pane: pane.into(),
+                        picture: 0,
                         content,
                     },
                     cx,
@@ -615,6 +616,7 @@ fn a_document_never_runs_under_the_name_of_another_file() {
                 let update = ViewerUpdate {
                     source,
                     pane: "p1".into(),
+                    picture: 0,
                     content,
                 };
                 view.viewer_update(update, cx)

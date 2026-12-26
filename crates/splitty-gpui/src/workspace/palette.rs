@@ -3,11 +3,14 @@
 //! own control or shortcut would. Every command's keys are listed and
 //! changed on the Keyboard page of the settings.
 use super::*;
+use splitty_client_core::{external_links::WebUrl, pages};
 
 /// What a palette row does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PaletteCommand {
     Run(KeyCommand),
+    /// The address that was typed in place of a command.
+    OpenPage(WebUrl),
 }
 
 pub(super) struct PaletteEntry {
@@ -49,6 +52,22 @@ pub(super) fn filter_entries(entries: Vec<PaletteEntry>, query: &str) -> Vec<Pal
         .collect()
 }
 
+/// The address that `query` is, if it is one: whole, of a port of the pane's
+/// machine, or a name with a dot as in `example.com/docs`.
+fn typed_address(query: &str) -> Option<WebUrl> {
+    let query = query.trim();
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    if query.contains("://") {
+        return WebUrl::parse(query);
+    }
+    let server = query.split(['/', '?', '#']).next()?;
+    let is_named = server.contains(['.', ':']) && !server.starts_with('.');
+    let is_whole = !server.ends_with([':', '.']);
+    (is_named && is_whole).then(|| pages::entered(query, &WebUrl::parse("http://localhost")?))?
+}
+
 pub(super) enum Palette {
     Commands {
         input: Entity<InputState>,
@@ -82,7 +101,8 @@ impl Workspace {
         self.profile_picker = None;
         self.tab_context_menu = None;
         self.terminal_menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Type a command or a web address…"));
         let changes = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 if let Some(Palette::Commands { selected, .. }) = &mut this.palette {
@@ -112,10 +132,21 @@ impl Workspace {
         let Some(Palette::Commands { input, .. }) = &self.palette else {
             return Vec::new();
         };
-        filter_entries(
-            palette_entries(&crate::keys::keymap(cx)),
-            input.read(cx).value().as_ref(),
-        )
+        let query = input.read(cx).value();
+        let page = typed_address(&query).filter(pages::opens_in_pane);
+        let page = page.filter(|_| self.palette_opener().is_some());
+        let page = page.map(|address| PaletteEntry {
+            label: format!("Open {} in a Pane", super::hosts::display(address.as_str())),
+            shortcut: None,
+            command: PaletteCommand::OpenPage(address),
+        });
+        let commands = filter_entries(palette_entries(&crate::keys::keymap(cx)), &query);
+        page.into_iter().chain(commands).collect()
+    }
+
+    /// The terminal that a page is opened from by its address.
+    fn palette_opener(&self) -> Option<TerminalToken> {
+        self.page_opener(self.selected_model()?.source_token().source_id())
     }
 
     /// The panel owns the keys that move in it; text goes to its field.
@@ -165,10 +196,16 @@ impl Workspace {
         let Some(entry) = matches.get(index.min(matches.len().saturating_sub(1))) else {
             return;
         };
-        let command = entry.command;
+        let command = entry.command.clone();
         self.close_palette(window, cx);
-        let PaletteCommand::Run(command) = command;
-        self.run_command(command, window, cx);
+        match command {
+            PaletteCommand::Run(command) => self.run_command(command, window, cx),
+            PaletteCommand::OpenPage(address) => {
+                if let Some(pane) = self.palette_opener() {
+                    self.open_page(&pane, address, cx);
+                }
+            }
+        }
     }
 
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -292,8 +329,36 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_entries, palette_entries, KeyCommand, PaletteCommand};
+    use super::{
+        filter_entries, palette_entries, typed_address, KeyCommand, PaletteCommand, WebUrl,
+    };
     use splitty_client_core::keymap::{Keymap, Overrides, Platform};
+
+    #[test]
+    fn an_address_is_told_from_the_words_of_a_command() {
+        for (typed, address) in [
+            ("https://github.com/a/b", "https://github.com/a/b"),
+            (" example.com/docs ", "https://example.com/docs"),
+            ("localhost:5173", "http://localhost:5173/"),
+            ("127.0.0.1:80/a", "http://127.0.0.1/a"),
+        ] {
+            let found = typed_address(typed);
+            assert_eq!(found.as_ref().map(WebUrl::as_str), Some(address), "{typed}");
+        }
+        for words in [
+            "",
+            "split",
+            "split down",
+            "3000",
+            "/a",
+            ".",
+            "a.b c",
+            "file:///etc/passwd",
+            "https:",
+        ] {
+            assert_eq!(typed_address(words), None, "{words}");
+        }
+    }
 
     #[test]
     fn palette_filters_by_every_word_and_names_platform_keys() {

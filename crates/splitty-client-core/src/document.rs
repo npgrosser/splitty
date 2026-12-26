@@ -33,6 +33,7 @@ pub struct DocumentRead {
     connection_id: Uuid,
     request_id: String,
     pane_id: String,
+    picture: usize,
     document: Option<Document>,
     size: usize,
     finished: bool,
@@ -54,13 +55,15 @@ pub enum ReadOutcome {
 
 impl Client {
     pub fn read_document(&self, pane_id: &str) -> io::Result<DocumentRead> {
-        self.read_document_if(pane_id, None)
+        self.read_document_if(pane_id, 0, None)
     }
 
-    /// Read a document unless it still is `if_version`.
+    /// Read a document, or the one at this place among a pane's pictures, unless
+    /// it still is `if_version`.
     pub fn read_document_if(
         &self,
         pane_id: &str,
+        picture: usize,
         if_version: Option<&str>,
     ) -> io::Result<DocumentRead> {
         identifier(pane_id)?;
@@ -77,6 +80,7 @@ impl Client {
             connection_id: self.connection_id(),
             request_id: Uuid::new_v4().to_string(),
             pane_id: pane_id.into(),
+            picture,
             document: None,
             size: 0,
             finished: false,
@@ -187,6 +191,9 @@ impl DocumentRead {
             if let Some(known) = if_version {
                 message["ifVersion"] = json!(known);
             }
+            if self.picture > 0 {
+                message["picture"] = json!(self.picture);
+            }
             message
         })
     }
@@ -276,6 +283,7 @@ mod tests {
             connection_id: Uuid::new_v4(),
             request_id: "r".into(),
             pane_id: "p".into(),
+            picture: 0,
             document: None,
             size: 0,
             finished: false,

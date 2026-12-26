@@ -226,7 +226,7 @@ mod tests {
         next.revision += 1;
         let document = next.panes.values().find(|pane| {
             matches!(pane.viewer.as_ref().map(|viewer| &viewer.source),
-                Some(splitty_core::mux::ViewerSource::File { path: shown }) if shown == path)
+                Some(splitty_core::mux::ViewerSource::File { path: shown, .. }) if shown == path)
         });
         let document = document.unwrap().id.to_string();
         (serde_json::to_value(next).unwrap(), document)

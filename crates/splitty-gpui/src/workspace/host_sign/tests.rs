@@ -445,6 +445,7 @@ fn a_document_outlasts_the_loss_of_its_host() {
             Update::Viewer(ViewerUpdate {
                 source,
                 pane,
+                picture: 0,
                 content,
             }),
         );

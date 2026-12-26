@@ -369,12 +369,7 @@ mod tests {
         let mut state = workspace();
         let screen = state.screens.get_mut(&ScreenId::from("s")).unwrap();
         let mut viewer = pane("v", None, PaneRole::Viewer);
-        let mut record = ViewerState::new(
-            ViewerSource::File {
-                path: "/home/me/PLAN.md".into(),
-            },
-            None,
-        );
+        let mut record = ViewerState::new(ViewerSource::file("/home/me/PLAN.md"), None);
         for id in ["a1", "a2", "a3"] {
             record.annotations.push(
                 serde_json::from_value(serde_json::json!({

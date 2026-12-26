@@ -345,13 +345,17 @@ impl Pane<'_> {
 
     /// Chooses the first entry of the menu that a right click opens at `place`.
     fn choose_first(&mut self, place: Point<Pixels>) {
+        self.choose_in_menu(place, "down enter");
+    }
+
+    fn choose_in_menu(&mut self, place: Point<Pixels>, keys: &str) {
         let none = Modifiers::default();
         self.window
             .simulate_mouse_down(place, MouseButton::Right, none);
         self.window
             .simulate_mouse_up(place, MouseButton::Right, none);
         self.draw();
-        self.window.simulate_keystrokes("down enter");
+        self.window.simulate_keystrokes(keys);
         self.draw();
     }
 
@@ -425,6 +429,63 @@ fn a_page_of_this_computer_is_loaded_at_once_and_names_itself() {
         }
         pane.draw();
         assert_eq!(pane.loaded(), [SHOP, SHOP]);
+    });
+}
+
+/// page-panes, Pages That Programs Open: on this computer a page is loaded at once,
+/// also one elsewhere.
+#[test]
+fn a_page_on_the_web_is_loaded_at_once_on_this_computer() {
+    with_page(None, "https://example.com/one", |pane| {
+        assert_eq!(pane.loaded(), ["https://example.com/one"]);
+        pane.click("page-address");
+        pane.window.simulate_input("example.net/docs");
+        pane.window.simulate_keystrokes("enter");
+        pane.draw();
+        let last = pane.loaded().pop();
+        assert_eq!(last.as_deref(), Some("https://example.net/docs"));
+        assert!(pane.asked().is_empty());
+    });
+}
+
+/// page-panes, Opening A Page (By its address).
+#[test]
+fn an_address_in_the_palette_opens_in_a_pane() {
+    with_page(Some("vm1"), SHOP, |pane| {
+        let types = |pane: &mut Pane, text: &str| {
+            pane.window.update(|window, cx| {
+                pane.view
+                    .update(cx, |view, cx| view.toggle_palette(window, cx))
+            });
+            pane.draw();
+            pane.window.simulate_input(text);
+            pane.window.simulate_keystrokes("enter");
+            pane.draw();
+        };
+        pane.opened();
+        types(pane, "example.com/docs");
+        let opened = ("p0".to_owned(), "https://example.com/docs".to_owned());
+        assert_eq!(pane.opened(), [opened]);
+        // The user has asked for it.
+        pane.open_again("https://example.com/docs");
+        assert_eq!(pane.loaded(), ["https://example.com/docs"]);
+        // An address with a password is none for a pane, and is no word for its
+        // server either.
+        types(pane, "https://me:secret@example.org/");
+        assert!(pane.opened().is_empty());
+        pane.window.simulate_keystrokes("escape");
+        pane.open_again("https://example.org/");
+        assert!(pane.is_shown("page-unasked"));
+        // Where no page can be opened the text is no command.
+        pane.window.update(|_, cx| {
+            pane.view.update(cx, |view, _| {
+                let model = view.model.as_mut().unwrap();
+                let host = model.shown_key().unwrap().source_id();
+                model.ui_test_pages(host, false);
+            })
+        });
+        types(pane, "example.com/docs");
+        assert!(pane.opened().is_empty());
     });
 }
 
@@ -1349,14 +1410,19 @@ fn an_address_in_a_chat_opens_in_a_pane() {
         pane.window.update(|window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.fixture_chat(window, cx);
-                panel.fixture_text("Start it", "It runs at `localhost:3000/shop`.", cx);
+                let text = "See https://example.com/. It runs at `localhost:3000/shop`.";
+                panel.fixture_text("Start it", text, cx);
             })
         });
         pane.draw();
         pane.opened();
         let reply = pane.window.debug_bounds("agent-body-answer").unwrap();
-        pane.choose_first(reply.origin + point(px(8.), px(8.)));
+        let place = reply.origin + point(px(8.), px(8.));
+        pane.choose_first(place);
         let opened = ("p0".to_owned(), "http://localhost:3000/shop".to_owned());
+        assert_eq!(pane.opened(), [opened], "the machine's own first");
+        pane.choose_in_menu(place, "down down enter");
+        let opened = ("p0".to_owned(), "https://example.com/".to_owned());
         assert_eq!(pane.opened(), [opened]);
     });
 }

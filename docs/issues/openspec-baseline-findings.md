@@ -217,6 +217,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   temporary redraw size but its acknowledgement times out, the resize policy may skip the restore
   and leave the PTY one row too tall. Delay the acknowledgement and check the actual PTY size against
   the policy after reconnecting.
+- **Open (2026-12-26, `open-any-page`). Addresses with brackets in a chat.** `named_addresses` splits a message
+  at brackets, so its menu offers no page of `http://[::1]:3000/` and a cut one of `https://example.com/a_(b)`.
+  Compare with the links that the chat itself recognizes.
+- **Open (2026-12-26, `open-any-page`). A page pane can name the address before.** `Home::next` lets an
+  engine go to an address of more than 16 KiB, which `Home::address` cannot read, so the pane's field and
+  "Open in browser" keep the one before. Follow a link with a fragment of 17 KiB to another server, and
+  either refuse it or show the server.
 - **Open (2026-12-26). Height changes on the primary screen.** With history and the cursor above the
   last row, `avt` takes a row out of the history when the terminal grows, and drops the last row when
   it shrinks. Ghostty adds an empty row below. After one row more and one less, a program that has not

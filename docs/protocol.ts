@@ -273,8 +273,12 @@ interface AnnotationTarget {
 }
 
 type ViewerSource =
-  /** A file on the server's machine, read when a window shows it. */
-  | { kind: "file"; path: string }
+  /**
+   * A file on the server's machine, read when a window shows it. `more` holds
+   * the other pictures of a pane with several, of which `path` is the first; a
+   * client that does not know it shows that one.
+   */
+  | { kind: "file"; path: string; more?: string[] }
   /**
    * A text the server keeps in the pane record (and state.json). Snapshots,
    * GET /api/mux/state and GET /api/mux/screen/{id} leave `text` out.
@@ -290,13 +294,16 @@ type ViewerSource =
 
 /**
  * A document as `open_viewer` names it: as in the record, but a page is a kind
- * of its own, which servers without `viewer-pages-v1` refuse. The server makes
+ * of its own, which servers without `viewer-pages-v1` refuse, and so are 2 to
+ * 100 different pictures (png, jpg, jpeg, gif, webp, svg), which earlier servers
+ * refuse too. The server makes
  * the record's title from the address: an absolute http or https URL with a
  * host, without user name and password, at most 4096 bytes, and without
  * spaces, backslashes and the characters that a file path must not have.
  */
 type OpenedDocument =
   | { kind: "file"; path: string }
+  | { kind: "pictures"; paths: string[] }
   | { kind: "text"; title: string; text?: string; format?: "markdown" }
   | { kind: "page"; address: string };
 
@@ -2766,6 +2773,8 @@ export type ViewerClientMessage = {
   /** At most 128 bytes; echoed in the answer. */
   requestId: string;
   paneId: string;
+  /** The place among a pane's pictures, in every message of the read; 0 when absent. */
+  picture?: number;
   offset: number;
   /** Required when offset > 0. */
   version?: string;

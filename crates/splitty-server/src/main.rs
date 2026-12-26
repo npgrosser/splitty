@@ -152,14 +152,17 @@ enum Commands {
     #[command(hide = true, disable_help_flag = true)]
     Connect(RemovedArgs),
 
-    /// Show a file, or a page that this machine serves, in a viewer pane, as a
-    /// tab of this terminal's pane; request a folder, or a file with --with or
+    /// Show a file or a web page in a viewer pane, as a tab of this
+    /// terminal's pane; request a folder, or a file with --with or
     /// --editor, in the local client's editor (requires confirmation)
     Open {
         /// Existing file or folder, relative to this shell, or the address of
-        /// a page, such as http://localhost:5173
+        /// a page, such as http://localhost:5173 or https://example.com
         #[arg(default_value = ".")]
         path: std::path::PathBuf,
+        /// Further pictures, which the same pane shows one at a time
+        #[arg(value_name = "PICTURE", conflicts_with_all = ["editor", "in_editor"])]
+        more: Vec<std::path::PathBuf>,
         /// Override the client-side editor preference
         #[arg(long = "with", value_parser = ["vscode", "zed"])]
         editor: Option<String>,
@@ -795,6 +798,7 @@ async fn async_main() {
         // ── CLI control commands ───────────────────────────────────────
         Commands::Open {
             path,
+            mut more,
             editor,
             in_editor,
             split,
@@ -804,6 +808,13 @@ async fn async_main() {
             session,
         } => {
             handle_ctl(async {
+                if !more.is_empty() {
+                    more.insert(0, path);
+                    let (screen, pane) = (resolve_screen(&screen), resolve_pane(&pane));
+                    let request = cli::viewer::prepare_pictures(&more, &screen, &pane, split)?;
+                    let server = cli::discover()?;
+                    return cli::viewer::submit(&server, &request).await;
+                }
                 if let Some(address) = cli::viewer::web_address(&path) {
                     if editor.is_some() || in_editor {
                         return Err(cli::CliError::Usage(
@@ -2179,6 +2190,16 @@ mod editor_cli_tests {
             Commands::Open { path, tab: true, pane: Some(pane), screen: Some(screen), in_editor: false, editor: None, .. }
                 if path == std::path::Path::new("notes.txt") && pane == "p1" && screen == "s1"
         ));
+        let several = ["splitty", "open", "--split", "a.png", "b.png", "c.png"];
+        let cli = Cli::try_parse_from(several).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Commands::Open { path, more, split: true, .. }
+                if path == std::path::Path::new("a.png")
+                    && more == [std::path::Path::new("b.png"), std::path::Path::new("c.png")]
+        ));
+        let editor = ["splitty", "open", "--editor", "a.png", "b.png"];
+        assert!(Cli::try_parse_from(editor).is_err());
         let cli = Cli::try_parse_from(["splitty", "open", "--split", "notes.txt"]).expect("parse");
         let beside = matches!(
             cli.command,

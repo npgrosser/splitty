@@ -51,13 +51,14 @@ pub use state::{
     SessionStatus, SlotLocation, ViewerAnnotation, ViewerSource, ViewerState, WorkspaceState,
     ANNOTATION_CONTEXT_LIMIT, ANNOTATION_COUNT_LIMIT, ANNOTATION_LINE_LIMIT,
     ANNOTATION_PANE_TEXT_LIMIT, ANNOTATION_TEXT_LIMIT, MARK_SENT_LIMIT, REPLY_COUNT_LIMIT,
-    REPLY_TITLE_LIMIT, SCRATCHPAD_LIMIT, VIEWER_PATH_LIMIT, VIEWER_TEXT_LIMIT, VIEWER_TITLE_LIMIT,
+    REPLY_TITLE_LIMIT, SCRATCHPAD_LIMIT, VIEWER_PATH_LIMIT, VIEWER_PICTURE_LIMIT,
+    VIEWER_TEXT_LIMIT, VIEWER_TITLE_LIMIT,
 };
 pub use store::Store;
 
 pub use reducer::{reduce_screen, reduce_workspace, shown_viewer};
 pub use validate::{
-    annotation_id_is_valid, reply_id_is_valid, reply_text_is_valid, validate_screen_op,
+    annotation_id_is_valid, is_picture, reply_id_is_valid, reply_text_is_valid, validate_screen_op,
     viewer_path_is_valid,
 };
 
@@ -191,6 +192,12 @@ pub enum MuxError {
         state::VIEWER_PATH_LIMIT
     )]
     ViewerPathInvalid,
+
+    #[error(
+        "several files in one viewer are at most {} different pictures (png, jpg, jpeg, gif, webp, svg)",
+        state::VIEWER_PICTURE_LIMIT
+    )]
+    ViewerPicturesInvalid,
 
     #[error(
         "a page's address must be an http or https URL of at most {} bytes with a host, without user name, spaces, backslashes, control characters and invisible formatting characters",

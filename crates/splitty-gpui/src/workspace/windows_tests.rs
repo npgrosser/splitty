@@ -1352,6 +1352,7 @@ fn html_file(app: &mut TestAppContext, model: &mut WindowWorkspace, id: WindowId
                 ViewerUpdate {
                     source,
                     pane: viewer,
+                    picture: 0,
                     content,
                 },
                 cx,

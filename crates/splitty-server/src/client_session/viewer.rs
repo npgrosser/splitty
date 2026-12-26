@@ -89,6 +89,8 @@ struct Position {
 struct ReadRequest {
     request_id: String,
     pane_id: String,
+    /// The place of the file among a pane's pictures.
+    picture: usize,
     at: Position,
 }
 
@@ -100,6 +102,8 @@ impl ReadRequest {
         struct Incoming {
             request_id: String,
             pane_id: String,
+            #[serde(default)]
+            picture: usize,
             offset: u64,
             #[serde(default)]
             version: Option<String>,
@@ -119,6 +123,7 @@ impl ReadRequest {
                 Ok(Self {
                     request_id: read.request_id,
                     pane_id: read.pane_id,
+                    picture: read.picture,
                     at: Position {
                         offset: read.offset,
                         version: read.version,
@@ -238,17 +243,23 @@ impl Reads {
             let ReadRequest {
                 request_id,
                 pane_id,
+                picture,
                 at,
             } = request;
             let budget = sender.context().budget;
             let answer = match store.viewer_source(&PaneId::from(pane_id)) {
                 None => Answer::Failed(Code::UnknownPane),
-                Some(ViewerSource::Text { text, .. }) => read_text(&at, &text, &budget),
-                Some(ViewerSource::File { path }) => {
-                    tokio::task::spawn_blocking(move || read_file(&at, &path, &budget))
-                        .await
-                        .unwrap_or(Answer::Failed(Code::Unreadable))
+                Some(ViewerSource::Text { text, .. }) if picture == 0 => {
+                    read_text(&at, &text, &budget)
                 }
+                Some(source) => match source.files().nth(picture).map(str::to_owned) {
+                    None => Answer::Failed(Code::Invalid),
+                    Some(path) => {
+                        tokio::task::spawn_blocking(move || read_file(&at, &path, &budget))
+                            .await
+                            .unwrap_or(Answer::Failed(Code::Unreadable))
+                    }
+                },
             };
             send(&sender, &request_id, answer);
             drop(permit);
@@ -432,7 +443,7 @@ fn whole_document(
             let lease = reserve(size)?;
             Ok((text_version(text), text.as_bytes().to_vec(), lease))
         }
-        ViewerSource::File { path } => {
+        ViewerSource::File { path, .. } => {
             if !viewer_path_is_valid(path) {
                 return Err(Code::Unreadable);
             }
@@ -822,9 +833,7 @@ mod tests {
             let mut pane = screen.panes[&PaneId::from("missing")].clone();
             pane.id = PaneId::from("dotted");
             pane.viewer = pane.viewer.map(|mut viewer| {
-                viewer.source = ViewerSource::File {
-                    path: format!("{}/./gone.md", dir.path().display()),
-                };
+                viewer.source = ViewerSource::file(format!("{}/./gone.md", dir.path().display()));
                 viewer
             });
             screen.panes.insert(pane.id.clone(), pane);
@@ -849,6 +858,38 @@ mod tests {
         let chunk = answer(&mut rx).await;
         assert_eq!(chunk["type"], "viewer.chunk", "8 MiB itself is shown");
         assert_eq!(chunk["size"], MAX_FILE_BYTES);
+    }
+
+    /// viewer-panes, Reading A Document (The third picture).
+    #[tokio::test]
+    async fn a_read_names_one_of_several_pictures() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let paths = ["a.png", "b.png", "c.png"].map(|name| {
+            let path = dir.path().canonicalize().expect("fixture").join(name);
+            std::fs::write(&path, name).expect("picture");
+            path.to_str().expect("UTF-8").to_owned()
+        });
+        let text = json!({"kind": "text", "title": "Plan", "text": "1."});
+        let store = store_showing(&[
+            ("v1", json!({"kind": "pictures", "paths": paths})),
+            ("v2", text),
+        ]);
+        let (reads, mut rx) = reads(store);
+        let ask = |pane: &str, picture: Value| {
+            reads.read(&json!({
+                "type": "viewer.read", "requestId": "r", "paneId": pane, "offset": 0,
+                "picture": picture,
+            }));
+        };
+        for (picture, name) in ["a.png", "b.png", "c.png"].into_iter().enumerate() {
+            ask("v1", json!(picture));
+            assert_eq!(decoded(&answer(&mut rx).await), name.as_bytes());
+        }
+        for (pane, picture) in [("v1", json!(3)), ("v1", json!(-1)), ("v2", json!(1))] {
+            ask(pane, picture);
+            let failed = answer(&mut rx).await;
+            assert_eq!(failed["code"], "invalid", "{failed}");
+        }
     }
 
     /// viewer-panes, Reading A Document: a `text` document from the record.

@@ -241,9 +241,11 @@ pub enum CommandKind {
         verdict: crate::annotations::Verdict,
         review: Option<String>,
     },
-    /// Read the document of a viewer pane, unless it still is `if_version`.
+    /// Read the document of a viewer pane, of several pictures the one at this
+    /// place, unless it still is `if_version`.
     ReadViewer {
         pane: String,
+        picture: usize,
         if_version: Option<String>,
     },
     /// Ask the pane's server for the anchors of its annotations.

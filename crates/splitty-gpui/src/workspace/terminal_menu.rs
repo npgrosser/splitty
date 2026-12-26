@@ -316,7 +316,9 @@ impl Workspace {
 
         let mut rows = Vec::new();
         // Offered only on a link, where the host shows pages.
-        let has_link = target.request.link().is_some() && self.shows_pages(&target.route);
+        let link = target.request.link();
+        let has_link = link.is_some_and(splitty_client_core::pages::opens_in_pane)
+            && self.shows_pages(&target.route);
         if live && has_link {
             rows.push(TerminalMenuRow {
                 action: TerminalMenuAction::OpenLink,

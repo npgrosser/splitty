@@ -402,7 +402,7 @@ impl Workspace {
 
     fn document_name(&self, key: &PaneKey) -> Option<String> {
         let (_, _, record) = self.viewer_record(key)?;
-        Some(describe(&record.source).name)
+        Some(describe(&record.source, 0).name)
     }
 
     /// Runs the document of a pane from its beginning. Returns whether there is

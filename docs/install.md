@@ -181,7 +181,7 @@ things on top:
 |---|---|
 | `splitty attach` | Shows a session in a plain terminal, without the app |
 | `splitty daemon start` | Starts an independent persistent local backend (macOS, Linux) |
-| `splitty open <path or address>` | From inside a pane: shows a file or the page of a development server, as a tab of it; folders and `--editor` go to your editor |
+| `splitty open <path or address>` | From inside a pane: shows a file or a web page, as a tab of it; folders and `--editor` go to your editor |
 | `splitty run`, `splitty logs` | Managed background processes, mostly for agents |
 
 Everything about the command is in [The `splitty` command](cli.md).

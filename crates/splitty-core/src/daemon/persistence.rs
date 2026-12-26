@@ -339,7 +339,7 @@ mod tests {
         let restored = Store::with_state(restored);
         assert_eq!(
             restored.viewer_source(&PaneId::from("v1")),
-            Some(ViewerSource::File { path: shown })
+            Some(ViewerSource::file(shown))
         );
         assert_eq!(
             restored.viewer_source(&PaneId::from("v2")),

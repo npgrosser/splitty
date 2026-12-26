@@ -577,9 +577,7 @@ mod tests {
         assert!(!reused);
         assert_eq!(
             store.viewer_source(&pane),
-            Some(ViewerSource::File {
-                path: "/home/me/app/PLAN.md".into()
-            })
+            Some(ViewerSource::file("/home/me/app/PLAN.md"))
         );
         assert_eq!(store.viewer_source(&PaneId::from("p1")), None);
         let (_, again) = store.dispatch_inspect(open("p1"), shown).expect("again");

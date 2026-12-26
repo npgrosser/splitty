@@ -1,12 +1,14 @@
-//! `splitty open <file>`: show a file of this machine in a viewer pane, as a
-//! tab of the caller's pane or beside it, without a confirmation (`cli`, Open
-//! In A Viewer Pane). `splitty open <url>` does so with a page that a port of
-//! this machine serves (`cli`, Open A Page In A Pane).
+//! `splitty open <file>`: show a file of this machine, or several pictures, in a
+//! viewer pane, as a tab of the caller's pane or beside it, without a confirmation (`cli`, Open
+//! In A Viewer Pane). `splitty open <url>` does so with a web page (`cli`, Open
+//! A Page In A Pane).
 use super::{send_mux_op, CliError, ServerInfo};
 use crate::client_session::viewer::MAX_FILE_BYTES;
 use serde_json::{json, Value};
-use splitty_core::mux::page_of_this_machine;
-use std::path::Path;
+use splitty_core::mux::{
+    is_picture, page_address_is_valid, page_of_this_machine, VIEWER_PICTURE_LIMIT,
+};
+use std::path::{Path, PathBuf};
 
 /// The absolute path of the regular file at `path`, links followed, that a
 /// viewer pane can show.
@@ -65,17 +67,60 @@ pub fn prepare(path: &Path, screen: &str, pane: &str, split: bool) -> Result<Req
     request(path, source, screen, pane, split)
 }
 
-/// [`prepare`] for the page at `address`, which has to be one of this machine.
-/// Whether anything answers there is seen by the window that shows it.
+/// [`prepare`] for several files, which have to be pictures: one pane shows them
+/// all, each once and in this order.
+pub fn prepare_pictures(
+    paths: &[PathBuf],
+    screen: &str,
+    pane: &str,
+    split: bool,
+) -> Result<Request, CliError> {
+    let mut pictures = Vec::<String>::new();
+    for path in paths {
+        if web_address(path).is_some() || !path.to_str().is_some_and(is_picture) {
+            return Err(CliError::Usage(format!(
+                "Several files open together only as pictures, and {} is none",
+                path.display()
+            )));
+        }
+        let path = resolve(path)?;
+        if !is_picture(&path) {
+            return Err(CliError::Usage(format!(
+                "Several files open together only as pictures, and {path} is none"
+            )));
+        }
+        if !pictures.contains(&path) {
+            pictures.push(path);
+        }
+    }
+    let first = match pictures.as_slice() {
+        [] => return Err(CliError::Usage("Name the pictures to show".into())),
+        [one] => return prepare(Path::new(one), screen, pane, split),
+        several if several.len() > VIEWER_PICTURE_LIMIT => {
+            return Err(CliError::Usage(format!(
+                "One pane shows at most {VIEWER_PICTURE_LIMIT} pictures"
+            )))
+        }
+        [first, others @ ..] => format!("{first} and {} more", others.len()),
+    };
+    let source = json!({"kind": "pictures", "paths": pictures});
+    request(first, source, screen, pane, split)
+}
+
+/// [`prepare`] for the page at `address`, in which `localhost` stands for every
+/// name of this machine. Whether anything answers there is seen by the window
+/// that shows it, and one elsewhere waits there for the user's word.
 pub fn prepare_page(
     address: &str,
     screen: &str,
     pane: &str,
     split: bool,
 ) -> Result<Request, CliError> {
-    let address = page_of_this_machine(address).ok_or_else(|| {
+    let own = page_of_this_machine(address);
+    let elsewhere = || page_address_is_valid(address).then(|| address.to_owned());
+    let address = own.or_else(elsewhere).ok_or_else(|| {
         CliError::Usage(
-            "Only a page of this machine opens in a pane, such as http://localhost:5173. Open other addresses in the browser."
+            "This is not an address that opens in a pane. It names a server, such as https://example.com/docs, and no user name or password."
                 .into(),
         )
     })?;
@@ -126,6 +171,12 @@ pub async fn submit(server: &ServerInfo, request: &Request) -> Result<(), CliErr
                         .into(),
                 )
             }
+            CliError::Api(400, message) if message.contains("unknown variant `pictures`") => {
+                CliError::Failed(
+                    "This Splitty server cannot show several pictures in one pane. Update it, or open them one by one."
+                        .into(),
+                )
+            }
             CliError::Api(400, message) if message.contains("unknown variant `page`") => {
                 CliError::Failed(
                     "This Splitty server cannot show web pages in panes. Update it, or open the page in the browser."
@@ -155,10 +206,10 @@ fn outcome(path: &str, answer: &Value) -> String {
 mod tests {
     use super::*;
 
-    /// cli, Open A Page In A Pane: the address, which has to be one of this
-    /// machine.
+    /// cli, Open A Page In A Pane: every name of this machine becomes one, and
+    /// an address elsewhere stays as it is.
     #[test]
-    fn a_page_of_this_machine_opens_by_its_address() {
+    fn a_page_opens_by_its_address() {
         let address = web_address(Path::new("HTTP://127.0.0.1:5173/admin?tab=2")).expect("web");
         let request = prepare_page(&address, "s1", "p1", false).expect("request");
         assert_eq!(request.path, "http://localhost:5173/admin?tab=2");
@@ -193,17 +244,61 @@ mod tests {
         ] {
             assert_eq!(web_address(Path::new(path)), None, "{path}");
         }
-        for elsewhere in ["https://example.com/", "http://192.168.0.1:5173/"] {
-            let answer = prepare_page(elsewhere, "s1", "p1", false);
-            assert!(
-                matches!(answer, Err(CliError::Usage(message)) if message.contains("browser")),
-                "{elsewhere}"
-            );
+        for elsewhere in ["https://example.com/a?b#c", "http://192.168.0.1:5173/"] {
+            let request = prepare_page(elsewhere, "s1", "p1", false).expect("request");
+            assert_eq!(request.path, elsewhere);
+            assert_eq!(request.op["source"]["address"], elsewhere);
+        }
+        for refused in [
+            "https://me:secret@example.com/",
+            "https:///docs",
+            "https://a b",
+        ] {
+            let answer = prepare_page(refused, "s1", "p1", false);
+            assert!(matches!(answer, Err(CliError::Usage(_))), "{refused}");
         }
         assert!(matches!(
             prepare_page("http://localhost", "", "", false),
             Err(CliError::Usage(message)) if message.contains("--pane")
         ));
+    }
+
+    /// cli, Open In A Viewer Pane (Several pictures, Pictures and a text).
+    #[test]
+    fn several_pictures_make_one_request() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let [a, b, notes] = ["a.png", "b.JPG", "notes.md"].map(|name| {
+            let path = dir.path().canonicalize().expect("fixture").join(name);
+            std::fs::write(&path, name).expect("file");
+            path
+        });
+        let paths = [a.clone(), b.clone(), a.clone()];
+        let request = prepare_pictures(&paths, "s1", "p1", true).expect("request");
+        let first = a.to_str().expect("UTF-8");
+        assert_eq!(request.path, format!("{first} and 1 more"));
+        assert_eq!(request.op["placement"], "right");
+        assert_eq!(
+            request.op["source"],
+            json!({"kind": "pictures", "paths": [first, b.to_str().expect("UTF-8")]})
+        );
+        let twice = prepare_pictures(&[a.clone(), a.clone()], "s1", "p1", false);
+        assert_eq!(
+            twice.expect("one file").op["source"],
+            json!({"kind": "file", "path": first})
+        );
+        let address = PathBuf::from("https://example.com/c.png");
+        let missing = dir.path().join("missing.png");
+        for (other, named) in [
+            (&notes, "notes.md"),
+            (&address, "c.png"),
+            (&missing, "missing.png"),
+        ] {
+            let paths = [a.clone(), other.clone(), notes.clone()];
+            match prepare_pictures(&paths, "s1", "p1", false) {
+                Err(CliError::Usage(message)) => assert!(message.contains(named), "{message}"),
+                other => panic!("not refused: {other:?}"),
+            }
+        }
     }
 
     /// cli, Open In A Viewer Pane (Too large) and the files it refuses.

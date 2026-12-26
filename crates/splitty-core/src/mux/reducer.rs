@@ -1191,7 +1191,13 @@ fn reduce_open_viewer(
     // the CLI tells from a path (`cli`, Comments Command).
     let new_pane_id = new_pane_id.unwrap_or_else(|| PaneId::from(hex_id("viewer")));
     let (title, cwd) = match &source {
-        ViewerSource::File { path } => (file_name(path).to_string(), Some(parent_dir(path))),
+        ViewerSource::File { path, more } => {
+            let title = match more.len() {
+                0 => file_name(path).to_string(),
+                others => format!("{} and {others} more", file_name(path)),
+            };
+            (title, Some(parent_dir(path)))
+        }
         // A page has no folder. What is opened from it starts where the
         // terminal is.
         ViewerSource::Text { title, page, .. } => {
@@ -4906,7 +4912,7 @@ mod tests {
         assert_eq!(
             pane.viewer,
             Some(ViewerState::new(
-                ViewerSource::File { path: PLAN.into() },
+                ViewerSource::file(PLAN),
                 Some(PaneId::from("p1")),
             ))
         );
@@ -5607,6 +5613,56 @@ mod tests {
         assert_eq!(serde_json::to_value(&op).expect("op"), wire);
     }
 
+    /// viewer-panes, Viewer Panes (Several pictures), Opening A Viewer
+    /// (Pictures and another file) and Reopening A File (The same pictures
+    /// again).
+    #[test]
+    fn several_pictures_open_in_one_pane_and_other_files_do_not() {
+        let open = |state: &ScreenState, paths: &[&str]| {
+            let source = serde_json::json!({"kind": "pictures", "paths": paths});
+            let fields = serde_json::json!({"paneId": "p1", "source": source});
+            reduce_screen(state.clone(), open_viewer(fields)).map(|(state, _)| state)
+        };
+        let shown = |state: &ScreenState| -> Vec<(String, u64)> {
+            let viewers = state.panes_in_layout_order().filter_map(|pane| {
+                let pane = &state.panes[&pane];
+                Some((pane.title.clone()?, pane.viewer.as_ref()?.revision))
+            });
+            viewers.collect()
+        };
+        let state = single_pane_screen();
+        let three = ["/w/a.png", "/w/B.JPG", "/v/c.svg"];
+        let opened = open(&state, &three).expect("pictures");
+        assert_eq!(shown(&opened), [("a.png and 2 more".to_owned(), 1)]);
+        let pane = opened.panes.values().find(|pane| pane.viewer.is_some());
+        let pane = pane.expect("viewer");
+        assert_eq!(pane.cwd.as_deref(), Some("/w"));
+        let source = &pane.viewer.as_ref().expect("viewer").source;
+        assert!(source.files().eq(three));
+
+        let again = open(&opened, &three).expect("the same");
+        assert_eq!(shown(&again), [("a.png and 2 more".to_owned(), 2)]);
+        let fewer = open(&again, &three[..2]).expect("others");
+        assert_eq!(shown(&fewer).len(), 2);
+        let one = open_viewer(serde_json::json!({"paneId": "p1", "source": file("/w/a.png")}));
+        let (one, _) = reduce_screen(fewer, one).expect("one of them");
+        assert_eq!(shown(&one).len(), 3);
+
+        let many: Vec<String> = (0..101).map(|n| format!("/w/{n}.png")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(open(&state, &many[1..]).is_ok(), "a hundred");
+        for refused in [
+            &["/w/a.png", "/w/notes.md"][..],
+            &["/w/a.png", "/w/a.png"],
+            &["/w/a.png", "b.png"],
+            &["/w/a.png", "/w/../b.png"],
+            &["/w/a.png", "/w.png/b"],
+            &many,
+        ] {
+            assert!(open(&state, refused).is_err(), "{refused:?}");
+        }
+    }
+
     /// page-panes, Page Panes (A development server): the record keeps the
     /// address, also in the projection, and the same address is shown again.
     #[test]
@@ -5787,7 +5843,7 @@ mod tests {
         assert!(effects.is_empty());
         assert_eq!(
             viewer_of(&next, "viewer-0123456789abcdef").source,
-            ViewerSource::File { path: PLAN.into() }
+            ViewerSource::file(PLAN)
         );
         assert_eq!(viewer_of(&next, "v1").revision, 1);
         assert_eq!(
@@ -6317,10 +6373,7 @@ mod tests {
             "lastAnnotationNumber": 3,
             "reviewWait": {"id": "wait-0123456789abcdef", "paneId": "p1", "title": "claude"},
         });
-        let mut viewer = ViewerState::new(
-            ViewerSource::File { path: PLAN.into() },
-            Some(PaneId::from("p1")),
-        );
+        let mut viewer = ViewerState::new(ViewerSource::file(PLAN), Some(PaneId::from("p1")));
         viewer.revision = 2;
         viewer.last_annotation_number = 3;
         viewer.review_wait = Some(ReviewWait {

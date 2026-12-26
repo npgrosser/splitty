@@ -5733,6 +5733,7 @@ fn the_picture_of_a_viewer_pane_opens_over_the_window() {
                         ViewerUpdate {
                             source,
                             pane,
+                            picture: 0,
                             content,
                         },
                         cx,

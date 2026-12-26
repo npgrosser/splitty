@@ -12,7 +12,8 @@ use super::state::{
     ReplyAuthor, ReviewWait, ScreenState, SentEntry, SlotLocation, ViewerAnnotation, ViewerSource,
     ViewerState, ANNOTATION_CONTEXT_LIMIT, ANNOTATION_COUNT_LIMIT, ANNOTATION_LINE_LIMIT,
     ANNOTATION_PANE_TEXT_LIMIT, ANNOTATION_TEXT_LIMIT, MARK_SENT_LIMIT, REPLY_COUNT_LIMIT,
-    REPLY_TITLE_LIMIT, SCRATCHPAD_LIMIT, VIEWER_PATH_LIMIT, VIEWER_TEXT_LIMIT, VIEWER_TITLE_LIMIT,
+    REPLY_TITLE_LIMIT, SCRATCHPAD_LIMIT, VIEWER_PATH_LIMIT, VIEWER_PICTURE_LIMIT,
+    VIEWER_TEXT_LIMIT, VIEWER_TITLE_LIMIT,
 };
 use super::MuxError;
 use crate::ids::*;
@@ -138,9 +139,16 @@ fn validate_open_viewer(
     cwd: Option<&str>,
 ) -> Result<(), MuxError> {
     match source {
-        ViewerSource::File { path } => {
-            if !viewer_path_is_valid(path) {
+        ViewerSource::File { path, more } => {
+            if !viewer_path_is_valid(path) || !more.iter().all(|path| viewer_path_is_valid(path)) {
                 return Err(MuxError::ViewerPathInvalid);
+            }
+            let mut seen = std::collections::HashSet::new();
+            let are_pictures = source
+                .files()
+                .all(|path| is_picture(path) && seen.insert(path));
+            if !more.is_empty() && (!are_pictures || more.len() >= VIEWER_PICTURE_LIMIT) {
+                return Err(MuxError::ViewerPicturesInvalid);
             }
         }
         ViewerSource::Text {
@@ -196,6 +204,17 @@ pub fn viewer_path_is_valid(path: &str) -> bool {
         && !path
             .split('/')
             .any(|segment| segment == "." || segment == "..")
+}
+
+/// Whether a window shows the file at `path` as a picture (`viewer-panes`,
+/// Showing A Document).
+pub fn is_picture(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
 }
 
 /// Formatting characters that a reader does not see: U+200B..U+200F,

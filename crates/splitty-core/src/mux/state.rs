@@ -239,6 +239,10 @@ pub struct ReviewWait {
 pub enum ViewerSource {
     File {
         path: String,
+        /// The other pictures of a pane with several; `path` is the first. A
+        /// version that does not know them shows that one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<String>,
     },
     Text {
         title: String,
@@ -256,6 +260,24 @@ pub enum ViewerSource {
     },
 }
 
+impl ViewerSource {
+    pub fn file(path: impl Into<String>) -> Self {
+        Self::File {
+            path: path.into(),
+            more: Vec::new(),
+        }
+    }
+
+    /// The files at these paths, a pane's pictures where there are several.
+    pub fn files(&self) -> impl ExactSizeIterator<Item = &str> {
+        let files = match self {
+            Self::File { path, more } => std::iter::once(path).chain(more).collect(),
+            Self::Text { .. } => Vec::new(),
+        };
+        files.into_iter().map(String::as_str)
+    }
+}
+
 /// How a window shows a `text` document other than as plain text
 /// (`viewer-panes`, Showing A Document).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +285,9 @@ pub enum ViewerSource {
 pub enum TextFormat {
     Markdown,
 }
+
+/// The most pictures of one pane.
+pub const VIEWER_PICTURE_LIMIT: usize = 100;
 
 /// The longest path of a `file` document, in bytes.
 pub const VIEWER_PATH_LIMIT: usize = 4096;

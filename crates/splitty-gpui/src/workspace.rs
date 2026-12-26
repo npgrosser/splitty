@@ -4794,6 +4794,10 @@ impl Workspace {
             self.palette_key(&event.keystroke, window, cx);
             return;
         }
+        if self.rename.is_some() || self.template_dialog.is_some() || self.arrange.is_some() {
+            // Something else has taken the keyboard since the picture opened.
+            self.picture = None;
+        }
         if self.viewer_picture_key(&event.keystroke, window, cx) {
             return;
         }
@@ -4980,6 +4984,9 @@ impl Workspace {
             return;
         }
         let Some(command) = command else {
+            if self.turn_viewer_by_key(&event.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         };
         if terminal_key_command(command) {
@@ -5260,6 +5267,7 @@ impl Workspace {
                 Update::ForWindow { .. } => {}
                 Update::WindowClosed { .. } => {
                     // The window is gone with this: nothing of it is kept up.
+                    self.forget_pictures(cx);
                     self.park_terminals(window, cx);
                     crate::windows::Windows::closed(self.window_id, window, cx);
                     return (false, processed);
