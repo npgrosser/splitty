@@ -6,7 +6,7 @@ Defines how the Splitty server runs and what outlives what: the embedded and dae
 ## Requirements
 
 ### Requirement: Desktop App Hosting On macOS And Linux
-On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. The runtime SHALL be hosted by a private helper. Private Screens and managed jobs SHALL end when the desktop exits. Retained Screens follow screen-handoff. The app SHALL NOT automatically connect to, start, restart or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
+On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. The runtime SHALL be hosted by a private helper. Private Screens and managed jobs SHALL end when the app quits. Retained Screens, and a desktop whose app is gone without having quit, follow screen-handoff. The app SHALL NOT automatically connect to, start, restart or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
 
 #### Scenario: Daemon available
 - **WHEN** a compatible local daemon is already running
@@ -33,15 +33,19 @@ On macOS and Linux the desktop app SHALL always start an owned embedded local se
 - **THEN** the app starts its own embedded workspace without adopting, restarting or ending those kept sessions
 
 #### Scenario: App exit closes only its local sessions
-- **WHEN** the desktop app exits while an independent local daemon and a remote daemon have sessions
+- **WHEN** the desktop app quits while an independent local daemon and a remote daemon have sessions
 - **THEN** its private local sessions and jobs end, while the independent daemon and remote sessions keep running
 
 ### Requirement: Desktop App Hosting On Windows
-The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-handoff open` for ordinary startup. It SHALL need no localhost forwarding and discover no local daemon. On exit it SHALL close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
+The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-handoff open` for ordinary startup. It SHALL need no localhost forwarding and discover no local daemon. On exit it SHALL say that it quits (see screen-handoff), close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
 
 #### Scenario: App exit stops the backend
 - **WHEN** the Windows app quits
-- **THEN** pipe EOF shuts down its private sessions and preserves explicitly retained Screens for reuse by a later desktop without requiring a TCP connection
+- **THEN** its private sessions end and explicitly retained Screens stay for reuse by a later desktop, without requiring a TCP connection
+
+#### Scenario: App or bridge dies
+- **WHEN** the Windows app or its bridge into WSL dies while WSL goes on
+- **THEN** the backend waits with all of its Screens for another launch, as described in screen-handoff
 
 #### Scenario: Backend does not stop in time
 - **WHEN** the owned backend does not stop within 3 seconds
@@ -296,7 +300,7 @@ The server SHALL run in exactly one of two modes for its whole lifetime: `daemon
 - **THEN** the server runs in `daemon` mode
 
 ### Requirement: Embedded Service Lifetime
-An embedded server SHALL keep its workspace and sessions only in memory, for the lifetime of its process. It SHALL NOT read a persisted workspace at startup, SHALL NOT write one, and SHALL NOT register itself in `daemon.json`. When its native child backend reaches end-of-file on its inherited input, or the desktop app that owns it in-process exits, it SHALL close all sessions and stop.
+An embedded server SHALL keep its workspace and sessions only in memory, for the lifetime of its process. It SHALL NOT read a persisted workspace at startup, SHALL NOT write one, and SHALL NOT register itself in `daemon.json`. When its native child backend reaches end-of-file on its inherited input, or the desktop app that owns it in-process exits, it SHALL close all sessions and stop. The private helper of a desktop follows screen-handoff instead.
 
 #### Scenario: Embedded service starts empty
 - **WHEN** the desktop app's embedded service starts while a `state.json` from a daemon exists in the configuration directory
@@ -364,7 +368,7 @@ A window whose service has ended or could not be started SHALL offer to start th
 
 #### Scenario: Start again
 - **WHEN** the user takes the offer
-- **THEN** another application starts, retained Screens and remembered hosts return as after any launch, and the old application ends with all of its windows, also when the one that was asked has closed meanwhile
+- **THEN** another application starts, remembered hosts return as after any launch, and so do the Screens of a service that is still there (see screen-handoff), and the old application ends with all of its windows, also when the one that was asked has closed meanwhile
 
 #### Scenario: A desktop that was resumed by its identity
 - **WHEN** an application that was started with `--resume-desktop` is started again this way

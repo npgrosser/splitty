@@ -7,10 +7,10 @@ Carry ordinary terminal Screens across desktop exits by an explicit transfer of 
 ## Requirements
 
 ### Requirement: Explicit Screen retention
-In every ordinary desktop an in-pane keep request SHALL transfer the entire eligible Screen to a compatible local daemon. The command SHALL start that daemon on demand. A repeat SHALL report the current state without creating another process for the Screen. Unsupported Screens and incompatible services SHALL fail without a partial transfer. A local Screen SHALL end with the desktop unless explicitly retained. Explicitly closing a retained Screen SHALL still end it.
+In every ordinary desktop an in-pane keep request SHALL transfer the entire eligible Screen to a compatible local daemon. The command SHALL start that daemon on demand. A repeat SHALL report the current state without creating another process for the Screen. Unsupported Screens and incompatible services SHALL fail without a partial transfer. A local Screen SHALL end when the application quits unless explicitly retained. Explicitly closing a retained Screen SHALL still end it.
 
 #### Scenario: Losing the desktop
-- **WHEN** the desktop exits normally or dies with one handed Screen and one private Screen
+- **WHEN** the application quits, or two minutes have passed since it was lost, with one handed Screen and one private Screen
 - **THEN** only the handed Screen survives with its layout, terminal identities, shell control endpoint and current virtual terminals
 
 #### Scenario: Admission failure
@@ -18,7 +18,7 @@ In every ordinary desktop an in-pane keep request SHALL transfer the entire elig
 - **THEN** no subset of the Screen changes lifetime
 
 ### Requirement: Brokered access and return
-Only handed Screens SHALL be available through the handoff broker. A daemon restart SHALL recover their live references without respawning commands. After desktop exit a new desktop SHALL be able to resume the same helper automatically on ordinary launch, or by explicit identity for recovery. A desktop SHALL NOT displace a connected owner or merge separate live workspaces. Returning a Screen to a live desktop SHALL remove its daemon access before acknowledgement. A stale connection SHALL NOT acquire another Screen with a reused identity.
+Only handed Screens SHALL be available through the handoff broker, also while a desktop waits for an application. A daemon restart SHALL recover their live references without respawning commands. After desktop exit a new desktop SHALL be able to resume the same helper automatically on ordinary launch, or by explicit identity for recovery. An ordinary launch SHALL get a desktop that waits for its lost application (see Desktop without its application) before one that was left with kept Screens. A desktop SHALL NOT displace a connected owner or merge separate live workspaces. Returning a Screen to a live desktop SHALL remove its daemon access before acknowledgement. A stale connection SHALL NOT acquire another Screen with a reused identity.
 
 #### Scenario: Reconnect and return
 - **WHEN** the daemon restarts, a second desktop resumes the helper and takes back a Screen
@@ -27,6 +27,10 @@ Only handed Screens SHALL be available through the handoff broker. A daemon rest
 #### Scenario: Ordinary relaunch
 - **WHEN** a desktop with two kept Screens exits and the application starts again with the same configuration
 - **THEN** both Screens return together with their original terminals without a separate launcher or an instance argument
+
+#### Scenario: Several desktops without an application
+- **WHEN** one desktop has been left with a kept Screen and the application of another one has crashed since
+- **THEN** the next launch gets the one after the crash, and a further launch the other
 
 #### Scenario: Independent second launch
 - **WHEN** all live desktops have connected owners
@@ -54,3 +58,34 @@ The desktop SHALL show the confirmed retention state for its local Screens. The 
 #### Scenario: Temporary socket resource pressure
 - **WHEN** a helper or daemon temporarily cannot accept a connection
 - **THEN** it preserves existing terminals and resumes accepting connections after recovery
+
+### Requirement: Desktop without its application
+An application that quits, by a command of its own or because the system ends it in an orderly way, SHALL say so to its desktop with a `closed` control frame of the code `closed` before it ends the connection. It SHALL NOT say so where nobody has asked for its end: after a failure of its connection, of its own work with the desktop, or of the display. A desktop whose connection ends without that word SHALL go on for two minutes as if the application were there, with all Screens, viewers, managed jobs, forwards and shared ports. An application that takes the desktop over in that time SHALL get all of it, and SHALL NOT have to wait for what the lost one had open. After that time the desktop SHALL end as if the application had quit. An application that is lost again within ten seconds SHALL NOT extend the time. A desktop without Screens SHALL NOT wait.
+
+#### Scenario: A crash
+- **WHEN** the application dies and another one is launched within two minutes
+- **THEN** all Screens return with their original processes, kept or not
+
+#### Scenario: A host that does not answer
+- **WHEN** the lost application was connected to a host that does not answer, and another one is launched at once
+- **THEN** it gets the desktop, although the connection to that host has yet to end
+
+#### Scenario: Nobody comes
+- **WHEN** two minutes pass after the loss without another application
+- **THEN** the Screens that are not kept and their jobs end, kept Screens stay, and a desktop without kept Screens ends
+
+#### Scenario: A desktop that brings its application down
+- **WHEN** every application that takes the desktop over is lost again within ten seconds
+- **THEN** the desktop ends two minutes after the first loss, and the next launch has a fresh workspace
+
+#### Scenario: A failure that the application survives
+- **WHEN** the application has lost its service and offers to start again
+- **THEN** a desktop that is still there waits for that start
+
+#### Scenario: The display fails
+- **WHEN** the display server ends under a running application, and with it the application
+- **THEN** the desktop waits as after a crash
+
+#### Scenario: An application of an earlier version
+- **WHEN** an application that does not say that it quits leaves the desktop
+- **THEN** what is not kept ends two minutes later
