@@ -1858,7 +1858,7 @@ impl Panel {
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if stop {
-                                            this.interrupt(cx);
+                                            this.interrupt(window, cx);
                                         } else {
                                             this.send(window, cx);
                                         }

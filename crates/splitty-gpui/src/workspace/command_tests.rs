@@ -837,6 +837,10 @@ pub(super) struct Cli {
     queue: Option<Vec<String>>,
     /// Somebody types this after the first row was removed.
     typed: Option<&'static str>,
+    /// The list of subagents below the line has the keyboard.
+    list: bool,
+    /// The view of a subagent is open, with a line of its own.
+    viewed: bool,
 }
 
 impl Cli {
@@ -861,6 +865,12 @@ impl Cli {
             Some(dialog) => {
                 format!("\x1b[2J\x1b[H{rule}\r\n {dialog}\r\n ❯ 1. Yes\r\n   2. No\x1b[3;2H")
             }
+            None if self.list => format!(
+                "\x1b[2J\x1b[H{rule}\r\n❯\u{a0}{line}\r\n{rule}\r\n  enter to view · x to stop\r\n\r\n  ● main\r\n❯ ◯ agent\x1b[7;1H"
+            ),
+            None if self.viewed => format!(
+                "\x1b[2J\x1b[H{rule}\r\n❯\u{a0}{line}\x1b7\r\n{rule}\r\n  ready\r\n\r\n  ◯ main\r\n  ● agent\x1b8"
+            ),
             None => {
                 let (marker, edge) = match above {
                     0 => (self.marker.unwrap_or('❯'), rule.clone()),
@@ -894,6 +904,10 @@ impl Cli {
         }
         self.calm = self.calm.saturating_sub(1);
         match bytes {
+            _ if self.list => {
+                assert_eq!(bytes, b"\x1b", "a letter is a command in the list");
+                self.list = false;
+            }
             b"\r" if !self.draft.is_empty() => {
                 let message = std::mem::take(&mut self.draft);
                 self.queue.as_mut().unwrap_or(&mut self.sent).push(message);
@@ -1394,6 +1408,81 @@ fn agent_chat_presses_enter_for_its_own_message_only() {
     let (keys, left) = typed_by(&mut cli, "!date", "p w d");
     assert_eq!(keys, [b"!".to_vec()]);
     assert_eq!(left, " !date\n\npwd");
+}
+
+/// Claude's list of subagents can have the keyboard, and the view of one has a
+/// line of its own. A message goes to the conversation or nowhere.
+#[test]
+fn a_message_goes_past_the_subagents_of_the_terminal() {
+    use super::chrome::view_tests::click;
+    let mut cli = Cli {
+        list: true,
+        ..Cli::default()
+    };
+    let (keys, left) = typed_by(&mut cli, "go", "");
+    assert_eq!(keys, [b"\x1b".to_vec(), b"go".to_vec(), b"\r".to_vec()]);
+    assert_eq!(
+        (cli.sent.as_slice(), left.as_str()),
+        (&["go".to_owned()][..], "")
+    );
+
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli {
+            list: true,
+            ..Cli::default()
+        };
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let mut in_chat = |window: &mut VisualTestContext, cli: &mut Cli| {
+            cli.paint(window, &terminal);
+            for _ in 0..2 {
+                cli.run(window, &mut receiver, &terminal);
+            }
+            window.update(|_, cx| panel.read(cx).in_chat())
+        };
+        assert!(in_chat(window, &mut cli), "the list alone changes nothing");
+        cli.list = false;
+        cli.viewed = true;
+        assert!(
+            !in_chat(window, &mut cli),
+            "messages would go to the subagent"
+        );
+        cli.viewed = false;
+        assert!(in_chat(window, &mut cli));
+        assert!(cli.keys.is_empty());
+
+        // The key that leads out of the list would stop the agent in the line, so
+        // it goes out once, whoever needs it.
+        cli.list = true;
+        assert!(in_chat(window, &mut cli));
+        for _ in 0..2 {
+            click(window, "agent-sessions");
+        }
+        assert!(in_chat(window, &mut cli));
+        let count = |cli: &Cli, key: &[u8]| cli.keys.iter().filter(|k| *k == key).count();
+        assert_eq!(count(&cli, b"\x1b"), 1, "{:?}", cli.keys);
+
+        // Stopping the agent takes both.
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                let busy = |frame: &mut Frame| {
+                    frame.sessions[0].state =
+                        agentctl_protocol::SessionState::new(agentctl_protocol::Status::Busy);
+                };
+                p.frame_fixture(busy, window, cx);
+            });
+        });
+        cli.keys.clear();
+        cli.list = true;
+        assert!(in_chat(window, &mut cli));
+        click(window, "agent-send");
+        assert!(in_chat(window, &mut cli));
+        assert_eq!(cli.keys, [b"\x1b", b"\x1b"]);
+        cli.keys.clear();
+        click(window, "agent-send");
+        assert!(in_chat(window, &mut cli));
+        assert_eq!(cli.keys, [b"\x1b"], "nothing to leave");
+    });
 }
 
 /// The identification can come and go while messages are on their way.
@@ -3896,6 +3985,41 @@ fn a_message_outlasts_the_output_that_its_terminal_lacks() {
             assert_eq!(chat.text(window), if goes { "" } else { "hi" }, "{when}");
         });
     }
+}
+
+/// The key that leads out of the list of subagents would stop the agent in the
+/// line. While output is missing nobody knows whether it has arrived.
+#[test]
+fn the_list_of_subagents_is_left_once_while_output_is_missing() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        let typed = |chat: &mut Chat| {
+            let typed: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+            inputs(&typed)
+        };
+        chat.cli.list = true;
+        chat.cli.paint(window, &chat.terminal);
+        pass(window, 100);
+        window.simulate_keystrokes("h i enter");
+        pass(window, 20);
+        assert_eq!(typed(&mut chat), [b"\x1b"]);
+        chat.lacks_output(window);
+        pass(window, 1_000);
+        // What arrives is older than the key.
+        chat.has_all_output(window);
+        for _ in 0..20 {
+            pass(window, 100);
+        }
+        assert!(typed(&mut chat).is_empty(), "neither a second one nor text");
+        chat.cli.take(b"\x1b");
+        chat.cli.paint(window, &chat.terminal);
+        chat.run(window);
+        assert_eq!(chat.cli.sent, ["hi"]);
+        assert_eq!(
+            chat.cli.keys,
+            [b"\x1b".to_vec(), b"hi".to_vec(), b"\r".to_vec()]
+        );
+    });
 }
 
 /// A host that compares terminals by their text gets all of it or nothing, and

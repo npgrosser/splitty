@@ -593,7 +593,10 @@ impl Panel {
             return;
         };
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
-        let line = screen.as_ref().and_then(|s| prompt::find(&cli, s));
+        // Sending leads back from the list of subagents to the line.
+        let line = screen
+            .as_ref()
+            .and_then(|s| prompt::find(&cli, s).or_else(|| prompt::beside_list(&cli, s)));
         if cli == "claude" {
             let setup = screen.as_ref().and_then(prompt::setup);
             let address = self.frame.selected().map(|s| &s.address);
@@ -687,6 +690,11 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn in_chat(&self) -> bool {
+        self.stage() == Stage::Chat
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
     pub(in crate::workspace) fn lose_fixture(&mut self, cx: &mut Context<Self>) {
         self.lose(true, cx);
     }
@@ -735,12 +743,33 @@ impl Panel {
         }
     }
 
-    pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.active() && !self.sending && !self.checks() {
+    pub(super) fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active() || self.sending || self.checks() {
+            return;
+        }
+        let Some(cli) = self.cli().map(str::to_owned) else {
+            return;
+        };
+        let screen = self.live.terminal.update(cx, |t, _| t.screen());
+        if !screen.is_some_and(|s| prompt::beside_list(&cli, &s).is_some()) {
             self.live
                 .terminal
                 .update(cx, |terminal, _| terminal.press("escape", false));
+            return;
         }
+        // Nothing else may be typed until the line is back.
+        self.sending = true;
+        let terminal = self.live.terminal.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = super::typing::interrupt(terminal, &cli, cx).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if result.is_err() {
+                    this.problem = Some("Not stopped. Check the terminal.".into());
+                }
+                this.line_is_free(window, cx);
+            });
+        })
+        .detach();
     }
 }
 

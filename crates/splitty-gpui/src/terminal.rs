@@ -872,6 +872,9 @@ pub struct Terminal {
     losses: u64,
     dims: bool,
     silent: bool,
+    /// The key that leads an agent's keyboard out of its list of subagents is on
+    /// its way. A second one would stop the agent.
+    pub(crate) leaves_list: bool,
     command_error: Option<String>,
     focus: FocusHandle,
     pane_bounds: Bounds<Pixels>,
@@ -988,6 +991,7 @@ impl Terminal {
             losses: 0,
             dims: false,
             silent: false,
+            leaves_list: false,
             command_error: None,
             focus: cx.focus_handle(),
             pane_bounds: Bounds::default(),

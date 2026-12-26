@@ -670,6 +670,14 @@ Text that nobody has sent SHALL go along with a new conversation that gets its n
 - **WHEN** a message cannot be sent because another conversation is on display, and the composer holds a draft with an image for that one
 - **THEN** this draft stays as it is, and the message is in front of the draft of its own conversation, as the notice says
 
+#### Scenario: The terminal's list of subagents has the keyboard
+- **WHEN** the user has moved to the list of subagents below the input line of Claude Code and sends a message in the chat
+- **THEN** the chat stays on display, leads the keyboard back to the input line first, and types nothing into the list
+
+#### Scenario: The terminal shows a subagent
+- **WHEN** the user has opened a subagent in the terminal of Claude Code, whose input line then writes to that subagent
+- **THEN** the pane shows the terminal, and no message of the chat is typed there
+
 #### Scenario: Nobody answers for a minute
 - **WHEN** a message has waited for a minute, or the machine has slept meanwhile
 - **THEN** it does not go out any more, and its text is in the composer again with a notice

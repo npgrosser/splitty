@@ -221,12 +221,56 @@ fn is_block(c: char) -> bool {
 
 pub(super) fn find(cli: &str, screen: &Screen) -> Option<Prompt> {
     match cli {
-        "claude" => boxed(screen, '❯'),
+        "claude" => boxed(screen, '❯').filter(|line| !is_subagents(line, screen)),
         "agy" => boxed(screen, '>'),
         "codex" => indented(screen, '›'),
         "opencode" => barred(screen),
         _ => None,
     }
+}
+
+/// The view of a subagent has the same line, for messages to that one. The list
+/// below then has the conversation itself as another entry. Where there is no
+/// room for it, only the hint tells.
+fn is_subagents(line: &Prompt, screen: &Screen) -> bool {
+    let entry = |row: &String| row.trim_start_matches(['❯', ' ']) == "◯ main";
+    let below = screen.rows.iter().rposition(|row| border(row));
+    let hint = line.behind.strip_prefix("Message @");
+    let hint = hint.and_then(|rest| rest.strip_suffix('…'));
+    hint.is_some_and(|name| !name.contains(char::is_whitespace))
+        || below.is_some_and(|end| screen.rows[end..].iter().any(entry))
+}
+
+/// The line while the list of subagents below it has the keyboard. A letter
+/// would be a command there, such as the one that stops a subagent.
+pub(super) fn beside_list(cli: &str, screen: &Screen) -> Option<Prompt> {
+    let (col, row) = (screen.cursor.0, usize::from(screen.cursor.1));
+    let above = screen
+        .rows
+        .get(..row)
+        .filter(|_| cli == "claude" && col == 0)?;
+    let edge = |row: &String| row.starts_with('─') || row.ends_with('─');
+    // A list further up is text of the conversation. The line comes after it.
+    if screen.rows[row..].iter().any(edge) {
+        return None;
+    }
+    let end = above
+        .iter()
+        .rposition(edge)
+        .filter(|end| border(&above[*end]))?;
+    let hint = above.get(end + 1)?.trim_start();
+    let lists = ["↑/↓ to select", "enter to view"];
+    if !lists.iter().any(|text| hint.starts_with(text)) {
+        return None;
+    }
+    // Further rows of a draft are indented, and it can have a rule as well.
+    let sign = |row: &String| row.chars().next().filter(|c| ['❯', SHELL].contains(c));
+    let start = |rows: &[String]| edge(&rows[0]) && sign(&rows[1]).is_some();
+    let first = above[..end].windows(2).rposition(start)? + 1;
+    let sign = sign(&above[first])?;
+    let rest = above[first + 1..end].iter().map(String::as_str);
+    let text = std::iter::once(&above[first][sign.len_utf8()..]).chain(rest);
+    Some(Prompt::start(sign == SHELL, text)).filter(|line| !is_subagents(line, screen))
 }
 
 /// OpenCode's line has a bar on the left, a blank row above and below the text
@@ -586,6 +630,79 @@ mod tests {
     }
 
     const LINE: &str = "────────────────────────────────";
+
+    #[test]
+    fn a_list_of_subagents_has_the_keyboard_or_the_line() {
+        const NAMED: &str = "─────────────────────── Work 0 ─";
+        let rows = |edge: &'static str, line: &'static str, list: &[&'static str]| {
+            let mut rows = vec!["  ◻ Task 15 of the list", "", edge, line, LINE];
+            rows.extend(list);
+            rows
+        };
+        let own = "  ⏵⏵ auto mode on · ↓ to manage";
+        let listed = [own, "", "  ● main", "  ◯ general-purpose  Work 0  13s"];
+        let at = |rows: &[&str], row: u16| {
+            let cursor = (if row == 3 { 2 } else { 0 }, row);
+            let screen = screen(rows, cursor, false);
+            let draft = |p: Prompt| p.behind + &p.draft;
+            let line = find("claude", &screen).map(draft);
+            (line, beside_list("claude", &screen).map(draft))
+        };
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(at(&rows(LINE, "❯ ", &listed), 3), (some(""), None));
+
+        let main = [
+            "  ↑/↓ to select",
+            "",
+            "❯ ● main",
+            "  ◯ general-purpose  Work 0",
+        ];
+        assert_eq!(at(&rows(LINE, "❯ ", &main), 7), (None, some("")));
+        let hint = "  enter to view · x to stop · ctrl+x ctrl+k to stop all agents";
+        let other = [hint, "", "  ● main", "❯ ◯ general-purpose  Work 0"];
+        assert_eq!(
+            at(&rows(NAMED, "❯ a draft", &other), 8),
+            (None, some("a draft"))
+        );
+        assert_eq!(at(&rows(LINE, "  1. Yes", &other), 8), (None, None));
+        assert_eq!(
+            at(&rows(LINE, "❯ ", &["  Do you want to?", "", "❯ 1. Yes"]), 7),
+            (None, None)
+        );
+
+        // What stands in the view of a subagent goes to that one.
+        let viewed = [own, "", "  ◯ main", "  ● general-purpose  Work 0"];
+        assert_eq!(at(&rows(NAMED, "❯ go", &viewed), 3), (None, None));
+        let selected = [hint, "", "❯ ◯ main", "  ● general-purpose  Work 0"];
+        assert_eq!(at(&rows(NAMED, "❯ go", &selected), 7), (None, None));
+        let message = "❯ Message @general-purpose…";
+        assert_eq!(at(&rows(NAMED, message, &[own]), 3), (None, None));
+        let written = "❯ Message @alice about it";
+        assert_eq!(
+            at(&rows(NAMED, written, &listed), 3),
+            (some("Message @alice about it"), None)
+        );
+
+        // A copy of a list in the conversation, with the line below it.
+        let mut quoted = rows(LINE, "❯ ", &other);
+        quoted.extend([NAMED, "❯ ", LINE, own]);
+        assert_eq!(at(&quoted, 10).1, None);
+        let cursor = |col| screen(&quoted, (col, 10), false);
+        assert!(find("claude", &cursor(2)).is_some());
+        assert!(beside_list("claude", &cursor(0)).is_none());
+        // A rule in the draft is no border.
+        let ruled = [
+            "a",
+            LINE,
+            "❯ one",
+            "  ─── two ───",
+            LINE,
+            hint,
+            "",
+            "  ● main",
+        ];
+        assert_eq!(at(&ruled, 7), (None, some("one\n─── two ───")));
+    }
 
     #[test]
     fn a_start_screen_names_the_model_and_the_effort() {

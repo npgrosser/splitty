@@ -411,9 +411,52 @@ impl<'a> Line<'a> {
         })
     }
 
+    /// Whether the list of subagents has the keyboard. Nobody can tell while the
+    /// terminal lacks output.
+    fn is_in_list(&self, cx: &mut AsyncApp) -> Result<Option<bool>, Refusal> {
+        let screen = self.screen(cx)?;
+        Ok(screen.map(|s| prompt::beside_list(self.cli, &s).is_some()))
+    }
+
+    /// Lead the keyboard back from the list of subagents to the line. The key does
+    /// that from every entry. In the line it would stop the agent, so the terminal
+    /// remembers it for everybody who types: it goes out again only once this list
+    /// was seen to be gone, or a host that answers has not taken it for long.
+    async fn leave_list(&self, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        if self.is_in_list(cx)? != Some(true) {
+            return Ok(());
+        }
+        let is_leaving = self.terminal.update(cx, |terminal, _| terminal.leaves_list);
+        if !is_leaving.map_err(|_| self.lost())? {
+            self.press("escape", false, cx)?;
+            self.leaves_list(true, cx)?;
+        }
+        let mut waited = Duration::ZERO;
+        loop {
+            let is_in_list = self.is_in_list(cx)?;
+            if is_in_list == Some(false) || (waited >= ECHO && is_in_list.is_some()) {
+                return self.leaves_list(false, cx);
+            }
+            if waited >= ECHO {
+                return Ok(());
+            }
+            let step = self.step(cx);
+            cx.background_executor().timer(POLL).await;
+            waited += step;
+        }
+    }
+
+    fn leaves_list(&self, leaves: bool, cx: &mut AsyncApp) -> Result<(), Refusal> {
+        let set = self
+            .terminal
+            .update(cx, |terminal, _| terminal.leaves_list = leaves);
+        set.map_err(|_| self.lost())
+    }
+
     /// What is in the line, if there is one. A hint and a draft look the same
     /// while the cursor is in front of them.
     async fn look(&self, limit: Duration, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
+        self.leave_list(cx).await?;
         let prompt = self.read(cx)?;
         if !prompt.as_ref().is_some_and(Prompt::is_open) {
             return Ok(prompt);
@@ -678,6 +721,20 @@ pub(super) async fn send_now(
     } else {
         Ok(true)
     }
+}
+
+/// Stop the agent. The key does that only in the line.
+pub(super) async fn interrupt(
+    terminal: WeakEntity<Terminal>,
+    cli: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), Refusal> {
+    let line = Line::new(&terminal, cli, &|_, _| true);
+    line.leave_list(cx).await?;
+    if line.is_in_list(cx)? != Some(false) {
+        return Err(Refusal::NotReady);
+    }
+    line.press("escape", false, cx)
 }
 
 /// A key that the CLI understands in an empty line only.
