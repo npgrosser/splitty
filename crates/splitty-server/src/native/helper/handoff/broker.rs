@@ -3,7 +3,7 @@
 //! duplex terminal stream and the broker never accepts owner connections.
 use super::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::time::Duration;
+use std::{cmp::Reverse, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::{JoinHandle, JoinSet},
@@ -161,11 +161,11 @@ pub(super) async fn resume_available() -> io::Result<Option<UnixStream>> {
         let name = entry.file_name();
         if let Some(id) = name.to_str().filter(|v| valid_instance(v)) {
             let marked = entry.metadata().await.and_then(|data| data.modified());
-            candidates.push((marked.ok(), id.to_owned()));
+            candidates.push((Reverse(marked.ok()), id.to_owned()));
         }
     }
     candidates.sort_unstable();
-    for (_, instance) in candidates.into_iter().rev() {
+    for (_, instance) in candidates {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             break;

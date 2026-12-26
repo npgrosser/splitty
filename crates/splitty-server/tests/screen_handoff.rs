@@ -548,14 +548,19 @@ async fn a_launch_takes_the_desktop_first_that_was_lost_last() {
     desktops.sort_by(|a, b| a.0.cmp(&b.0));
     let (lost, lost_owner, mut lost_client) = desktops.pop().unwrap();
     let (left, left_owner, mut left_client) = desktops.pop().unwrap();
-    let control = |instance: &str| Some(sandbox.config.join("run/d").join(instance).join("c"));
+    let control = |instance: &str| sandbox.config.join("run/d").join(instance).join("c");
     let (left_control, lost_control) = (control(&left), control(&lost));
-    sandbox.control = left_control;
+    sandbox.control = Some(left_control.clone());
     let kept = sandbox.create(&mut left_client, WORK).await;
     sandbox.handoff(&mut left_client, &kept, "keep").await;
     left_client.finish().await.unwrap();
     left_owner.quit().await.unwrap();
-    sandbox.control = lost_control;
+    // And by the time of its start as well.
+    let directory = File::open(left_control.parent().unwrap()).unwrap();
+    directory
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    sandbox.control = Some(lost_control);
     let private = sandbox.create(&mut lost_client, "private").await;
     crash(&lost_owner).await;
     drop(lost_client);
