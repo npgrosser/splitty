@@ -1534,7 +1534,7 @@ fn agent_chat_shows_the_terminal_while_the_agent_asks() {
             panel.update(cx, |p, cx| p.show_fixture(Some(Shown::Nothing), window, cx));
             window.draw(cx).clear(cx);
         });
-        assert!(window.debug_bounds("agent-terminal").is_none());
+        assert!(window.debug_bounds("agent-terminal").is_some());
         assert!(window.debug_bounds("agent-send").is_none());
         // The composer had the keyboard and is gone. Shortcuts still work.
         let toggle = modded(window, "shift-a");
