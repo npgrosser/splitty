@@ -22,11 +22,40 @@ pub(super) enum Source {
 pub(super) struct Shown {
     pub preview: media::Preview,
     pub source: Source,
+    /// How many of the same picture come before it in the same message.
+    nth: usize,
+}
+
+/// The picture itself. Its preview is another one as soon as the history has
+/// room for less of each.
+fn digest(key: &str) -> &str {
+    key.split_once('-').map_or(key, |(digest, _)| digest)
 }
 
 impl Shown {
-    fn is(&self, (source, key): &(Source, String)) -> bool {
-        self.source == *source && self.preview.key == *key
+    pub fn new(preview: media::Preview, source: Source) -> Self {
+        Self {
+            preview,
+            source,
+            nth: 0,
+        }
+    }
+
+    /// The same as this one, with its place after all that are on display.
+    pub fn after(mut self, all: &[Shown]) -> Self {
+        self.nth = all.iter().filter(|shown| shown.alike(&self)).count();
+        self
+    }
+
+    fn alike(&self, other: &Shown) -> bool {
+        match (&self.source, &other.source) {
+            (Source::History(entry, key), Source::History(other, twin)) => {
+                entry == other && digest(key) == digest(twin)
+            }
+            (source, other_source) => {
+                source == other_source && self.preview.key == other.preview.key
+            }
+        }
     }
 }
 
@@ -68,7 +97,7 @@ impl Panel {
     /// agent's host.
     fn picture_file(&mut self, entry: String, key: String, cx: &mut Context<Self>) -> Option<File> {
         self.picture_files.trim();
-        let digest = key.split('-').next()?.to_owned();
+        let digest = digest(&key).to_owned();
         let files = &mut self.picture_files.files;
         if let Some(at) = files.iter().position(|(known, _)| *known == digest) {
             let found = files.remove(at)?;
@@ -121,18 +150,19 @@ impl Panel {
     /// those of the draft, or those that the chat has on display.
     fn beside_picture(&self) -> Option<(usize, Vec<Shown>)> {
         let open = self.open_picture.as_ref()?;
-        let all = match open.0 {
+        let all = match open.source {
             Source::Draft(_) => {
                 let photos = self.draft_images().into_iter();
-                let shown = photos.map(|(_, photo)| Shown {
-                    preview: photo.preview.clone(),
-                    source: Source::Draft(photo.preview.key.clone()),
+                let shown = photos.map(|(_, photo)| {
+                    let source = Source::Draft(photo.preview.key.clone());
+                    Shown::new(photo.preview.clone(), source)
                 });
                 shown.collect()
             }
             _ => self.shown_pictures.borrow().clone(),
         };
-        let at = all.iter().position(|shown| shown.is(open))?;
+        let same = |shown: &Shown| shown.nth == open.nth && shown.alike(open);
+        let at = all.iter().position(same)?;
         Some((at, all))
     }
 
@@ -143,7 +173,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         self.close_picture(window, cx);
-        self.open_picture = Some((shown.source.clone(), shown.preview.key.clone()));
+        self.open_picture = Some(shown.clone());
         let (image, full, source) = (shown.preview.image, shown.preview.full, shown.source);
         let bytes = match source {
             Source::Preview => None,
@@ -220,6 +250,16 @@ impl Panel {
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(in crate::workspace) fn forget_pictures(&mut self) {
         self.picture_files = Files::default();
+    }
+
+    /// The entry of the open picture and which of its equals it is.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(in crate::workspace) fn picture_on_display(&self) -> Option<(String, usize)> {
+        let open = self.open_picture.as_ref()?;
+        match &open.source {
+            Source::History(entry, _) => Some((entry.clone(), open.nth)),
+            _ => None,
+        }
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]

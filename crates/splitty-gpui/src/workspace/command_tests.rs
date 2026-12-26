@@ -2481,6 +2481,8 @@ fn the_terminal_comes_back_when_the_agent_has_ended() {
         // A restart of the CLI is no end. The terminal is in sight meanwhile.
         show(window, Shown::Nothing);
         assert!(inside(window));
+        // Words for the agent do not become a command.
+        assert!(inputs(&press(window, &mut receiver, "l s enter")).is_empty());
         pass(window, 500);
         assert!(inside(window));
         show(window, Shown::Session);
@@ -5514,6 +5516,45 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
         click(window, "picture-previous");
         assert_eq!(place(window), Some(0));
         press(window, &mut receiver, "escape");
+        // Two of the same are two, and the keys lead in their direction. The
+        // open one is found again when its preview is another.
+        let open_one = |window: &mut VisualTestContext| {
+            draw(window);
+            window.update(|_, cx| panel.read(cx).picture_on_display().unwrap())
+        };
+        let twin = |window: &mut VisualTestContext, side: u32| {
+            window.update(|window, cx| panel.update(cx, |p, cx| p.twin_fixture(side, window, cx)));
+            draw(window);
+        };
+        let mut thumbnails = Vec::new();
+        window.update(|window, cx| {
+            let keep = |next: &mut Frame| thumbnails.clone_from(&next.thumbnails);
+            panel.update(cx, |p, cx| p.frame_fixture(keep, window, cx));
+        });
+        twin(window, 720);
+        click(window, "agent-thumbnail");
+        let (read, first, last) = (
+            ("read".into(), 0),
+            ("second".into(), 0),
+            ("second".into(), 1),
+        );
+        assert_eq!(open_one(window), last);
+        press(window, &mut receiver, "right");
+        assert_eq!(open_one(window), read);
+        press(window, &mut receiver, "right");
+        assert_eq!(open_one(window), first);
+        twin(window, 536);
+        assert!(window.debug_bounds("picture-2-of-3").is_some());
+        press(window, &mut receiver, "right");
+        assert_eq!(open_one(window), last);
+        press(window, &mut receiver, "left");
+        press(window, &mut receiver, "left");
+        assert_eq!(open_one(window), read);
+        press(window, &mut receiver, "escape");
+        window.update(|window, cx| {
+            let before = |next: &mut Frame| next.thumbnails = thumbnails;
+            panel.update(cx, |p, cx| p.frame_fixture(before, window, cx));
+        });
         // What is folded is left out, and one alone has nothing beside it.
         click(window, "agent-viewed-images");
         draw(window);

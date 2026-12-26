@@ -585,10 +585,7 @@ impl Panel {
         for (index, (t, number, source)) in images.into_iter().enumerate() {
             let (width, height) = picture_size(t.width, t.height, several);
             let expected = source.clone();
-            let shown = picture::Shown {
-                preview: t.clone(),
-                source,
-            };
+            let shown = picture::Shown::new(t.clone(), source).after(&self.shown_pictures.borrow());
             self.shown_pictures.borrow_mut().push(shown.clone());
             pictures = pictures.child(
                 div()
@@ -1548,7 +1545,7 @@ impl Panel {
                             return;
                         };
                         let source = picture::Source::Draft(preview.key.clone());
-                        panel.open_picture(picture::Shown { preview, source }, window, cx);
+                        panel.open_picture(picture::Shown::new(preview, source), window, cx);
                     });
                 };
             let photos = self.draft_images();
@@ -1642,10 +1639,8 @@ impl Panel {
                         let mut strip = row().gap_2().flex_wrap();
                         for (number, photo) in &photos {
                             let key = photo.preview.key.clone();
-                            let shown = picture::Shown {
-                                preview: photo.preview.clone(),
-                                source: picture::Source::Draft(key.clone()),
-                            };
+                            let source = picture::Source::Draft(key.clone());
+                            let shown = picture::Shown::new(photo.preview.clone(), source);
                             // Every picture gets a tile of the same height. A wide or
                             // tall one shows its middle, a click all of it.
                             let shape = photo.preview.width as f32 / photo.preview.height as f32;

@@ -710,7 +710,7 @@ pub(super) struct Panel {
     viewer: Option<crate::workspace::picture::Viewer>,
     picture_load: Option<gpui::Task<()>>,
     /// The one in `viewer`, by where it comes from and its key.
-    open_picture: Option<(picture::Source, String)>,
+    open_picture: Option<picture::Shown>,
     /// The pictures of the chat in the last frame, in their order.
     shown_pictures: RefCell<Vec<picture::Shown>>,
     picture_files: picture::Files,
@@ -1079,7 +1079,8 @@ impl Panel {
     /// The agent has ended a moment ago. The pane shows its terminal already,
     /// and the chat stays around it in case the agent is back at once.
     fn ends(&self) -> bool {
-        self.seen && self.ending.is_some() && self.stage() == Stage::Nothing
+        let waits = self.ending.as_ref().is_some_and(|wait| !wait.is_ready());
+        waits && self.stage() == Stage::Nothing
     }
 
     /// The agent that was here has ended, so the pane is a terminal again. A
@@ -1263,6 +1264,24 @@ impl Panel {
         }
         for e in &mut next.entries[..3] {
             e.turn_id = Some("turn".into());
+        }
+        self.receive(Arc::new(next), window, cx);
+    }
+
+    /// The second message has the same picture twice, or its previews got
+    /// smaller since there are more.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn twin_fixture(&mut self, side: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = (*self.frame).clone();
+        next.thumbnails.retain(|t| t.entry != "second");
+        for _ in 0..2 {
+            next.thumbnails.push(Arc::new(
+                serde_json::from_value(serde_json::json!({
+                    "key":format!("twin-{side}"), "entry":"second", "width":2, "height":1,
+                    "pixels":"AAAA//////8="
+                }))
+                .unwrap(),
+            ));
         }
         self.receive(Arc::new(next), window, cx);
     }
