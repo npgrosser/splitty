@@ -751,8 +751,7 @@ impl Panel {
                 .pl_1()
                 .child(if self.steps_run(tools) {
                     let place = self.running.clone();
-                    crate::workspace::working::turning_room(chrome_rems(15.), place)
-                        .into_any_element()
+                    crate::workspace::working::ring_room(chrome_rems(15.), place).into_any_element()
                 } else {
                     Icon::new(icon)
                         .size(chrome_rems(15.))

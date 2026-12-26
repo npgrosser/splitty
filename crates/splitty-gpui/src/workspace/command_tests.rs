@@ -5034,21 +5034,41 @@ fn without_the_integration_nothing_of_the_agents_shows() {
 }
 
 #[test]
-fn a_step_has_a_turning_sign_while_it_runs() {
+fn a_step_has_a_ring_while_it_runs_and_a_working_agent_keeps_its_rays() {
+    use super::shell_profiles::agent_color;
+    use super::working::painted::{self, Sign};
+    use agentctl_protocol::ActivityStatus;
+    use gpui_kit::component::ActiveTheme as _;
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
         let mut cli = Cli::default();
         let (panel, ..) = open_chat(window, &view, &mut receiver, &mut cli);
-        let runs = |window: &mut VisualTestContext, status| {
+        // Whether the step runs, and the signs of the next change.
+        let signs = |window: &mut VisualTestContext, status| {
             window.update(|window, cx| {
                 panel.update(cx, |p, cx| p.step_fixture(status, window, cx));
             });
             pass(window, 0);
-            window.update(|_, cx| panel.read(cx).turns())
+            painted::take();
+            pass(window, 125);
+            let runs = window.update(|_, cx| panel.read(cx).turns());
+            (runs, painted::take())
         };
-        assert!(runs(window, agentctl_protocol::ActivityStatus::Started));
+        let (rays, ring) = window.update(|_, cx| {
+            let accent = agent_color("claude", cx);
+            let muted = cx.theme().muted_foreground;
+            ((Sign::Rays, accent), (Sign::Ring, muted))
+        });
+        let (runs, shown) = signs(window, ActivityStatus::Started);
+        assert!(runs);
         assert!(window.debug_bounds("agent-working").is_some());
-        assert!(!runs(window, agentctl_protocol::ActivityStatus::Completed));
+        assert!(shown.contains(&rays) && shown.contains(&ring), "{shown:?}");
+        assert!(shown.iter().all(|sign| [rays, ring].contains(sign)));
+        // The agent goes on without the step.
+        let (runs, shown) = signs(window, ActivityStatus::Completed);
+        assert!(!runs);
+        assert!(window.debug_bounds("agent-working").is_some());
+        assert!(!shown.is_empty() && shown.iter().all(|sign| *sign == rays));
     });
 }
 

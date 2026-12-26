@@ -638,10 +638,10 @@ impl Panel {
                     size: px(14.),
                     color: accent,
                 })
-                .child(crate::workspace::working::TurningAt {
+                .child(crate::workspace::working::RingAt {
                     place: self.running.clone(),
                     clip: self.scroll.clone(),
-                    color: accent,
+                    color: cx.theme().muted_foreground,
                 })
                 .child(
                     caption(cx)
