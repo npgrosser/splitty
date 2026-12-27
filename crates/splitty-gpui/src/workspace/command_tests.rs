@@ -5602,10 +5602,18 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         assert!(window.debug_bounds("agent-keeps-running").is_some());
         // A message of this subagent leads to it, one of another session nowhere.
         assert!(window.debug_bounds("agent-sender").is_none());
-        for (id, has_link) in [("gone", false), ("a1", true)] {
+        for (id, has_link) in [("gone", false), ("b1", false), ("a1", true)] {
             window.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     let change = |frame: &mut Frame| {
+                        // Another conversation has a subagent of its own.
+                        let address = |id: &str| Address::new("claude", id).unwrap();
+                        let mut other = frame.sessions[1].clone();
+                        other.address = address("other/subagent/b1");
+                        other.id = "other/subagent/b1".into();
+                        other.parent = Some(address("other"));
+                        frame.sessions.truncate(2);
+                        frame.sessions.push(other);
                         let message =
                             format!("<agent-message from=\"{id}\">\nDone\n</agent-message>");
                         frame
@@ -5648,6 +5656,11 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         });
         assert!(window.debug_bounds("agent-terminal").is_none());
         assert!(inputs(&press(window, &mut receiver, "h i enter")).is_empty());
+
+        // A link to what is on display already leaves the way back as it is.
+        click(window, "agent-sender");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+        show(window, &child);
 
         // Back to where it was opened, with the words that waited there. The
         // second click comes before the answer to the first.

@@ -9,5 +9,5 @@
 
 ## 2. Completion
 
-- [ ] 2.1 Independent review by another model family, findings resolved
+- [ ] 2.1 Independent review by another model family (first round: an interrupted save could destroy an existing file, wrong name while leafing, senders of other conversations, a circle on the way back, blocking pipes, counts of long lists; corrected), recheck
 - [ ] 2.2 Final checks

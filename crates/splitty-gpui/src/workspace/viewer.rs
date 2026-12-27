@@ -285,6 +285,8 @@ pub(super) struct OpenPicture {
     /// Its place among the pane's pictures.
     at: usize,
     image: Arc<Image>,
+    /// The name of the file `image` is from. The pane can be further.
+    name: Option<String>,
     viewer: Viewer,
 }
 
@@ -305,8 +307,8 @@ impl Shows for Workspace {
 
     fn picture_source(&mut self, _: &mut Context<Self>) -> Option<(String, File)> {
         let open = self.picture.as_ref()?;
-        let name = self.viewers.get(&open.pane)?.pictures.name();
-        Some((name.unwrap_or_else(|| "picture".into()), whole(&open.image)))
+        let name = open.name.clone().unwrap_or_else(|| "picture".into());
+        Some((name, whole(&open.image)))
     }
 
     fn has_picture_source(&self) -> bool {
@@ -333,13 +335,11 @@ impl Workspace {
     /// Saves or copies the picture of a pane without opening it.
     fn take_viewer_picture(
         &mut self,
-        pane: &PaneKey,
+        name: Option<String>,
         image: &Image,
         what: Take,
         cx: &mut Context<Self>,
     ) {
-        let entry = self.viewers.get(pane);
-        let name = entry.and_then(|entry| entry.pictures.name());
         let name = name.unwrap_or_else(|| "picture".into());
         let work = take(name, whole(image), what, cx);
         cx.spawn(async move |this, cx| {
@@ -367,6 +367,7 @@ impl Workspace {
             pane: pane.clone(),
             at: entry.map_or(0, |entry| entry.pictures.at),
             image: image.clone(),
+            name: entry.and_then(|entry| entry.pictures.name()),
             viewer: Viewer::new(decoded, size, window),
         });
         cx.notify();
@@ -402,6 +403,7 @@ impl Workspace {
             });
         let entry = self.viewers.get(&open.pane).filter(|_| shown);
         let at = entry.map_or(open.at, |entry| entry.pictures.at);
+        let name = entry.and_then(|entry| entry.pictures.name());
         let broken = entry.and_then(|entry| entry.pictures.broken.get());
         let now = match entry.map(|entry| (&entry.shown, &entry.failure)) {
             Some((Some(Shown::Image(now)), _)) if broken != Some(now.id()) => Some(now.clone()),
@@ -430,7 +432,7 @@ impl Workspace {
                 } else {
                     open.viewer = Viewer::new(decoded, size, window);
                 }
-                (open.image, open.at) = (now, at);
+                (open.image, open.at, open.name) = (now, at, name);
             }
             None => open.viewer.loading = !is_same && at != open.at,
         }
@@ -1114,12 +1116,13 @@ impl Workspace {
                             }),
                     )
                     .context_menu({
-                        let (key, image, this) = (key.clone(), image.clone(), cx.weak_entity());
+                        let name = entry.pictures.name();
+                        let (image, this) = (image.clone(), cx.weak_entity());
                         move |menu, _, _| {
-                            let (key, image, this) = (key.clone(), image.clone(), this.clone());
+                            let (name, image, this) = (name.clone(), image.clone(), this.clone());
                             take_menu(menu, move |what, cx| {
                                 let _ = this.update(cx, |this, cx| {
-                                    this.take_viewer_picture(&key, &image, what, cx);
+                                    this.take_viewer_picture(name.clone(), &image, what, cx);
                                 });
                             })
                         }

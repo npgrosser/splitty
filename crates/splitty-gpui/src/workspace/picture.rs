@@ -238,8 +238,13 @@ pub(super) trait Shows: Sized + 'static {
         if taking.get() == Some(BUSY) {
             return;
         }
-        let Some((name, file)) = self.picture_source(cx) else {
+        if !self.has_picture_source() {
             return;
+        }
+        let Some((name, file)) = self.picture_source(cx) else {
+            let taken = Taken::unreachable();
+            taking.set(Some(taken.note()));
+            return self.picture_taken(taken, cx);
         };
         taking.set(Some(BUSY));
         let work = take(name, file, what, cx);

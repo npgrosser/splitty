@@ -2,7 +2,11 @@
 use futures::future::Shared;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, AppContext as _, ClipboardItem, Image, ImageFormat, Task};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The file of a picture, which can still be on its way from another host.
 pub(in crate::workspace) type File = Shared<Task<Option<Arc<Vec<u8>>>>>;
@@ -25,6 +29,10 @@ pub(in crate::workspace) enum Taken {
     Failed(String),
 }
 impl Taken {
+    pub fn unreachable() -> Self {
+        Taken::Failed("The host does not send this picture now".into())
+    }
+
     pub fn note(&self) -> &'static str {
         match self {
             Taken::Saved(_) => "Saved",
@@ -49,7 +57,7 @@ pub(in crate::workspace) fn take_menu(
 
 /// Gives `name` the extension of the format, unless it has one already.
 fn file_name(name: &str, bytes: &[u8]) -> String {
-    if std::path::Path::new(name).extension().is_some() {
+    if Path::new(name).extension().is_some() {
         return name.to_owned();
     }
     let format = image::guess_format(bytes).ok();
@@ -72,6 +80,24 @@ fn as_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let picture = reader.decode().ok()?;
     picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(png.into_inner())
+}
+
+/// A file that is there already stays as it is until the new one is complete.
+fn write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let part = target.with_file_name(format!(".{}.splitty-part", uuid::Uuid::new_v4().simple()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&part, target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 /// Nothing comes back when the user leaves the dialog.
@@ -105,7 +131,7 @@ pub(in crate::workspace) fn take(
             Ok(Ok(None)) | Err(_) => return None,
         };
         let target = path.clone();
-        let written = cx.background_spawn(async move { std::fs::write(target, &*bytes) });
+        let written = cx.background_spawn(async move { write(&target, &bytes) });
         Some(match written.await {
             Ok(()) => Taken::Saved(path),
             Err(error) => Taken::Failed(error.to_string()),
@@ -129,5 +155,19 @@ mod tests {
         let png = as_png(&jpeg).unwrap();
         assert_eq!(file_name("picture-1", &png), "picture-1.png");
         assert!(as_png(b"<svg/>").is_none());
+    }
+
+    #[test]
+    fn a_picture_replaces_a_file_only_as_a_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("own.png");
+        std::fs::write(&target, "before").unwrap();
+        write(&target, b"after").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"after");
+        // A folder in its place cannot be replaced, and nothing is left behind.
+        let taken = folder.path().join("taken");
+        std::fs::create_dir(&taken).unwrap();
+        assert!(write(&taken, b"after").is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 }

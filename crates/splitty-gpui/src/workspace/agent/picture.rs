@@ -156,8 +156,7 @@ impl Panel {
     /// Saves or copies a picture of the chat without opening it.
     pub(super) fn take_shown(&mut self, source: &Source, what: Take, cx: &mut Context<Self>) {
         let Some(file) = self.source_file(source.clone(), cx) else {
-            let reason = "The host does not send this picture now".to_owned();
-            return self.picture_taken(Taken::Failed(reason), cx);
+            return self.picture_taken(Taken::unreachable(), cx);
         };
         let work = take(source.name(), file, what, cx);
         cx.spawn(async move |panel, cx| {

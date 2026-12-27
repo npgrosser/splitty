@@ -481,24 +481,33 @@ impl Panel {
         Some(address.clone())
     }
 
-    /// Show the history of a subagent in place of the conversation.
-    /// The subagent of this conversation with this ID.
+    /// The subagent of this conversation with this ID. Others can have one
+    /// with the same.
     pub(super) fn sender(&self, id: &str) -> Option<&Session> {
-        let sessions = self.frame.sessions.iter();
-        let mut agents = sessions.filter(|s| worker::is_subagent(s));
+        let sessions = &self.frame.sessions;
+        let root = worker::root_of(sessions, self.frame.address()?);
+        let mut agents = sessions.iter().filter(|s| worker::is_subagent(s));
         agents.find(|s| {
-            s.id.rsplit_once("/subagent/")
-                .is_some_and(|(_, own)| own == id)
+            let own = s.id.rsplit_once("/subagent/").map(|(_, own)| own);
+            own == Some(id) && worker::root_of(sessions, &s.address) == root
         })
     }
 
+    /// Show the history of a subagent in place of the conversation.
     pub(super) fn open_subagent(&mut self, address: Address, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
         let from = self.frame.target.as_ref().filter(|t| !t.automatic());
         let from = from.map(|t| t.address.clone());
-        self.opened_from.insert(address.clone(), from);
+        // One on the way back keeps its place, or the way back is a circle.
+        let mut before = from.as_ref();
+        while let Some(shown) = before.filter(|shown| **shown != address) {
+            before = self.opened_from.get(shown).and_then(Option::as_ref);
+        }
+        if before.is_none() {
+            self.opened_from.insert(address.clone(), from);
+        }
         self.choose(Some(address), cx);
     }
 
@@ -720,7 +729,8 @@ impl Panel {
 
     fn todo_toggle(&self, s: &Session, cx: &mut Context<Self>) -> Option<Button> {
         let todos = self.todos(s)?;
-        let done = todos.iter().filter(|todo| todo.done).count();
+        let beyond = self.frame.todos_beyond;
+        let done = todos.iter().filter(|todo| todo.done).count() + beyond;
         let icon = if self.todos_open {
             IconName::ChevronDown
         } else {
@@ -731,7 +741,7 @@ impl Panel {
             .xsmall()
             .debug_selector(|| "agent-todos".into())
             .icon(Icon::new(icon))
-            .label(format!("Tasks {done}/{}", todos.len()))
+            .label(format!("Tasks {done}/{}", todos.len() + beyond))
             .tooltip("The task list that the agent keeps. Click to read it")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.todos_open = !this.todos_open;
@@ -746,7 +756,7 @@ impl Panel {
         let counts = [
             (count(|t| t.started), "in progress"),
             (count(|t| !t.started && !t.done), "open"),
-            (count(|t| t.done), "done"),
+            (count(|t| t.done) + self.frame.todos_beyond, "done"),
         ];
         let counts = counts.iter().filter(|(count, _)| *count > 0);
         let counts = counts.map(|(count, state)| format!("{count} {state}"));

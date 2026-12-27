@@ -156,6 +156,10 @@ pub struct Skill {
     pub project: bool,
 }
 
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
 /// A task on the list that the CLI keeps for its conversation.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Todo {
@@ -273,6 +277,9 @@ pub struct Frame {
     /// hosts that do not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
+    /// How many tasks of a long list are done besides these.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub todos_beyond: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_background: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

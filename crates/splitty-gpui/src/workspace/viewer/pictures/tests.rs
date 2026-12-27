@@ -184,6 +184,14 @@ impl Pane<'_> {
         sent
     }
 
+    /// The name under which the picture over the window is saved.
+    fn saves_as(&mut self) -> String {
+        let source = self
+            .window
+            .update(|_, cx| self.view.update(cx, |view, cx| view.picture_source(cx)));
+        source.unwrap().0
+    }
+
     /// The picture over the window: its width and whether one is on its way.
     fn over_the_window(&mut self) -> Option<(f32, bool)> {
         self.draw();
@@ -398,9 +406,11 @@ fn the_picture_over_the_window_leads_through_them() {
         assert_eq!(pane.asks(), [new(1)]);
         pane.press("right");
         assert_eq!(pane.over_the_window(), Some((10., true)));
+        assert_eq!(pane.saves_as(), "0.png", "that one is still in sight");
         assert!(pane.window.debug_bounds("picture-2-of-3").is_some());
         pane.arrive(1);
         assert_eq!(pane.over_the_window(), Some((20., false)));
+        assert_eq!(pane.saves_as(), "1.png");
         click(pane.window, "picture-previous");
         assert_eq!(pane.over_the_window(), Some((10., false)));
         pane.press("left");

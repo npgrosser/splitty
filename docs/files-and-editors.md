@@ -58,7 +58,7 @@ Several pictures share one pane: the arrows in its bar and the Left and Right ke
 
 A right-click on a picture saves it on the computer in front of you or copies it.
 In a picture over the whole window `Ctrl+S` and `Ctrl+C` (`⌘S`, `⌘C`) do that.
-On Linux pictures can only be saved.
+On Linux every picture, and elsewhere an SVG, can only be saved.
 
 ## Show a web page in a pane
 
