@@ -9,7 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_FILES: usize = 1000;
+/// Beyond this no list appears, since a part of one says something wrong.
+const MAX_FILES: usize = 5000;
 const MAX_FILE: u64 = 64 * 1024;
 const MAX_TODOS: usize = 200;
 const MAX_SUBJECT: usize = 200;
@@ -42,12 +43,17 @@ fn read(root: &Path, session: &str) -> Todos {
     if session.is_empty() || !session.bytes().all(is_name) {
         return Todos::default();
     }
-    let Ok(files) = std::fs::read_dir(root.join(session)) else {
+    let dir = root.join(session);
+    let is_own = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
+    let Some(files) = is_own.then(|| std::fs::read_dir(&dir).ok()).flatten() else {
         return Todos::default();
     };
+    let files: Vec<_> = files.take(MAX_FILES + 1).flatten().collect();
+    if files.len() > MAX_FILES {
+        return Todos::default();
+    }
     let mut todos: Vec<_> = files
-        .take(MAX_FILES)
-        .flatten()
+        .into_iter()
         .filter_map(|file| {
             let name = file.file_name();
             let id = name.to_str()?.strip_suffix(".json")?.parse::<u64>().ok()?;
@@ -120,7 +126,8 @@ mod tests {
         std::fs::write(dir.join(".lock"), "").unwrap();
         std::os::unix::fs::symlink(dir.join("2.json"), dir.join("5.json")).unwrap();
         assert_eq!(subjects(), ["Task 9", "Task 10", "Task 2", "Task 1"]);
-        for other in ["", "..", "a-1/../a-1", "missing"] {
+        std::os::unix::fs::symlink(&dir, root.path().join("link")).unwrap();
+        for other in ["", "..", "a-1/../a-1", "missing", "link"] {
             assert!(read(root.path(), other).list.is_empty(), "{other}");
         }
         for id in 100..350 {

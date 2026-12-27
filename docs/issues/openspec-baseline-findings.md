@@ -222,9 +222,15 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   (OpenSpec change `host-pages-without-question` there, with its design and three reviews). Its last review
   failed: after "Stop" the same page could open its forward again by itself. It also conflicts with
   `open-any-page` by now (`viewer/page.rs`, `ports.rs`, `settings.rs`). Begin with a simpler version.
+- **Open (2026-12-27). An `agentctl` message can look like a record of Claude Code.** `record` in
+  `crates/splitty-gpui/src/workspace/agent/chat/records.rs` looks at the author, not at the envelope. A message
+  sent with `agentctl` whose text begins with `<local-command-caveat>` is not shown, and each such message is
+  named "Peer" although its envelope names a sender. Look at `entry.envelope` first.
 - **Open (2026-12-27). Tests with ports of their own fail now and then on a loaded machine.** `free_port` in the
   tests of `splitty-server` names a port that something else can take before the test uses it, for example
   `a_failed_forward_is_answered_with_its_code_and_hint`. Keep the port bound until its use where possible.
+  Likewise by the clock: `a_page_asks_a_server_that_does_not_answer_again` takes the two seconds after a click for
+  granted, which a slow drawing uses up.
 - **Open (2026-12-26, `open-any-page`). Addresses with brackets in a chat.** `named_addresses` splits a message
   at brackets, so its menu offers no page of `http://[::1]:3000/` and a cut one of `https://example.com/a_(b)`.
   Compare with the links that the chat itself recognizes.

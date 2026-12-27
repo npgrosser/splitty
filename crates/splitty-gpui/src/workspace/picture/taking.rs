@@ -85,15 +85,28 @@ fn as_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// A file that is there already stays as it is until the new one is complete.
 fn write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let part = target.with_file_name(format!(".{}.splitty-part", uuid::Uuid::new_v4().simple()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&part, target));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    let before = std::fs::metadata(target).ok();
+    #[cfg(unix)]
+    if before.is_some() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&part)?;
+    let mut fill = || {
+        // Whoever could not read the old one cannot read the new one.
+        #[cfg(unix)]
+        if let Some(before) = &before {
+            file.set_permissions(before.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let filled = fill();
+    drop(file);
+    let written = filled.and_then(|()| std::fs::rename(&part, target));
     if written.is_err() {
         let _ = std::fs::remove_file(&part);
     }
@@ -162,7 +175,20 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let target = folder.path().join("own.png");
         std::fs::write(&target, "before").unwrap();
+        #[cfg(unix)]
+        let private = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&target, private.clone()).unwrap();
+            private.mode()
+        };
         write(&target, b"after").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, private);
+        }
         assert_eq!(std::fs::read(&target).unwrap(), b"after");
         // A folder in its place cannot be replaced, and nothing is left behind.
         let taken = folder.path().join("taken");

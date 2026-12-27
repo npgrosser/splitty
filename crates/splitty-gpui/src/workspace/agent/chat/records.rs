@@ -68,7 +68,12 @@ pub(super) fn record(entry: &Entry) -> Record<'_> {
                 .strip_prefix(&format!("<{tag}"))
                 .and_then(|rest| rest.strip_suffix(&format!("</{tag}>")));
             if let Some((head, body)) = body.and_then(|rest| rest.split_once('>')) {
-                let name = attribute(head, "from-name").or_else(|| attribute(head, "from"));
+                // An agent of the same session is looked up by its ID.
+                let names = match tag {
+                    "agent-message" => ["from", "from-name"],
+                    _ => ["from-name", "from"],
+                };
+                let name = names.iter().find_map(|name| attribute(head, name));
                 let name = name.unwrap_or("Another agent");
                 return if tag == "agent-message" {
                     Record::FromAgent(name, body.trim())
