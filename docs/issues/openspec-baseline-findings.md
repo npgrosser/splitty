@@ -217,6 +217,14 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   temporary redraw size but its acknowledgement times out, the resize policy may skip the restore
   and leave the PTY one row too tall. Delay the acknowledgement and check the actual PTY size against
   the policy after reconnecting.
+- **Open (2026-12-27). "Always for this host" is not merged.** A page that a program on an SSH host opens asks
+  once for each port. The branch `feat/host-pages-without-question` lets a user give that up for a host
+  (OpenSpec change `host-pages-without-question` there, with its design and three reviews). Its last review
+  failed: after "Stop" the same page could open its forward again by itself. It also conflicts with
+  `open-any-page` by now (`viewer/page.rs`, `ports.rs`, `settings.rs`). Begin with a simpler version.
+- **Open (2026-12-27). Tests with ports of their own fail now and then on a loaded machine.** `free_port` in the
+  tests of `splitty-server` names a port that something else can take before the test uses it, for example
+  `a_failed_forward_is_answered_with_its_code_and_hint`. Keep the port bound until its use where possible.
 - **Open (2026-12-26, `open-any-page`). Addresses with brackets in a chat.** `named_addresses` splits a message
   at brackets, so its menu offers no page of `http://[::1]:3000/` and a cut one of `https://example.com/a_(b)`.
   Compare with the links that the chat itself recognizes.
