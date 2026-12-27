@@ -839,19 +839,42 @@ impl SourceWorkspace {
         }
         self.shown()?.displayed_tabs(slot)
     }
-    pub fn toggle_maximize_focused(&mut self) -> bool {
+    /// See `ScreenModel::can_maximize`, on the shown Screen.
+    pub fn can_maximize(&self, slot: &str) -> bool {
+        self.shown().is_some_and(|screen| screen.can_maximize(slot))
+    }
+    pub fn set_maximized(&mut self, target: Option<&MaximizeTarget>) -> bool {
         let changed = self
             .shown_mut()
-            .is_ok_and(ScreenModel::toggle_maximize_focused);
+            .is_ok_and(|screen| screen.set_maximized(target));
         if changed {
             self.cancel_placement_focus();
         }
         changed
     }
-    pub fn set_maximized_slot(&mut self, slot: Option<&str>, pane: Option<&str>) -> bool {
+    /// See `ScreenModel::is_minimized`, on the shown Screen.
+    pub fn is_minimized(&self, slot: &str) -> bool {
+        self.shown().is_some_and(|screen| screen.is_minimized(slot))
+    }
+    /// See `ScreenModel::can_minimize`, on the shown Screen.
+    pub fn can_minimize(&self, slot: &str) -> bool {
+        self.shown().is_some_and(|screen| screen.can_minimize(slot))
+    }
+    /// See `ScreenModel::minimize`, on the shown Screen.
+    pub fn minimize(&mut self, slot: &str, pane: &str) -> bool {
         let changed = self
             .shown_mut()
-            .is_ok_and(|screen| screen.set_maximized_slot(slot, pane));
+            .is_ok_and(|screen| screen.minimize(slot, pane));
+        if changed {
+            self.cancel_placement_focus();
+        }
+        changed
+    }
+    #[cfg(test)]
+    pub(crate) fn toggle_maximize_focused(&mut self) -> bool {
+        let changed = self
+            .shown_mut()
+            .is_ok_and(ScreenModel::toggle_maximize_focused);
         if changed {
             self.cancel_placement_focus();
         }

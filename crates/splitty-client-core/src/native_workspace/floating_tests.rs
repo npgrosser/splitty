@@ -178,8 +178,10 @@ async fn floating_tabs_move_and_dock_into_empty_root_keep_live_sessions_and_prof
             CommandKind::SetMaximized {
                 screen: moved.shown_screen_id().unwrap().into(),
                 connection: moved.connection_id(),
-                slot: Some(slot.clone()),
-                pane: Some(added.pane_id.clone()),
+                target: Some(MaximizeTarget {
+                    slot: slot.clone(),
+                    pane: added.pane_id.clone(),
+                }),
             },
         ))
         .await
@@ -199,8 +201,7 @@ async fn floating_tabs_move_and_dock_into_empty_root_keep_live_sessions_and_prof
             CommandKind::SetMaximized {
                 screen: maximized.shown_screen_id().unwrap().into(),
                 connection: maximized.connection_id(),
-                slot: None,
-                pane: None,
+                target: None,
             },
         ))
         .await

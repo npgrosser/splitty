@@ -948,6 +948,34 @@ fn a_screen_nobody_here_asked_for_goes_to_the_window_active_last() {
     assert_eq!(window.holder(&local_key(&window, "third")), Some(SECOND));
 }
 
+/// It looks there as it did in the window that it comes from.
+#[test]
+fn a_screen_takes_its_view_along_to_another_window() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    local_catalog(&mut window, &["work", "logs"]);
+    let local = window.local_source().source_id();
+    let tabs = json!({"p0":{"id":"p0","sessionId":"s0"},"p1":{"id":"p1","sessionId":"s1"}});
+    let slot = |id: &str, pane: &str| json!({"type":"slot","id":id,"paneIds":[pane]});
+    let event = json!({"type":"mux.screen_snapshot","screen":{"id":"logs","revision":1,
+        "root":{"type":"split","id":"split","axis":"horizontal","sizes":[0.5,0.5],
+            "children":[slot("left", "p0"), slot("right", "p1")]},
+        "panes":tabs,
+        "sessions":{"s0":{"id":"s0","status":"running"},"s1":{"id":"s1","status":"running"}}}});
+    let logs = local_key(&window, "logs");
+    let owner = window.lifecycle_token();
+    window.select(owner, &logs).unwrap();
+    let mut source = window.source_mut(local).unwrap();
+    let connection = source.connection_id();
+    source.apply_snapshot(connection, &event).unwrap();
+    assert!(source.minimize("left", "p0"));
+    drop(source);
+    window.open_window(SECOND).unwrap();
+    window.move_screen_to_window(&logs, SECOND).unwrap();
+    let second = window.projection(SECOND).unwrap();
+    assert_eq!(second.local_source().displayed_panes(), ["p1"]);
+    assert!(second.local_source().is_minimized("left"));
+}
+
 #[test]
 fn a_closed_window_hands_its_screens_to_its_heir() {
     let mut window = WindowWorkspace::new(Uuid::new_v4());

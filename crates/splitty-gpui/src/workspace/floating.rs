@@ -112,6 +112,17 @@ pub(super) fn reconcile_order(order: &mut Vec<String>, canonical: &[String]) {
     }
 }
 
+/// Put `id` before all others. True if it was behind one.
+pub(super) fn raise(order: &mut Vec<String>, id: &str) -> bool {
+    let Some(index) = order.iter().position(|item| item == id) else {
+        return false;
+    };
+    let behind = index + 1 != order.len();
+    let id = order.remove(index);
+    order.push(id);
+    behind
+}
+
 pub(super) fn normalized(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) -> FloatBounds {
     let width = scalar(viewport.size.width).max(1.);
     let height = scalar(viewport.size.height).max(1.);

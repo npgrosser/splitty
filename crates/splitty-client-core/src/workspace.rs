@@ -4,6 +4,9 @@ mod catalog;
 mod group_move;
 pub use group_move::GroupDrag;
 mod identity;
+mod maximize;
+pub use maximize::MaximizeTarget;
+mod minimize;
 mod ports;
 pub use ports::{ObservedPort, PortObservation};
 mod program_status;
@@ -305,6 +308,8 @@ struct PendingMove {
     drag: PaneDrag,
     target: String,
     placement: MovePlacement,
+    /// The pane gets the focus with the answer, unless the user has gone on.
+    focus: bool,
 }
 
 #[derive(Clone)]
@@ -341,6 +346,7 @@ pub struct ScreenModel {
     preview: Option<LayoutPreview>,
     focused_pane: Option<String>,
     maximized_slot: Option<String>,
+    minimized: minimize::Minimized,
     pending_focus: Option<String>,
     pending_move: Option<PendingMove>,
     selected_tabs: HashMap<String, String>,
@@ -403,6 +409,7 @@ impl ScreenModel {
             preview: None,
             focused_pane,
             maximized_slot: None,
+            minimized: minimize::Minimized::default(),
             pending_focus: None,
             pending_move: None,
             selected_tabs: HashMap::new(),
@@ -519,21 +526,17 @@ impl ScreenModel {
         self.focused_pane.as_deref()
     }
 
-    /// A window-local projection of the authoritative layout. The slot is
-    /// borrowed from the current snapshot, never copied into another tree.
+    /// A window-local projection of the authoritative layout: the maximized
+    /// slot, borrowed from the current snapshot, else the tiled layout without
+    /// the groups put aside.
     pub fn presentation_root(&self) -> Option<&LayoutNode> {
         let screen = self.snapshot()?;
         Some(
-            self.maximized_slot
-                .as_ref()
+            self.maximized_slot_id()
                 .and_then(|id| find_node(screen,id))
                 .filter(|node| matches!(node, LayoutNode::Slot { pane_ids, .. } if !pane_ids.is_empty()))
-                .unwrap_or(&screen.root),
+                .unwrap_or(self.minimized.open(screen).root),
         )
-    }
-
-    pub fn maximized_slot_id(&self) -> Option<&str> {
-        self.maximized_slot.as_deref()
     }
 
     pub fn focused_slot_id(&self) -> Option<&str> {
@@ -558,8 +561,7 @@ impl ScreenModel {
         if self.maximized_slot.is_some() {
             &[]
         } else {
-            self.snapshot()
-                .map_or(&[], |screen| screen.floating.as_slice())
+            self.open().map_or(&[], |open| open.floating)
         }
     }
     pub fn floating(&self, id: &str) -> Option<&FloatingEntry> {
@@ -590,39 +592,6 @@ impl ScreenModel {
             .chain(self.presented_floats().iter().map(|entry| &entry.root))
             .filter_map(|root| root.find_slot(&PaneId::from(pane)))
             .any(|slot| self.selected_pane(slot) == Some(pane))
-    }
-
-    pub fn toggle_maximize_focused(&mut self) -> bool {
-        if self.maximized_slot.is_some() {
-            return self.set_maximized_slot(None, None);
-        }
-        let slot = self.focused_slot_id().map(str::to_owned);
-        let pane = self.focused_pane().map(str::to_owned);
-        self.set_maximized_slot(slot.as_deref(), pane.as_deref())
-    }
-
-    /// Apply an intent captured at the gesture, ignoring a slot whose pane
-    /// changed before the worker received it.
-    pub fn set_maximized_slot(&mut self, slot: Option<&str>, pane: Option<&str>) -> bool {
-        match (slot, pane) {
-            (None, None) => self.maximized_slot.take().is_some(),
-            (Some(slot), Some(pane)) => {
-                let valid = self.snapshot().is_some_and(|screen| {
-                    matches!(find_node(screen,slot),
-                        Some(LayoutNode::Slot { pane_ids, .. })
-                            if pane_ids.iter().any(|id| id.as_str() == pane))
-                });
-                if !valid || self.maximized_slot.as_deref() == Some(slot) {
-                    return false;
-                }
-                self.maximized_slot = Some(slot.to_owned());
-                if !self.is_displayed_pane(self.focused_pane().unwrap_or("")) {
-                    self.focused_pane = self.displayed_panes().into_iter().next();
-                }
-                true
-            }
-            _ => false,
-        }
     }
 
     /// The process waiting for the review of viewer pane `pane_id`: the wait's
@@ -749,9 +718,10 @@ impl ScreenModel {
         {
             self.maximized_slot = None;
         }
-        let changed = self.selected_tabs.get(id.as_str()).map(String::as_str) != Some(pane_id);
-        self.selected_tabs
-            .insert(id.as_str().to_owned(), pane_id.to_owned());
+        let slot = id.to_string();
+        self.bring_back(&slot);
+        let changed = self.selected_tabs.get(&slot).map(String::as_str) != Some(pane_id);
+        self.selected_tabs.insert(slot, pane_id.to_owned());
         self.focused_pane = Some(pane_id.to_owned());
         self.waiting.remove(pane_id);
         changed
@@ -762,6 +732,8 @@ impl ScreenModel {
         for pane in tabs.chain(&last.focused_pane) {
             self.select_tab(pane);
         }
+        self.maximized_slot.clone_from(&last.maximized_slot);
+        self.keep_minimized(last);
         self.note_missed(last);
     }
 
@@ -916,7 +888,11 @@ impl ScreenModel {
             })
             .cloned()
         {
-            self.select_tab(&pane_id);
+            // Unless its group has been put aside since.
+            let slot = self.slot_for(&pane_id);
+            if !slot.is_some_and(|slot| self.is_minimized(slot)) {
+                self.select_tab(&pane_id);
+            }
             self.pending_focus = None;
         }
         self.confirm_move();
@@ -1158,6 +1134,7 @@ impl ScreenModel {
             drag,
             target,
             placement,
+            focus: true,
         });
         Ok(true)
     }
@@ -1204,9 +1181,18 @@ impl ScreenModel {
             })
         };
         if confirmed {
-            let pane = pending.drag.pane.clone();
+            let pane = pending.focus.then(|| pending.drag.pane.clone());
             self.pending_move = None;
-            self.select_tab(&pane);
+            if let Some(pane) = pane {
+                self.select_tab(&pane);
+            }
+        }
+    }
+
+    /// Leave the focus to the user when a move on its way is confirmed.
+    fn cancel_move_focus(&mut self) {
+        if let Some(pending) = &mut self.pending_move {
+            pending.focus = false;
         }
     }
 
@@ -1343,7 +1329,7 @@ impl ScreenModel {
         }
         let op = ScreenOp::ResizeSplit {
             node_id: NodeId::from(node_id),
-            sizes,
+            sizes: self.with_hidden_sizes(node_id, sizes),
         };
         self.send_op(client, &op)?;
         self.preview(&op);
@@ -1481,12 +1467,14 @@ impl ScreenModel {
             screen.panes.contains_key(&PaneId::from(pane.as_str()))
                 && !self.selected_tabs.values().any(|shown| shown == pane)
         });
-        if self.maximized_slot.as_ref().is_some_and(|slot| {
-            !matches!(
-                find_node(screen,slot),
-                Some(LayoutNode::Slot { pane_ids, .. }) if !pane_ids.is_empty()
-            )
-        }) {
+        self.minimized.follow(screen);
+        let open = self.minimized.open(screen);
+        // A view ends with its group, and once it hides nothing any more.
+        if self
+            .maximized_slot
+            .as_ref()
+            .is_some_and(|slot| !open.has_beside(slot))
+        {
             self.maximized_slot = None;
         }
         let mut visible = Vec::new();
@@ -1494,10 +1482,10 @@ impl ScreenModel {
             .maximized_slot
             .as_ref()
             .and_then(|id| find_node(screen, id))
-            .unwrap_or(&screen.root);
+            .unwrap_or(open.root);
         collect_visible(root, &self.selected_tabs, &mut visible);
         if self.maximized_slot.is_none() {
-            for floating in &screen.floating {
+            for floating in open.floating {
                 collect_visible(&floating.root, &self.selected_tabs, &mut visible);
             }
         }
@@ -1921,6 +1909,7 @@ mod tests {
             drag,
             target: "slot-a".into(),
             placement: MovePlacement::Below,
+            focus: true,
         });
         moved.revision += 1;
         apply_screen(&mut model, moved);
@@ -1955,6 +1944,7 @@ mod tests {
             drag,
             target: "slot-a".into(),
             placement: MovePlacement::Tab,
+            focus: true,
         });
         let mut earlier = model.snapshot().unwrap().clone();
         earlier.revision += 1; // An unrelated metadata snapshot is not a move acknowledgement.
@@ -1974,6 +1964,7 @@ mod tests {
             drag: same_slot,
             target: "slot-a".into(),
             placement: MovePlacement::Below,
+            focus: true,
         });
         model.reject_move(Uuid::new_v4());
         assert!(model.pending_move.is_some());
@@ -1996,6 +1987,7 @@ mod tests {
                 drag: drag.clone(),
                 target: "slot-a".into(),
                 placement,
+                focus: true,
             });
             let (next, effects) =
                 mux::reduce_screen(model.snapshot().unwrap().clone(), op).unwrap();
@@ -2007,7 +1999,22 @@ mod tests {
                 drag,
                 target: "slot-a".into(),
                 placement,
+                focus: true,
             });
+            // It still keeps the next move waiting for its answer.
+            let waits = |model: &ScreenModel| {
+                let pending = model.pending_move.as_ref();
+                pending.is_some_and(|pending| !pending.focus)
+            };
+            let mut maximized = model.clone();
+            assert!(maximized.toggle_maximize_focused() && waits(&maximized));
+            let mut minimized = model.clone();
+            let slot = minimized.focused_slot_id().unwrap().to_owned();
+            assert!(minimized.minimize(&slot, "c") && waits(&minimized));
+            let mut confirmed = minimized.snapshot().unwrap().clone();
+            confirmed.revision += 1;
+            apply_screen(&mut minimized, confirmed);
+            assert!(minimized.pending_move.is_none() && minimized.is_minimized(&slot));
             model.select_tab("b");
             assert!(model.pending_move.is_none());
         }
@@ -2075,6 +2082,21 @@ mod tests {
             workspace.selected_pane(&workspace.snapshot().unwrap().root),
             Some("next")
         );
+    }
+
+    #[test]
+    fn a_new_tab_leaves_its_group_aside_where_it_was_put_since() {
+        let mut model = drag_workspace();
+        model.pending_focus = Some("new".into());
+        assert!(model.minimize("slot-a", "a"));
+        let mut next = serde_json::json!({"type":"mux.screen_snapshot",
+            "screen":model.snapshot().unwrap()});
+        next["screen"]["revision"] = 2.into();
+        next["screen"]["root"]["children"][0]["paneIds"] = serde_json::json!(["a", "new"]);
+        next["screen"]["panes"]["new"] = serde_json::json!({"id":"new"});
+        model.apply_snapshot(model.connection_id, &next).unwrap();
+        assert!(model.is_minimized("slot-a") && model.pending_focus.is_none());
+        assert_eq!(model.focused_pane(), Some("b"));
     }
 
     #[test]

@@ -106,7 +106,9 @@ receives those keys.
 | Focus Pane Right | `pane.focus-right` | `Alt+Shift+→` | `⇧⌘→` |
 | Focus Pane Above | `pane.focus-up` | `Alt+Shift+↑` | `⇧⌘↑` |
 | Focus Pane Below | `pane.focus-down` | `Alt+Shift+↓` | `⇧⌘↓` |
-| Maximize Pane | `pane.maximize` | `Alt+M` | `⌘M` |
+| Maximize Group | `pane.maximize` | `Alt+M` | `⌘M` |
+| Minimize Group | `pane.minimize` | none | none |
+| Restore Minimized Group | `pane.restore-minimized` | none | none |
 | Float or Dock Pane | `pane.float` | `Alt+Shift+F` | `⇧⌘F` |
 | Arrange Panes | `pane.arrange` | `Alt+R` | `⌘R` |
 | Toggle Scratchpad | `pane.scratchpad` | `Alt+J` | `⌘J` |

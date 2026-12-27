@@ -29,10 +29,11 @@ use crate::{
     workspace::{
         Axis, CloseImpact, ClosePlan, CloseTarget, FloatBounds, FloatingActionOutcome,
         FloatingActionResult, FloatingTarget, GroupActionTarget, GroupDrag, HostActionTarget,
-        HostUpdatePlan, MovePlacement, PaneActionTarget, PaneDrag, PlacementOutcome, ScreenKey,
-        ScreenTransferOutcome, ScreenTransferResult, ScreenTransferTarget, SourceToken,
-        SourceWorkspace, TabStep, TemplateApplyChoice, TemplateApplyOutcome, TemplateApplyPlan,
-        TemplateApplyResult, TerminalToken, WindowId, WindowWorkspace, WorkspaceRefresh,
+        HostUpdatePlan, MaximizeTarget, MovePlacement, PaneActionTarget, PaneDrag,
+        PlacementOutcome, ScreenKey, ScreenTransferOutcome, ScreenTransferResult,
+        ScreenTransferTarget, SourceToken, SourceWorkspace, TabStep, TemplateApplyChoice,
+        TemplateApplyOutcome, TemplateApplyPlan, TemplateApplyResult, TerminalToken, WindowId,
+        WindowWorkspace, WorkspaceRefresh,
     },
     zoom::{ZoomAction, ZoomResult},
     Event,
@@ -420,11 +421,20 @@ pub enum CommandKind {
         screen: String,
         connection: uuid::Uuid,
     },
+    /// Put a group of the shown Screen aside. Going to one of its tabs brings
+    /// it back.
+    Minimize {
+        screen: String,
+        connection: uuid::Uuid,
+        slot: String,
+        /// A tab of the group when it was asked for.
+        pane: String,
+    },
+    /// Show a group of the shown Screen alone, or everything again.
     SetMaximized {
         screen: String,
         connection: uuid::Uuid,
-        slot: Option<String>,
-        pane: Option<String>,
+        target: Option<MaximizeTarget>,
     },
     PlaceTab {
         drag: PaneDrag,
@@ -3291,8 +3301,10 @@ mod close_tests {
                 CommandKind::SetMaximized {
                     screen: screen.clone(),
                     connection,
-                    slot: Some(slot_a.clone()),
-                    pane: Some(pane_a.clone()),
+                    target: Some(MaximizeTarget {
+                        slot: slot_a.clone(),
+                        pane: pane_a.clone(),
+                    }),
                 },
             ))
             .await
@@ -3356,8 +3368,7 @@ mod close_tests {
                 CommandKind::SetMaximized {
                     screen: screen.clone(),
                     connection,
-                    slot: None,
-                    pane: None,
+                    target: None,
                 },
             ))
             .await

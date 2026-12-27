@@ -184,19 +184,27 @@ fn every_snapshot_order_preserves_ready_route_until_atomic_confirmed_move() {
 #[test]
 fn new_target_empty_source_and_superseding_navigation_preserve_canonical_choices() {
     let mut model = model();
-    model
-        .apply_snapshot(model.connection_id, &snap("a", &["q"]))
-        .unwrap();
+    // `b` has a second group, so that the first one can be maximized.
+    let mut two_groups = snap("b", &["r", "t"]);
+    let slot = |id: &str, pane: &str| json!({"type":"slot","id":id,"paneIds":[pane]});
+    two_groups["screen"]["root"] = json!({"type":"split","id":"split-b","axis":"horizontal",
+        "sizes":[0.5,0.5],"children":[slot("slot-b", "r"), slot("slot-t", "t")]});
+    for event in [&snap("a", &["q"]), &two_groups] {
+        model.apply_snapshot(model.connection_id, event).unwrap();
+    }
     admit(&mut model, true);
     let mut refresh = WorkspaceRefresh::default();
     opening(&mut refresh, &mut model, &["a", "b", "new"]);
     // The source disappears after opening and sends no response. Ending catalog
     // is sufficient; no wait for a nonexistent source snapshot is necessary.
-    stage(&mut refresh, &mut model, "b", &["r"]);
+    let connection = model.connection_id;
+    refresh
+        .apply_snapshot(&mut model, connection, &two_groups)
+        .unwrap();
     stage(&mut refresh, &mut model, "new", &["q"]);
     model.shown = Some("b".into());
     model.cancel_placement_focus();
-    model.toggle_maximize_focused();
+    assert!(model.toggle_maximize_focused());
     let delta = ending(&mut refresh, &mut model, &["b", "new"]);
     assert!(matches!(
         delta.transfer.unwrap().outcome,

@@ -218,7 +218,15 @@ const TABLE: &[Row] = &[
         &["mod+shift+down"],
         None,
     ),
-    ("pane.maximize", "Maximize Pane", "Panes", &["mod+m"], None),
+    ("pane.maximize", "Maximize Group", "Panes", &["mod+m"], None),
+    ("pane.minimize", "Minimize Group", "Panes", &[], None),
+    (
+        "pane.restore-minimized",
+        "Restore Minimized Group",
+        "Panes",
+        &[],
+        None,
+    ),
     (
         "pane.float",
         "Float or Dock Pane",

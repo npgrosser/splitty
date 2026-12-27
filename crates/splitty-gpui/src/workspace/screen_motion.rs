@@ -357,8 +357,8 @@ pub(super) struct ScreenPresentation {
     remote: bool,
     ready: bool,
     tab_strips: HashMap<String, (Pixels, Point<Pixels>)>,
-    slot_widths: HashMap<String, Pixels>,
-    floatable: HashSet<String>,
+    /// A pane that waits for the user behind a maximized view.
+    waits: Option<String>,
     anchor: f32,
 }
 
@@ -485,21 +485,7 @@ impl Workspace {
                     )
                 })
                 .collect(),
-            slot_widths: self
-                .slot_bounds
-                .iter()
-                .filter(|(layout, _)| layout.screen() == &key)
-                .map(|(layout, bounds)| (layout.node_id().to_owned(), bounds.size.width))
-                .collect(),
-            floatable: source
-                .displayed_panes()
-                .into_iter()
-                .filter(|pane| {
-                    source
-                        .capture_pane_action(pane)
-                        .is_ok_and(|target| source.can_float_pane(&target))
-                })
-                .collect(),
+            waits: self.waits_out_of_sight(),
             key,
             anchor: self.screen_motion.target,
         })
@@ -652,7 +638,6 @@ impl Workspace {
     pub(super) fn render_presented_slot(
         &self,
         node: &LayoutNode,
-        surface: Surface,
         projection: &ScreenProjection<'_>,
         cx: &App,
     ) -> Option<AnyElement> {
@@ -676,7 +661,9 @@ impl Workspace {
             &self.appearance,
             div().flex().flex_none().h_full().relative().left(offset.x),
         );
+        let rest = look::Rest::of(&outgoing.model, id.as_str(), outgoing.waits.clone());
         for (ix, pane) in pane_ids.iter().enumerate() {
+            let active = selected == Some(pane.as_str());
             let title = outgoing
                 .model
                 .snapshot()
@@ -685,17 +672,14 @@ impl Workspace {
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| format!("Terminal {}", ix + 1));
             tabs = tabs.child(
-                tab_surface(
-                    &self.appearance,
-                    selected == Some(pane.as_str()),
-                    focused,
-                    ix == 0,
-                )
-                .child(passive_tab_label(&title, cx))
-                .when(
-                    selected == Some(pane.as_str()) || !self.tab_prefs.close_selected_only,
-                    |tab| tab.child(passive_close_icon(!outgoing.ready, cx)),
-                ),
+                tab_surface(&self.appearance, active, focused, ix == 0)
+                    .when(rest.is_some() && !active, |tab| {
+                        tab.text_color(look::dyed_tab_text(&self.appearance))
+                    })
+                    .child(passive_tab_label(&title, cx))
+                    .when(active || !self.tab_prefs.close_selected_only, |tab| {
+                        tab.child(passive_close_icon(!outgoing.ready, cx))
+                    }),
             );
         }
         let mut new_tab = div()
@@ -713,76 +697,8 @@ impl Workspace {
                 cx,
             ));
         }
-        let maximized_slot = outgoing.model.maximized_slot_id() == Some(id.as_str());
-        let mut actions = div().flex().flex_none().items_center().gap_1().px_1();
-        if surface == Surface::Tiled {
-            let maximized = outgoing.model.maximized_slot_id() == Some(id.as_str());
-            let compact = chrome::compact_group_actions(
-                outgoing.slot_widths.get(id.as_str()).copied(),
-                self.appearance.zoom.window_scale(),
-            );
-            if compact && !outgoing.remote {
-                actions = actions.child(passive_icon(IconName::Ellipsis, true, false, cx));
-            } else {
-                for icon in [
-                    IconName::SquareSplitHorizontal,
-                    IconName::SquareSplitVertical,
-                ] {
-                    if self.tab_prefs.show_split {
-                        actions = actions.child(passive_icon(icon, true, !outgoing.ready, cx));
-                    }
-                }
-                if !outgoing.remote {
-                    if self.tab_prefs.show_float {
-                        actions = actions.child(passive_icon(
-                            IconName::PanelsTopLeft,
-                            true,
-                            !selected.is_some_and(|pane| outgoing.floatable.contains(pane)),
-                            cx,
-                        ));
-                    }
-                    if !maximized && self.tab_prefs.show_maximize {
-                        actions = actions.child(passive_icon(
-                            IconName::Maximize,
-                            true,
-                            !outgoing.ready,
-                            cx,
-                        ));
-                    }
-                }
-            }
-            if maximized && !outgoing.remote {
-                actions = actions
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(chrome::maximized_chrome_copy(compact).0),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .h_6()
-                            .min_w_6()
-                            .px_1p5()
-                            .line_height(relative(1.25))
-                            .text_sm()
-                            .border_1()
-                            .border_color(cx.theme().input)
-                            .rounded(chrome_rems(self.appearance.corner(self.appearance.radius)))
-                            .bg(cx.theme().input_background())
-                            .text_color(cx.theme().button_foreground)
-                            .child(Icon::new(IconName::Minimize).small())
-                            .child(chrome::maximized_chrome_copy(compact).1),
-                    );
-            }
-        }
+        // A group's other buttons show under the pointer, and none is over a
+        // presented bar.
         Some(
             div()
                 .size_full()
@@ -792,15 +708,11 @@ impl Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .h(chrome_rems(self.appearance.tab_height))
-                        .bg(self.appearance.raised_bg())
-                        .when_some(self.appearance.tab_bar_border_rgba(), |bar, color| {
-                            bar.border_b_1().border_color(color)
-                        })
+                    look::tab_bar(&self.appearance, rest.is_some())
+                        .children(rest.as_ref().map(|rest| {
+                            let width = Some(outgoing.viewport.size.width);
+                            rest.passive(&self.appearance, width, cx)
+                        }))
                         .child(
                             div()
                                 .flex_initial()
@@ -810,10 +722,7 @@ impl Workspace {
                                 .overflow_hidden()
                                 .child(tabs),
                         )
-                        .child(new_tab)
-                        .child(div().flex_1().min_w_0())
-                        // No pointer hovers a presented bar.
-                        .child(actions.when(!maximized_slot, |actions| actions.opacity(0.))),
+                        .child(new_tab),
                 )
                 .into_any_element(),
         )

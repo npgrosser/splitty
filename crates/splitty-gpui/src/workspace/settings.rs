@@ -1812,7 +1812,7 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::AutoForwardPorts => "Forward new ports",
         SettingsField::TabsShowSplit => "Split buttons",
         SettingsField::TabsShowFloat => "Float button",
-        SettingsField::TabsShowMaximize => "Maximize button",
+        SettingsField::TabsShowMaximize => "Minimize and maximize buttons",
         SettingsField::TabsCloseButton => "Tab close button",
         SettingsField::TabsLocked => "Lock tabs",
         SettingsField::AgentsEnabled => "Agent integration",
@@ -1885,7 +1885,9 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::AutoForwardPorts => "When a program on a host starts listening",
         SettingsField::TabsShowSplit => "Show the split buttons in each group's tab bar",
         SettingsField::TabsShowFloat => "Show the float button in each group's tab bar",
-        SettingsField::TabsShowMaximize => "Show the maximize button in each group's tab bar",
+        SettingsField::TabsShowMaximize => {
+            "Show the buttons that minimize and maximize a group in its tab bar"
+        }
         SettingsField::TabsCloseButton => "On every tab or only the selected one",
         SettingsField::TabsLocked => "Tabs keep their place; no drag and drop",
         SettingsField::AgentsEnabled => "Find coding agents in terminals and offer their chat",

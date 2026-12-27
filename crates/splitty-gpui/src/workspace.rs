@@ -13,6 +13,7 @@ mod drawer_ports;
 mod empty_page;
 mod file_transfer;
 mod floating;
+mod group_motion;
 mod host_drag;
 mod host_sign;
 mod host_update;
@@ -21,7 +22,9 @@ mod html_off;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod key_tests;
 mod keyboard;
+mod maximize;
 mod menu_style;
+mod minimize;
 mod palette;
 mod pane_command;
 mod picture;
@@ -77,7 +80,7 @@ use splitty_client_core::shell_profiles::ShellProfilesSnapshot;
 use splitty_client_core::workspace::{
     close_scope, tabs_close_scope, Axis, CloseAssessment, CloseIdentity, CloseImpact, ClosePlan,
     CloseScope, CloseTarget, FloatingActionOutcome, GroupDrag, LayoutKey, LayoutNode,
-    MovePlacement, PaneActionTarget, PaneDrag, PaneKey, ProgramStatusSeen,
+    MaximizeTarget, MovePlacement, PaneActionTarget, PaneDrag, PaneKey, ProgramStatusSeen,
     RemoteScreenCreateRequest, ScreenKey, ScreenModel, ScreenTransferOutcome, ScreenTransferTarget,
     SourceId, SourceToken, SourceWorkspace, TabStep, TerminalToken, WindowId, WindowWorkspace,
 };
@@ -98,8 +101,11 @@ use uuid::Uuid;
 pub(crate) use self::agent::Moved as MovedChat;
 use self::drawer::{ScreenDrag, WheelNavigation, WheelTarget};
 use self::floating::{FloatGesture, FloatGestureKind};
+use self::group_motion::GroupMotion;
 use self::hosts::{HostKey, HostsView};
 pub(crate) use self::html_off::answer as settings_answered;
+use self::maximize::look;
+use self::maximize::HeaderClick;
 use self::ports::PortsView;
 use self::screen_drag::{RowSlot, ScreenDragSession};
 use self::screen_motion::{ScreenMotion, ScreenProjection};
@@ -1513,6 +1519,11 @@ pub struct Workspace {
     drawer_row_slots: Rc<RefCell<HashMap<ScreenKey, RowSlot>>>,
     drawer_pending: Option<PendingDrawerPin>,
     wheel_navigation: WheelNavigation,
+    /// What the last row of clicks began on, where that was a group's header.
+    header_click: Option<HeaderClick>,
+    group_motion: Option<GroupMotion>,
+    /// Where the shelf shows the groups that are put aside.
+    shelf_bounds: HashMap<LayoutKey, Bounds<Pixels>>,
     /// The zoom shown, ahead of the service's answer while steps are
     /// outstanding. `appearance.zoom` is what the layout was built with.
     zoom: PresentedZoom,
@@ -2130,6 +2141,9 @@ impl Workspace {
             drawer_row_slots: Rc::default(),
             drawer_pending: None,
             wheel_navigation: WheelNavigation::default(),
+            header_click: None,
+            group_motion: None,
+            shelf_bounds: HashMap::new(),
             zoom: PresentedZoom::new(Zoom::default()),
             zoom_feedback: None,
             profiles: None,
@@ -4042,6 +4056,7 @@ impl Workspace {
         self.notifications.reconcile(&window_model);
         self.program_status_seen.reconcile(&window_model);
         self.prepare_screen_motion(&window_model, window, cx);
+        self.prepare_group_motion(&window_model, window, cx);
         self.ports_owner_changed(window_model.local_source().source_token(), window, cx);
         self.revoke_missing_terminal_links(&window_model);
         self.reconcile_drawer_popover(&window_model, cx);
@@ -4339,7 +4354,8 @@ impl Workspace {
         {
             self.drag = None;
         }
-        self.reconcile_float_order(&window_model, model);
+        let refocused = old_screen == new_screen && old_focus.as_deref() != model.focused_pane();
+        self.reconcile_float_order(&window_model, model, refocused);
         if self.float_gesture.as_ref().is_some_and(|gesture| {
             model.source_token() != gesture.source
                 || model.shown_screen_id() != Some(gesture.screen.screen_id())
@@ -5073,7 +5089,9 @@ impl Workspace {
             KeyCommand::SplitRight => self.split(Axis::Horizontal, cx),
             KeyCommand::SplitDown => self.split(Axis::Vertical, cx),
             KeyCommand::FocusPane(direction) => self.focus_neighbor(direction, window, cx),
-            KeyCommand::MaximizePane => self.toggle_maximize(window, cx),
+            KeyCommand::MaximizePane => self.toggle_maximized_focused(window, cx),
+            KeyCommand::MinimizeGroup => self.minimize_focused(window, cx),
+            KeyCommand::RestoreMinimized => self.restore_minimized(window, cx),
             KeyCommand::FloatPane => self.toggle_float(cx),
             KeyCommand::ArrangePanes => self.start_arrange(window, cx),
             KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
@@ -5163,38 +5181,6 @@ impl Workspace {
                     .map(|screen| model.screen_key(screen))
             }) {
                 self.send(Command::Split { screen, pane, axis }, cx);
-            }
-        }
-    }
-    fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(model) = self.selected_model() {
-            if let Some(screen) = model.shown_screen_id() {
-                let (slot, pane) = if model.maximized_slot_id().is_some() {
-                    (None, None)
-                } else {
-                    (
-                        model.focused_slot_id().map(str::to_owned),
-                        model.focused_pane().map(str::to_owned),
-                    )
-                };
-                if slot.is_none() && model.maximized_slot_id().is_none() {
-                    return;
-                }
-                match self.commands.try_send(WorkerCommand::new(
-                    model.source_token(),
-                    Command::SetMaximized {
-                        screen: screen.to_owned(),
-                        connection: model.connection_id(),
-                        slot,
-                        pane,
-                    },
-                )) {
-                    Ok(()) => self.focus_current(window, cx),
-                    Err(error) => {
-                        self.status = format!("Action not sent: {error}");
-                        cx.notify();
-                    }
-                }
             }
         }
     }
@@ -6391,8 +6377,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The empty area of a tiled group's tab bar, right of its tabs and new
-    /// tab actions: dragging it drags the whole group. It takes no clicks.
+    /// The empty area of a group's tab bar, right of its tabs and new tab
+    /// actions: dragging it drags a tiled group as a whole, a double click
+    /// maximizes the group.
     fn render_group_grip(
         &self,
         slot: &str,
@@ -6410,12 +6397,25 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full();
+            .h_full()
+            .when(ready, |grip| {
+                let bar = slot_key.clone();
+                grip.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if !GlobalState::is_in_deferred_context(cx) {
+                        this.click_bar(&bar, event.click_count(), window, cx);
+                    }
+                }))
+            });
         let origin = (ready
             && !self.tab_prefs.locked
             && surface == Surface::Tiled
             && !GlobalState::is_in_deferred_context(cx))
-        .then(|| self.selected_model()?.capture_group_drag(slot))
+        .then(|| {
+            // A maximized group has nowhere to go.
+            let model = self.selected_model()?;
+            let tiled = model.maximized_slot_id().is_none();
+            tiled.then(|| model.capture_group_drag(slot)).flatten()
+        })
         .flatten();
         let Some(origin) = origin else {
             return grip;
@@ -6620,7 +6620,13 @@ impl Workspace {
         })
         .detach();
     }
-    fn reconcile_float_order(&mut self, window: &WindowWorkspace, model: &SourceWorkspace) {
+    /// `refocused` when the keyboard has gone to another pane of the Screen.
+    fn reconcile_float_order(
+        &mut self,
+        window: &WindowWorkspace,
+        model: &SourceWorkspace,
+        refocused: bool,
+    ) {
         let known_screens: HashSet<_> = window
             .opened()
             .iter()
@@ -6640,6 +6646,11 @@ impl Workspace {
             .or_default();
         let ids: Vec<_> = canonical.iter().map(|entry| entry.id.to_string()).collect();
         floating::reconcile_order(order, &ids);
+        // Coming from the shelf or the Drawer, a group can lie behind others.
+        let focused = model.focused_pane().filter(|_| refocused);
+        if let Some(entry) = focused.and_then(|pane| model.floating_for_pane(pane)) {
+            floating::raise(order, entry.id.as_str());
+        }
     }
     fn raise_float(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(screen) = self.selected_model().and_then(|model| {
@@ -6649,13 +6660,8 @@ impl Workspace {
         }) else {
             return;
         };
-        let order = self.float_order.entry(screen).or_default();
-        if let Some(index) = order.iter().position(|item| item == id) {
-            if index + 1 != order.len() {
-                let id = order.remove(index);
-                order.push(id);
-                cx.notify();
-            }
+        if floating::raise(self.float_order.entry(screen).or_default(), id) {
+            cx.notify();
         }
     }
     fn float_at(&self, position: Point<Pixels>) -> Option<String> {
@@ -6727,44 +6733,6 @@ impl Workspace {
         } else {
             self.status = "Floating group changed; Dock was not sent".into();
             cx.notify();
-        }
-    }
-    fn maximize_float(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(model) = self.selected_model() else {
-            return;
-        };
-        let Some(entry) = model.floating(id) else {
-            return;
-        };
-        let selected = model
-            .focused_slot_id()
-            .and_then(|slot| slot_by_id(&entry.root, slot))
-            .and_then(|node| {
-                model
-                    .selected_pane(node)
-                    .map(|pane| (node.id().to_string(), pane.to_owned()))
-            })
-            .or_else(|| first_selected_slot(model, &entry.root));
-        let Some((slot, pane)) = selected else {
-            return;
-        };
-        let Some(screen) = model.shown_screen_id() else {
-            return;
-        };
-        match self.commands.try_send(WorkerCommand::new(
-            model.source_token(),
-            Command::SetMaximized {
-                screen: screen.to_owned(),
-                connection: model.connection_id(),
-                slot: Some(slot),
-                pane: Some(pane),
-            },
-        )) {
-            Ok(()) => self.focus_current(window, cx),
-            Err(error) => {
-                self.status = format!("Action not sent: {error}");
-                cx.notify();
-            }
         }
     }
     fn begin_float_gesture(
@@ -6914,7 +6882,7 @@ impl Workspace {
         let interactive = projection.is_interactive();
         match node {
             LayoutNode::Slot { id, pane_ids, .. } => {
-                if let Some(slot) = self.render_presented_slot(node, surface, projection, cx) {
+                if let Some(slot) = self.render_presented_slot(node, projection, cx) {
                     return slot;
                 }
                 let slot_key = projection.key().layout_key(id.as_str());
@@ -7002,6 +6970,9 @@ impl Workspace {
                         }
                     })
                 });
+                let maximized = self
+                    .selected_model()
+                    .is_some_and(|model| model.maximized_slot_id() == Some(id.as_str()));
                 for (index, pane) in pane_ids.iter().enumerate() {
                     let Some(pane_key) = self
                         .selected_model()
@@ -7016,6 +6987,10 @@ impl Workspace {
                     let close_weak = cx.entity().downgrade();
                     let tab_source = identity;
                     let tab_screen = slot_key.screen().clone();
+                    let tab_bar = slot_key.clone();
+                    let close_bar = slot_key.clone();
+                    let scratchpad_bar = slot_key.clone();
+                    let close_selector = pane.to_string();
                     let right_screen = slot_key.screen().clone();
                     let close_source = identity;
                     let close_screen = slot_key.screen().clone();
@@ -7039,12 +7014,19 @@ impl Workspace {
                     let scratchpad_weak = cx.entity().downgrade();
                     tabs = tabs.child(
                         screen_motion::tab_surface(&self.appearance, active, focused, index == 0)
+                            .when(maximized && !active, |tab| {
+                                tab.text_color(look::dyed_tab_text(&self.appearance))
+                            })
                             .id(SharedString::from(format!("tab-{slot_key}-{pane_key}")))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if ready && !GlobalState::is_in_deferred_context(cx) {
-                                    if let Some(source) = tab_source {
-                                        this.select_captured(source, &tab_screen, &key, window, cx);
-                                    }
+                                    let clicks = event.click_count();
+                                    let Some(source) = tab_source.filter(|_| {
+                                        this.click_bar(&tab_bar, clicks, window, cx)
+                                    }) else {
+                                        return;
+                                    };
+                                    this.select_captured(source, &tab_screen, &key, window, cx);
                                 }
                             }))
                             .on_aux_click(cx.listener(
@@ -7157,10 +7139,15 @@ impl Workspace {
                                     .p_0()
                                     .ml(chrome_rems(4.))
                                     .disabled(!ready)
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(move |event, window, cx| {
                                         cx.stop_propagation();
+                                        let clicks = event.click_count();
                                         let _ = scratchpad_weak.update(cx, |this, cx| {
-                                            if let Some(source) = scratchpad_source {
+                                            let source = scratchpad_source.filter(|_| {
+                                                let button = "tab-scratchpad";
+                                                this.click_tab_button(&scratchpad_bar, button, clicks, window, cx)
+                                            });
+                                            if let Some(source) = source {
                                                 this.select_captured(
                                                     source,
                                                     &scratchpad_screen,
@@ -7196,11 +7183,17 @@ impl Workspace {
                                 .p_0()
                                 .ml(chrome_rems(screen_motion::TAB_LABEL_GAP))
                                 .disabled(!ready)
+                                .debug_selector(move || format!("tab-close-{close_selector}"))
                                 .on_click(
-                                    move |_, window, cx| {
+                                    move |event, window, cx| {
                                         cx.stop_propagation();
+                                        let clicks = event.click_count();
                                         let _ = close_weak.update(cx, |this, cx| {
-                                            if let Some(source) = close_source {
+                                            // Closing one tab after the other is meant.
+                                            let source = close_source.filter(|_| {
+                                                this.click_tab_button(&close_bar, "tab-close", clicks, window, cx)
+                                            });
+                                            if let Some(source) = source {
                                                 this.request_close_captured(
                                                     source,
                                                     CloseTarget::Pane {
@@ -7217,16 +7210,9 @@ impl Workspace {
                             )),
                     );
                 }
-                let header = div()
+                let header = look::tab_bar(&self.appearance, maximized)
                     .group(screen_motion::TAB_BAR_GROUP)
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h(chrome_rems(self.appearance.tab_height))
-                    .bg(self.appearance.raised_bg())
-                    .when_some(self.appearance.tab_bar_border_rgba(), |bar, color| {
-                        bar.border_b_1().border_color(color)
-                    })
+                    .children(self.render_restore(&slot_key, selected, cx))
                     .child(tabs)
                     .child(self.render_group_new_tab_actions(id.as_str(), selected, window, cx))
                     .child(
@@ -7472,7 +7458,9 @@ impl Workspace {
                     split = split.child(
                         div()
                             .flex_basis(px(0.))
-                            .flex_grow(ratio)
+                            // Shares of less than 1 in all, as those beside a
+                            // group put aside, would leave room empty.
+                            .flex_grow(ratio / total * 100.)
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
@@ -7566,6 +7554,50 @@ impl Workspace {
             }
         }
     }
+    /// A button in the header of a floating group, which `owner` shows.
+    fn float_button(
+        &self,
+        (id, label, icon): (String, &'static str, IconName),
+        owner: Option<(SourceToken, ScreenKey)>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selector = id.clone();
+        let id = SharedString::from(id);
+        let weak = cx.entity().downgrade();
+        div()
+            .id(SharedString::from(format!("{id}-press")))
+            .flex_none()
+            // The header under it would take the press for a move.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                Button::new(id.clone())
+                    .debug_selector(move || selector.clone())
+                    .focus_ring(focus_visible(cx))
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .icon(Icon::new(icon))
+                    .ghost()
+                    .compact()
+                    .small()
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |this, cx| {
+                            let owned = owner
+                                .as_ref()
+                                .is_some_and(|(source, screen)| this.owns_surface(*source, screen));
+                            if owned && this.click_button(&id, event.click_count()) {
+                                act(this, window, cx);
+                            }
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_float(
         &self,
         entry: &splitty_client_core::workspace::FloatingEntry,
@@ -7594,6 +7626,7 @@ impl Workspace {
         let move_id = id.clone();
         let dock_id = id.clone();
         let maximize_id = id.clone();
+        let minimize_id = id.clone();
         let resize_id = id.clone();
         let raise_id = id.clone();
         let float_owner = self.selected_model().and_then(|model| {
@@ -7604,9 +7637,11 @@ impl Workspace {
         });
         let raise_owner = float_owner.clone();
         let move_owner = float_owner.clone();
-        let dock_owner = float_owner.clone();
-        let maximize_owner = float_owner.clone();
-        let resize_owner = float_owner;
+        let resize_owner = float_owner.clone();
+        let can_minimize = self.shown_in_float(&id).is_some_and(|(slot, _)| {
+            self.selected_model()
+                .is_some_and(|model| model.can_minimize(&slot))
+        });
         let mut group = div()
             .id(SharedString::from(format!("float-{id}")))
             .absolute()
@@ -7650,17 +7685,21 @@ impl Workspace {
                     .bg(self.appearance.raised_bg())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if move_owner
                                 .as_ref()
                                 .is_some_and(|(source, screen)| this.owns_surface(*source, screen))
                             {
-                                this.begin_float_gesture(
-                                    &move_id,
-                                    FloatGestureKind::Move,
-                                    event.position,
-                                    cx,
-                                );
+                                if this.double_clicks_float(&move_id, event.click_count) {
+                                    this.maximize_float(&move_id, window, cx);
+                                } else {
+                                    this.begin_float_gesture(
+                                        &move_id,
+                                        FloatGestureKind::Move,
+                                        event.position,
+                                        cx,
+                                    );
+                                }
                             }
                             cx.stop_propagation();
                         }),
@@ -7673,76 +7712,38 @@ impl Workspace {
                             .text_ellipsis()
                             .child("Floating group"),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("float-dock-{id}")))
-                            .flex_none()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("dock-button-{id}")))
-                                    .focus_ring(focus_visible(cx))
-                                    .accessibility_label("Dock this floating group")
-                                    .tooltip("Dock this floating group")
-                                    .icon(Icon::new(IconName::PanelsTopLeft))
-                                    .ghost()
-                                    .compact()
-                                    .small()
-                                    .on_click({
-                                        let weak = cx.entity().downgrade();
-                                        move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let _ = weak.update(cx, |this, cx| {
-                                                if dock_owner.as_ref().is_some_and(
-                                                    |(source, screen)| {
-                                                        this.owns_surface(*source, screen)
-                                                    },
-                                                ) {
-                                                    this.dock_float(&dock_id, cx);
-                                                }
-                                            });
-                                        }
-                                    }),
+                    .child(self.float_button(
+                        (
+                            format!("float-dock-{id}"),
+                            "Dock this floating group",
+                            IconName::PanelsTopLeft,
+                        ),
+                        float_owner.clone(),
+                        move |this, _, cx| this.dock_float(&dock_id, cx),
+                        cx,
+                    ))
+                    .children(can_minimize.then(|| {
+                        self.float_button(
+                            (
+                                format!("float-minimize-{id}"),
+                                "Minimize this floating group",
+                                IconName::Minus,
                             ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("float-maximize-{id}")))
-                            .flex_none()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "float-maximize-button-{id}"
-                                )))
-                                .focus_ring(focus_visible(cx))
-                                .accessibility_label("Maximize this floating group")
-                                .tooltip("Maximize this floating group")
-                                .icon(Icon::new(IconName::Maximize))
-                                .ghost()
-                                .compact()
-                                .small()
-                                .on_click({
-                                    let weak = cx.entity().downgrade();
-                                    move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let _ = weak.update(cx, |this, cx| {
-                                            if maximize_owner.as_ref().is_some_and(
-                                                |(source, screen)| {
-                                                    this.owns_surface(*source, screen)
-                                                },
-                                            ) {
-                                                this.maximize_float(&maximize_id, window, cx);
-                                            }
-                                        });
-                                    }
-                                }),
-                            ),
-                    ),
+                            float_owner.clone(),
+                            move |this, window, cx| this.minimize_float(&minimize_id, window, cx),
+                            cx,
+                        )
+                    }))
+                    .child(self.float_button(
+                        (
+                            format!("float-maximize-{id}"),
+                            "Maximize this floating group (or double-click its header)",
+                            IconName::Maximize,
+                        ),
+                        float_owner.clone(),
+                        move |this, window, cx| this.maximize_float(&maximize_id, window, cx),
+                        cx,
+                    )),
             )
             .child(div().flex_1().min_h_0().min_w_0().child(self.render_node(
                 &entry.root,
@@ -7790,6 +7791,7 @@ impl Render for Workspace {
             set_focus_visible(false, cx);
         }
         self.sample_screen_motion(window, cx);
+        self.sample_group_motion(window, cx);
         self.expire_screen_drag(cx);
         self.watch_agent_starts(window, cx);
         self.settle_web_keyboard(window, cx);
@@ -7962,7 +7964,10 @@ impl Render for Workspace {
                 this.user_acted();
                 this.user_writes(event);
             }))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.user_acted()))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.user_acted();
+                this.forget_click(event);
+            }))
             .id("workspace-root")
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
@@ -8206,6 +8211,9 @@ impl Render for Workspace {
                                 .h_full(),
                         ),
                     );
+                    main_content = main_content
+                        .children(self.render_shelf(cx))
+                        .children(self.render_group_motion());
                 }
             } else {
                 let waits = !self.waits_for_nothing();
@@ -8490,16 +8498,19 @@ fn job_outcome(screen: &splitty_client_core::workspace::ScreenState, pane: &str)
         None => state.to_owned(),
     })
 }
-fn resized_pair(sizes: &[f64], index: usize, delta: f64) -> Option<Vec<f64>> {
+/// The sizes after divider `index` has moved by `share` of the split's length.
+fn resized_pair(sizes: &[f64], index: usize, share: f64) -> Option<Vec<f64>> {
     if index + 1 >= sizes.len()
-        || !delta.is_finite()
+        || !share.is_finite()
         || sizes.iter().any(|n| !n.is_finite() || *n <= 0.)
     {
         return None;
     }
+    // Beside a group put aside, the sizes in sight are not the whole.
+    let length: f64 = sizes.iter().sum();
     let total = sizes[index] + sizes[index + 1];
-    let minimum = (total * 0.1).min(0.05);
-    let left = (sizes[index] + delta).clamp(minimum, total - minimum);
+    let minimum = (total * 0.1).min(0.05 * length);
+    let left = (sizes[index] + share * length).clamp(minimum, total - minimum);
     let mut next = sizes.to_vec();
     next[index] = left;
     next[index + 1] = total - left;
@@ -9094,6 +9105,9 @@ mod tests {
         assert!((result.iter().sum::<f64>() - 1.).abs() < 1e-9);
         let edge = resized_pair(&[0.5, 0.5], 0, 10.).unwrap();
         assert_eq!(edge, vec![0.95, 0.050000000000000044]);
+        // With a third group put aside, a tenth of the length is as far.
+        let beside = resized_pair(&[0.2, 0.5], 0, 0.1).unwrap();
+        assert!((beside[0] - 0.27).abs() < 1e-9 && (beside[1] - 0.43).abs() < 1e-9);
         assert!(resized_pair(&[0.5, 0.5], 1, 0.).is_none());
         assert!(resized_pair(&[0.5, 0.5], 0, f64::NAN).is_none());
     }

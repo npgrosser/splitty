@@ -501,14 +501,22 @@ revokes host demand and joins every retained host, local and API stream before
 closing the owned service; published cleanup failures remain final failures.
 Each `ScreenModel` keeps
 its canonical `Arc<ScreenState>`, local tab/focus choices, an optional maximized
-canonical slot ID and pane/session routes. Maximization borrows that slot, from
-either tiled or floating roots, as the sole presentation root; it sends no
-layout operation and maintains no second tree. Otherwise the projection borrows
-the tiled root and all canonical floating entries. Selection, focus, cycling
-and visible-size admission share that traversal.
+canonical slot ID, the groups put aside and pane/session routes. Maximization
+(`workspace/maximize.rs`) borrows its slot, from either tiled or floating roots,
+as the sole presentation root; it sends no layout operation and maintains no
+second tree. Groups put aside (`workspace/minimize.rs`) are slot IDs with their tabs, by
+which one is found again when `arrange_panes` renames the groups. While there are
+any, the model keeps a copy of the tiled root and the floating entries without
+them, made anew with every state; splits keep their IDs in it, and
+`with_hidden_sizes` completes the sizes of a split before they are sent. Everything
+that presents the layout reads that copy through `presentation_root` and
+`presented_floats`, and operations name IDs of the canonical one. Otherwise the
+projection borrows the tiled root and all canonical floating entries. Selection,
+focus, cycling and visible-size admission share that traversal; selecting a tab of
+a group put aside takes it out of them.
 An admitted split or cross-group pane move restores the full root, while a new tab
 or reorder in the same group and a Screen switch preserve the local choice. Snapshot reconciliation
-clears a removed slot and focuses a visible survivor. The close plan still reads
+clears a removed slot, or one with nothing left beside it, and focuses a visible survivor. The close plan still reads
 the complete canonical Screen, including hidden groups.
 The GPUI view keeps one terminal entity registry across all Screens and renders
 the shown Screen's presentation slots and splits directly, without a second docking
@@ -676,7 +684,7 @@ is tested for platform differences in line/pixel deltas and gesture phases.
 
 Group chrome captures the displayed slot and its selected pane/session instead
 of routing pointer actions through the globally focused group. Before a control
-submits its existing tab, split, float or maximize command, it rechecks the
+submits its existing tab, split, float, minimize or maximize command, it rechecks the
 connection, Screen, pane/session and current slot selection. This presentation
 boundary lives in `workspace/chrome.rs`; keyboard commands retain their focused
 context. The toolkit supplies actual icon assets and button interaction states,

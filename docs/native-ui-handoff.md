@@ -279,8 +279,18 @@ group drag (`layout-arrange-v1`) and the group transfer
 ## Tab groups
 
 The empty area of a tiled group's tab bar, right of its tabs and new-tab
-actions, drags the whole group (`render_group_grip` in `workspace.rs`); the
-area takes no clicks. The drop targets are a single tab's (`Dragged` in
+actions, drags the whole group (`render_group_grip` in `workspace.rs`). A
+double click there or on a tab maximizes the group (`workspace/maximize.rs`,
+MMG-1 and MMG-2 in `openspec/open-decisions.md`). What the first click of a row
+hit is kept (`header_click`), because it can bring something else under the
+pointer; the clicks after it count for that place. The
+bar of a maximized group is dyed and leads with the button that brings the layout
+back (`maximize/look.rs`), the same in the drawing of a Screen that slides out. A
+minimized group leaves the layout (`workspace/minimize.rs` here and in
+`splitty-client-core`, MMG-3 to MMG-5) and waits on the shelf under it, which is
+outside the sliding layer: between two Screens of which only one has a shelf, the
+layout area changes its size and the slide is left out. `group_motion.rs` draws
+the outline between the places of a group. The drop targets are a single tab's (`Dragged` in
 `workspace.rs`); `workspace/group_move.rs` in client-core turns a drop into
 one `arrange_panes` of the root layout the window shows, each group's shown
 tab as its active one (TGD-1 to TGD-5 in `openspec/open-decisions.md`).

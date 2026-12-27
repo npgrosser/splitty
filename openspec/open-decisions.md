@@ -728,3 +728,13 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-26, hosts-return-after-crash HRC-1 (provisional, tbd). After a loss of the application the hosts that it had open are connected again without a question, also without "Reconnect at start". The alternative is a notice that offers it.
 
 - 2026-12-26, hosts-return-after-crash HRC-2 (provisional, tbd). After the end of the machine, or of WSL together with the application, they do not return by themselves. The alternative is to keep on disk which hosts are open, which would also bring them back days later.
+
+- 2026-12-28, maximize-and-minimize-groups MMG-1 (provisional, tbd). A double click on a tab maximizes its group, as one beside the tabs does. The alternative is to show the tab without the others of its group, which gives the terminal no more room and makes two views that look almost the same.
+
+- 2026-12-27, maximize-and-minimize-groups MMG-2 (provisional, tbd). `pane.maximize` keeps its key, under the name "Maximize Group"; `pane.minimize` and `pane.restore-minimized` have no key by default. The alternative is a key for them too.
+
+- 2026-12-27, maximize-and-minimize-groups MMG-3 (provisional, tbd). Groups put aside belong to the window, as a maximized group does (NN-1). They are back in the layout after a restart of the application. Another window that takes the Screen over shows it as it was, with them aside. The alternative is a mark in the server's layout, which hosts of an earlier version would lack.
+
+- 2026-12-27, maximize-and-minimize-groups MMG-4 (provisional, tbd). Groups put aside wait in one row under the layout. The alternative is to collapse a group in place, to a strip or its tab bar, without room to say who waits in a narrow column.
+
+- 2026-12-27, maximize-and-minimize-groups MMG-5 (provisional, tbd). The setting for the maximize button shows or hides the minimize button too. The alternative is a setting of its own.

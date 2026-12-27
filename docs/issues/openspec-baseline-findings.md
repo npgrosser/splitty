@@ -475,6 +475,11 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **A second move can go out before the first one is confirmed** (2026-12-27, `maximize-and-minimize-groups`, read
+  in the code). Choosing a tab clears `pending_move` (`select_tab` in `crates/splitty-client-core/src/workspace.rs`),
+  which also holds back the next move. Until the answer the window shows a new group under an ID of its own, so a move
+  into that group is rejected by the service, with a message. Cancel only the focus there, as maximizing and minimizing
+  do (`cancel_move_focus`), and check that no move waits for ever when the answer shows another layout.
 - **The first words of a conversation can become a draft that nobody finds again** (found on 2026-12-25 during
   `calm-remote-reconnect`). A new conversation has a name before its host has a record of it. If its connection
   is lost then and the terminal shows another conversation after the return, what was typed for the first one
@@ -844,6 +849,12 @@ that area touches them.
   alone and two of the crate's whole suite passed. Not investigated.
 - Seen on 2026-12-25 under heavy load: `a_page_asks_a_server_that_does_not_answer_again` (`splitty-gpui`, view tests).
   It compares with the real time, so it fails when a draw takes longer than the wait of a second that it expects.
+- Seen on 2026-12-27 on a machine with a load of 50 on its processors: three view tests of the pictures in a viewer pane
+  (`workspace::viewer::pictures::tests`, `splitty-gpui`), which compare with the real time as well, and
+  `ports_slow_start_keeps_terminal_host_writes_and_passive_reads_responsive` (`splitty-client-core`, "Ports worker
+  deadline"). Three runs of them alone passed. A day later, under the same load,
+  `pending_failed_hub_read_does_not_block_settings_or_terminal_output` (`splitty-client-core`) ran out of the five
+  seconds that it gives a shell; four runs alone took two to three.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three

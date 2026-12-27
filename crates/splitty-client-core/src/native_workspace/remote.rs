@@ -763,6 +763,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::MoveGroup { .. }
                 | CommandKind::PlaceTab { .. }
                 | CommandKind::SetMaximized { .. }
+                | CommandKind::Minimize { .. }
                 | CommandKind::ReadViewer { .. }
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }

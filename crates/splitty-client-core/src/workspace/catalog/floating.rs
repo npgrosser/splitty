@@ -210,8 +210,10 @@ impl SourceWorkspace {
     ) -> io::Result<bool> {
         self.validate_float(&target)?;
         let current = self.snapshot().expect("validated Screen");
-        let root_slot =
-            first_slot(&current.root).ok_or_else(|| invalid("No tiled slot to dock into"))?;
+        // A group in sight, where there is one.
+        let open = self.shown().and_then(ScreenModel::open_root);
+        let root_slot = first_slot(open.unwrap_or(&current.root))
+            .ok_or_else(|| invalid("No tiled slot to dock into"))?;
         let panes = entry(current, &target.id)
             .expect("validated float")
             .root

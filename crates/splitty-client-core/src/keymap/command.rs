@@ -68,7 +68,12 @@ pub enum Command {
     SplitRight,
     SplitDown,
     FocusPane(Direction),
+    /// See the focused tab group alone, or the whole layout again.
     MaximizePane,
+    /// Put the focused tab group aside.
+    MinimizeGroup,
+    /// Have the group back that was put aside last.
+    RestoreMinimized,
     FloatPane,
     ArrangePanes,
     ToggleScratchpad,
@@ -140,6 +145,8 @@ impl Command {
         all.extend(DIRECTIONS.map(FocusPane));
         all.extend([
             MaximizePane,
+            MinimizeGroup,
+            RestoreMinimized,
             FloatPane,
             ArrangePanes,
             ToggleScratchpad,
@@ -213,6 +220,8 @@ impl Command {
             SplitRight => "pane.split-right",
             SplitDown => "pane.split-down",
             MaximizePane => "pane.maximize",
+            MinimizeGroup => "pane.minimize",
+            RestoreMinimized => "pane.restore-minimized",
             FloatPane => "pane.float",
             ArrangePanes => "pane.arrange",
             ToggleScratchpad => "pane.scratchpad",
@@ -290,7 +299,9 @@ impl Command {
             MoveTabToScreen => "Move Tab to Screen…",
             SplitRight => "Split Right",
             SplitDown => "Split Down",
-            MaximizePane => "Maximize Pane",
+            MaximizePane => "Maximize Group",
+            MinimizeGroup => "Minimize Group",
+            RestoreMinimized => "Restore Minimized Group",
             FloatPane => "Float or Dock Pane",
             ArrangePanes => "Arrange Panes",
             ToggleScratchpad => "Toggle Scratchpad",
@@ -342,8 +353,10 @@ impl Command {
             | MoveScreenGroupToNextWindow => Category::Screens,
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
             | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
-            SplitRight | SplitDown | FocusPane(_) | MaximizePane | FloatPane | ArrangePanes
-            | ToggleScratchpad | ToggleAgentChat => Category::Panes,
+            SplitRight | SplitDown | FocusPane(_) | MaximizePane | MinimizeGroup
+            | RestoreMinimized | FloatPane | ArrangePanes | ToggleScratchpad | ToggleAgentChat => {
+                Category::Panes
+            }
             Find
             | Copy
             | Paste
@@ -396,6 +409,8 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | MoveScreenGroupToNextWindow
         | CloseWindow
         | CloseOtherTabs
+        | MinimizeGroup
+        | RestoreMinimized
         | CopyWorkingDirectory
         | OpenSelectionInViewer
         | ConnectHost => Vec::new(),

@@ -12,14 +12,6 @@ pub(super) fn compact_group_actions(width: Option<Pixels>, window_scale: f32) ->
     width.is_none_or(|width| f32::from(width) < 400. * window_scale)
 }
 
-pub(super) fn maximized_chrome_copy(compact: bool) -> (&'static str, &'static str) {
-    if compact {
-        ("Maximized", "Restore")
-    } else {
-        ("Group maximized", "Restore layout")
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct GroupTarget {
     slot: String,
@@ -89,6 +81,7 @@ pub(super) enum GroupCommand {
     Scratchpad,
     Split(Axis),
     Float,
+    Minimize,
     Maximize,
 }
 
@@ -153,28 +146,14 @@ impl Workspace {
                     cx,
                 );
             }
+            GroupCommand::Minimize => {
+                let (slot, pane) = (target.slot.as_str(), target.pane.pane_id.as_str());
+                self.minimize_group(slot, pane, window, cx);
+                return;
+            }
             GroupCommand::Maximize => {
-                let restoring = model.maximized_slot_id() == Some(target.slot.as_str());
-                let (slot, pane) = if restoring {
-                    (None, None)
-                } else {
-                    (Some(target.slot.clone()), Some(target.pane.pane_id.clone()))
-                };
-                match self.commands.try_send(WorkerCommand::new(
-                    target.pane.source_token(),
-                    Command::SetMaximized {
-                        screen: target.pane.screen_id.clone(),
-                        connection: target.pane.connection_id,
-                        slot,
-                        pane,
-                    },
-                )) {
-                    Ok(()) => {}
-                    Err(error) => {
-                        self.status = format!("Action not sent: {error}");
-                        cx.notify();
-                    }
-                }
+                self.toggle_maximized(&target.slot, window, cx);
+                return;
             }
         }
         self.focus_current(window, cx);
@@ -189,7 +168,8 @@ impl Workspace {
         focus_ring: bool,
     ) -> AnyElement {
         let selector = id.clone();
-        Button::new(SharedString::from(id))
+        let id = SharedString::from(id);
+        Button::new(id.clone())
             .debug_selector(move || selector.clone())
             .accessibility_label(label)
             .tooltip(label)
@@ -199,11 +179,16 @@ impl Workspace {
             .xsmall()
             .focus_ring(focus_ring)
             .disabled(disabled)
-            .on_click(move |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| match &target {
-                    Some(target) => this.group_command(target, action.clone(), window, cx),
-                    None => {
-                        this.misses_host(cx);
+            .on_click(move |event, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if !this.click_button(&id, event.click_count()) {
+                        return;
+                    }
+                    match &target {
+                        Some(target) => this.group_command(target, action.clone(), window, cx),
+                        None => {
+                            this.misses_host(cx);
+                        }
                     }
                 });
             })
@@ -359,9 +344,14 @@ impl Workspace {
             self.selected_model()
                 .is_some_and(|model| model.can_float_pane(&target.pane))
         });
-        let maximized = self
-            .selected_model()
-            .is_some_and(|model| model.maximized_slot_id() == Some(slot));
+        let can_maximize = self.tab_prefs.show_maximize
+            && self.selected_model().is_some_and(|model| {
+                model.maximized_slot_id().is_none() && model.can_maximize(slot)
+            });
+        let can_minimize = self.tab_prefs.show_maximize
+            && self
+                .selected_model()
+                .is_some_and(|model| model.can_minimize(slot));
         let tiled = surface == Surface::Tiled;
         let compact = compact_group_actions(
             self.current_layout_key(slot)
@@ -370,30 +360,22 @@ impl Workspace {
             self.appearance.zoom.window_scale(),
         );
         // Like the web client, group actions show while the pointer is over
-        // their tab bar; a maximized group keeps its restore control visible.
+        // their tab bar. Without a gap they leave the tabs their room.
         let mut actions = div()
             .id(SharedString::from(format!("group-actions-{slot}")))
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
             .px_1()
-            .when(!maximized, |actions| {
-                actions
-                    .opacity(0.)
-                    .group_hover(screen_motion::TAB_BAR_GROUP, |style| style.opacity(1.))
-            });
+            .opacity(0.)
+            .group_hover(screen_motion::TAB_BAR_GROUP, |style| style.opacity(1.));
         if tiled {
             if compact {
                 let menu_target = target.clone();
                 actions = actions.child(
                     Button::new(SharedString::from(format!("group-more-{slot}")))
                         .accessibility_label("More group actions")
-                        .tooltip(if maximized {
-                            "Split or float this group"
-                        } else {
-                            "Split, float or maximize this group"
-                        })
+                        .tooltip("More group actions")
                         .icon(Icon::new(IconName::Ellipsis))
                         .ghost()
                         .compact()
@@ -437,6 +419,13 @@ impl Workspace {
                                     GroupCommand::Float,
                                 ),
                                 (
+                                    "minimize",
+                                    "Minimize Group",
+                                    IconName::Minus,
+                                    true,
+                                    GroupCommand::Minimize,
+                                ),
+                                (
                                     "maximize",
                                     "Maximize Group",
                                     IconName::Maximize,
@@ -447,9 +436,8 @@ impl Workspace {
                                 let shown = match command {
                                     GroupCommand::Split(_) => this.tab_prefs.show_split,
                                     GroupCommand::Float => this.tab_prefs.show_float,
-                                    GroupCommand::Maximize => {
-                                        !maximized && this.tab_prefs.show_maximize
-                                    }
+                                    GroupCommand::Minimize => can_minimize,
+                                    GroupCommand::Maximize => can_maximize,
                                     _ => true,
                                 };
                                 if !shown {
@@ -523,12 +511,26 @@ impl Workspace {
                         focus_visible(cx),
                     ));
                 }
-                if !maximized && self.tab_prefs.show_maximize {
+                if can_minimize {
+                    actions = actions.child(Self::group_button(
+                        cx.entity().downgrade(),
+                        (
+                            format!("group-minimize-{slot}"),
+                            "Minimize this group",
+                            IconName::Minus,
+                        ),
+                        disabled,
+                        target.clone(),
+                        GroupCommand::Minimize,
+                        focus_visible(cx),
+                    ));
+                }
+                if can_maximize {
                     actions = actions.child(Self::group_button(
                         cx.entity().downgrade(),
                         (
                             format!("group-maximize-{slot}"),
-                            "Maximize this group",
+                            "Maximize this group (or double-click the tab bar)",
                             IconName::Maximize,
                         ),
                         disabled,
@@ -538,47 +540,6 @@ impl Workspace {
                     ));
                 }
             }
-            if maximized {
-                let restore_target = target.clone();
-                let weak = cx.entity().downgrade();
-                let (state_text, restore_label) = maximized_chrome_copy(compact);
-                actions = actions
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("group-maximized-state-{slot}")))
-                            .debug_selector(|| "group-maximized-state".into())
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(state_text),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("group-restore-{slot}")))
-                            .debug_selector(|| "group-restore-button".into())
-                            .label(restore_label)
-                            .accessibility_label("Restore layout")
-                            .tooltip("Restore layout")
-                            .icon(Icon::new(IconName::Minimize))
-                            .outline()
-                            .compact()
-                            .xsmall()
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| match &restore_target {
-                                    Some(target) => this.group_command(
-                                        target,
-                                        GroupCommand::Maximize,
-                                        window,
-                                        cx,
-                                    ),
-                                    None => {
-                                        this.misses_host(cx);
-                                    }
-                                });
-                            }),
-                    );
-            }
         }
         actions.into_any_element()
     }
@@ -586,7 +547,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_group_actions, maximized_chrome_copy, selected_slot_matches};
+    use super::{compact_group_actions, selected_slot_matches};
     use gpui_kit::px;
     use splitty_client_core::workspace::LayoutNode;
 
@@ -610,20 +571,11 @@ mod tests {
         assert!(compact_group_actions(Some(px(500.)), 1.5));
         assert!(!compact_group_actions(Some(px(800.)), 1.5));
     }
-
-    #[test]
-    fn maximized_copy_keeps_the_action_visible_in_compact_chrome() {
-        assert_eq!(maximized_chrome_copy(true), ("Maximized", "Restore"));
-        assert_eq!(
-            maximized_chrome_copy(false),
-            ("Group maximized", "Restore layout")
-        );
-    }
 }
 
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) mod view_tests {
-    use super::{Command, Destination, GroupTarget, Workspace};
+    use super::{Command, Destination, GroupTarget, MaximizeTarget, Workspace};
     use gpui_kit::{
         px, size, AppContext, Context, Entity, Modifiers, MouseButton, MouseDownEvent,
         MouseUpEvent, TestAppContext, VisualTestContext, Window,
@@ -964,7 +916,7 @@ pub(super) mod view_tests {
     }
 
     #[test]
-    fn maximized_group_shows_labeled_restore_and_restores_canonical_slots() {
+    fn a_maximized_group_keeps_its_way_back_in_a_narrow_window() {
         with_view(|window, view| {
             let owner = Uuid::new_v4();
             let mut model = WindowWorkspace::new(owner);
@@ -1003,16 +955,17 @@ pub(super) mod view_tests {
             window.update(|window, cx| {
                 view.update(cx, |workspace, cx| {
                     let model = workspace.model.as_mut().unwrap();
-                    assert!(model
-                        .source_mut(source.source_id())
-                        .unwrap()
-                        .set_maximized_slot(Some("left"), Some("p0")));
+                    let group = MaximizeTarget {
+                        slot: "left".into(),
+                        pane: "p0".into(),
+                    };
+                    let mut source = model.source_mut(source.source_id()).unwrap();
+                    assert!(source.set_maximized(Some(&group)));
                     cx.notify();
                 });
                 window.draw(cx).clear(cx);
                 window.draw(cx).clear(cx);
             });
-            assert!(window.debug_bounds("group-maximized-state").is_some());
             let restore = window
                 .debug_bounds("group-restore-button")
                 .expect("visible compact restore control");
@@ -1050,24 +1003,18 @@ pub(super) mod view_tests {
             };
             assert!(matches!(
                 sent.kind(),
-                Command::SetMaximized {
-                    slot: None,
-                    pane: None,
-                    ..
-                }
+                Command::SetMaximized { target: None, .. }
             ));
             window.update(|window, cx| {
                 view.update(cx, |workspace, cx| {
                     let model = workspace.model.as_mut().unwrap();
-                    assert!(model
-                        .source_mut(source.source_id())
-                        .unwrap()
-                        .set_maximized_slot(None, None));
+                    let mut source = model.source_mut(source.source_id()).unwrap();
+                    assert!(source.set_maximized(None));
                     cx.notify();
                 });
                 window.draw(cx).clear(cx);
             });
-            assert!(window.debug_bounds("group-maximized-state").is_none());
+            assert!(window.debug_bounds("group-restore-button").is_none());
             window.update(|_, cx| {
                 let workspace = view.read(cx);
                 let source = workspace.model.as_ref().unwrap().local_source();

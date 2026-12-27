@@ -16,11 +16,15 @@ tests beside them, locally or on remote machines.
 2. Split with **Mod+D** and **Mod+Shift+D**, open a tab with **Mod+T** and a
    screen with **Ctrl+Shift+Space**. **Ctrl+Tab** goes to the next screen,
    **Mod+1** to **Mod+9** to a screen by number.
-3. For a remote screen, open **Hosts** at the bottom of the drawer (or
+3. Double-click a tab, or the empty part of a tab bar, to see that group alone;
+   the next double click brings the layout back. **Mod+M** does the same. The
+   minus button in a tab bar puts a group aside: its programs run on, and it
+   waits in a row under the layout until you click it there.
+4. For a remote screen, open **Hosts** at the bottom of the drawer (or
    **Connect to Host…** in the command palette), pick a host and choose
    **New Screen**. Connect to a new host once with plain `ssh` first to accept
    its key.
-4. **Mod+Shift+P** opens the command palette with every command, and
+5. **Mod+Shift+P** opens the command palette with every command, and
    **Ctrl+,** (macOS: **Cmd+,**) the settings.
 
 `Mod` is Cmd on macOS and Alt on Linux and Windows. Every command, its key

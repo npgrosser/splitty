@@ -1441,7 +1441,7 @@ fn solid(color: Hsla, under: u32) -> u32 {
 }
 
 /// `amount` of the way from `from` to `to`, per channel.
-fn mix(from: u32, to: u32, amount: f32) -> u32 {
+pub(crate) fn mix(from: u32, to: u32, amount: f32) -> u32 {
     let mut packed = 0;
     for shift in [16, 8, 0] {
         let a = ((from >> shift) & 255) as f32;

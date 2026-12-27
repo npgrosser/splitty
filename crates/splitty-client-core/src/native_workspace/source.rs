@@ -414,6 +414,7 @@ impl SourceRuntime {
                 | CommandKind::CycleTab { .. }
                 | CommandKind::CycleTabInSlot { .. }
                 | CommandKind::SetMaximized { .. }
+                | CommandKind::Minimize { .. }
                 | CommandKind::MovePane { .. }
                 | CommandKind::MoveGroup { .. }
                 | CommandKind::PlaceTab { .. }
@@ -1167,12 +1168,25 @@ impl SourceRuntime {
             CommandKind::SetMaximized {
                 screen,
                 connection,
+                target,
+            } => {
+                if model.connection_id() == connection
+                    && model.shown_screen_id() == Some(screen.as_str())
+                    && model.set_maximized(target.as_ref())
+                {
+                    out.changed = true;
+                }
+                Ok(())
+            }
+            CommandKind::Minimize {
+                screen,
+                connection,
                 slot,
                 pane,
             } => {
                 if model.connection_id() == connection
                     && model.shown_screen_id() == Some(screen.as_str())
-                    && model.set_maximized_slot(slot.as_deref(), pane.as_deref())
+                    && model.minimize(&slot, &pane)
                 {
                     out.changed = true;
                 }
@@ -2243,6 +2257,7 @@ fn attach_order(model: &SourceWorkspace, mut sessions: Vec<String>) -> Vec<Strin
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
+    use crate::workspace::MaximizeTarget;
 
     #[test]
     fn terminals_in_sight_are_attached_first() {
@@ -4437,8 +4452,10 @@ mod tests {
                     CommandKind::SetMaximized {
                         screen: initial.screen_id.clone(),
                         connection,
-                        slot: Some(beside_slot),
-                        pane: Some(beside.clone()),
+                        target: Some(MaximizeTarget {
+                            slot: beside_slot,
+                            pane: beside.clone(),
+                        }),
                     },
                 ),
             )
@@ -4463,8 +4480,7 @@ mod tests {
                     CommandKind::SetMaximized {
                         screen: initial.screen_id.clone(),
                         connection,
-                        slot: None,
-                        pane: None,
+                        target: None,
                     },
                 ),
             )

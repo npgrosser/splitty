@@ -3915,7 +3915,14 @@ impl Workspace {
                         .flex_col()
                         .h(chrome_rems(pane_height))
                         .overflow_hidden();
+                    let screen_model = window_model
+                        .source(key.source_id())
+                        .and_then(|source| source.screen(key.screen_id()));
                     for group in groups {
+                        let minimized = screen_model.is_some_and(|model| {
+                            let slot = group.first().and_then(|pane| model.slot_for(pane));
+                            slot.is_some_and(|slot| model.is_minimized(slot))
+                        });
                         let stacked = multiple_groups && group.len() > 1;
                         let mut group_view = div().flex().flex_col().flex_none();
                         if stacked {
@@ -4068,6 +4075,7 @@ impl Workspace {
                                 .tooltip(match unread_severity {
                                     Some(severity) => format!("{title}\nUnread {} notification", super::unread::severity_label(severity)),
                                     None if new_document => format!("{title}\n{}", program_status::NEW_DOCUMENT),
+                                    None if minimized => format!("{title}\nMinimized"),
                                     None => title.clone(),
                                 })
                                 .when(cfg!(all(test, feature = "ui-test-support")), |button| {
@@ -4103,7 +4111,7 @@ impl Workspace {
                                                 on_card(self.appearance.secondary)
                                             } else if pane_hovered {
                                                 card_text
-                                            } else if busy {
+                                            } else if busy && !minimized {
                                                 on_card(self.appearance.secondary)
                                             } else {
                                                 on_card(self.appearance.muted)
@@ -4158,6 +4166,14 @@ impl Workspace {
                                                 .text_ellipsis()
                                                 .child(pane_label.to_owned()),
                                         )
+                                        .when(minimized, |view| view.child(
+                                            div()
+                                                .when(cfg!(all(test, feature = "ui-test-support")), |mark| {
+                                                    mark.debug_selector(|| format!("drawer-pane-minimized-{pane_id}"))
+                                                })
+                                                .flex_none()
+                                                .child(Icon::new(IconName::Minus).size(chrome_rems(PANE_DOC_ICON)))
+                                        ))
                                         .when_some(unread_severity.or(new_document.then_some(Severity::Info)), |view, severity| view.child(
                                             div()
                                                 .id(SharedString::from(format!("drawer-pane-unread-{key}-{pane_id}")))

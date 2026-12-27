@@ -283,15 +283,12 @@ impl Workspace {
             })
         });
         let cell = self.arrange_cell(horizontal);
-        let share = extent.map_or(STEP_SHARE, |extent| arrange_step(extent, cell));
-        let total: f64 = sizes.iter().sum();
-        let delta = share
-            * total
+        let share = extent.map_or(STEP_SHARE, |extent| arrange_step(extent, cell))
             * match direction {
                 Direction::Right | Direction::Down => 1.,
                 Direction::Left | Direction::Up => -1.,
             };
-        let next = resized_pair(sizes, edge.index, delta)?;
+        let next = resized_pair(sizes, edge.index, share)?;
         // At the minimum size the press changes nothing and sends nothing.
         (next.as_slice() != sizes).then(|| (model.source_token(), node, current.to_vec(), next))
     }

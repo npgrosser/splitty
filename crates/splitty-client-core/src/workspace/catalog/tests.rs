@@ -219,6 +219,13 @@ fn split_snapshot(screen: &str, revision: u64, left: &[&str], right: &[&str]) ->
     }})
 }
 
+fn alone(slot: &str, pane: &str) -> MaximizeTarget {
+    MaximizeTarget {
+        slot: slot.into(),
+        pane: pane.into(),
+    }
+}
+
 #[test]
 fn maximized_group_borrows_canonical_slot_and_survives_tabs_and_screen_switches() {
     let mut workspace = model(&["a", "b"]);
@@ -238,7 +245,7 @@ fn maximized_group_borrows_canonical_slot_and_survives_tabs_and_screen_switches(
     );
     assert_eq!(workspace.displayed_panes(), vec!["a1"]);
     assert!(
-        !workspace.set_maximized_slot(Some("right-a"), Some("a1")),
+        !workspace.set_maximized(Some(&alone("right-a", "a1"))),
         "stale slot/pane pair cannot redirect maximize"
     );
     assert_eq!(workspace.maximized_slot_id(), Some("left-a"));
@@ -267,6 +274,217 @@ fn maximized_group_borrows_canonical_slot_and_survives_tabs_and_screen_switches(
         "explicit outside focus restores"
     );
     assert_eq!(workspace.focused_pane(), Some("a3"));
+}
+
+#[test]
+fn a_view_that_hides_nothing_does_not_begin_and_ends_by_itself() {
+    let mut workspace = model(&["a"]);
+    let connection = workspace.connection_id();
+    workspace
+        .apply_snapshot(connection, &snapshot("a", &["p", "q"]))
+        .unwrap();
+    assert!(!workspace.can_maximize("slot-a"));
+    assert!(!workspace.set_maximized(Some(&alone("slot-a", "p"))));
+    // A group that is the last one left has nothing beside it any more.
+    workspace
+        .apply_snapshot(connection, &split_snapshot("a", 9, &["p"], &["q"]))
+        .unwrap();
+    assert!(workspace.set_maximized(Some(&alone("left-a", "p"))));
+    let mut last = split_snapshot("a", 10, &["p"], &[]);
+    last["screen"]["root"] = last["screen"]["root"]["children"][0].clone();
+    workspace.apply_snapshot(connection, &last).unwrap();
+    assert_eq!(workspace.maximized_slot_id(), None);
+    assert_eq!(workspace.displayed_panes(), ["p"]);
+    // A floating group fills the window, also over an empty layout.
+    let slot = last["screen"]["root"].clone();
+    last["screen"]["revision"] = 11.into();
+    last["screen"]["root"] = json!({"type":"slot","id":"empty","paneIds":[]});
+    last["screen"]["floating"] = json!([{"id":"float","root":slot,
+        "bounds":{"x":0.1,"y":0.1,"w":0.5,"h":0.5}}]);
+    workspace.apply_snapshot(connection, &last).unwrap();
+    assert!(workspace.set_maximized(Some(&alone("left-a", "p"))));
+    assert!(workspace.presented_floats().is_empty());
+}
+
+fn ids(groups: Vec<&LayoutNode>) -> Vec<&str> {
+    groups.iter().map(|group| group.id().as_str()).collect()
+}
+
+/// Three columns `a`, `b` and `c`, each a group with the tabs given.
+fn columns(revision: u64, tabs: [&[&str]; 3]) -> Value {
+    let mut event = split_snapshot("s", revision, &tabs.concat(), &[]);
+    let slots = ["a", "b", "c"].iter().zip(tabs);
+    event["screen"]["root"] = json!({"type":"split","id":"root","axis":"horizontal",
+        "sizes":[0.2,0.3,0.5],
+        "children":slots.map(|(id, tabs)| json!({"type":"slot","id":id,"paneIds":tabs}))
+            .collect::<Vec<_>>()});
+    event
+}
+
+#[test]
+fn a_minimized_group_leaves_the_layout_and_comes_back_to_its_place() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    workspace
+        .apply_snapshot(connection, &columns(1, [&["a1", "a2"], &["b1"], &["c1"]]))
+        .unwrap();
+    let canonical = serde_json::to_value(&workspace.snapshot().unwrap().root).unwrap();
+    assert!(workspace.focus_pane("b1"));
+    assert!(!workspace.minimize("b", "a1"), "the group has changed");
+    assert!(workspace.minimize("b", "b1"));
+    assert_eq!(workspace.displayed_panes(), ["a1", "c1"]);
+    assert_eq!(workspace.focused_pane(), Some("c1"), "the group after it");
+    assert!(
+        matches!(workspace.presentation_root(), Some(LayoutNode::Split { sizes, .. })
+        if sizes == &[0.2, 0.5])
+    );
+    assert!(workspace.minimize("a", "a1"));
+    let screen = workspace.shown().unwrap();
+    assert_eq!(ids(screen.minimized_groups()), ["b", "a"]);
+    assert_eq!(ids(screen.open_groups()), ["c"]);
+    assert_eq!(
+        serde_json::to_value(&workspace.snapshot().unwrap().root).unwrap(),
+        canonical,
+        "the service's layout has not changed"
+    );
+    // The last one stays in sight.
+    assert!(!workspace.can_minimize("c") && !workspace.minimize("c", "c1"));
+    // Going to one of its tabs brings a group back, with that tab.
+    assert!(workspace.focus_pane("a2"));
+    assert!(!workspace.is_minimized("a") && workspace.is_minimized("b"));
+    assert_eq!(workspace.displayed_panes(), ["a2", "c1"]);
+    workspace.select_tab("b1");
+    assert_eq!(workspace.displayed_panes(), ["a2", "b1", "c1"]);
+    assert_eq!(
+        serde_json::to_value(workspace.presentation_root().unwrap()).unwrap(),
+        canonical
+    );
+}
+
+#[test]
+fn a_minimized_group_follows_the_service_and_replaces_the_last_one_in_sight() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    let show = |workspace: &mut SourceWorkspace, event: Value| {
+        workspace.apply_snapshot(connection, &event).unwrap();
+    };
+    show(
+        &mut workspace,
+        columns(1, [&["a1"], &["b1", "b2"], &["c1"]]),
+    );
+    assert!(workspace.minimize("b", "b1"));
+    // A rearrangement gives every group a new ID.
+    let mut renamed = columns(2, [&["c1"], &["a1"], &["b1", "b2"]]);
+    for (index, id) in ["x", "y", "z"].iter().enumerate() {
+        renamed["screen"]["root"]["children"][index]["id"] = (*id).into();
+    }
+    show(&mut workspace, renamed);
+    assert_eq!(ids(workspace.shown().unwrap().minimized_groups()), ["z"]);
+    assert_eq!(workspace.displayed_panes(), ["c1", "a1"]);
+    // Its tabs in a group in sight hide nothing of that.
+    show(
+        &mut workspace,
+        columns(3, [&["a1", "b1"], &["b2"], &["c1"]]),
+    );
+    assert_eq!(workspace.displayed_panes(), ["a1", "b2", "c1"]);
+    // A tab that is moved into one leaves the keyboard to what is in sight.
+    assert!(workspace.minimize("b", "b2"));
+    assert!(workspace.focus_pane("c1"));
+    show(
+        &mut workspace,
+        columns(4, [&["a1"], &["b2", "c1"], &["b1"]]),
+    );
+    assert!(workspace.is_minimized("b"));
+    assert_eq!(workspace.focused_pane(), Some("b1"));
+    // The others close: the last one put aside is in sight again.
+    assert!(workspace.minimize("a", "a1"));
+    let mut last = columns(5, [&["a1"], &["b2"], &[]]);
+    let children = last["screen"]["root"]["children"].as_array_mut().unwrap();
+    children.pop();
+    last["screen"]["root"]["sizes"] = json!([0.4, 0.6]);
+    show(&mut workspace, last);
+    assert_eq!(ids(workspace.shown().unwrap().minimized_groups()), ["b"]);
+    assert_eq!(workspace.displayed_panes(), ["a1"]);
+}
+
+#[test]
+fn floating_groups_are_put_aside_and_a_tiled_one_stays_beneath() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    let mut event = split_snapshot("s", 1, &["a"], &["f"]);
+    let float = event["screen"]["root"]["children"][1].clone();
+    event["screen"]["root"] = event["screen"]["root"]["children"][0].clone();
+    event["screen"]["floating"] = json!([{"id":"float","root":float,
+        "bounds":{"x":0.1,"y":0.1,"w":0.5,"h":0.5}}]);
+    workspace.apply_snapshot(connection, &event).unwrap();
+    assert!(!workspace.can_minimize("left-s"), "only a float would stay");
+    assert!(workspace.minimize("right-s", "f"));
+    assert!(workspace.presented_floats().is_empty());
+    assert_eq!(workspace.displayed_panes(), ["a"]);
+    assert!(workspace.focus_pane("f"));
+    assert_eq!(workspace.presented_floats().len(), 1);
+}
+
+#[test]
+fn a_maximized_view_counts_without_the_groups_put_aside() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    workspace
+        .apply_snapshot(connection, &columns(1, [&["a1"], &["b1"], &["c1"]]))
+        .unwrap();
+    assert!(workspace.minimize("a", "a1"));
+    assert!(!workspace.set_maximized(Some(&alone("a", "a1"))));
+    assert!(workspace.set_maximized(Some(&alone("b", "b1"))));
+    assert_eq!(workspace.displayed_panes(), ["b1"]);
+    // Putting the maximized group aside ends the view.
+    assert!(workspace.minimize("b", "b1"));
+    assert_eq!(workspace.maximized_slot_id(), None);
+    assert_eq!(workspace.displayed_panes(), ["c1"]);
+    assert!(!workspace.can_maximize("c"));
+}
+
+/// The next connection shows what the lost one did, as far as it is still
+/// there.
+#[test]
+fn a_view_and_the_groups_put_aside_last_over_a_lost_connection() {
+    let connected = |tabs| {
+        let mut workspace = model(&["s"]);
+        let connection = workspace.connection_id();
+        workspace
+            .apply_snapshot(connection, &columns(1, tabs))
+            .unwrap();
+        workspace
+    };
+    let mut last = connected([&["a1"], &["b1", "b2"], &["c1"]]);
+    assert!(last.minimize("a", "a1"));
+    assert!(last.focus_pane("b2"));
+    assert!(last.toggle_maximize_focused());
+    let mut next = connected([&["a1"], &["b1", "b2"], &["c1"]]);
+    next.follow_choices(&last);
+    assert!(next.is_minimized("a"));
+    assert_eq!(next.maximized_slot_id(), Some("b"));
+    assert_eq!(next.displayed_panes(), ["b2"]);
+    // The group has closed meanwhile.
+    let mut next = connected([&["a1"], &[], &["c1"]]);
+    next.follow_choices(&last);
+    assert_eq!(next.maximized_slot_id(), None);
+    assert_eq!(next.displayed_panes(), ["c1"]);
+}
+
+#[test]
+fn a_divider_moves_between_the_groups_in_sight() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    workspace
+        .apply_snapshot(connection, &columns(1, [&["a1"], &["b1"], &["c1"]]))
+        .unwrap();
+    let sizes = |workspace: &SourceWorkspace, sizes: &[f64]| {
+        let screen = workspace.shown().unwrap();
+        screen.with_hidden_sizes("root", sizes.to_vec())
+    };
+    assert_eq!(sizes(&workspace, &[0.1, 0.4, 0.5]), [0.1, 0.4, 0.5]);
+    assert!(workspace.minimize("b", "b1"));
+    assert_eq!(sizes(&workspace, &[0.4, 0.3]), [0.4, 0.3, 0.3]);
 }
 
 #[test]
@@ -902,6 +1120,18 @@ mod service {
             })
             .await;
         let session_tab = window.model.session_for(&tab_b).unwrap().to_owned();
+        let split = window
+            .model
+            .split(&window.client, &a.pane_id, Axis::Horizontal)
+            .unwrap();
+        window
+            .until(|window| {
+                window
+                    .model
+                    .session_for(&split)
+                    .is_some_and(|session| window.model.session_ready(session))
+            })
+            .await;
         window.model.select_tab(&a.pane_id);
         let original_slot = window.model.focused_slot_id().unwrap().to_owned();
         assert!(window.model.toggle_maximize_focused());
@@ -943,18 +1173,6 @@ mod service {
                 TabStep::Previous
             )
             .unwrap());
-        let split = window
-            .model
-            .split(&window.client, &a.pane_id, Axis::Horizontal)
-            .unwrap();
-        window
-            .until(|window| {
-                window
-                    .model
-                    .session_for(&split)
-                    .is_some_and(|session| window.model.session_ready(session))
-            })
-            .await;
         let target = window
             .model
             .snapshot()
@@ -974,6 +1192,7 @@ mod service {
             .await;
         assert_eq!(window.model.focused_pane(), Some(tab_b.as_str()));
         assert_eq!(window.model.focused_slot_id(), Some(target.as_str()));
+        assert_eq!(window.model.maximized_slot_id(), None);
         assert_eq!(window.model.session_for(&tab_b), Some(session_tab.as_str()));
         window
             .client
