@@ -8,8 +8,10 @@ pub(super) enum Record<'a> {
     Message,
     /// A prompt that a command or skill expands to.
     Prompt(String),
-    /// Name and text of another agent's message.
+    /// Name and text of another session's message.
     From(&'a str, &'a str),
+    /// Name or ID and text of a message of an agent in the same session.
+    FromAgent(&'a str, &'a str),
     Command(String),
     Output(String),
     Hidden,
@@ -67,7 +69,12 @@ pub(super) fn record(entry: &Entry) -> Record<'_> {
                 .and_then(|rest| rest.strip_suffix(&format!("</{tag}>")));
             if let Some((head, body)) = body.and_then(|rest| rest.split_once('>')) {
                 let name = attribute(head, "from-name").or_else(|| attribute(head, "from"));
-                return Record::From(name.unwrap_or("Another agent"), body.trim());
+                let name = name.unwrap_or("Another agent");
+                return if tag == "agent-message" {
+                    Record::FromAgent(name, body.trim())
+                } else {
+                    Record::From(name, body.trim())
+                };
             }
         }
         return Record::Message;
@@ -168,7 +175,7 @@ mod tests {
         let named = peer("<cross-session-message from=\"a1\" from-name=\"lead\">\nCheck <this>\n</cross-session-message>");
         assert_eq!(record(&named), Record::From("lead", "Check <this>"));
         let bare = peer("<agent-message from=\"worker\">done</agent-message>");
-        assert_eq!(record(&bare), Record::From("worker", "done"));
+        assert_eq!(record(&bare), Record::FromAgent("worker", "done"));
         assert_eq!(
             record(&peer("<agent-message from=\"x\">cut off")),
             Record::Message

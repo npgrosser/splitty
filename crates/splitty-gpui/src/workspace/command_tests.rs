@@ -5600,6 +5600,34 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         show(window, &main);
         assert!(window.debug_bounds("agent-context").is_some());
         assert!(window.debug_bounds("agent-keeps-running").is_some());
+        // A message of this subagent leads to it, one of another session nowhere.
+        assert!(window.debug_bounds("agent-sender").is_none());
+        for (id, has_link) in [("gone", false), ("a1", true)] {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let change = |frame: &mut Frame| {
+                        let message =
+                            format!("<agent-message from=\"{id}\">\nDone\n</agent-message>");
+                        frame
+                            .entries
+                            .iter_mut()
+                            .find(|e| e.id == "peer")
+                            .unwrap()
+                            .text = message;
+                    };
+                    p.frame_fixture(change, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                window.debug_bounds("agent-sender").is_some(),
+                has_link,
+                "{id}"
+            );
+        }
+        click(window, "agent-sender");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+        show(window, &main);
         window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
         assert!(inputs(&press(window, &mut receiver, "d r a f t")).is_empty());
 

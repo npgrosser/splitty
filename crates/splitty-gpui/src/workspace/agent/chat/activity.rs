@@ -62,7 +62,7 @@ fn children<'a>(s: &'a Session, sessions: &'a [Session]) -> Vec<(&'a Session, &'
     result
 }
 
-fn name(s: &Session) -> &str {
+pub(super) fn name(s: &Session) -> &str {
     s.agent_name
         .as_deref()
         .or(s.name.as_deref())
@@ -482,7 +482,17 @@ impl Panel {
     }
 
     /// Show the history of a subagent in place of the conversation.
-    fn open_subagent(&mut self, address: Address, cx: &mut Context<Self>) {
+    /// The subagent of this conversation with this ID.
+    pub(super) fn sender(&self, id: &str) -> Option<&Session> {
+        let sessions = self.frame.sessions.iter();
+        let mut agents = sessions.filter(|s| worker::is_subagent(s));
+        agents.find(|s| {
+            s.id.rsplit_once("/subagent/")
+                .is_some_and(|(_, own)| own == id)
+        })
+    }
+
+    pub(super) fn open_subagent(&mut self, address: Address, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }

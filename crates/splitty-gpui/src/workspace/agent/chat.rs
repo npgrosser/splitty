@@ -276,7 +276,7 @@ impl Panel {
             Record::Command(line) => return self.note(e, true, line, cx),
             Record::Output(text) => return self.note(e, false, text, cx),
             Record::Hidden => return column(),
-            Record::Message | Record::Prompt(_) | Record::From(..) => {}
+            Record::Message | Record::Prompt(_) | Record::From(..) | Record::FromAgent(..) => {}
         }
         let mine = prompt(e);
         let peer = e.author.kind == AuthorKind::Peer || e.envelope.is_some();
@@ -285,10 +285,16 @@ impl Panel {
             e.phase,
             Some(Phase::Commentary | Phase::Partial | Phase::Summary)
         );
+        let sender = match record {
+            Record::FromAgent(id, _) => self.sender(id),
+            _ => None,
+        };
         let role = if mine {
             "Prompt"
         } else if let Record::From(name, _) = record {
             name
+        } else if let Record::FromAgent(id, _) = record {
+            sender.map_or(id, activity::name)
         } else if peer {
             "Peer"
         } else if system {
@@ -302,7 +308,7 @@ impl Panel {
         let (source, sent) = self.media.message(e);
         let source = match &record {
             Record::Prompt(line) => line.as_str(),
-            Record::From(_, text) => text,
+            Record::From(_, text) | Record::FromAgent(_, text) => text,
             _ => &source,
         };
         let recorded = self
@@ -376,7 +382,27 @@ impl Panel {
                 )
             })
             .when(peer, |d| {
-                d.child(caption(cx).flex_none().child("· from another session"))
+                let within = matches!(record, Record::FromAgent(..));
+                let whose = match (sender.is_some(), within) {
+                    (true, _) => "· from a subagent",
+                    (_, true) => "· from another agent",
+                    _ => "· from another session",
+                };
+                d.child(caption(cx).flex_none().child(whose))
+            })
+            .when_some(sender.filter(|a| a.can_read), |d, a| {
+                let address = a.address.clone();
+                d.child(
+                    Button::new(SharedString::from(format!("sender-{}", e.id)))
+                        .ghost()
+                        .xsmall()
+                        .label("Open")
+                        .tooltip("Open the history of this subagent")
+                        .debug_selector(|| "agent-sender".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_subagent(address.clone(), cx);
+                        })),
+                )
             })
             .when_some(time, |d, t| d.child(caption(cx).child(clock(t))))
             .when(e.phase == Some(Phase::Summary), |d| {

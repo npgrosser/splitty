@@ -205,6 +205,9 @@ The line above the composer names the model and effort in use. In a new Claude
 conversation they come from Claude's start screen, so the effort is missing
 there if Claude does not name it.
 
+A message of another session names that session. One of a subagent names its
+task, and **Open** beside it shows the history of that subagent.
+
 ## Usage limits
 
 After the tokens in the context stands how much of the subscription's usage
