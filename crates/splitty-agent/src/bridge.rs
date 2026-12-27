@@ -132,6 +132,8 @@ impl Output {
             Arc::make_mut(frame).skills.clear();
         } else if !frame.thumbnails.is_empty() {
             Arc::make_mut(frame).thumbnails.clear();
+        } else if !frame.todos.is_empty() {
+            Arc::make_mut(frame).todos.clear();
         } else if !frame.tool_inputs.is_empty() {
             Arc::make_mut(frame).tool_inputs.clear();
         } else {

@@ -42,7 +42,9 @@ pub use editors::{
     preferred_editor, AppEditor, EditorOutcome, EditorRequest, EditorSettings, EditorUpdate,
     PathKind,
 };
-pub use files::{file_route, quote_path, wsl_file, FileRoute, FileUpdate, StoreItem, WslFile};
+pub use files::{
+    download_dir, file_route, quote_path, wsl_file, FileRoute, FileUpdate, StoreItem, WslFile,
+};
 pub use handoff::{HandoffAction, HandoffState};
 use outbox::{publish, publish_model, publish_routed, publish_to, Outbox};
 pub use presence::{

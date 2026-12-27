@@ -170,6 +170,9 @@ OpenCode ends with its tab too, unless it is connected to a server of its own.
 While a goal that you set with `/goal` is active, **Goal active** stands beside
 **Activity**. A click shows its text, and `/goal clear` ends it.
 
+While something on the task list of Claude Code is open, **Tasks** stands there
+too, with the number of tasks that are done. A click lists them.
+
 Next to the composer the chat shows the tokens in the context of the model.
 Codex also records the size of its window, so there a bar shows how full it is.
 
@@ -195,6 +198,12 @@ A click on a picture opens it over the window. The preview takes the final size
 at once and gets sharp when the picture has arrived. Over SSH it travels
 compressed without loss where that suffices. Opened pictures stay at hand while
 the pane is open.
+
+The bar below an open picture saves it (`Ctrl+S`, `⌘S`) or copies it (`Ctrl+C`,
+`⌘C`). A right-click on a picture in the chat offers the same. It is saved on
+the computer in front of you, also over SSH. From another machine a picture of
+more than 1.4 MB can arrive as a JPEG or, if that is still too large, smaller.
+On Linux Splitty can save pictures but not copy them.
 
 **Model** beside the send button changes model and effort. For a Codex thread
 that its service has loaded, Splitty asks the service, and the change applies

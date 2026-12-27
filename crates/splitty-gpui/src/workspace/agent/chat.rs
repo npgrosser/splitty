@@ -15,6 +15,7 @@ use crate::terminal::{pasted, Pasted, PastedFile};
 use crate::workspace::shell_profiles::agent_color;
 use agentctl_protocol::Activity;
 use gpui_kit::component::input::{InlineTokenClickEvent, Paste};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use records::{record, Record};
 use time::Date;
 
@@ -611,6 +612,8 @@ impl Panel {
         for (index, (t, number, source)) in images.into_iter().enumerate() {
             let (width, height) = picture_size(t.width, t.height, several);
             let expected = source.clone();
+            let offered = self.has_source(&source).then(|| source.clone());
+            let panel = cx.weak_entity();
             let shown = picture::Shown::new(t.clone(), source).after(&self.shown_pictures.borrow());
             self.shown_pictures.borrow_mut().push(shown.clone());
             pictures = pictures.child(
@@ -650,7 +653,20 @@ impl Panel {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_picture(shown.clone(), window, cx)
-                    })),
+                    }))
+                    .map(|image| match offered {
+                        None => image.into_any_element(),
+                        Some(source) => image
+                            .context_menu(move |menu, _, _| {
+                                let (panel, source) = (panel.clone(), source.clone());
+                                crate::workspace::picture::take_menu(menu, move |what, cx| {
+                                    let _ = panel.update(cx, |panel, cx| {
+                                        panel.take_shown(&source, what, cx);
+                                    });
+                                })
+                            })
+                            .into_any_element(),
+                    }),
             );
         }
         pictures
@@ -1533,6 +1549,7 @@ impl Panel {
         );
         area = area
             .children(self.goal_text(s, cx))
+            .children(self.todo_list(s, cx))
             .children(self.limits_details(false, cx))
             .child(self.activity(s, cx));
         if let Some(notice) = &self.settings.notice {

@@ -156,6 +156,16 @@ pub struct Skill {
     pub project: bool,
 }
 
+/// A task on the list that the CLI keeps for its conversation.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Todo {
+    pub subject: String,
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub done: bool,
+}
+
 /// What a terminal reports about the program in it. The owner of the terminal
 /// passes this on. It holds no input and no scrollback.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -259,6 +269,10 @@ pub struct Frame {
     /// The words of an active goal. Absent for legacy hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// The task list of the CLI, while something on it is open. Empty for
+    /// hosts that do not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<Todo>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_background: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

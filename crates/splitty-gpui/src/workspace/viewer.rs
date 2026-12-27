@@ -7,9 +7,10 @@ mod page;
 mod pictures;
 mod running;
 mod syntax;
-use super::picture::{natural, Shows, Viewer};
+use super::picture::{natural, take, take_menu, File, Shows, Take, Taken, Viewer};
 use super::*;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::menu::ContextMenuExt as _;
 pub(super) use page::{allow_pages_through, PagePane};
 use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
 use splitty_client_core::workspace::ViewerSource;
@@ -287,6 +288,11 @@ pub(super) struct OpenPicture {
     viewer: Viewer,
 }
 
+fn whole(image: &Image) -> File {
+    use futures::FutureExt as _;
+    Task::ready(Some(Arc::new(image.bytes.clone()))).shared()
+}
+
 impl Shows for Workspace {
     fn viewer(&mut self) -> Option<&mut Viewer> {
         self.picture.as_mut().map(|open| &mut open.viewer)
@@ -295,6 +301,20 @@ impl Shows for Workspace {
     fn picture_place(&self, _: &App) -> Option<(usize, usize)> {
         let pane = &self.picture.as_ref()?.pane;
         self.viewers.get(pane)?.pictures.place()
+    }
+
+    fn picture_source(&mut self, _: &mut Context<Self>) -> Option<(String, File)> {
+        let open = self.picture.as_ref()?;
+        let name = self.viewers.get(&open.pane)?.pictures.name();
+        Some((name.unwrap_or_else(|| "picture".into()), whole(&open.image)))
+    }
+
+    fn has_picture_source(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    fn picture_taken(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        self.note_taken_picture(taken, cx);
     }
 
     fn turn_picture(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -310,6 +330,26 @@ impl Shows for Workspace {
 }
 
 impl Workspace {
+    /// Saves or copies the picture of a pane without opening it.
+    fn take_viewer_picture(
+        &mut self,
+        pane: &PaneKey,
+        image: &Image,
+        what: Take,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self.viewers.get(pane);
+        let name = entry.and_then(|entry| entry.pictures.name());
+        let name = name.unwrap_or_else(|| "picture".into());
+        let work = take(name, whole(image), what, cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(taken) = work.await {
+                let _ = this.update(cx, |this, cx| this.note_taken_picture(taken, cx));
+            }
+        })
+        .detach();
+    }
+
     fn open_viewer_picture(
         &mut self,
         pane: &PaneKey,
@@ -1034,6 +1074,7 @@ impl Workspace {
                 )
                 .into_any_element(),
                 (Some(Shown::Image(image)), None) => div()
+                    .id(SharedString::from(format!("viewer-pictures-{key}")))
                     .size_full()
                     .p(chrome_rems(12.))
                     .flex()
@@ -1072,6 +1113,17 @@ impl Workspace {
                                 })
                             }),
                     )
+                    .context_menu({
+                        let (key, image, this) = (key.clone(), image.clone(), cx.weak_entity());
+                        move |menu, _, _| {
+                            let (key, image, this) = (key.clone(), image.clone(), this.clone());
+                            take_menu(menu, move |what, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.take_viewer_picture(&key, &image, what, cx);
+                                });
+                            })
+                        }
+                    })
                     .into_any_element(),
                 (Some(Shown::Text(lines)), None) => self.render_source_lines(
                     &key,

@@ -713,6 +713,77 @@ impl Panel {
         })
     }
 
+    fn todos(&self, s: &Session) -> Option<&[Todo]> {
+        let todos = self.frame.todos.as_slice();
+        (!todos.is_empty() && current(s)).then_some(todos)
+    }
+
+    fn todo_toggle(&self, s: &Session, cx: &mut Context<Self>) -> Option<Button> {
+        let todos = self.todos(s)?;
+        let done = todos.iter().filter(|todo| todo.done).count();
+        let icon = if self.todos_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let toggle = Button::new("todos")
+            .ghost()
+            .xsmall()
+            .debug_selector(|| "agent-todos".into())
+            .icon(Icon::new(icon))
+            .label(format!("Tasks {done}/{}", todos.len()))
+            .tooltip("The task list that the agent keeps. Click to read it")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.todos_open = !this.todos_open;
+                cx.notify();
+            }));
+        Some(toggle)
+    }
+
+    pub(super) fn todo_list(&self, s: &Session, cx: &App) -> Option<impl IntoElement> {
+        let todos = self.todos(s).filter(|_| self.todos_open)?;
+        let count = |is: fn(&Todo) -> bool| todos.iter().filter(|todo| is(todo)).count();
+        let counts = [
+            (count(|t| t.started), "in progress"),
+            (count(|t| !t.started && !t.done), "open"),
+            (count(|t| t.done), "done"),
+        ];
+        let counts = counts.iter().filter(|(count, _)| *count > 0);
+        let counts = counts.map(|(count, state)| format!("{count} {state}"));
+        let counts = counts.collect::<Vec<_>>().join(" · ");
+        let rows = todos.iter().map(|todo| {
+            let muted = cx.theme().muted_foreground;
+            let (icon, sign, text) = match (todo.started, todo.done) {
+                (true, _) => (IconName::ArrowRight, cx.theme().info, cx.theme().foreground),
+                (_, true) => (IconName::Check, muted, muted),
+                _ => (IconName::Circle, muted, cx.theme().foreground),
+            };
+            row()
+                .gap_2()
+                .child(
+                    Icon::new(icon)
+                        .size(chrome_rems(12.))
+                        .flex_none()
+                        .text_color(sign),
+                )
+                .child(div().min_w_0().text_color(text).child(todo.subject.clone()))
+        });
+        Some(
+            div()
+                .id("agent-todo-list")
+                .debug_selector(|| "agent-todo-list".into())
+                .max_h(chrome_rems(180.))
+                .overflow_y_scroll()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().muted.opacity(0.4))
+                .text_sm()
+                .child(caption(cx).pb_1().child(counts))
+                .children(rows),
+        )
+    }
+
     fn toggle_activity(&mut self, cx: &mut Context<Self>) {
         self.settings.open = false;
         self.details = !self.details;
@@ -967,6 +1038,7 @@ impl Panel {
             .child(toggle)
             .children(self.subagents_at_work(s, &agents, cx))
             .children(self.goal_toggle(s, cx))
+            .children(self.todo_toggle(s, cx))
             .children(chips.into_iter().flatten());
         if !summary.is_empty() {
             bar = bar.child(

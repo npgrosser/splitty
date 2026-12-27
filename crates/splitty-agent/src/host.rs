@@ -22,6 +22,7 @@ mod limits;
 mod linux;
 mod receipts;
 mod skills;
+mod todos;
 pub(crate) mod writing;
 
 #[cfg(target_os = "macos")]

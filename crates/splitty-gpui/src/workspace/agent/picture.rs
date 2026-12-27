@@ -1,8 +1,8 @@
 //! The chat holds small previews, so the picture itself comes from the agent's
 //! host while the preview is on display.
 use super::*;
-use crate::workspace::picture::{natural, Shows, Viewer, FADE};
-use futures::{future::Shared, FutureExt as _};
+use crate::workspace::picture::{natural, take, File, Shows, Take, Taken, Viewer, FADE};
+use futures::FutureExt as _;
 use gpui_kit::Size;
 use std::collections::VecDeque;
 
@@ -15,6 +15,18 @@ pub(super) enum Source {
     Draft(String),
     /// A message on its way. Nothing larger than its preview is left.
     Preview,
+}
+
+impl Source {
+    /// A name for the file, without its extension. A history knows none.
+    fn name(&self) -> String {
+        let key = match self {
+            Source::History(_, key) | Source::Draft(key) => digest(key),
+            Source::Preview => "",
+        };
+        let own: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+        format!("picture-{}", own.get(..8).unwrap_or(&own))
+    }
 }
 
 /// A picture as the chat shows it.
@@ -58,8 +70,6 @@ impl Shown {
         }
     }
 }
-
-type File = Shared<Task<Option<Arc<Vec<u8>>>>>;
 
 /// Pictures that were opened, and those on their way. The files are small
 /// next to what they decode to.
@@ -124,6 +134,40 @@ impl Panel {
         Some(file)
     }
 
+    fn source_file(&mut self, source: Source, cx: &mut Context<Self>) -> Option<File> {
+        match source {
+            Source::Preview => None,
+            Source::Draft(key) => self
+                .draft_file(&key)
+                .map(|bytes| Task::ready(Some(Arc::new(bytes))).shared()),
+            Source::History(entry, key) => self.picture_file(entry, key, cx),
+        }
+    }
+
+    /// The picture itself can be had, not only its preview.
+    pub(super) fn has_source(&self, source: &Source) -> bool {
+        match source {
+            Source::Preview => false,
+            Source::Draft(_) => true,
+            Source::History(..) => self.frame.pictures,
+        }
+    }
+
+    /// Saves or copies a picture of the chat without opening it.
+    pub(super) fn take_shown(&mut self, source: &Source, what: Take, cx: &mut Context<Self>) {
+        let Some(file) = self.source_file(source.clone(), cx) else {
+            let reason = "The host does not send this picture now".to_owned();
+            return self.picture_taken(Taken::Failed(reason), cx);
+        };
+        let work = take(source.name(), file, what, cx);
+        cx.spawn(async move |panel, cx| {
+            if let Some(taken) = work.await {
+                let _ = panel.update(cx, |panel, cx| panel.picture_taken(taken, cx));
+            }
+        })
+        .detach();
+    }
+
     /// A pointer that rests on a thumbnail is about to open it.
     pub(super) fn expect_picture(&mut self, source: &Source, rests: bool, cx: &mut Context<Self>) {
         self.picture_files.rest = None;
@@ -175,13 +219,7 @@ impl Panel {
         self.close_picture(window, cx);
         self.open_picture = Some(shown.clone());
         let (image, full, source) = (shown.preview.image, shown.preview.full, shown.source);
-        let bytes = match source {
-            Source::Preview => None,
-            Source::Draft(key) => self
-                .draft_file(&key)
-                .map(|bytes| Task::ready(Some(Arc::new(bytes))).shared()),
-            Source::History(entry, key) => self.picture_file(entry, key, cx),
-        };
+        let bytes = self.source_file(source, cx);
         let loading = bytes.is_some();
         let sized = full.is_some();
         let natural_size = match full {
@@ -276,6 +314,22 @@ impl Shows for Panel {
 
     fn picture_place(&self, _: &App) -> Option<(usize, usize)> {
         self.beside_picture().map(|(at, all)| (at, all.len()))
+    }
+
+    fn picture_source(&mut self, cx: &mut Context<Self>) -> Option<(String, File)> {
+        let source = self.open_picture.as_ref()?.source.clone();
+        Some((source.name(), self.source_file(source, cx)?))
+    }
+
+    fn has_picture_source(&self) -> bool {
+        let open = self.open_picture.as_ref();
+        open.is_some_and(|open| self.has_source(&open.source))
+    }
+
+    fn picture_taken(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |workspace, cx| {
+            workspace.note_taken_picture(taken, cx);
+        });
     }
 
     fn turn_picture(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {

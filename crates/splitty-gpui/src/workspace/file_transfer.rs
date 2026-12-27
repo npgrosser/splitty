@@ -235,6 +235,47 @@ impl Workspace {
         }
     }
 
+    /// A picture was saved on this computer, or not.
+    pub(super) fn note_taken_picture(
+        &mut self,
+        taken: super::picture::Taken,
+        cx: &mut Context<Self>,
+    ) {
+        use super::picture::Taken;
+        let Some(source) = self.selected_model().map(|model| model.source_token()) else {
+            return;
+        };
+        let key = "picture".to_owned();
+        let path = match taken {
+            Taken::Copied => return,
+            Taken::Failed(reason) => {
+                return self.file_failure(
+                    key,
+                    source,
+                    "The picture was not saved or copied",
+                    reason,
+                    cx,
+                )
+            }
+            Taken::Saved(path) => path,
+        };
+        let text = |part: Option<&std::ffi::OsStr>| {
+            part.map(|part| part.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let name = text(path.file_name());
+        let folder = text(path.parent().map(|folder| folder.as_os_str()));
+        let notice = FileNotice {
+            key,
+            source,
+            title: format!("Saved {name}").into(),
+            detail: folder.into(),
+            kind: NoticeKind::Saved { path },
+            until: Some(Instant::now() + SAVED_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
     fn file_failure(
         &mut self,
         key: String,

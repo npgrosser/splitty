@@ -10,14 +10,17 @@ use gpui_kit::{
     Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Size, Window,
 };
-use std::sync::Arc;
+mod taking;
 use std::time::Duration;
+use std::{cell::Cell, rc::Rc, sync::Arc};
+pub(super) use taking::{take, take_menu, File, Take, Taken};
 
 /// Up to eight screen pixels for one of the picture.
 const CLOSEST: f32 = 8.;
 /// A small picture does not fill the window by itself.
 const FIT: f32 = 4.;
 const STEP: f32 = 1.25;
+const BUSY: &str = "One moment…";
 pub(super) const FADE: Duration = Duration::from_millis(180);
 const LOADING_AFTER: Duration = Duration::from_millis(150);
 
@@ -114,6 +117,9 @@ pub(super) struct Viewer {
     /// Where the button went down and whether the pointer has moved since.
     press: Option<(Point<Pixels>, bool)>,
     pub note: Option<&'static str>,
+    /// How saving or copying goes. It is apart from the picture, which can
+    /// close meanwhile.
+    taking: Rc<Cell<Option<&'static str>>>,
 }
 
 pub(super) fn natural(image: &RenderImage, window: &Window) -> Size<f32> {
@@ -140,6 +146,7 @@ impl Viewer {
             own: false,
             press: None,
             note: None,
+            taking: Rc::default(),
         }
     }
 
@@ -211,6 +218,45 @@ pub(super) trait Shows: Sized + 'static {
         None
     }
 
+    /// The file of the open picture and a name for it. Absent where only a
+    /// preview is left.
+    fn picture_source(&mut self, cx: &mut Context<Self>) -> Option<(String, File)>;
+
+    fn has_picture_source(&self) -> bool;
+
+    fn picture_taken(&mut self, taken: Taken, cx: &mut Context<Self>);
+
+    /// Saves or copies the open picture. It goes on when the picture closes.
+    fn take_picture(&mut self, what: Take, cx: &mut Context<Self>) {
+        if !what.works() {
+            return;
+        }
+        let Some(taking) = self.viewer().map(|viewer| viewer.taking.clone()) else {
+            return;
+        };
+        // One dialog at a time, also while the key is held.
+        if taking.get() == Some(BUSY) {
+            return;
+        }
+        let Some((name, file)) = self.picture_source(cx) else {
+            return;
+        };
+        taking.set(Some(BUSY));
+        let work = take(name, file, what, cx);
+        cx.spawn(async move |this, cx| {
+            let taken = work.await;
+            taking.set(taken.as_ref().map(Taken::note));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(taken) = taken {
+                    this.picture_taken(taken, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Goes on to the picture beside it. The last one leads to the first.
     fn turn_picture(&mut self, _forward: bool, _: &mut Window, _: &mut Context<Self>) {}
 
@@ -233,6 +279,15 @@ pub(super) trait Shows: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.viewer().is_some() && key.modifiers == Modifiers::secondary_key(cx) {
+            let what = match key.key.as_str() {
+                "s" => Take::Save,
+                "c" => Take::Copy,
+                _ => return false,
+            };
+            self.take_picture(what, cx);
+            return true;
+        }
         if self.viewer().is_none() || !key.modifiers.is_subset_of(&Modifiers::shift()) {
             return false;
         }
@@ -255,6 +310,7 @@ pub(super) trait Shows: Sized + 'static {
     ) -> Option<AnyElement> {
         let room = window.viewport_size();
         let place = self.picture_place(cx).filter(|(_, count)| *count > 1);
+        let has_source = self.has_picture_source();
         let viewer = self.viewer()?;
         viewer.view.room = room.map(f32::from);
         viewer.view.drag(0., 0.);
@@ -343,7 +399,7 @@ pub(super) trait Shows: Sized + 'static {
                                 })),
                         )
                     })
-                    .children(viewer.note.map(|note| {
+                    .children(viewer.taking.get().or(viewer.note).map(|note| {
                         div()
                             .px_1()
                             .text_color(cx.theme().muted_foreground)
@@ -367,6 +423,20 @@ pub(super) trait Shows: Sized + 'static {
                         button("picture-fit", IconName::Maximize, "Fit to window")
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_picture(None, cx))),
                     )
+                    .when(has_source, |bar| {
+                        bar.child(
+                            button("picture-save", IconName::Download, "Save picture").on_click(
+                                cx.listener(|this, _, _, cx| this.take_picture(Take::Save, cx)),
+                            ),
+                        )
+                        .when(Take::Copy.works(), |bar| {
+                            bar.child(
+                                button("picture-copy", IconName::Copy, "Copy picture").on_click(
+                                    cx.listener(|this, _, _, cx| this.take_picture(Take::Copy, cx)),
+                                ),
+                            )
+                        })
+                    })
                     .child(button("picture-close", IconName::X, "Close").on_click(
                         cx.listener(|this, _, window, cx| this.close_picture(window, cx)),
                     )),

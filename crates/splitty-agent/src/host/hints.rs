@@ -7,6 +7,7 @@ use std::time::Instant;
 struct Values {
     goal: Option<(libagentctl::Goal, Instant)>,
     skills: Vec<Skill>,
+    todos: Vec<Todo>,
     models: Option<ModelCatalog>,
 }
 
@@ -45,6 +46,7 @@ impl Hints {
                     }
                 });
             }
+            let todo_sender = tx.clone();
             let refresh_models = Arc::new(tokio::sync::Notify::new());
             if model_session(s) {
                 let refresh = refresh_models.clone();
@@ -68,6 +70,16 @@ impl Hints {
                     }
                 });
             }
+            if s.backend == "claude" {
+                let id = s.id.clone();
+                let sender = todo_sender;
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = sender.closed() => (),
+                        _ = todo_list(id, &sender) => (),
+                    }
+                });
+            }
             *slot = Some(Self {
                 target: target.clone(),
                 cwd: s.cwd.clone(),
@@ -79,6 +91,7 @@ impl Hints {
         if let Some(hints) = slot {
             let values = hints.values.borrow();
             frame.skills.clone_from(&values.skills);
+            frame.todos.clone_from(&values.todos);
             frame.models.clone_from(&values.models);
             let goal = fresh(&values.goal);
             frame.active_goal = goal.map(|g| g.active);
@@ -158,6 +171,22 @@ async fn goals(host: Arc<Host>, session: Session, tx: &watch::Sender<Values>) {
             .flatten();
         let pause = if goal.is_some() { 3 } else { 6 };
         tx.send_modify(|v| v.goal = goal.map(|value| (value, Instant::now())));
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+    }
+}
+
+async fn todo_list(session: String, tx: &watch::Sender<Values>) {
+    loop {
+        let id = session.clone();
+        let Ok(todos) = tokio::task::spawn_blocking(move || todos::list(&id)).await else {
+            return;
+        };
+        let pause = if todos.is_empty() { 6 } else { 3 };
+        tx.send_if_modified(|v| {
+            let is_new = v.todos != todos;
+            v.todos = todos;
+            is_new
+        });
         tokio::time::sleep(Duration::from_secs(pause)).await;
     }
 }

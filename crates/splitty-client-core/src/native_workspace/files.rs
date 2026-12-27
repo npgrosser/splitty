@@ -228,7 +228,7 @@ fn plain(text: Option<&str>, fallback: &str) -> String {
 }
 
 /// Where downloads go: the user's download directory, else their home.
-fn download_dir() -> io::Result<PathBuf> {
+pub fn download_dir() -> io::Result<PathBuf> {
     let dir = dirs::download_dir()
         .filter(|dir| dir.is_dir())
         .or_else(dirs::home_dir)

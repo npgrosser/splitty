@@ -38,7 +38,7 @@ use splitty_client_core::shell_profiles::AgentLaunch;
 use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use worker::Request as TestRequest;
-use worker::{waiting, Frame, Request, Shown};
+use worker::{waiting, Frame, Request, Shown, Todo};
 
 enum Endpoint {
     Local(Option<u32>),
@@ -675,6 +675,7 @@ pub(super) struct Panel {
     seen: bool,
     /// The whole goal is on display, not only its first line.
     goal_open: bool,
+    todos_open: bool,
     limits: chat::limits::Watch,
     /// The background shell whose output is on display.
     shell: Option<chat::activity::OpenShell>,
@@ -840,6 +841,7 @@ impl Panel {
             running: Default::default(),
             seen: false,
             goal_open: false,
+            todos_open: false,
             limits: Default::default(),
             shell: None,
             ending: None,

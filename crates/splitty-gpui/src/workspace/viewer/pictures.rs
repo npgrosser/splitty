@@ -44,6 +44,12 @@ impl Pictures {
         (self.files.len() > 1).then_some((self.at, self.files.len()))
     }
 
+    /// The name of the file in view.
+    pub fn name(&self) -> Option<String> {
+        let path = std::path::Path::new(self.files.get(self.at)?);
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    }
+
     fn beside(&self, forward: bool) -> usize {
         let count = self.files.len().max(1);
         (self.at + if forward { 1 } else { count - 1 }) % count

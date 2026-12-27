@@ -5776,6 +5776,27 @@ fn a_picture_opens_over_the_window_and_what_the_agent_read_stays_folded() {
         let bounds = window.debug_bounds("agent-picture").unwrap();
         assert!((bounds.size.width / bounds.size.height - 5.).abs() < 0.01);
 
+        // It goes into a file of this computer or to the clipboard, once for
+        // each time. Without a place for the file nothing is written.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("own.png");
+        click(window, "picture-save");
+        assert!(inputs(&press(window, &mut receiver, "secondary-s")).is_empty());
+        window.simulate_new_path_selection(|_| None);
+        draw(window);
+        assert!(!window.did_prompt_for_new_path());
+        assert!(inputs(&press(window, &mut receiver, "secondary-s")).is_empty());
+        window.simulate_new_path_selection(|_| Some(path.clone()));
+        draw(window);
+        let saved = image::open(&path).unwrap();
+        assert_eq!((saved.width(), saved.height()), (6000, 1200));
+        window.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        assert!(inputs(&press(window, &mut receiver, "secondary-c")).is_empty());
+        draw(window);
+        let copied = window.read_from_clipboard().unwrap();
+        let copied = copied.entries();
+        assert!(matches!(copied, [gpui_kit::ClipboardEntry::Image(_)]));
+
         // The wheel, keys and a click zoom. Nothing reaches the composer.
         window.simulate_event(ScrollEvent {
             position: bounds.center(),
@@ -6286,6 +6307,10 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         frame.resume_sequence = Some(1);
         frame.active_goal = Some(true);
         frame.goal = Some("Ship the export".into());
+        frame.todos = serde_json::from_value(serde_json::json!([
+            {"subject":"Write the export", "started":true}, {"subject":"Test it", "done":true}
+        ]))
+        .unwrap();
         frame.skills.push(splitty_client_core::agent::Skill {
             token: "$report".into(),
             description: "Summarize test results".into(),
@@ -6297,6 +6322,10 @@ fn remote_agent_chat_routes_by_attachment_focuses_delayed_draft_and_expires() {
         click(window, "agent-goal");
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-goal-text").is_some());
+        assert!(window.debug_bounds("agent-todo-list").is_none());
+        click(window, "agent-todos");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-todo-list").is_some());
         window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
         assert!(inputs(&press(window, &mut worker, "b")).is_empty());
         window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "ab"));

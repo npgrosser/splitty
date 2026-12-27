@@ -56,6 +56,10 @@ A viewer pane splits, stacks, floats and moves like a terminal. Splitting it ope
 
 Several pictures share one pane: the arrows in its bar and the Left and Right keys lead from one to the next, also in the large view that a click on the picture opens. It takes up to 100 PNG, JPEG, GIF, WebP and SVG files.
 
+A right-click on a picture saves it on the computer in front of you or copies it.
+In a picture over the whole window `Ctrl+S` and `Ctrl+C` (`⌘S`, `⌘C`) do that.
+On Linux pictures can only be saved.
+
 ## Show a web page in a pane
 
 On Windows and macOS a pane can show a web page, above all the running application of your development server:
