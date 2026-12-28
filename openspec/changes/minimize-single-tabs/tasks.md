@@ -12,5 +12,9 @@
 
 ## 3. Completion
 
-- [ ] 3.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 3.1 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - Reviewed: the integrated change by a reviewer of another model family that did not build it, with three probes of its own against the window's model.
+  - Confirmed and fixed, each with a test: a document that is shown again while its tab is minimized took the keyboard and the selection out of sight; a tab dropped on itself beside a minimized one changed the order for all windows; the wrong tab came back when the last group in sight closed.
+  - Tabs of floating groups cannot be dragged, which is an older limit. The menu of the tab minimizes them.
+  - Recheck: the last two are fixed. The first one left a case open, a document whose group is minimized too, and a second recheck found that fixed.
 - [ ] 3.2 Final checks (AGENTS.md, Checks)

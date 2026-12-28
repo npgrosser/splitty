@@ -19,7 +19,9 @@ tests beside them, locally or on remote machines.
 3. Double-click a tab, or the empty part of a tab bar, to see that group alone;
    the next double click brings the layout back. **Mod+M** does the same. The
    minus button in a tab bar puts a group aside: its programs run on, and it
-   waits in a row under the layout until you click it there.
+   waits in a row under the layout until you click it there. Drag a single tab to
+   the lower edge, or choose **Minimize Tab** in its menu, to put only that one
+   aside.
 4. For a remote screen, open **Hosts** at the bottom of the drawer (or
    **Connect to Host…** in the command palette), pick a host and choose
    **New Screen**. Connect to a new host once with plain `ssh` first to accept
@@ -75,6 +77,8 @@ displayed commands** only after reading the exact command list.
   can show you its plan or report. Several pictures open as one gallery. Drag the tab to a side to read it beside
   the terminal. On Windows and macOS an HTML report runs with its scripts,
   cut off from the network and your files.
+- **Files in a chat.** Click the name of a file in an agent's answer to see the
+  file in a pane, as with `splitty open`.
 - **Web pages.** `splitty open http://localhost:5173` shows a development server's
   page in a pane, with its hot reload, also from an SSH host (Windows and macOS).
   Any other web address opens the same way.

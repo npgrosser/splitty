@@ -50,6 +50,8 @@ Rendered documents run no scripts and load nothing. Their links open nothing.
 
 **Stop scripts** in the pane's bar shows the rendered text instead, **Run scripts** starts the document again, and **Source** shows its text. At most eight documents run by themselves in a window; the one that you have not looked at for longest stops for the next one and starts from its beginning when you come back. To run a document only when you ask for it, turn off **Run HTML files** in the Workspace section of the Settings. Any program that can open a file in Splitty can show such a document, also one on a connected host. On Windows this needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), version 144 or later, which Windows 11 and current versions of Windows 10 include and keep up to date. On Linux HTML files are always rendered without scripts.
 
+**A file that an agent names in its chat** opens with a click, in the same place and also from an SSH host. File names in code font, such as `docs/plan.md`, have the color of a link; a name without a leading `/` counts from the folder in which the agent works. The file opens at its beginning, also when the name has a line, as in `docs/plan.md:12`.
+
 **A terminal selection** opens the same way: select text in a terminal, for example a long answer of an agent, right-click and choose **Open Selection in Viewer**. The pane keeps the selected text, on a daemon also through a restart; processes in panes cannot read it through `splitty`.
 
 A viewer pane splits, stacks, floats and moves like a terminal. Splitting it opens a terminal in the file's folder.
