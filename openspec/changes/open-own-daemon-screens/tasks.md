@@ -2,7 +2,7 @@
 
 ## 1. The own machine as a target
 
-- [ ] 1.1 The reserved target beside SSH destinations, and its commands and bridge without `ssh`, with a clean environment (unit: `splitty-remote`)
+- [x] 1.1 The reserved target beside SSH destinations, and its commands and bridge without `ssh`, with a clean environment (unit: `splitty-remote`)
 - [ ] 1.2 The hub connects to it, never installs or starts a daemon for it, and refuses forwards and shares (in-process: `hub`)
 
 ## 2. The offer

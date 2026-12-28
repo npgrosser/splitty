@@ -48,6 +48,11 @@ pub const MAX_TARGET_BYTES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget(String);
 
+/// The machine of the service itself, whose commands need no `ssh`. No SSH
+/// destination has an empty user, so neither a name nor an alias is the same,
+/// and a version that does not know it refuses it.
+pub const OWN_MACHINE: &str = "@this-computer";
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum TargetError {
     #[error("SSH target exceeds 4096 bytes")]
@@ -89,6 +94,10 @@ impl SshTarget {
             return Err(TargetError::IllegalCharacter(value.to_string()));
         }
 
+        if value == OWN_MACHINE {
+            return Ok(Self::own_machine());
+        }
+
         let (user, host) = match value.rsplit_once('@') {
             Some((user, host)) => (Some(user), host),
             None => (None, value),
@@ -105,6 +114,14 @@ impl SshTarget {
         }
 
         Ok(Self(value.to_string()))
+    }
+
+    pub fn own_machine() -> Self {
+        Self(OWN_MACHINE.to_owned())
+    }
+
+    pub fn is_own_machine(&self) -> bool {
+        self.0 == OWN_MACHINE
     }
 
     pub fn as_str(&self) -> &str {
@@ -511,6 +528,29 @@ impl Ssh {
         &self.target
     }
 
+    /// The process that runs `line` on the host, or in a shell of its own on
+    /// this machine.
+    pub(crate) fn run_line(&self, line: &CommandLine) -> Command {
+        if self.target.is_own_machine() {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(line.as_str()).kill_on_drop(true);
+            // As in a login over SSH: nothing names the service or the pane
+            // that this process belongs to.
+            for (name, _) in std::env::vars_os() {
+                if names_a_service(&name.to_string_lossy()) {
+                    command.env_remove(name);
+                }
+            }
+            return command;
+        }
+        let mut command = self.command();
+        command
+            .arg(self.target.destination())
+            .arg("--")
+            .arg(line.as_str());
+        command
+    }
+
     /// `ssh` with the hardening options, killed when dropped, and on Windows
     /// without a console window.
     pub fn command(&self) -> Command {
@@ -530,6 +570,12 @@ impl Ssh {
         command.creation_flags(CREATE_NO_WINDOW);
         command
     }
+}
+
+/// Whether a variable tells a program in which service, screen or pane it runs.
+/// The configuration directory is a choice of the user, and the daemon has it too.
+fn names_a_service(variable: &str) -> bool {
+    variable.starts_with("SPLITTY_") && variable != crate::install::CONFIG_DIR_VARIABLE
 }
 
 fn configure_askpass(command: &mut Command, options: &mut [String], program: &Path) {
@@ -569,11 +615,7 @@ impl Executor for Ssh {
     }
 
     async fn run(&self, line: &CommandLine, input: Option<Vec<u8>>) -> io::Result<CapturedOutput> {
-        let mut command = self.command();
-        command
-            .arg(self.target.destination())
-            .arg("--")
-            .arg(line.as_str());
+        let mut command = self.run_line(line);
         run_context(&mut command, input, &Admission::global(), &self.context()).await
     }
 }
@@ -1492,6 +1534,35 @@ mod tests {
     #[test]
     fn dashes_inside_the_target_are_fine() {
         assert!(SshTarget::parse("my-user@my-host.example.com").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_own_machine_runs_its_commands_without_ssh() {
+        let own = SshTarget::own_machine();
+        assert!(own.is_own_machine());
+        assert_eq!(SshTarget::parse(OWN_MACHINE).unwrap(), own);
+        for other in ["localhost", "this-computer", "me@this-computer"] {
+            assert!(!SshTarget::parse(other).unwrap().is_own_machine());
+        }
+        for near in ["@", "@localhost", "@this-computer:22"] {
+            assert!(SshTarget::parse(near).is_err(), "{near}");
+        }
+        let ssh = Ssh::stdio_only(own).with_test_program("/no/such/ssh".into());
+        let line = CommandLine::new("sh")
+            .word("-c")
+            .value(r#"printf "%s|" "$1"; cat"#)
+            .word("name")
+            .value("it's $HOME");
+        let output = ssh.run(&line, Some(b"input".to_vec())).await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"it's $HOME|input");
+        for ours in ["SPLITTY_SOCK", "SPLITTY_PANE_ID", "SPLITTY_ASKPASS_TOKEN"] {
+            assert!(names_a_service(ours));
+        }
+        for other in ["SPLITTY_CONFIG_DIR", "HOME", "PATH"] {
+            assert!(!names_a_service(other));
+        }
     }
 
     #[test]

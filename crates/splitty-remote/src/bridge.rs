@@ -412,19 +412,15 @@ impl Drop for NativeBridge {
     }
 }
 
-/// `ssh <options> <target> -- '<server>' remote-bridge`.
+/// `ssh <options> <target> -- '<server>' remote-bridge`, on the own machine
+/// without the `ssh`.
 fn open_command(ssh: &Ssh, server: &Server) -> Command {
     let line = server
         .command()
         .word("remote-bridge")
         .word("--transport")
         .word("native-v1");
-    let mut command = ssh.command();
-    command
-        .arg(ssh.target().destination())
-        .arg("--")
-        .arg(line.as_str());
-    command
+    ssh.run_line(&line)
 }
 
 impl BridgeProcess {
