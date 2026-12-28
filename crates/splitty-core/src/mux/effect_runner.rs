@@ -81,6 +81,10 @@ impl EffectRunner {
     pub fn session(&self, id: &str) -> Option<Arc<dyn SessionHandle>> {
         self.pty_backend.get(id)
     }
+    /// Whether new panes get a terminal at all.
+    pub fn has_terminals(&self) -> bool {
+        self.pty_backend.has_terminals()
+    }
     /// Create a new effect runner backed by the given PTY backend.
     pub fn new(pty_backend: Arc<dyn Backend>) -> Self {
         Self {

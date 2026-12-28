@@ -84,6 +84,8 @@ pub struct SourceWorkspace {
     activate_created: Option<String>,
     catalog_supported: bool,
     screen_placement_supported: bool,
+    /// See `WindowWorkspace::set_compact`.
+    compact: bool,
     tab_selection_supported: bool,
     tab_placement_supported: bool,
     pending_placement: Option<PendingTabPlacement>,
@@ -505,6 +507,7 @@ impl SourceWorkspace {
             remote_agents: None,
             catalog_supported: false,
             screen_placement_supported: false,
+            compact: false,
             tab_selection_supported: false,
             tab_placement_supported: false,
             pending_placement: None,
@@ -635,7 +638,8 @@ impl SourceWorkspace {
         let tabs = self.tab_selection_supported;
         self.models
             .entry(id.to_owned())
-            .or_insert_with(|| Self::existing_screen(source, connection, id, tabs));
+            .or_insert_with(|| Self::existing_screen(source, connection, id, tabs))
+            .compact = self.compact;
         self.shown = Some(id.to_owned());
         Ok(())
     }
@@ -722,6 +726,14 @@ impl SourceWorkspace {
             ids.insert(pending.preview.screen_id());
         }
         ids.len()
+    }
+
+    /// See `WindowWorkspace::set_compact`.
+    pub(super) fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+        for screen in self.models.values_mut() {
+            screen.compact = compact;
+        }
     }
 
     pub fn connection_id(&self) -> Uuid {
@@ -1483,6 +1495,7 @@ impl SourceWorkspace {
         };
         let mut screen = ScreenModel::new(ids.clone(), self.connection_id);
         screen.source_id = self.source_id;
+        screen.compact = self.compact;
         screen.set_tab_selection_supported(self.tab_selection_supported);
         screen.resync_pending = true;
         self.models.insert(ids.screen_id.clone(), screen);

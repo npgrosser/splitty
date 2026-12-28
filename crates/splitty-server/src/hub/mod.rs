@@ -38,6 +38,7 @@ mod native;
 mod preferences;
 mod remembered;
 mod reverse;
+pub mod steps;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 
@@ -130,6 +131,12 @@ pub trait Connector: Send + Sync {
         capacity: (admission::Carrier, admission::Opening),
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<NativeBridge, HubError>>;
+
+    /// Whether a forward may listen on `address` here. Asked before the port is
+    /// taken.
+    fn may_listen(&self, _address: std::net::IpAddr) -> bool {
+        true
+    }
 
     /// Forward `127.0.0.1:<port>` here, the port `local` holds until then, to
     /// `localhost:<remote>` on `target`, once the forward is verified.

@@ -714,6 +714,13 @@ impl Shared {
         exact: Option<u16>,
         bind: IpAddr,
     ) -> Result<Supervised, ForwardError> {
+        if !self.connector.may_listen(bind) {
+            let refused = std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("this app forwards ports to the device itself only, not to {bind}"),
+            );
+            return Err(ForwardError::Failed(HubError::ForwardPort(refused)));
+        }
         let reserve = |port| -> std::io::Result<PortReservation> {
             let held = PortReservation::acquire_at(bind, port)?;
             held.check_forward_address()?;

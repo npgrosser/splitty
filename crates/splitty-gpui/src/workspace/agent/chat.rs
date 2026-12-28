@@ -216,6 +216,10 @@ pub(in crate::workspace) fn backend_name(backend: &str) -> &'static str {
     }
 }
 
+/// The least and the most lines of the draft that show.
+pub(super) const DRAFT_ROWS: (usize, usize) = (2, 8);
+const CRAMPED_ROWS: (usize, usize) = (1, 3);
+
 fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
@@ -1421,12 +1425,14 @@ impl Panel {
 
     fn header_with(&self, words: u8, session: Option<&Session>, cx: &mut Context<Self>) -> Div {
         let own = self.frame.target.as_ref().is_some_and(|t| t.automatic());
+        let alone = (self.owner.upgrade()).is_some_and(|owner| owner.read(cx).compact);
         let head = agent_header(
             self.provider(),
             self.state(session, cx),
             session.map(|s| (s, own)),
             self.launch,
-            self.host.as_deref(),
+            // The compact layout names the host in its own header.
+            self.host.as_deref().filter(|_| !alone),
             words == 0,
             cx,
         );
@@ -1481,8 +1487,12 @@ impl Panel {
                     .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
             )
         });
-        let owner = self.owner.clone();
-        head.child(buttons.child(mode_switch(owner, &self.route, true, words > 0, cx)))
+        // The compact layout has the switch in its header too.
+        if alone {
+            return head.child(buttons);
+        }
+        let (owner, size) = (self.owner.clone(), SwitchSize::new(words == 0));
+        head.child(buttons.child(mode_switch(owner, &self.route, true, size, cx)))
     }
 
     /// The agent needs more than a message. Its own dialog is right below.
@@ -1559,17 +1569,22 @@ impl Panel {
             )
     }
 
-    fn footer(&self, s: &Session, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, s: &Session, cramped: bool, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let mut area = column().pt_1().pb_4().gap_2().when(
-            !self.prompts && !self.searching && !self.frame.entries.is_empty(),
-            |d| d.child(self.prompt_navigation(cx)),
-        );
-        area = area
-            .children(self.goal_text(s, cx))
-            .children(self.todo_list(s, cx))
-            .children(self.limits_details(false, cx))
-            .child(self.activity(s, cx));
+        let mut area = column().pt_1().gap_2();
+        area = if cramped {
+            area.pb_1()
+        } else {
+            area.pb_4()
+                .when(
+                    !self.prompts && !self.searching && !self.frame.entries.is_empty(),
+                    |d| d.child(self.prompt_navigation(cx)),
+                )
+                .children(self.goal_text(s, cx))
+                .children(self.todo_list(s, cx))
+                .children(self.limits_details(false, cx))
+                .child(self.activity(s, cx))
+        };
         if let Some(notice) = &self.settings.notice {
             area = area.child(
                 row()
@@ -1655,6 +1670,92 @@ impl Panel {
             } else {
                 ""
             };
+            // Beside a keyboard that leaves little room, the conversation gets
+            // the lines of the box that a short message does not need.
+            let flat = cramped && photos.is_empty();
+            let field = div()
+                .map(|field| match flat {
+                    true => field.flex_1().min_w_0(),
+                    false => field.min_h(chrome_rems(48.)),
+                })
+                // These actions run before raw keys reach the textarea.
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::base::input::MoveUp, window, cx| {
+                        this.completion_key("up", window, cx)
+                    },
+                ))
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::base::input::MoveDown, window, cx| {
+                        this.completion_key("down", window, cx)
+                    },
+                ))
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::base::input::IndentInline, window, cx| {
+                        this.completion_key("tab", window, cx)
+                    },
+                ))
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::base::input::Escape, window, cx| {
+                        this.completion_key("escape", window, cx)
+                    },
+                ))
+                .capture_action(cx.listener(
+                    |this, event: &gpui_kit::base::input::Enter, window, cx| {
+                        if !event.shift && !event.secondary {
+                            this.completion_key("enter", window, cx)
+                        }
+                    },
+                ))
+                // The textarea emits PressEnter and propagates the action on submit.
+                // Consume it here so platform fallback cannot also insert a newline.
+                .on_action(|_: &gpui_kit::base::input::Enter, _, cx| cx.stop_propagation())
+                .child(
+                    Textarea::new(&self.draft)
+                        .token(|mark, _, cx| {
+                            let color = cx.theme().info;
+                            div()
+                                .debug_selector(|| "agent-draft-mark".into())
+                                .h(mark.line_height() * 0.9)
+                                .flex()
+                                .items_center()
+                                .px_1p5()
+                                .rounded(chrome_rems(6.))
+                                .cursor_pointer()
+                                .bg(color.opacity(if mark.is_selected() { 0.45 } else { 0.18 }))
+                                .text_color(color)
+                                .child(mark.token().label().clone())
+                        })
+                        .on_token_click(open_marked)
+                        .appearance(false)
+                        .bordered(false)
+                        .w_full()
+                        .aria_label("Message the agent"),
+                );
+            let send = Button::new("send")
+                .debug_selector(|| "agent-send".into())
+                .when(!stop, |b| b.primary())
+                .rounded(px(24.))
+                .icon(Icon::new(if stop {
+                    IconName::Square
+                } else {
+                    IconName::ArrowUp
+                }))
+                .accessibility_label(action)
+                .tooltip(if stop {
+                    "Stop the agent".to_owned()
+                } else if retry {
+                    action.to_owned()
+                } else {
+                    format!("{action} · Enter   /   New line · Shift+Enter")
+                })
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if stop {
+                        this.interrupt(window, cx);
+                    } else {
+                        this.send(window, cx);
+                    }
+                }));
             area = area.child(
                 column()
                     .drag_over::<ExternalPaths>(|el, _, _, _| el.opacity(0.75))
@@ -1690,7 +1791,10 @@ impl Panel {
                     .debug_selector(|| "agent-composer".into())
                     .rounded(chrome_rems(18.))
                     .px_3()
-                    .py_2()
+                    .map(|composer| match flat {
+                        true => composer.py_1(),
+                        false => composer.py_2(),
+                    })
                     .gap_1()
                     .border_1()
                     .border_color(cx.theme().border)
@@ -1767,165 +1871,84 @@ impl Panel {
                         }
                         composer.child(strip)
                     })
-                    .child(
-                        div()
-                            .min_h(chrome_rems(48.))
-                            // These actions run before raw keys reach the textarea.
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_kit::base::input::MoveUp, window, cx| {
-                                    this.completion_key("up", window, cx)
-                                },
-                            ))
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_kit::base::input::MoveDown, window, cx| {
-                                    this.completion_key("down", window, cx)
-                                },
-                            ))
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_kit::base::input::IndentInline, window, cx| {
-                                    this.completion_key("tab", window, cx)
-                                },
-                            ))
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_kit::base::input::Escape, window, cx| {
-                                    this.completion_key("escape", window, cx)
-                                },
-                            ))
-                            .capture_action(cx.listener(
-                                |this, event: &gpui_kit::base::input::Enter, window, cx| {
-                                    if !event.shift && !event.secondary {
-                                        this.completion_key("enter", window, cx)
-                                    }
-                                },
-                            ))
-                            // The textarea emits PressEnter and propagates the action on submit.
-                            // Consume it here so platform fallback cannot also insert a newline.
-                            .on_action(|_: &gpui_kit::base::input::Enter, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .child(
-                                Textarea::new(&self.draft)
-                                    .token(|mark, _, cx| {
-                                        let color = cx.theme().info;
-                                        div()
-                                            .debug_selector(|| "agent-draft-mark".into())
-                                            .h(mark.line_height() * 0.9)
-                                            .flex()
-                                            .items_center()
-                                            .px_1p5()
-                                            .rounded(chrome_rems(6.))
-                                            .cursor_pointer()
-                                            .bg(color.opacity(if mark.is_selected() {
-                                                0.45
-                                            } else {
-                                                0.18
-                                            }))
-                                            .text_color(color)
-                                            .child(mark.token().label().clone())
-                                    })
-                                    .on_token_click(open_marked)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .w_full()
-                                    .aria_label("Message the agent"),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .when(empty && photos.is_empty(), |r| {
-                                r.child(
-                                    Button::new("commands")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("/")
-                                        .debug_selector(|| "agent-show-commands".into())
-                                        .tooltip("Browse commands and skills")
-                                        .accessibility_label("Browse commands and skills")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_commands(window, cx)
-                                        })),
-                                )
-                            })
-                            .when(!native, |r| {
-                                r.child(
-                                    icon_button(
-                                        "attach-image",
-                                        IconName::Plus,
-                                        "Attach images · PNG, JPEG or WebP",
+                    .map(|composer| match flat {
+                        true => composer.child(row().gap_2().child(field).child(send)),
+                        false => composer.child(field).child(
+                            row()
+                                .gap_2()
+                                .when(empty && photos.is_empty(), |r| {
+                                    r.child(
+                                        Button::new("commands")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("/")
+                                            .debug_selector(|| "agent-show-commands".into())
+                                            .tooltip("Browse commands and skills")
+                                            .accessibility_label("Browse commands and skills")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_commands(window, cx)
+                                            })),
                                     )
-                                    .debug_selector(|| "agent-attach".into())
-                                    .label("Image")
-                                    .disabled(self.media.busy() || photos.len() >= media::MAX_COUNT)
+                                })
+                                .when(!native, |r| {
+                                    r.child(
+                                        icon_button(
+                                            "attach-image",
+                                            IconName::Plus,
+                                            "Attach images · PNG, JPEG or WebP",
+                                        )
+                                        .debug_selector(|| "agent-attach".into())
+                                        .label("Image")
+                                        .disabled(
+                                            self.media.busy() || photos.len() >= media::MAX_COUNT,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.pick_images(window, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child({
+                                    let label = caption(cx).min_w_0().truncate().child(label);
+                                    if self.checks() {
+                                        let label = label.debug_selector(|| "agent-check".into());
+                                        let what = label.into_any_element();
+                                        let id = "agent-check";
+                                        crate::workspace::working::Later { id, what }
+                                            .into_any_element()
+                                    } else {
+                                        label.into_any_element()
+                                    }
+                                })
+                                .child(div().flex_1())
+                                .child(
+                                    icon_button(
+                                        "agent-peek",
+                                        IconName::Terminal,
+                                        if self.live.pinned {
+                                            "Hide the terminal below"
+                                        } else {
+                                            "Show the terminal here"
+                                        },
+                                    )
+                                    .xsmall()
+                                    .text_color(muted)
+                                    .selected(self.live.pinned)
+                                    .debug_selector(|| "agent-peek".into())
                                     .on_click(cx.listener(
-                                        |this, _, window, cx| this.pick_images(window, cx),
+                                        |this, _, window, cx| {
+                                            this.live.pinned = !this.live.pinned;
+                                            this.live.failing = false;
+                                            this.focus_draft(window, cx);
+                                            cx.notify();
+                                        },
                                     )),
                                 )
-                            })
-                            .child({
-                                let label = caption(cx).min_w_0().truncate().child(label);
-                                if self.checks() {
-                                    let label = label.debug_selector(|| "agent-check".into());
-                                    let what = label.into_any_element();
-                                    let id = "agent-check";
-                                    crate::workspace::working::Later { id, what }.into_any_element()
-                                } else {
-                                    label.into_any_element()
-                                }
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                icon_button(
-                                    "agent-peek",
-                                    IconName::Terminal,
-                                    if self.live.pinned {
-                                        "Hide the terminal below"
-                                    } else {
-                                        "Show the terminal here"
-                                    },
-                                )
-                                .xsmall()
-                                .text_color(muted)
-                                .selected(self.live.pinned)
-                                .debug_selector(|| "agent-peek".into())
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.live.pinned = !this.live.pinned;
-                                        this.live.failing = false;
-                                        this.focus_draft(window, cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(self.settings_button(s, cx))
-                            .child(
-                                Button::new("send")
-                                    .debug_selector(|| "agent-send".into())
-                                    .when(!stop, |b| b.primary())
-                                    .rounded(px(24.))
-                                    .icon(Icon::new(if stop {
-                                        IconName::Square
-                                    } else {
-                                        IconName::ArrowUp
-                                    }))
-                                    .accessibility_label(action)
-                                    .tooltip(if stop {
-                                        "Stop the agent".to_owned()
-                                    } else if retry {
-                                        action.to_owned()
-                                    } else {
-                                        format!("{action} · Enter   /   New line · Shift+Enter")
-                                    })
-                                    .disabled(disabled)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if stop {
-                                            this.interrupt(window, cx);
-                                        } else {
-                                            this.send(window, cx);
-                                        }
-                                    })),
-                            ),
-                    ),
+                                .child(self.settings_button(s, cx))
+                                .child(send),
+                        ),
+                    }),
             );
         }
         centered(area)
@@ -2279,6 +2302,15 @@ impl Render for Panel {
         let session = session.as_ref();
         let owner = cx.entity().downgrade();
         let compact = self.compact;
+        // Beside a phone's keyboard in landscape only the composer and a line or
+        // two of the conversation have room.
+        let cramped = crate::device::cramped(window);
+        if self.cramped != cramped {
+            self.cramped = cramped;
+            let (least, most) = if cramped { CRAMPED_ROWS } else { DRAFT_ROWS };
+            let draft = self.draft.clone();
+            draft.update(cx, |draft, cx| draft.set_auto_grow(least, most, cx));
+        }
         let scroll = self.scroll.clone();
         let was_at_end = at_chat_end(&scroll);
         let room = self.room.clone();
@@ -2341,12 +2373,20 @@ impl Render for Panel {
             .debug_selector(|| "agent-panel".into())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::prompt_key))
-            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.press = Some(text::Press::new(
                     event.position,
                     this.scroll.offset(),
                     this.frame.clone(),
                 ));
+                // A tap on the history leaves the software keyboard with the
+                // message.
+                if window.last_input_was_touch()
+                    && this.scroll.bounds().contains(&event.position)
+                    && this.draft.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    window.prevent_default();
+                }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
                 if let Some(press) = &mut this.press {
@@ -2358,7 +2398,10 @@ impl Render for Panel {
             .text_sm()
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
-            .child(self.header(session, cx))
+            .child(match cramped {
+                true => div().w_full().into_any_element(),
+                false => self.header(session, cx).into_any_element(),
+            })
             .child(div().absolute().inset_0());
         let stage = self.stage();
         let awaits = self.awaits();
@@ -2387,7 +2430,7 @@ impl Render for Panel {
                         .gap_5()
                         .children(waits.into_iter().flatten()),
                 )
-                .children(session.map(|s| self.footer(s, cx)));
+                .children(session.map(|s| self.footer(s, cramped, cx)));
         }
         if session.is_some() && (self.searching || self.prompts) {
             let mut strip = row().gap_2().py_2();
@@ -2482,7 +2525,7 @@ impl Render for Panel {
             || draft.focus_handle(cx).is_focused(window)
             || !draft.value().is_empty()
             || !self.draft_images().is_empty();
-        root.when(writing, |root| root.child(self.footer(s, cx)))
+        root.when(writing, |root| root.child(self.footer(s, cramped, cx)))
             .children(self.picture_viewer(window, cx))
     }
 }

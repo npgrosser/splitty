@@ -1021,6 +1021,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Connects the hosts of open Screens again whose connection was given up,
+    /// as it is while the application is suspended. Each host once: `tried`
+    /// holds those that had their attempt. A host whose hub reports that another
+    /// attempt is of no use, as after a declined login, waits for the user.
+    pub(crate) fn retry_lost_hosts(&mut self, tried: &mut Vec<String>, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let opened = model.opened();
+        let lost: Vec<_> = model
+            .hosts()
+            .filter(|host| host.status() == SourceStatus::Offline && host.can_retry())
+            .filter(|host| {
+                (host.diagnostic()).is_none_or(|told| told.code().is_none() || told.retryable())
+            })
+            .map(|host| host.action_target().clone())
+            .filter(|host| {
+                (opened.iter()).any(|screen| screen.key().source_id() == host.source_id())
+                    && !tried.iter().any(|tried| tried == host.target())
+            })
+            .collect();
+        for target in lost {
+            tried.push(target.target().to_owned());
+            self.send_captured(target.local_owner(), Command::RetryHost { target }, cx);
+        }
+    }
+
     pub(super) fn host_action(&mut self, action: HostAction, cx: &mut Context<Self>) {
         // Any explicit host lifecycle command supersedes the queued navigation.
         self.hosts.pending_open = None;
@@ -2715,8 +2742,26 @@ impl Workspace {
                     .edged_or(&self.appearance, Relief::Etched, Sides::BOTTOM, |line| {
                         line.border_b_1().border_color(border)
                     })
-                    .child(div().font_weight(FontWeight::BOLD).child("Hosts"))
-                    .child(div().flex_1())
+                    // The compact layout's header has the title and leads back.
+                    .when(!self.compact, |bar| {
+                        bar.child(div().font_weight(FontWeight::BOLD).child("Hosts"))
+                            .child(div().flex_1())
+                    })
+                    .when_some(crate::device::key(cx), |bar, key| {
+                        bar.child(
+                            Button::new("hosts-device-key")
+                                .focus_ring(focus_visible(cx))
+                                .label("Copy This Device's Key")
+                                .tooltip("Add it to ~/.ssh/authorized_keys on a host")
+                                .xsmall()
+                                .h(chrome_rems(24.))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        key.to_string(),
+                                    ))
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("hosts-connect")
                             .focus_ring(focus_visible(cx))
@@ -2751,22 +2796,24 @@ impl Workspace {
                                 }
                             }),
                     )
-                    .child(
-                        Button::new("hosts-back")
-                            .focus_ring(focus_visible(cx))
-                            .label("Close")
-                            .accessibility_label("Close Hosts")
-                            .ghost()
-                            .xsmall()
-                            .h(chrome_rems(24.))
-                            .on_click(move |_, window, cx| {
-                                if let Some(source) = source {
-                                    let _ = weak_back.update(cx, |this, cx| {
-                                        this.show_screens_captured(source, window, cx)
-                                    });
-                                }
-                            }),
-                    ),
+                    .when(!self.compact, |bar| {
+                        bar.child(
+                            Button::new("hosts-back")
+                                .focus_ring(focus_visible(cx))
+                                .label("Close")
+                                .accessibility_label("Close Hosts")
+                                .ghost()
+                                .xsmall()
+                                .h(chrome_rems(24.))
+                                .on_click(move |_, window, cx| {
+                                    if let Some(source) = source {
+                                        let _ = weak_back.update(cx, |this, cx| {
+                                            this.show_screens_captured(source, window, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    }),
             )
             .when(
                 failed

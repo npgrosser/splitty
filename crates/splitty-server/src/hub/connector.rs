@@ -6,16 +6,16 @@
 
 use futures::future::BoxFuture;
 use splitty_remote::bridge::NativeBridge;
+use splitty_remote::handshake::Handshake;
 use splitty_remote::handshake::RunningDaemon;
-use splitty_remote::handshake::{self, Handshake, HandshakeError};
-use splitty_remote::install::{self, Prepared, Running, Server};
-use splitty_remote::ssh::{run_checked, Ssh, SshError, SshTarget};
+use splitty_remote::install::{Prepared, Running, Server};
+use splitty_remote::ssh::{run_checked, Ssh, SshTarget};
 use splitty_remote::tunnel::{
     parse_prepared, prepare_command, PortReservation, PortTunnel, ReverseTunnel,
 };
 use splitty_transport::{admission, negotiation, wire};
 
-use super::{Connector, Forwarding, HubError, VERSION};
+use super::{steps, Connector, Forwarding, HubError};
 
 /// Hosts reached with the system `ssh`, which get this client's own server
 /// when they lack it.
@@ -31,12 +31,7 @@ impl Connector for SshConnector {
     ) -> BoxFuture<'a, Result<Prepared, HubError>> {
         Box::pin(async move {
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
-            let prepared =
-                install::prepare(&ssh, VERSION, running, install::payload_for, |probe| {
-                    on_install(&probe.arch)
-                })
-                .await?;
-            Ok(prepared)
+            steps::prepare(&ssh, running, on_install).await
         })
     }
 
@@ -48,38 +43,7 @@ impl Connector for SshConnector {
     ) -> BoxFuture<'a, Result<splitty_transport::budget::Charged<Handshake>, HubError>> {
         Box::pin(async move {
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
-            match handshake::handshake(&ssh, &prepared.server, true).await {
-                // `prepare` found neither this version installed nor a payload
-                // for the host, and the host's `PATH` has no splitty either.
-                Err(HandshakeError::Ssh(SshError::NotFound {
-                    host,
-                    allocation: _source_allocation,
-                })) if prepared.server == Server::Path => {
-                    let storage = context
-                        .budget
-                        .reserve(
-                            host.capacity()
-                                + prepared.probe.arch.len()
-                                + std::mem::size_of::<HubError>()
-                                + std::mem::size_of::<splitty_transport::budget::Lease>(),
-                            false,
-                        )
-                        .map_err(|error| {
-                            HubError::NativeBridge(std::io::Error::new(
-                                std::io::ErrorKind::WouldBlock,
-                                error,
-                            ))
-                        })?;
-                    Err(HubError::Retained {
-                        error: Box::new(HubError::NoServer {
-                            host,
-                            arch: prepared.probe.arch.clone(),
-                        }),
-                        allocation: Box::new(storage),
-                    })
-                }
-                answer => Ok(answer?),
-            }
+            steps::handshake(&ssh, prepared, context).await
         })
     }
 
@@ -92,22 +56,7 @@ impl Connector for SshConnector {
     ) -> BoxFuture<'a, Result<(), HubError>> {
         Box::pin(async move {
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
-            let instance = daemon
-                .instance
-                .as_deref()
-                .ok_or_else(|| HubError::NativeTransport {
-                    host: target.as_str().into(),
-                })?;
-            let line = server
-                .command()
-                .word("daemon")
-                .word("stop")
-                .word("--if-instance")
-                .value(instance);
-            run_checked(&ssh, &line, None)
-                .await
-                .map_err(HubError::Stop)?;
-            Ok(())
+            steps::stop_daemon(&ssh, server, daemon).await
         })
     }
 
@@ -119,23 +68,8 @@ impl Connector for SshConnector {
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<(), HubError>> {
         Box::pin(async move {
-            let Some(splitty_remote::handshake::LegacyMigration::Ready { token, .. }) =
-                &daemon.legacy_migration
-            else {
-                return Err(HubError::MigrationUnavailable {
-                    message: "Legacy migration is unavailable.".into(),
-                });
-            };
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
-            let line = server
-                .command()
-                .word("remote-migrate")
-                .word("--expected")
-                .value(token);
-            run_checked(&ssh, &line, None)
-                .await
-                .map_err(HubError::Stop)?;
-            Ok(())
+            steps::migrate_legacy(&ssh, server, daemon).await
         })
     }
 

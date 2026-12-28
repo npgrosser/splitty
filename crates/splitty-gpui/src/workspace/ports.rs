@@ -941,8 +941,9 @@ impl Workspace {
                                 .tooltip("Remove the shared entry; keep local forwards and settings")
                                 .on_click(move |_, window, cx| { let _ = shared_remove.update(cx, |this, cx| this.submit_port_catalog(true, None, window, cx)); }))))
                         .child(div().border_t_1().border_color(cx.theme().border).pt_3().child("Forwarding on this computer"))
+                        .when(!crate::device::remote_only(cx), |view| view
                         .child(field("port-bind", "Listen on IP address", &bind, matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding))))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("127.0.0.1: this computer only · LAN/VPN IP: that interface · 0.0.0.0: all IPv4 interfaces. Network clients can access the forwarded service; its authentication still applies."))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("127.0.0.1: this computer only · LAN/VPN IP: that interface · 0.0.0.0: all IPv4 interfaces. Network clients can access the forwarded service; its authentication still applies.")))
                         .child(field("port-local", "Local port (optional)", &local, matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding))))
                         .when(matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding)), |view| view.child(
                             div().text_sm().text_color(cx.theme().muted_foreground).child("Stop forwarding before changing the local port.")))

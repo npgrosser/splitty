@@ -490,6 +490,12 @@ impl NativeAppearance {
 
     /// System mode owns its typography and density. Named theme preferences stay saved.
     pub fn apply_desktop(&mut self, cx: &App) {
+        // Nothing lies behind the one window of such a device, so a see-through
+        // panel shows only what it covers.
+        if crate::device::remote_only(cx) && self.window_background != WindowBackdrop::Image {
+            self.window_background = WindowBackdrop::Opaque;
+            self.solidify();
+        }
         if !self.system_style {
             return;
         }
@@ -1267,12 +1273,6 @@ impl NativeAppearance {
             self.window_background = WindowBackdrop::Blurred;
         }
 
-        let solidify_bar = |fill: Option<BarFill>| {
-            fill.map(|fill| match fill {
-                BarFill::Translucent(color) => BarFill::Solid(color >> 8),
-                other => other,
-            })
-        };
         let translucify_bar = |fill: Option<BarFill>, alpha: f32| {
             fill.map(|fill| match fill {
                 BarFill::Solid(color) => BarFill::Translucent(pack_rgba(color, alpha)),
@@ -1282,12 +1282,7 @@ impl NativeAppearance {
         };
 
         if !self.window_background.is_translucent() || explicit_opacity == Some(100) {
-            self.alpha.surface = None;
-            self.alpha.raised = None;
-            self.alpha.overlay = None;
-            self.terminal_opacity = 1.;
-            self.title_bar.background = solidify_bar(self.title_bar.background);
-            self.title_bar.inactive_background = solidify_bar(self.title_bar.inactive_background);
+            self.solidify();
         } else {
             let apply_alpha = if let Some(pct) = explicit_opacity {
                 Some(pct as f32 / 100.)
@@ -1320,6 +1315,22 @@ impl NativeAppearance {
         self.background_image = (self.window_background == WindowBackdrop::Image
             && !trimmed.is_empty())
         .then(|| trimmed.to_owned());
+    }
+
+    /// Fill the window's areas without letting anything behind them through.
+    fn solidify(&mut self) {
+        let solid = |fill: Option<BarFill>| {
+            fill.map(|fill| match fill {
+                BarFill::Translucent(color) => BarFill::Solid(color >> 8),
+                other => other,
+            })
+        };
+        self.alpha.surface = None;
+        self.alpha.raised = None;
+        self.alpha.overlay = None;
+        self.terminal_opacity = 1.;
+        self.title_bar.background = solid(self.title_bar.background);
+        self.title_bar.inactive_background = solid(self.title_bar.inactive_background);
     }
 
     /// Give the components the toolkit theme, with the chrome's font.
@@ -2601,6 +2612,30 @@ mod tests {
         assert_eq!(shown.card_border, None);
         assert_eq!(shown.tab_bar_border, None);
         assert_eq!(shown.background_image, None);
+    }
+
+    /// Such a device draws no blur, so a panel lets nothing through; the rest
+    /// of the theme stays.
+    #[cfg(feature = "ui-test-support")]
+    #[test]
+    fn a_device_without_terminals_fills_the_panels_of_a_translucent_theme() {
+        let catalog = ThemeCatalog::load(None);
+        let mut shown = resolve(&selection("splitty-glass"), &catalog);
+        assert!(shown.overlay_bg().a < 1.);
+        let app = gpui_kit::TestAppContext::single();
+        app.update(gpui_kit::init);
+        app.update(|cx| {
+            cx.set_global(crate::device::RemoteOnly {
+                device_key: Some("ecdsa-sha2-nistp256 AAAA test".into()),
+            });
+            shown.apply_desktop(cx);
+        });
+        assert!(!shown.is_translucent());
+        for color in [shown.surface_bg(), shown.raised_bg(), shown.overlay_bg()] {
+            assert_eq!(color.a, 1.);
+        }
+        assert_eq!(shown.terminal_opacity, 1.);
+        assert_eq!(shown.tab_style, TabStyle::Attached);
     }
 
     #[test]

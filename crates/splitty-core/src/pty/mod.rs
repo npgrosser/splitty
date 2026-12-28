@@ -435,6 +435,10 @@ pub trait Backend: Send + Sync {
         self.close_all();
     }
     fn sessions(&self) -> Vec<Arc<dyn SessionHandle>>;
+    /// Whether sessions can start at all; see [`terminal::TerminalFactory::available`].
+    fn has_terminals(&self) -> bool {
+        true
+    }
 }
 
 /// Errors that can occur during PTY operations.

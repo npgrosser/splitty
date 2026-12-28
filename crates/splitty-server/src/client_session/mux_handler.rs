@@ -267,6 +267,21 @@ impl MuxHandler {
             .filter(|_| annotation_op)
             .map(String::from);
 
+        // Without terminals the service holds no Screen, so that nothing shows
+        // one that cannot run anything.
+        if matches!(op_type.as_str(), "create_screen" | "apply_template")
+            && !self.effect_runner.has_terminals()
+        {
+            self.send_event(&ServerEvent::mux_op_failed(
+                op_type,
+                Some(msg.screen_id),
+                new_pane_id,
+                "This device has no terminals of its own; create the Screen on a host",
+            ))
+            .await;
+            return;
+        }
+
         // Inspect under the store lock: these targets belong to this op alone,
         // including changes without lifecycle effects and removed screens.
         let dispatch = |op| {

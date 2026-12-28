@@ -108,7 +108,7 @@ async fn send_update(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 async fn run_service(
     mut commands: mpsc::Receiver<Command>,
     mut terminal: mpsc::Receiver<terminal::Command>,
@@ -328,7 +328,7 @@ async fn run_service(
     cleanup?;
     result
 }
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 async fn run_service(
     _: mpsc::Receiver<Command>,
     _: mpsc::Receiver<terminal::Command>,

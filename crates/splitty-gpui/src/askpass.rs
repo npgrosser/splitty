@@ -10,7 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use splitty_client_core::native_workspace::SshPrompt;
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
@@ -26,6 +26,8 @@ struct Askpass {
     confirm: bool,
     input: Entity<InputState>,
     focus: FocusHandle,
+    /// Shown inside the application's window instead of one of its own.
+    in_place: bool,
     _subscription: Subscription,
 }
 
@@ -40,20 +42,28 @@ impl Drop for Askpass {
 }
 
 impl Askpass {
-    fn finish(&mut self, answer: Option<String>, window: &mut Window) {
-        if let Some((id, sink)) = self.request.take() {
-            sink(id, answer);
+    fn finish(&mut self, answer: Option<String>, window: &mut Window, cx: &mut App) {
+        let Some((id, sink)) = self.request.take() else {
+            return;
+        };
+        sink(id.clone(), answer);
+        if self.in_place {
+            // This view is being updated; it goes afterwards.
+            cx.defer(move |cx| {
+                cx.update_global::<Prompts, _>(|prompts, _| prompts.close_in_place(&id));
+            });
+        } else {
+            window.remove_window();
         }
-        window.remove_window();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &App) {
+    fn submit(&mut self, window: &mut Window, cx: &mut App) {
         let answer = if self.confirm {
             "yes".to_owned()
         } else {
             self.input.read(cx).value().to_string()
         };
-        self.finish(Some(answer), window);
+        self.finish(Some(answer), window, cx);
     }
 
     fn new(
@@ -92,6 +102,7 @@ impl Askpass {
             confirm,
             input,
             focus,
+            in_place: false,
             _subscription: subscription,
         }
     }
@@ -120,6 +131,8 @@ fn options(confirm: bool, cx: &App) -> WindowOptions {
 struct Dialog {
     /// The window and what it shows, once it is open.
     window: OnceCell<(AnyWindowHandle, WeakEntity<Askpass>)>,
+    /// What the application's own window shows, on a device with one window.
+    in_place: RefCell<Option<Entity<Askpass>>>,
     /// The service no longer lists the question.
     gone: Cell<bool>,
 }
@@ -137,6 +150,56 @@ pub struct Prompts {
 impl gpui_kit::Global for Prompts {}
 
 impl Prompts {
+    /// A question to answer in the application's window, if one is open.
+    pub(crate) fn in_place(&self) -> Option<AnyView> {
+        self.dialogs
+            .values()
+            .find_map(|dialog| Some(dialog.in_place.borrow().clone()?.into()))
+    }
+
+    fn close_in_place(&mut self, id: &str) {
+        if let Some(dialog) = self.dialogs.get(id) {
+            dialog.in_place.replace(None);
+        }
+    }
+
+    /// Show `list` in `window`, one question at a time, as [`Self::show`] does
+    /// in windows of their own.
+    pub(crate) fn show_in_place(
+        &mut self,
+        list: &[SshPrompt],
+        sink: &AnswerSink,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dialogs.retain(|id, dialog| {
+            let waits = list.iter().any(|prompt| &prompt.id == id);
+            if !waits {
+                if let Some(view) = dialog.in_place.take() {
+                    view.update(cx, |view, _| view.request = None);
+                }
+            }
+            waits
+        });
+        for prompt in list {
+            if self.dialogs.contains_key(&prompt.id) {
+                continue;
+            }
+            let request = (prompt.id.clone(), sink.clone());
+            let text = format!("{}\n\n{}", prompt.target, prompt.prompt);
+            let view = cx.new(|cx| {
+                let mut view = Askpass::new(request, text, prompt.confirm, window, cx);
+                view.in_place = true;
+                view
+            });
+            let dialog = Dialog {
+                in_place: RefCell::new(Some(view)),
+                ..Dialog::default()
+            };
+            self.dialogs.insert(prompt.id.clone(), Rc::new(dialog));
+        }
+    }
+
     /// The number of questions a dialog is open for.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(crate) fn asked(&self) -> usize {
@@ -210,9 +273,9 @@ impl Render for Askpass {
         let muted = cx.theme().muted_foreground;
         div()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, _| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.finish(None, window);
+                    this.finish(None, window, cx);
                 }
             }))
             .size_full()
@@ -287,7 +350,9 @@ impl Render for Askpass {
                             .label("Cancel")
                             .small()
                             .outline()
-                            .on_click(cx.listener(|this, _, window, _| this.finish(None, window))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.finish(None, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("continue")
@@ -303,7 +368,7 @@ impl Render for Askpass {
 #[cfg(all(test, feature = "ui-test-support"))]
 mod tests {
     use super::{AnswerSink, Askpass, Prompts};
-    use gpui_kit::{px, size, AppContext, TestAppContext};
+    use gpui_kit::{px, size, App, AppContext, BorrowAppContext as _, TestAppContext, Window};
     use splitty_client_core::native_workspace::SshPrompt;
     use std::{cell::RefCell, rc::Rc};
 
@@ -339,7 +404,7 @@ mod tests {
                                 .update(cx, |input, cx| input.set_value(value, window, cx));
                             view.submit(window, cx);
                         }
-                        None => view.finish(None, window),
+                        None => view.finish(None, window, cx),
                     })
                 })
                 .unwrap()
@@ -480,5 +545,61 @@ mod tests {
         assert!(input.origin.y >= prompt.origin.y + prompt.size.height);
         assert!(actions.origin.y >= input.origin.y + input.size.height);
         assert!(actions.origin.y + actions.size.height <= px(360.));
+    }
+
+    /// On a device with one window the question is a view of that window. Its
+    /// answer goes out once, and the next question follows it.
+    #[test]
+    fn questions_in_place_follow_each_other_in_the_window() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (sink, answers) = recording();
+        app.update(|cx| cx.set_global(Prompts::default()));
+        let window = app.add_window(|_, _| gpui_kit::Empty);
+        let show = |app: &mut TestAppContext, list: &[SshPrompt]| {
+            let show = |window: &mut Window, cx: &mut App| {
+                cx.update_global::<Prompts, _>(|prompts, cx| {
+                    prompts.show_in_place(list, &sink, window, cx)
+                })
+            };
+            window
+                .update(app, |_, window, cx| show(window, cx))
+                .unwrap();
+        };
+        let asked = |app: &mut TestAppContext| {
+            app.update(|cx| {
+                let view = cx.global::<Prompts>().in_place()?;
+                Some(view.downcast::<Askpass>().unwrap())
+            })
+        };
+        let windows = app.update(|cx| cx.windows().len());
+        show(&mut app, &[prompt('a', true)]);
+        let question = asked(&mut app).expect("the question is shown");
+        assert_eq!(app.update(|cx| cx.windows().len()), windows);
+        // The same list again keeps the view and what was typed into it.
+        show(&mut app, &[prompt('a', true), prompt('b', true)]);
+        window
+            .update(&mut app, |_, window, cx| {
+                question.update(cx, |view, cx| {
+                    view.submit(window, cx);
+                    view.finish(None, window, cx);
+                });
+            })
+            .unwrap();
+        app.run_until_parked();
+        let next = asked(&mut app).expect("the other question follows");
+        assert_ne!(next, question);
+        // A question that the service withdrew goes without an answer.
+        show(&mut app, &[]);
+        assert!(asked(&mut app).is_none());
+        window
+            .update(&mut app, |_, window, cx| {
+                next.update(cx, |view, cx| view.finish(None, window, cx));
+            })
+            .unwrap();
+        assert_eq!(
+            *answers.borrow(),
+            [("a".repeat(64), Some("yes".to_owned()))]
+        );
     }
 }

@@ -14,6 +14,21 @@ const BUTTON_TEXT: f32 = 12.;
 struct PromptTheme(NativeAppearance);
 impl Global for PromptTheme {}
 
+/// The embedder shows something of its own in place of the workspace.
+struct Covered;
+impl Global for Covered {}
+
+/// Hides what lies above every view of the window, or shows it again.
+pub(crate) fn cover(covered: bool, window: &mut Window, cx: &mut App) {
+    gpui_kit::component::set_layers_hidden(covered, window, cx);
+    if covered {
+        cx.set_global(Covered);
+    } else if cx.has_global::<Covered>() {
+        cx.remove_global::<Covered>();
+    }
+    window.refresh();
+}
+
 /// Draw confirmations in the theme from now on.
 pub(super) fn install(cx: &mut App) {
     cx.set_prompt_builder(build);
@@ -69,6 +84,10 @@ impl Focusable for ThemedPrompt {
 
 impl Render for ThemedPrompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI draws it above the view that covers the workspace.
+        if cx.has_global::<Covered>() {
+            return div().into_any_element();
+        }
         let colors = &self.appearance;
         let last = self.actions.len().saturating_sub(1);
         let hover: Hsla = rgba(colors.hover_overlay).into();
@@ -86,6 +105,7 @@ impl Render for ThemedPrompt {
             let primary = index == last && last > 0;
             div()
                 .id(("prompt-answer", index))
+                .debug_selector(move || format!("prompt-answer-{index}"))
                 .flex_none()
                 .h(chrome_rems(BUTTON_HEIGHT))
                 .px(chrome_rems(12.))
@@ -178,5 +198,53 @@ impl Render for ThemedPrompt {
                 cx.emit(PromptResponse(answer));
             }))
             .child(panel)
+            .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests {
+    // GPUI's glob would replace Rust's `#[test]`.
+    use super::{cover, install};
+    use gpui_kit::{
+        component::WindowExt as _, div, px, AppContext as _, InteractiveElement as _, Modifiers,
+        ParentElement as _, PromptLevel, Styled as _, TestAppContext,
+    };
+
+    /// mobile-client, Lock Of The Mobile App: both lie outside the view that the
+    /// lock replaces.
+    #[test]
+    fn a_covered_window_neither_shows_nor_answers_dialogs_and_confirmations() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        app.update(install);
+        let (_, window) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| gpui_kit::Empty);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let mut answer = window.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| {
+                dialog.child(div().debug_selector(|| "form".into()).size(px(40.)))
+            });
+            window.prompt(PromptLevel::Info, "Close?", None, &["Cancel", "Close"], cx)
+        });
+        window.run_until_parked();
+        let confirm = window.debug_bounds("prompt-answer-1").expect("the prompt");
+        assert!(window.debug_bounds("form").is_some());
+
+        window.update(|window, cx| cover(true, window, cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("form").is_none());
+        assert!(window.debug_bounds("prompt-answer-1").is_none());
+        window.simulate_click(confirm.center(), Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(None), "still open");
+
+        window.update(|window, cx| cover(false, window, cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("form").is_some());
+        window.simulate_click(confirm.center(), Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(1)));
     }
 }

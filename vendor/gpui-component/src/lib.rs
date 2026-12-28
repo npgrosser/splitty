@@ -23,6 +23,12 @@ mod virtual_list;
 mod window_border;
 mod window_ext;
 
+/// Hides the layers of `window` above its content without closing them, or
+/// shows them again.
+pub fn set_layers_hidden(hidden: bool, window: &mut gpui::Window, cx: &mut gpui::App) {
+    root::WindowState::set_layers_hidden(hidden, window, cx);
+}
+
 pub(crate) mod actions {
     pub use gpui_base::actions::*;
 

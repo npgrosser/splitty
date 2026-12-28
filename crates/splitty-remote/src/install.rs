@@ -57,6 +57,9 @@ pub fn normalize_arch(machine: &str) -> &str {
 /// daemon runs from an installed server (the first found, read from `ps`).
 const PROBE: &str = r#"printf "%s\n" "$(uname -s)" "$(uname -m)" "$HOME"; base="$HOME/.local/share/splitty/remote"; d="$base/$1"; if [ -x "$d/splitty" ] && [ -f "$d/.payload-sha256" ]; then cat "$d/.payload-sha256"; fi; procs=$(ps -axo args= 2>/dev/null || true); for r in "$base"/*/; do r=${r%/}; [ -x "$r/splitty" ] && [ -f "$r/.payload-sha256" ] || continue; case "$procs" in *"$r/splitty daemon run"*) printf "daemon=%s\n" "${r##*/}"; break;; esac; done"#;
 
+/// Prints the installed versions of a host whose `PATH` has no `splitty`.
+const INSTALLED: &str = r#"command -v splitty >/dev/null 2>&1 && exit 0; for r in "$HOME/.local/share/splitty/remote"/*/; do r=${r%/}; if [ -x "$r/splitty" ] && [ -f "$r/.payload-sha256" ]; then printf "%s\n" "${r##*/}"; fi; done"#;
+
 /// Installs version `$1` from the archive on standard input, whose SHA-256 is
 /// `$2`, checked with `sha256sum` or, where that is missing, `shasum -a 256`.
 /// Exits with 3 when the checksum does not match, with 4 when the unpacked
@@ -418,6 +421,19 @@ pub enum Running {
     Install,
 }
 
+/// The newest server that some client installed, where the host's `PATH` has
+/// none.
+async fn newest_installed<E: Executor>(executor: &E) -> Result<Option<String>, InstallError> {
+    let line = CommandLine::new("sh").word("-c").value(INSTALLED);
+    let output = run_checked(executor, &line, None).await?;
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let versions = listed.lines().take(256).filter(|name| is_version(name));
+    let newest = versions
+        .filter_map(|name| Some((semver::Version::parse(name).ok()?, name)))
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b));
+    Ok(newest.map(|(_, name)| name.to_owned()))
+}
+
 /// Make sure the host has a server to run and say how to run it: this
 /// client's, installed when a payload for the host is available, or with
 /// [`Running::Keep`] the one its daemon already runs from.
@@ -468,7 +484,10 @@ pub async fn prepare<E: Executor>(
         } else if let Some(running) = kept {
             (server(&running), Some(running))
         } else {
-            (Server::Path, None)
+            // Any other version serves as well, since the handshake checks
+            // what it speaks.
+            let other = newest_installed(executor).await?;
+            (other.map_or(Server::Path, |version| server(&version)), None)
         };
         return Ok(Prepared {
             server,
@@ -1398,6 +1417,50 @@ mod tests {
         .expect("prepare");
         assert_eq!(prepared.server, Server::Path);
         assert!(!prepared.had_payload);
+    }
+
+    /// remote-hosts, Payload Sources (Another version is installed).
+    #[tokio::test]
+    async fn without_a_payload_and_a_server_in_the_path_the_newest_installed_one_runs() {
+        let home = home();
+        let mut host = LocalShell::new(home.path().to_path_buf());
+        let base = home.path().join(REMOTE_DIR);
+        let install = |version: &str, marked: bool| {
+            let directory = base.join(version);
+            fs::create_dir_all(&directory).expect("version directory");
+            fs::write(directory.join("splitty"), "#!/bin/sh\n").expect("server");
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(directory.join("splitty"), mode).expect("mode");
+            if marked {
+                let marker = directory.join(".payload-sha256");
+                fs::write(marker, "a".repeat(64)).expect("marker");
+            }
+        };
+        for version in ["0.9.0", "0.10.0", "0.10.0-rc.1"] {
+            install(version, true);
+        }
+        // Not verified by a client, or no version at all.
+        install("0.11.0", false);
+        install("latest", true);
+        let tools = tools_without_sha256sum(&[]);
+        host.path = Some(tools.path().to_owned());
+        let prepared = prepare(
+            &host,
+            "0.1.0",
+            Running::Keep,
+            |_, _| Ok(None),
+            |_| panic!("nothing to install"),
+        )
+        .await
+        .expect("prepare");
+        let path = format!("{}/{REMOTE_DIR}/0.10.0/splitty", home.path().display());
+        let config_dir = None;
+        assert_eq!(prepared.server, Server::Installed { path, config_dir });
+
+        // One in the PATH is the host's own choice.
+        let tools = tools_without_sha256sum(&[("splitty", "#!/bin/sh\n")]);
+        host.path = Some(tools.path().to_owned());
+        assert_eq!(newest_installed(&host).await.expect("listing"), None);
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Owned native-v1 SSH/desktop pipes: negotiated service identity, bounded
-//! delivery credit and one child lifetime.
+//! delivery credit and one owner's lifetime, a child process or the streams of
+//! an SSH client inside this process.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -13,19 +16,88 @@ use splitty_transport::{
     queue, wire,
     worker::Worker,
 };
-use tokio::io::{AsyncRead, BufReader, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader, ReadBuf};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 
 use crate::install::Server;
-use crate::ssh::{diagnostic_budget, keep_end, kept_end, kept_end_for, Diagnostic, Ssh, SshTarget};
+use crate::ssh::{
+    diagnostic_budget, keep_end, kept_end, kept_end_for, CommandLine, Diagnostic, Ssh, SshTarget,
+};
 
 /// The owned child and its bounded diagnostic drain.
 pub struct BridgeProcess {
     child: Worker,
     stderr: Option<JoinHandle<Diagnostic>>,
     budget: ConnectionBudget,
+}
+
+/// How a command ended whose streams are not those of a child process: its exit
+/// status, and the end of its error output.
+pub type StreamEnd = (io::Result<ExitStatus>, String);
+
+/// The standard streams of a command on a host that no child process here
+/// carries, such as a channel of an SSH connection inside this process.
+pub struct CommandStreams {
+    pub input: Box<dyn AsyncWrite + Send + Unpin>,
+    pub output: Box<dyn AsyncRead + Send + Unpin>,
+    /// Resolves once the command ended. Dropping it ends the command.
+    pub ended: Pin<Box<dyn Future<Output = StreamEnd> + Send>>,
+}
+
+/// What a bridge's streams belong to and end with.
+enum Owner {
+    Process(Box<BridgeProcess>),
+    Streams {
+        ended: Pin<Box<dyn Future<Output = StreamEnd> + Send>>,
+        budget: ConnectionBudget,
+    },
+}
+
+impl Owner {
+    fn id(&self) -> Option<u32> {
+        match self {
+            Self::Process(process) => process.id(),
+            Self::Streams { .. } => None,
+        }
+    }
+
+    /// Waits up to `grace` for the end that the closed input brings, and
+    /// enforces it afterwards.
+    async fn finish(self, grace: Duration) -> Ended {
+        let (ended, budget) = match self {
+            Self::Process(mut process) => return process.finish(grace).await,
+            Self::Streams { ended, budget } => (ended, budget),
+        };
+        let (forced, (status, stderr)) = match timeout(grace, ended).await {
+            Ok(end) => (false, end),
+            Err(_) => {
+                let error = io::Error::new(io::ErrorKind::TimedOut, "the command did not end");
+                (true, (Err(error), String::new()))
+            }
+        };
+        // Without capacity for it the diagnostic is left out, not the end.
+        let stderr = diagnostic_budget(&budget)
+            .map(|storage| storage.charge(stderr))
+            .unwrap_or_default();
+        Ended {
+            forced,
+            status,
+            stderr,
+            budget,
+        }
+    }
+
+    async fn finish_owner(self, deadline: Instant) -> Ended {
+        match self {
+            Self::Process(mut process) => process.finish_owner(deadline).await,
+            streams => {
+                let grace = deadline.saturating_duration_since(Instant::now());
+                streams.finish(grace).await
+            }
+        }
+    }
 }
 
 /// How a bridge's process ended.
@@ -147,6 +219,10 @@ fn spawn_pipes_budgeted(
     ))
 }
 
+fn closed_owner() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "native owner closed")
+}
+
 /// A negotiated native exec bridge. It uses the shared framing, admission,
 /// delivery-credit and liveness implementation, including for API operations.
 pub struct NativeBridge {
@@ -157,7 +233,7 @@ pub struct NativeBridge {
 struct NativeConnection {
     peer: Option<Peer>,
     owner_watch: Option<JoinHandle<()>>,
-    process: BridgeProcess,
+    owner: Owner,
     owner_cleanup: bool,
     _carrier: admission::Carrier,
     opening: Option<admission::Opening>,
@@ -179,8 +255,8 @@ impl NativeConnection {
             let _ = watch.await;
         }
         let ended = match owner_deadline {
-            Some(deadline) => self.process.finish_owner(deadline).await,
-            None => self.process.finish(Duration::from_millis(500)).await,
+            Some(deadline) => self.owner.finish_owner(deadline).await,
+            None => self.owner.finish(Duration::from_millis(500)).await,
         };
         (result, ended)
     }
@@ -266,26 +342,72 @@ impl NativeBridge {
     /// interrupts child preparation, and IPC and pipe bytes share one budget.
     pub async fn spawn_context(
         command: Command,
-        (carrier, opening): (admission::Carrier, admission::Opening),
+        capacity: (admission::Carrier, admission::Opening),
         expected: negotiation::Expected<'_>,
         context: queue::Context,
         progress: impl FnMut(Charged<wire::Progress>),
     ) -> io::Result<Self> {
         if context.is_closed() {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "native owner closed",
-            ));
+            return Err(closed_owner());
         }
         // All opening/carrier and OS-worker capacity is held before spawning.
         let startup_timeout = crate::ssh::startup_timeout(&command, wire::HANDSHAKE_TIMEOUT);
-        let (mut input, mut output, process) = spawn_pipes_budgeted(command, &context.budget)?;
+        let (input, output, process) = spawn_pipes_budgeted(command, &context.budget)?;
+        let streams = (input, output, Owner::Process(Box::new(process)));
+        Self::negotiate(
+            streams,
+            capacity,
+            expected,
+            context,
+            startup_timeout,
+            progress,
+        )
+        .await
+    }
+
+    /// A bridge to a command that runs over `streams` already.
+    pub async fn over_streams(
+        streams: CommandStreams,
+        capacity: (admission::Carrier, admission::Opening),
+        expected: negotiation::Expected<'_>,
+        context: queue::Context,
+    ) -> io::Result<Self> {
+        let owner = Owner::Streams {
+            ended: streams.ended,
+            budget: context.budget.clone(),
+        };
+        if context.is_closed() {
+            return Err(closed_owner());
+        }
+        Self::negotiate(
+            (streams.input, streams.output, owner),
+            capacity,
+            expected,
+            context,
+            wire::HANDSHAKE_TIMEOUT,
+            |_| {},
+        )
+        .await
+    }
+
+    async fn negotiate(
+        (mut input, mut output, owner): (
+            impl AsyncWrite + Send + Unpin + 'static,
+            impl AsyncRead + Send + Unpin + 'static,
+            Owner,
+        ),
+        (carrier, opening): (admission::Carrier, admission::Opening),
+        expected: negotiation::Expected<'_>,
+        context: queue::Context,
+        startup_timeout: Duration,
+        progress: impl FnMut(Charged<wire::Progress>),
+    ) -> io::Result<Self> {
         let mut bridge = Self {
             ready: None,
             live: Some(NativeConnection {
                 peer: None,
                 owner_watch: None,
-                process,
+                owner,
                 owner_cleanup: matches!(expected.purpose, wire::Purpose::Owner),
                 _carrier: carrier,
                 opening: Some(opening),
@@ -294,7 +416,7 @@ impl NativeBridge {
         };
         let mut closing = context.closing();
         let result = tokio::select! { biased;
-            _ = closing.wait_for(|closed| *closed) => Err(io::Error::new(io::ErrorKind::BrokenPipe, "native owner closed")),
+            _ = closing.wait_for(|closed| *closed) => Err(closed_owner()),
             ready = async {
                 negotiation::client_with_startup_timeout(&mut output, &mut input, &context.budget, startup_timeout).await?;
                 negotiation::accept(&mut output, &mut input, &context.budget, expected, progress).await
@@ -304,10 +426,7 @@ impl NativeBridge {
         // consumes an already-buffered Ready; select does not repoll close.
         let result = result.and_then(|ready| {
             if context.is_closed() {
-                Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "native owner closed",
-                ))
+                Err(closed_owner())
             } else {
                 Ok(ready)
             }
@@ -375,7 +494,7 @@ impl NativeBridge {
         self.live.as_mut()?.peer.as_mut()?.recv().await
     }
     pub fn id(&self) -> Option<u32> {
-        self.live.as_ref().and_then(|live| live.process.id())
+        self.live.as_ref().and_then(|live| live.owner.id())
     }
     pub async fn finish(mut self) -> (io::Result<()>, Ended) {
         let live = self.live.take().expect("owned bridge");
@@ -412,13 +531,18 @@ impl Drop for NativeBridge {
     }
 }
 
-/// `ssh <options> <target> -- '<server>' remote-bridge`.
-fn open_command(ssh: &Ssh, server: &Server) -> Command {
-    let line = server
+/// The command on the host whose standard streams are a bridge.
+pub fn command_line(server: &Server) -> CommandLine {
+    server
         .command()
         .word("remote-bridge")
         .word("--transport")
-        .word("native-v1");
+        .word("native-v1")
+}
+
+/// `ssh <options> <target> -- '<server>' remote-bridge`.
+fn open_command(ssh: &Ssh, server: &Server) -> Command {
+    let line = command_line(server);
     let mut command = ssh.command();
     command
         .arg(ssh.target().destination())
@@ -721,7 +845,9 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let process = &mut bridge.live.as_mut().unwrap().process;
+        let Owner::Process(process) = &mut bridge.live.as_mut().unwrap().owner else {
+            unreachable!("a spawned bridge owns its process")
+        };
         let original = process.stderr.take().unwrap();
         original.abort();
         let _ = original.await;
@@ -1089,6 +1215,125 @@ mod tests {
         assert_eq!(admission.counts().streams, 0);
         assert_eq!(admission.counts().opening, 0);
         assert_eq!(context.budget.used(), 0);
+    }
+
+    /// A command that is no child process: what it answers, and a guard that
+    /// tells when its owner dropped it.
+    fn command_streams(
+        answer: Option<wire::Ready>,
+        ended: impl Future<Output = StreamEnd> + Send + 'static,
+    ) -> (CommandStreams, tokio::sync::oneshot::Receiver<()>) {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (output, input) = tokio::io::split(near);
+        let (alive, dropped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut reader, mut writer) = tokio::io::split(far);
+            let budget = ConnectionBudget::default();
+            let Some(ready) = answer else {
+                // Never answers; holds its side open.
+                std::future::pending::<()>().await;
+                return;
+            };
+            negotiation::server(&mut reader, &mut writer, &budget)
+                .await
+                .expect("the client greets first");
+            negotiation::offer(&mut reader, &mut writer, &budget, &ready)
+                .await
+                .expect("the client accepts Ready");
+            // Ends with its input, as a command on a host does.
+            let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+        });
+        let streams = CommandStreams {
+            input: Box::new(input),
+            output: Box::new(output),
+            ended: Box::pin(async move {
+                let _alive = alive;
+                ended.await
+            }),
+        };
+        (streams, dropped)
+    }
+
+    fn ready_for_streams() -> wire::Ready {
+        wire::Ready {
+            generation: 1,
+            instance: "a".repeat(32),
+            mux_protocol: 1,
+            purpose: wire::Purpose::Direct,
+            limits: wire::Limits::default(),
+        }
+    }
+
+    async fn over(
+        streams: CommandStreams,
+        capacity: &std::sync::Arc<admission::Admission>,
+        context: queue::Context,
+    ) -> io::Result<NativeBridge> {
+        let assignment =
+            admission::Assignment::new(admission::Backend::new(), admission::Domain::new());
+        let reserved = (
+            capacity.carrier().unwrap(),
+            capacity.begin(assignment).unwrap(),
+        );
+        let expected = negotiation::Expected {
+            instance: None,
+            purpose: &wire::Purpose::Direct,
+            mux_protocol: 1,
+            preparation: wire::HANDSHAKE_TIMEOUT,
+        };
+        NativeBridge::over_streams(streams, reserved, expected, context).await
+    }
+
+    /// The end of streams without a process: its status and error output.
+    #[tokio::test]
+    async fn a_bridge_over_streams_reports_how_the_command_ended() {
+        let capacity = std::sync::Arc::new(admission::Admission::default());
+        let context = queue::Context::default();
+        let status = crate::ssh::exit_status(3);
+        let end = async move { (Ok(status), "gone".to_owned()) };
+        let (streams, _dropped) = command_streams(Some(ready_for_streams()), end);
+        let bridge = over(streams, &capacity, context.clone()).await.unwrap();
+        assert_eq!(bridge.ready().instance, "a".repeat(32));
+        assert_eq!(bridge.id(), None, "no process");
+        let (_, ended) = bridge.finish().await;
+        assert!(!ended.forced);
+        assert_eq!(ended.status.unwrap().code(), Some(3));
+        assert_eq!(ended.stderr, "gone");
+        drop(ended.stderr);
+        assert_eq!(capacity.counts().carriers, 0);
+        assert_eq!(capacity.counts().streams, 0);
+        assert_eq!(context.budget.used(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_bridge_over_streams_that_never_end_is_cut_off() {
+        let capacity = std::sync::Arc::new(admission::Admission::default());
+        let pending = std::future::pending::<StreamEnd>();
+        let (streams, dropped) = command_streams(Some(ready_for_streams()), pending);
+        let bridge = over(streams, &capacity, queue::Context::default())
+            .await
+            .unwrap();
+        // Dropped instead of finished: the cleanup still ends the command.
+        drop(bridge);
+        assert!(timeout(Duration::from_secs(5), dropped).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn closing_the_context_ends_streams_that_are_being_negotiated() {
+        let capacity = std::sync::Arc::new(admission::Admission::default());
+        let context = queue::Context::default();
+        let (streams, dropped) = command_streams(None, std::future::pending::<StreamEnd>());
+        let (result, ()) = tokio::join!(over(streams, &capacity, context.clone()), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            context.close();
+        });
+        let Err(error) = result else {
+            panic!("a closed owner got a bridge");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(timeout(Duration::from_secs(5), dropped).await.is_ok());
+        assert_eq!(capacity.counts().carriers, 0);
+        assert_eq!(capacity.counts().opening, 0);
     }
 
     /// What the host's bridge says when it fails is kept for the message.

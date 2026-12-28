@@ -2527,7 +2527,7 @@ fn collect_pane_groups<'a>(node: &'a LayoutNode, out: &mut Vec<Vec<&'a str>>) {
     }
 }
 
-fn drawer_pane_groups(screen: &ScreenState) -> Vec<Vec<&str>> {
+pub(super) fn drawer_pane_groups(screen: &ScreenState) -> Vec<Vec<&str>> {
     let mut groups = Vec::new();
     collect_pane_groups(&screen.root, &mut groups);
     for floating in &screen.floating {
@@ -2726,7 +2726,7 @@ impl Workspace {
             );
         }
         // The windows of the application hand Screens to each other.
-        if crate::windows::Windows::serving(cx) {
+        if crate::windows::Windows::serving(cx) && !crate::device::remote_only(cx) {
             let screen = key.clone();
             entries.push(
                 MenuEntry::new(
@@ -3104,7 +3104,11 @@ impl Workspace {
             let opened = window_model.opened();
             let local = window_model.local_source().source_id();
             let mut group = Some(local);
-            let mut group_header = self.render_local_group(window, cx);
+            let mut group_header = if crate::device::remote_only(cx) {
+                div().into_any_element()
+            } else {
+                self.render_local_group(window, cx)
+            };
             let mut group_rows = div()
                 .id(SharedString::from(format!("drawer-group-screens-{local}")))
                 .debug_selector(move || format!("drawer-group-screens-{local}"))

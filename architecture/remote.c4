@@ -8,12 +8,12 @@ model {
 
 
     ssh_askpass = component 'ssh_askpass' {
-      description 'Bounded process-local SSH prompt broker for local native clients, authenticated helper IPC, one-use prompt answers and shared host-key confirmation recognition. Live host scopes reuse password and key-passphrase answers between SSH steps, discard rejected answers, serialize simultaneous questions and erase credentials when the final connection ends.'
+      description 'Bounded process-local SSH prompt broker for local native clients, authenticated helper IPC, one-use prompt answers and shared host-key confirmation recognition. Live host scopes reuse password and key-passphrase answers between SSH steps, discard rejected answers, serialize simultaneous questions and erase credentials when the final connection ends. An SSH client in the same process asks its questions through the same feed; they end with the attempt that asked.'
       metadata { module 'splitty_remote::askpass' }
     }
 
     ssh = component 'ssh' {
-      description 'Reaching a host with the system ssh (on Windows the system\'s OpenSSH, without a console window): the validated target (SR-13), the hardened command, stdio-only connections (no terminal, no agent, X11 or configured forwards), forward-only connections (-N, no terminal, agent or X11), relay-only connections (a command, no terminal, agent or X11) and the forwards a host\'s configuration adds (ssh -G), POSIX quoting and allowlists for the one command line the host\'s login shell parses, the Executor trait and what a failure means (127, host keys, refused logins).'
+      description 'Reaching a host with the system ssh (on Windows the system\'s OpenSSH, without a console window): the validated target (SR-13), the hardened command, stdio-only connections (no terminal, no agent, X11 or configured forwards), forward-only connections (-N, no terminal, agent or X11), relay-only connections (a command, no terminal, agent or X11) and the forwards a host\'s configuration adds (ssh -G), POSIX quoting and allowlists for the one command line the host\'s login shell parses, the Executor trait and what a failure means (127, host keys, refused logins), typed for a client that is no process.'
       metadata {
         module 'splitty_remote::ssh'
       }
@@ -35,7 +35,7 @@ model {
     }
 
     bridge = component 'bridge' {
-      description 'NativeBridge verifies framing and the expected service instance over a stdio-only SSH exec, using shared bounded peer queues and delivery credits. It admits carrier, opening and worker capacity before spawn; cleanup waits for the owned child and keeps a bounded stderr tail.'
+      description 'NativeBridge verifies framing and the expected service instance over a stdio-only SSH exec, using shared bounded peer queues and delivery credits. It admits carrier, opening and worker capacity before spawn; cleanup waits for the owned child and keeps a bounded stderr tail. In place of a child it takes the streams of a command that another SSH client runs.'
       metadata {
         module 'splitty_remote::bridge'
       }

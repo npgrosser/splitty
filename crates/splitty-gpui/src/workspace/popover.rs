@@ -2,6 +2,7 @@
 //! Screens, the hosts to connect to and a host's ports. They share the
 //! context menus' look (`menu_style`) and one keyboard model: arrows move,
 //! Enter chooses, Escape and Tab close.
+use super::compact::TOUCH;
 use super::drawer_ports::{host_indicator, HostIndicator};
 use super::hosts::{admit_withdraw_host_connect, display, HostAction, HostGroupTarget, HostRow};
 use super::ports::OpenOrigin;
@@ -13,7 +14,7 @@ use splitty_client_core::ports::{ForwardRequest, ForwardState, MappingKey};
 use splitty_client_core::workspace::HostActionTarget;
 
 /// Host and port panels: wide enough for a target and its status.
-const PANEL_WIDTH: f32 = 292.;
+pub(super) const PANEL_WIDTH: f32 = 292.;
 /// Lists: label 12px over a 10.5px detail, a 13 px leading slot.
 const LEAD_SLOT: f32 = 13.;
 const HEAD_TEXT: f32 = 12.5;
@@ -736,6 +737,19 @@ impl Workspace {
                 .notes
                 .push(format!("{hidden} more hosts; type to narrow the list.").into());
         }
+        // A host lets this device in once it knows its key.
+        if let Some(key) = crate::device::key(cx) {
+            content.entries.push(
+                MenuEntry::new("copy-device-key", "Copy This Device's Key", {
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(key.to_string()))
+                    }
+                })
+                .icon(IconName::Copy)
+                .detail("For ~/.ssh/authorized_keys on a host")
+                .separated(),
+            );
+        }
         content.entries.push(
             MenuEntry::new("manage-hosts", "Manage hosts…", |this, window, cx| {
                 this.show_hosts(window, cx)
@@ -994,6 +1008,7 @@ impl Workspace {
             .and_then(|model| model.source_for_target(target))
             .filter(|source| {
                 crate::windows::Windows::serving(cx)
+                    && !crate::device::remote_only(cx)
                     && self.model.as_ref().is_some_and(|model| {
                         model
                             .opened()
@@ -1742,7 +1757,7 @@ impl Workspace {
                             move || selector.clone()
                         })
                         .flex_none()
-                        .size(chrome_rems(ROW_ACTION))
+                        .size(chrome_rems(if self.compact { 36. } else { ROW_ACTION }))
                         .rounded(chrome_rems(colors.corner(4.)))
                         .flex()
                         .items_center()
@@ -1766,13 +1781,16 @@ impl Workspace {
                     .id(SharedString::from(format!("popover-entry-{key}")))
                     .debug_selector(move || selector.clone())
                     .when(entry.danger, |row| row.text_color(rgb(colors.danger)))
+                    .when(self.compact, |row| row.min_h(chrome_rems(TOUCH)))
                     .child(label)
                     .child(meta)
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                        // A row that opened under a finger is not pointed at.
+                        let points = *hovered && !window.last_input_was_touch();
                         if let Some(popover) = this
                             .drawer_popover
                             .as_mut()
-                            .filter(|popover| *hovered && popover.id == id)
+                            .filter(|popover| points && popover.id == id)
                         {
                             // One highlight: the pointer takes the keyboard's.
                             if popover.input.is_some() {
@@ -1790,6 +1808,7 @@ impl Workspace {
                     .into_any_element()
             } else {
                 menu_style::disabled_item(colors)
+                    .when(self.compact, |row| row.min_h(chrome_rems(TOUCH)))
                     .id(SharedString::from(format!("popover-entry-{key}")))
                     .debug_selector(move || selector.clone())
                     .child(label)
