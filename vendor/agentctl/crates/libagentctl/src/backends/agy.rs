@@ -409,7 +409,7 @@ fn get_session(root: &Path, id: &str) -> Result<Session> {
             "Antigravity session not found",
         ));
     }
-    let presence = presence(root, id)?;
+    let presence = presence(root, id, &Locks::read())?;
     build_session(
         root,
         id,
@@ -420,7 +420,45 @@ fn get_session(root: &Path, id: &str) -> Result<Session> {
     )
 }
 
+/// Conversations with an entry in a native directory, named by id and suffix.
+fn recorded(root: &Path, directory: &str, suffix: &str, ids: &mut BTreeSet<String>) -> Result<()> {
+    if !root
+        .join(directory)
+        .try_exists()
+        .map_err(|_| Error::unavailable("agy"))?
+    {
+        return Ok(());
+    }
+    let path = native_path(root, Path::new(directory))?;
+    for entry in fs::read_dir(path).map_err(|_| Error::unavailable("agy"))? {
+        let entry = entry.map_err(|_| Error::unavailable("agy"))?;
+        let name = entry.file_name();
+        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(suffix))
+            && validate_id(id).is_ok()
+        {
+            ids.insert(id.to_string());
+        }
+        if ids.len() > MAX_SESSIONS {
+            return Err(Error::incompatible("agy", "session count"));
+        }
+    }
+    Ok(())
+}
+
 fn list_sessions(root: &Path, input: &SessionListInput) -> Result<Vec<Session>> {
+    let offline = input.include_offline.unwrap_or(false);
+    let mut ids = BTreeSet::new();
+    recorded(root, "presence", ".lock", &mut ids)?;
+    let locks = Locks::read();
+    let mut presences = BTreeMap::new();
+    for id in &ids {
+        presences.insert(id.clone(), presence(root, id, &locks)?);
+    }
+    // Watches ask every few seconds, also while no CLI runs. The rest is
+    // megabytes of retained conversations.
+    if !offline && !presences.values().any(|presence| presence.present) {
+        return Ok(vec![]);
+    }
     let metadata = optional_json(root, "cache/conversation_metadata.json")?;
     let summaries = metadata
         .as_ref()
@@ -436,7 +474,7 @@ fn list_sessions(root: &Path, input: &SessionListInput) -> Result<Vec<Session>> 
         Ok(rows) => (rows, None),
         Err(error) => (BTreeMap::new(), Some(error.to_string())),
     };
-    let mut ids: BTreeSet<_> = relationships.keys().cloned().collect();
+    ids.extend(relationships.keys().cloned());
     if let Some(summaries) = summaries {
         for (id, value) in summaries {
             validate_id(id)?;
@@ -447,38 +485,14 @@ fn list_sessions(root: &Path, input: &SessionListInput) -> Result<Vec<Session>> 
             }
         }
     }
-    for directory in ["presence", "brain"] {
-        let path = root.join(directory);
-        if !path.try_exists().map_err(|_| Error::unavailable("agy"))? {
-            continue;
-        }
-        let path = native_path(root, Path::new(directory))?;
-        for entry in fs::read_dir(path).map_err(|_| Error::unavailable("agy"))? {
-            let entry = entry.map_err(|_| Error::unavailable("agy"))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let id = if directory == "presence" {
-                let Some(id) = name.strip_suffix(".lock") else {
-                    continue;
-                };
-                id
-            } else {
-                name
-            };
-            if validate_id(id).is_ok() {
-                ids.insert(id.to_string());
-            }
-            if ids.len() > MAX_SESSIONS {
-                return Err(Error::incompatible("agy", "session count"));
-            }
-        }
+    recorded(root, "brain", "", &mut ids)?;
+    for id in ids {
+        presences.entry(id).or_insert(Presence {
+            present: false,
+            pid: None,
+            known: true,
+        });
     }
-    let presences: BTreeMap<_, _> = ids
-        .iter()
-        .map(|id| Ok((id.clone(), presence(root, id)?)))
-        .collect::<Result<_>>()?;
     let mut visible: BTreeSet<_> = presences
         .iter()
         .filter(|(_, p)| p.present)
@@ -500,7 +514,7 @@ fn list_sessions(root: &Path, input: &SessionListInput) -> Result<Vec<Session>> 
     }
     let mut sessions = Vec::new();
     for (id, presence) in presences {
-        if !input.include_offline.unwrap_or(false) && !visible.contains(&id) {
+        if !offline && !visible.contains(&id) {
             continue;
         }
         let session = build_session(
@@ -668,27 +682,61 @@ struct Presence {
     pid: Option<u32>,
     known: bool,
 }
-fn presence(root: &Path, id: &str) -> Result<Presence> {
-    let relative = Path::new("presence").join(format!("{id}.lock"));
-    if !root
-        .join(&relative)
-        .try_exists()
-        .map_err(|_| Error::unavailable("agy"))?
-    {
-        return Ok(Presence {
-            present: false,
-            pid: None,
-            known: true,
-        });
+/// The reader never takes even a temporary lock on a native presence file.
+/// Such a lock could exclude a concurrently starting CLI instance.
+fn presence(root: &Path, id: &str, locks: &Locks) -> Result<Presence> {
+    let path = root.join("presence").join(format!("{id}.lock"));
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Presence {
+                present: false,
+                pid: None,
+                known: true,
+            });
+        }
+        Err(_) => return Err(Error::unavailable("agy")),
+    };
+    if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(Error::incompatible("agy", "native file"));
     }
-    let file = open_native(&native_path(root, &relative)?)?;
-    let metadata = file.metadata().map_err(|_| Error::unavailable("agy"))?;
-    // Close our own descriptor before inspecting `/proc/<pid>/fd` so we never
-    // mistake our probe fd for the lock owner's descriptor.
-    drop(file);
-    // The reader never takes even a temporary lock on a native presence file.
-    // Such a lock could exclude a concurrently starting CLI instance.
-    Ok(lock_presence(&metadata))
+    Ok(lock_presence(&metadata, locks))
+}
+
+/// Who holds a write lock on which whole file, from one read of the kernel's
+/// table. The CLI keeps the presence file of every session it ever had, so a
+/// listing reads the table once and not for each file.
+struct Locks {
+    /// By device and inode; a file that several processes seem to lock has no
+    /// owner. None where the table cannot be read.
+    #[cfg(target_os = "linux")]
+    owners: Option<std::collections::HashMap<(u32, u32, u64), Option<u32>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Locks {
+    fn read() -> Self {
+        Self {
+            owners: read_proc_locks().ok().map(|records| lock_owners(&records)),
+        }
+    }
+    /// `None` when the table is unknown.
+    fn owner(&self, file: &fs::Metadata) -> Option<Option<u32>> {
+        let device = file.dev();
+        let key = (
+            rustix::fs::major(device),
+            rustix::fs::minor(device),
+            file.ino(),
+        );
+        let owners = self.owners.as_ref()?;
+        Some(owners.get(&key).copied().flatten())
+    }
+}
+#[cfg(not(target_os = "linux"))]
+impl Locks {
+    fn read() -> Self {
+        Self {}
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -704,16 +752,16 @@ fn read_proc_locks() -> std::io::Result<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn lock_presence(metadata: &fs::Metadata) -> Presence {
+fn lock_presence(metadata: &fs::Metadata, locks: &Locks) -> Presence {
     let unknown = || Presence {
         present: false,
         pid: None,
         known: false,
     };
-    let Ok(records) = read_proc_locks() else {
+    let Some(owner) = locks.owner(metadata) else {
         return unknown();
     };
-    let Some(pid) = parse_lock_pid(&records, metadata.dev(), metadata.ino()) else {
+    let Some(pid) = owner else {
         return Presence {
             present: false,
             pid: None,
@@ -729,13 +777,7 @@ fn lock_presence(metadata: &fs::Metadata) -> Presence {
         fs::metadata(entry.path())
             .is_ok_and(|meta| meta.dev() == metadata.dev() && meta.ino() == metadata.ino())
     });
-    if !owns {
-        return unknown();
-    }
-    let Ok(current) = read_proc_locks() else {
-        return unknown();
-    };
-    if parse_lock_pid(&current, metadata.dev(), metadata.ino()) != Some(pid) {
+    if !owns || Locks::read().owner(metadata) != Some(Some(pid)) {
         return unknown();
     }
     Presence {
@@ -745,7 +787,7 @@ fn lock_presence(metadata: &fs::Metadata) -> Presence {
     }
 }
 #[cfg(not(target_os = "linux"))]
-fn lock_presence(_metadata: &fs::Metadata) -> Presence {
+fn lock_presence(_metadata: &fs::Metadata, _locks: &Locks) -> Presence {
     Presence {
         present: false,
         pid: None,
@@ -754,8 +796,8 @@ fn lock_presence(_metadata: &fs::Metadata) -> Presence {
 }
 
 #[cfg(target_os = "linux")]
-fn parse_lock_pid(records: &str, device: u64, inode: u64) -> Option<u32> {
-    let mut owner = None;
+fn lock_owners(records: &str) -> std::collections::HashMap<(u32, u32, u64), Option<u32>> {
+    let mut owners = std::collections::HashMap::new();
     for record in records.lines() {
         let fields: Vec<_> = record.split_whitespace().collect();
         if fields.len() != 8
@@ -768,28 +810,26 @@ fn parse_lock_pid(records: &str, device: u64, inode: u64) -> Option<u32> {
             let mut identity = fields[5].split(':');
             let major = u32::from_str_radix(identity.next()?, 16).ok()?;
             let minor = u32::from_str_radix(identity.next()?, 16).ok()?;
-            let file_inode: u64 = identity.next()?.parse().ok()?;
+            let inode: u64 = identity.next()?.parse().ok()?;
             if identity.next().is_some() {
                 return None;
             }
             let pid = fields[4].parse::<u32>().ok().filter(|pid| *pid > 0)?;
-            Some((major, minor, file_inode, pid))
+            Some(((major, minor, inode), pid))
         })();
-        let Some((major, minor, file_inode, pid)) = parsed else {
+        let Some((file, pid)) = parsed else {
             continue;
         };
-        if major != rustix::fs::major(device)
-            || minor != rustix::fs::minor(device)
-            || file_inode != inode
-        {
-            continue;
-        }
-        if owner.is_some_and(|previous| previous != pid) {
-            return None;
-        }
-        owner = Some(pid);
+        owners
+            .entry(file)
+            .and_modify(|owner| {
+                if *owner != Some(pid) {
+                    *owner = None;
+                }
+            })
+            .or_insert(Some(pid));
     }
-    owner
+    owners
 }
 
 fn transcript_path(root: &Path, id: &str) -> Result<PathBuf> {
@@ -1150,4 +1190,76 @@ fn unwrap_user(content: &str) -> Result<&str> {
         return Err(fail());
     }
     Ok(body)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_table_names_the_one_owner_of_a_whole_file_write_lock() {
+        let owners = lock_owners(
+            "1: FLOCK  ADVISORY  WRITE 100 08:20:7 0 EOF\n\
+             1: -> FLOCK  ADVISORY  WRITE 101 08:20:7 0 EOF\n\
+             2: FLOCK  ADVISORY  READ 102 08:20:8 0 EOF\n\
+             3: POSIX  ADVISORY  WRITE 103 08:20:9 0 EOF\n\
+             4: FLOCK  ADVISORY  WRITE 104 08:20:10 0 EOF\n\
+             5: FLOCK  ADVISORY  WRITE 105 08:20:10 0 EOF\n\
+             6: FLOCK  ADVISORY  WRITE -1 08:20:11 0 EOF\n\
+             7: FLOCK  ADVISORY  WRITE 106 08:20:12 0 99\n\
+             8: FLOCK  ADVISORY  WRITE 107 103:02:7 0 EOF\n\
+             8: FLOCK  ADVISORY  WRITE 107 103:02:7 0 EOF\n",
+        );
+        let expected = [
+            ((0x08, 0x20, 7), Some(100)),
+            ((0x08, 0x20, 10), None),
+            ((0x103, 0x02, 7), Some(107)),
+        ];
+        assert_eq!(owners, expected.into_iter().collect());
+    }
+
+    #[test]
+    fn sessions_are_present_while_their_process_holds_the_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir(root.join("presence")).unwrap();
+        let id = |n: u32| format!("44ccc99d-3001-4ad3-8800-{n:012}");
+        let lock = |n: u32| File::create(root.join(format!("presence/{}.lock", id(n)))).unwrap();
+        // Sessions that ended leave their files behind.
+        for ended in 1..=50 {
+            lock(ended);
+        }
+        let held = lock(51);
+        held.lock().unwrap();
+        let listed = |all: bool| {
+            let mut input = SessionListInput::default();
+            input.include_offline = Some(all);
+            list_sessions(&root, &input).unwrap()
+        };
+        let present = listed(false);
+        assert_eq!(present.len(), 1);
+        assert_eq!(present[0].id, id(51));
+        assert_eq!(present[0].pid, Some(std::process::id()));
+        assert_eq!(listed(true).len(), 51);
+        // A child without a lock of its own belongs to the session that runs.
+        let summaries = rusqlite::Connection::open(root.join("conversation_summaries.db")).unwrap();
+        summaries
+            .execute_batch(&format!(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT, parent_conversation_id
+                 TEXT, agent_name TEXT, title TEXT, workspace_uris TEXT);
+                 INSERT INTO conversation_summaries VALUES ('{}', '{}', '', '', '[]');",
+                id(60),
+                id(51)
+            ))
+            .unwrap();
+        drop(summaries);
+        let ids: Vec<_> = listed(false).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, [id(51), id(60)]);
+        held.unlock().unwrap();
+        assert!(listed(false).is_empty());
+        // Not a file of the CLI.
+        std::os::unix::fs::symlink("/dev/null", root.join(format!("presence/{}.lock", id(52))))
+            .unwrap();
+        assert!(list_sessions(&root, &SessionListInput::default()).is_err());
+    }
 }

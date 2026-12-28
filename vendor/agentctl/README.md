@@ -58,6 +58,14 @@ refreshing:
 - The Antigravity adapter reads its metadata cache into memory before parsing.
   Parsing the file directly cost one system call per byte, about a third of a
   processor core.
+- It also reads the kernel's lock table once per listing and not for each
+  presence file, of which the CLI keeps one per session it ever had. Only the
+  owner of a held lock is checked against a second reading. While no session
+  runs, a listing without offline sessions reads nothing else.
+- A session whose record says `shell` is listed as `busy`, as the command does,
+  and keeps the reader from declining. Where only the command can list the
+  sessions, its answer is reused for nine times as long as it took, 30 seconds
+  at most.
 - Queued Claude messages may carry blocks with images. Records with `isMeta`
   and without an origin, and the placeholder after an interrupted turn, are no
   messages.

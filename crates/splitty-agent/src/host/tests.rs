@@ -2492,6 +2492,57 @@ async fn a_query_for_limits_is_no_session() {
     assert_eq!(ids, [own]);
 }
 
+/// The command starts a whole Claude, and every watch asks every few seconds.
+#[tokio::test]
+async fn where_only_the_command_lists_sessions_it_seldom_runs() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let mut options = libagentctl::ClaudeOptions::default();
+    options.config_dir = Some(home.path().to_owned());
+    options.executable = stand_in(
+        home.path(),
+        r#"echo run >> "$here/runs"; sleep 0.2; cat "$here/agents""#,
+    );
+    let claude = libagentctl::ClaudeBackend::new(options);
+    std::fs::create_dir(home.path().join("sessions")).unwrap();
+    std::fs::write(home.path().join("sessions/1.json"), "another form").unwrap();
+    let printed = |id: &str| {
+        let rows = json!([{"pid":1,"sessionId":id,"kind":"interactive","startedAt":1}]);
+        std::fs::write(home.path().join("agents"), rows.to_string()).unwrap();
+    };
+    let runs = || {
+        std::fs::read_to_string(home.path().join("runs"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let input = SessionListInput::default();
+    let (first, second) = (
+        "a08d586d-bfda-57f4-b650-d812b66cf95f",
+        "b18d586d-bfda-57f4-b650-d812b66cf95f",
+    );
+    printed(first);
+    let (a, b) = tokio::join!(claude.list(&input), claude.list(&input));
+    printed(second);
+    for list in [a, b, claude.list(&input).await] {
+        assert_eq!(list.unwrap()[0].id, first);
+    }
+    assert_eq!(runs(), 1);
+    // Another question has another answer.
+    let mut all = SessionListInput::default();
+    all.include_offline = Some(true);
+    assert_eq!(claude.list(&all).await.unwrap()[0].id, second);
+    assert_eq!(runs(), 2);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while claude.list(&input).await.unwrap()[0].id != second {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(runs(), 3);
+}
+
 /// A broken CLI could put its account where a plan or a model has its name.
 #[tokio::test]
 async fn only_plain_names_leave_an_answer_about_limits() {

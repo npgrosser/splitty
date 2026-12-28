@@ -1,5 +1,5 @@
 //! Claude's live-session records, read the way `claude agents --json` reads
-//! them (observed in Claude Code 2.1.318 and 2.1.319): one
+//! them (observed in Claude Code 2.1.318, 2.1.319 and 2.1.358): one
 //! `sessions/<pid>.json` per running process, whose PID must still carry the
 //! recorded start time, and one `jobs/<id>/state.json` per background job.
 //!
@@ -356,9 +356,10 @@ fn live_sessions(dir: &Path) -> Option<Vec<Live>> {
             _ => continue, // Ended, or the PID now belongs to another process.
         }
         let status = text(record, "status")?;
+        // The command prints `shell` as `busy`, see `public_status`.
         if status
             .as_deref()
-            .is_some_and(|s| !matches!(s, "busy" | "idle" | "waiting"))
+            .is_some_and(|s| !matches!(s, "busy" | "idle" | "waiting" | "shell"))
         {
             return None;
         }
@@ -766,6 +767,24 @@ mod tests {
         root.session(pid, &record(pid, ticks + 1)); // The PID now belongs to another process.
         root.session(4_194_304, &record(4_194_304, 1)); // Above Linux's PID limit: never alive.
         assert_eq!(root.values(true).unwrap(), Vec::<Value>::new());
+    }
+
+    /// Claude Code 2.1.358 lists a session with `shell` as busy, and its job
+    /// as blocked where the job says so.
+    #[test]
+    fn a_session_with_a_running_shell_is_busy() {
+        let root = Root::new();
+        root.live(json!({"status": "shell"}));
+        assert_eq!(root.values(false).unwrap()[0]["status"], "busy");
+        root.live(json!({"kind": "bg", "jobId": "0a1b2c3d", "status": "shell"}));
+        for (tempo, state) in [("idle", "working"), ("blocked", "blocked")] {
+            root.job("0a1b2c3d", json!({"tempo": tempo}));
+            let row = root.values(false).unwrap().remove(0);
+            assert_eq!(
+                (&row["status"], &row["state"]),
+                (&json!("busy"), &json!(state))
+            );
+        }
     }
 
     #[test]

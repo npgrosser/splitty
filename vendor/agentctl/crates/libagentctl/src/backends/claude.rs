@@ -35,6 +35,10 @@ const MOVES: usize = 8;
 const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 /// How long a listing waits for Claude to print a new name.
 const NAME_WAIT: Duration = Duration::from_millis(400);
+/// How long what the command listed is good for, as a multiple of the time it
+/// took: it starts a whole Claude and runs for at most a tenth of the time.
+const LISTED_REST: u32 = 9;
+const LISTED_REST_LIMIT: Duration = Duration::from_secs(30);
 /// Explicit Claude adapter configuration. Defaults respect native environment.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -64,7 +68,8 @@ impl Default for ClaudeOptions {
 /// Claude printed for session names already seen (ten minutes, keyed by a
 /// hash, so names keep Claude's redaction), subagents whose files have not
 /// changed, and the version check while the executable is unchanged (one
-/// minute).
+/// minute). Where only the command can list the sessions, its answer is
+/// reused for a time that follows from how long it took.
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     options: ClaudeOptions,
@@ -72,6 +77,15 @@ pub struct ClaudeBackend {
     children: Arc<Mutex<Children>>,
     transcripts: Arc<Mutex<HashMap<String, PathBuf>>>,
     version: Arc<util::VersionCache>,
+    listed: Arc<Mutex<HashMap<Question, Arc<tokio::sync::Mutex<Option<Listed>>>>>>,
+}
+/// `--all` and `--cwd` of a listing.
+type Question = (bool, Option<String>);
+/// What the command printed, and until when it is not asked again.
+#[derive(Debug)]
+struct Listed {
+    rows: Result<Vec<Value>>,
+    until: std::time::Instant,
 }
 impl ClaudeBackend {
     /// Construct without I/O. Invalid or missing configuration is diagnosed by operations.
@@ -82,6 +96,7 @@ impl ClaudeBackend {
             children: Default::default(),
             transcripts: Default::default(),
             version: Default::default(),
+            listed: Default::default(),
         }
     }
     fn names(&self) -> std::sync::MutexGuard<'_, registry::Names> {
@@ -136,6 +151,37 @@ impl ClaudeBackend {
             .map_err(|_| Error::incompatible("claude", "session/list"))?;
         rows.retain(|row| !row["sessionId"].as_str().is_some_and(limits::is_query));
         Ok(rows)
+    }
+    /// The command's listing where Claude's records do not tell. Watches ask
+    /// every few seconds, so an answer serves all who ask while it is good.
+    async fn listed_sparingly(&self, input: &SessionListInput) -> Result<Vec<Value>> {
+        let question = (input.include_offline.unwrap_or(false), input.cwd.clone());
+        let answer = {
+            let mut listed = self
+                .listed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = std::time::Instant::now();
+            // One in use is being asked for.
+            listed.retain(|_, answer| {
+                let good = |a: &Option<Listed>| a.as_ref().is_some_and(|a| now < a.until);
+                Arc::strong_count(answer) > 1 || answer.try_lock().is_ok_and(|a| good(&a))
+            });
+            listed.entry(question).or_default().clone()
+        };
+        let mut answer = answer.lock().await;
+        let started = std::time::Instant::now();
+        if let Some(listed) = answer.as_ref().filter(|listed| started < listed.until) {
+            return listed.rows.clone();
+        }
+        let rows = self.listed(input).await;
+        let now = std::time::Instant::now();
+        let rest = (now - started) * LISTED_REST;
+        *answer = Some(Listed {
+            rows: rows.clone(),
+            until: now + rest.min(LISTED_REST_LIMIT),
+        });
+        rows
     }
     /// Let Claude print names that have no redacted form yet. The records
     /// already tell which sessions exist, and the command can wait seconds for
@@ -681,7 +727,7 @@ impl Backend for ClaudeBackend {
         let rows = match shown {
             Some(rows) => rows,
             None => match &native {
-                None => self.listed(input).await?,
+                None => self.listed_sparingly(input).await?,
                 Some(rows) => match self.printed_names(input, rows).await {
                     Some(printed) => printed,
                     None => self.names().show_known(rows),
