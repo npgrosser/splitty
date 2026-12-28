@@ -466,6 +466,7 @@ pub(crate) mod tests {
             &'a self,
             _: &'a SshTarget,
             _: &'a splitty_remote::install::Prepared,
+            _: bool,
             _: &'a queue::Context,
         ) -> Answer<'a, Charged<splitty_remote::handshake::Handshake>> {
             unreachable!("no host was prepared")
