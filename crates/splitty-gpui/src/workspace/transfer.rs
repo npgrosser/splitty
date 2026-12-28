@@ -174,7 +174,9 @@ fn tab_context_matches(
         && model.screen_for(pane) == Some(screen.screen_id())
 }
 
-/// The tabs of the canonical group holding `pane`, in tab order.
+/// The tabs of the canonical group holding `pane`, in tab order, without
+/// others that are put aside alone: what is done to the tabs beside `pane` is
+/// not meant for one that nobody sees there.
 fn tab_group<'a>(model: &'a SourceWorkspace, pane: &str) -> Option<Vec<&'a str>> {
     fn slot_tabs<'a>(node: &'a LayoutNode, pane: &str) -> Option<Vec<&'a str>> {
         match node {
@@ -191,6 +193,12 @@ fn tab_group<'a>(model: &'a SourceWorkspace, pane: &str) -> Option<Vec<&'a str>>
     std::iter::once(&screen.root)
         .chain(screen.floating.iter().map(|entry| &entry.root))
         .find_map(|root| slot_tabs(root, pane))
+        .map(|mut tabs| {
+            let shown = model.shown();
+            let is_alone = |tab: &str| shown.is_some_and(|it| it.is_minimized_alone(tab));
+            tabs.retain(|tab| *tab == pane || !is_alone(tab));
+            tabs
+        })
 }
 
 /// The longest working directory the menu copies.
@@ -263,7 +271,10 @@ fn tab_title(model: &SourceWorkspace, pane: &str, index: usize) -> String {
         .and_then(|(_, pane)| pane.title.as_deref())
         .filter(|title| !title.is_empty())
         .map(hosts::display)
-        .unwrap_or_else(|| format!("Terminal {}", index + 1))
+        .unwrap_or_else(|| {
+            let number = model.tab_number(pane).unwrap_or(index + 1);
+            format!("Terminal {number}")
+        })
 }
 
 /// The next keyboard focus among `items`: arrows wrap, Home and End jump.

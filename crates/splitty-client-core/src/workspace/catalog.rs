@@ -832,6 +832,10 @@ impl SourceWorkspace {
     pub fn slot_for(&self, pane: &str) -> Option<&str> {
         self.shown()?.slot_for(pane)
     }
+    /// See `ScreenModel::tab_number`, on the shown Screen.
+    pub fn tab_number(&self, pane: &str) -> Option<usize> {
+        self.shown()?.tab_number(pane)
+    }
     /// See `ScreenModel::displayed_tabs`, on the shown Screen.
     pub fn displayed_tabs(&self, slot: &str) -> Option<(&str, Vec<&str>)> {
         if self.pending_template().is_some() {
@@ -862,9 +866,19 @@ impl SourceWorkspace {
     }
     /// See `ScreenModel::minimize`, on the shown Screen.
     pub fn minimize(&mut self, slot: &str, pane: &str) -> bool {
-        let changed = self
-            .shown_mut()
-            .is_ok_and(|screen| screen.minimize(slot, pane));
+        self.put_aside(|screen| screen.minimize(slot, pane))
+    }
+    /// See `ScreenModel::can_minimize_tab`, on the shown Screen.
+    pub fn can_minimize_tab(&self, slot: &str, pane: &str) -> bool {
+        self.shown()
+            .is_some_and(|screen| screen.can_minimize_tab(slot, pane))
+    }
+    /// See `ScreenModel::minimize_tab`, on the shown Screen.
+    pub fn minimize_tab(&mut self, slot: &str, pane: &str) -> bool {
+        self.put_aside(|screen| screen.minimize_tab(slot, pane))
+    }
+    fn put_aside(&mut self, change: impl FnOnce(&mut ScreenModel) -> bool) -> bool {
+        let changed = self.shown_mut().is_ok_and(change);
         if changed {
             self.cancel_placement_focus();
         }

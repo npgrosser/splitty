@@ -75,7 +75,9 @@ impl ScreenModel {
             };
             let viewer = screen.panes.get(&PaneId::from(document))?.viewer.as_ref()?;
             let origin = viewer.origin_pane_id.as_ref()?;
-            let covers = self.selected_pane(slot) == Some(document) && pane_ids.contains(origin);
+            let covers = self.selected_pane(slot) == Some(document)
+                && pane_ids.contains(origin)
+                && !self.minimized.holds_tab(origin.as_str());
             covers.then(|| (id.to_string(), origin.to_string()))
         });
         let Some((slot, terminal)) = covered else {

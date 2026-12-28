@@ -310,6 +310,12 @@ fn ids(groups: Vec<&LayoutNode>) -> Vec<&str> {
     groups.iter().map(|group| group.id().as_str()).collect()
 }
 
+/// What is put aside, by its group or tab.
+fn aside(screen: &ScreenModel) -> Vec<&str> {
+    let entries = screen.minimized().into_iter();
+    entries.map(|entry| entry.id()).collect()
+}
+
 /// Three columns `a`, `b` and `c`, each a group with the tabs given.
 fn columns(revision: u64, tabs: [&[&str]; 3]) -> Value {
     let mut event = split_snapshot("s", revision, &tabs.concat(), &[]);
@@ -340,7 +346,7 @@ fn a_minimized_group_leaves_the_layout_and_comes_back_to_its_place() {
     );
     assert!(workspace.minimize("a", "a1"));
     let screen = workspace.shown().unwrap();
-    assert_eq!(ids(screen.minimized_groups()), ["b", "a"]);
+    assert_eq!(aside(screen), ["b", "a"]);
     assert_eq!(ids(screen.open_groups()), ["c"]);
     assert_eq!(
         serde_json::to_value(&workspace.snapshot().unwrap().root).unwrap(),
@@ -379,7 +385,7 @@ fn a_minimized_group_follows_the_service_and_replaces_the_last_one_in_sight() {
         renamed["screen"]["root"]["children"][index]["id"] = (*id).into();
     }
     show(&mut workspace, renamed);
-    assert_eq!(ids(workspace.shown().unwrap().minimized_groups()), ["z"]);
+    assert_eq!(aside(workspace.shown().unwrap()), ["z"]);
     assert_eq!(workspace.displayed_panes(), ["c1", "a1"]);
     // Its tabs in a group in sight hide nothing of that.
     show(
@@ -403,8 +409,98 @@ fn a_minimized_group_follows_the_service_and_replaces_the_last_one_in_sight() {
     children.pop();
     last["screen"]["root"]["sizes"] = json!([0.4, 0.6]);
     show(&mut workspace, last);
-    assert_eq!(ids(workspace.shown().unwrap().minimized_groups()), ["b"]);
+    assert_eq!(aside(workspace.shown().unwrap()), ["b"]);
     assert_eq!(workspace.displayed_panes(), ["a1"]);
+}
+
+#[test]
+fn a_tab_is_put_aside_alone_and_comes_back_to_its_place() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    workspace
+        .apply_snapshot(
+            connection,
+            &columns(1, [&["a1", "a2", "a3"], &["b1"], &["c1"]]),
+        )
+        .unwrap();
+    let canonical = serde_json::to_value(&workspace.snapshot().unwrap().root).unwrap();
+    let tabs = |workspace: &SourceWorkspace| {
+        let (shown, tabs) = workspace.displayed_tabs("a").unwrap();
+        format!("{shown} of {}", tabs.join(" "))
+    };
+    assert!(workspace.focus_pane("a2"));
+    assert!(!workspace.minimize_tab("a", "b1"), "in another group");
+    assert!(workspace.minimize_tab("a", "a2"));
+    assert_eq!(tabs(&workspace), "a3 of a1 a3", "the one after it");
+    assert_eq!(workspace.focused_pane(), Some("a3"));
+    let screen = workspace.shown().unwrap();
+    assert_eq!(aside(screen), ["a2"]);
+    assert!(screen.is_minimized_tab("a2") && !screen.is_minimized("a"));
+    assert_eq!(screen.tab_number("a3"), Some(3), "a name does not change");
+    // The keys go past it.
+    let step = |workspace: &mut SourceWorkspace, step| {
+        workspace
+            .cycle_tab_in_slot(connection, "s", "a", step)
+            .unwrap()
+    };
+    assert!(step(&mut workspace, TabStep::Previous));
+    assert_eq!(tabs(&workspace), "a1 of a1 a3");
+    // One that is not shown takes the keyboard from nobody.
+    assert!(workspace.minimize_tab("a", "a3"));
+    assert_eq!(workspace.focused_pane(), Some("a1"));
+    // The last one in sight takes the group along.
+    assert!(workspace.minimize_tab("a", "a1"));
+    let screen = workspace.shown().unwrap();
+    assert_eq!(aside(screen), ["a2", "a3", "a"]);
+    assert_eq!(screen.minimized()[2].tabs.len(), 1);
+    assert_eq!(workspace.displayed_panes(), ["b1", "c1"]);
+    assert_eq!(
+        serde_json::to_value(&workspace.snapshot().unwrap().root).unwrap(),
+        canonical,
+        "the service's layout has not changed"
+    );
+    // Each comes back by itself, and the group with the first of them.
+    assert!(workspace.focus_pane("a2"));
+    assert_eq!(tabs(&workspace), "a2 of a1 a2");
+    assert_eq!(aside(workspace.shown().unwrap()), ["a3"]);
+    workspace.select_tab("a3");
+    assert_eq!(tabs(&workspace), "a3 of a1 a2 a3");
+    // The only tab of a group is the group.
+    assert!(workspace.minimize_tab("b", "b1") && workspace.minimize_tab("c", "c1"));
+    assert_eq!(aside(workspace.shown().unwrap()), ["b", "c"]);
+    assert!(workspace.minimize_tab("a", "a1") && workspace.minimize_tab("a", "a2"));
+    assert!(!workspace.can_minimize_tab("a", "a3"), "the last one stays");
+}
+
+#[test]
+fn a_tab_put_aside_follows_the_service_and_replaces_the_last_one_in_sight() {
+    let mut workspace = model(&["s"]);
+    let connection = workspace.connection_id();
+    let show = |workspace: &mut SourceWorkspace, event: Value| {
+        workspace.apply_snapshot(connection, &event).unwrap();
+    };
+    show(
+        &mut workspace,
+        columns(1, [&["a1", "a2"], &["b1"], &["c1"]]),
+    );
+    assert!(workspace.minimize_tab("a", "a2"));
+    // It is the same tab in another group, and a new one is in sight.
+    show(
+        &mut workspace,
+        columns(2, [&["a1", "a3"], &["a2", "b1"], &["c1"]]),
+    );
+    assert_eq!(aside(workspace.shown().unwrap()), ["a2"]);
+    assert_eq!(workspace.displayed_tabs("a").unwrap().1, ["a1", "a3"]);
+    assert_eq!(workspace.displayed_tabs("b").unwrap().1, ["b1"]);
+    // The tab it was beside closes: the group has nothing in sight.
+    show(&mut workspace, columns(3, [&["a1"], &["a2"], &["c1"]]));
+    assert_eq!(workspace.displayed_panes(), ["a1", "c1"]);
+    // The others close as well.
+    let mut last = columns(4, [&["a2"], &[], &[]]);
+    last["screen"]["root"] = last["screen"]["root"]["children"][0].clone();
+    show(&mut workspace, last);
+    assert_eq!(aside(workspace.shown().unwrap()), [""; 0]);
+    assert_eq!(workspace.displayed_panes(), ["a2"]);
 }
 
 #[test]

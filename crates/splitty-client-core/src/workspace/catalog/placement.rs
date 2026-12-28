@@ -370,10 +370,7 @@ impl SourceWorkspace {
             return Err(invalid("Tab navigation belongs to a previous Screen"));
         }
         let model = self.shown().ok_or_else(|| invalid("no screen selected"))?;
-        let snapshot = model
-            .snapshot()
-            .ok_or_else(|| invalid("screen snapshot not loaded"))?;
-        let Some(node @ LayoutNode::Slot { pane_ids, .. }) = find_node(snapshot, slot) else {
+        let Some(node @ LayoutNode::Slot { pane_ids, .. }) = model.open_group(slot) else {
             return Err(invalid("tab group is gone"));
         };
         let selected = model

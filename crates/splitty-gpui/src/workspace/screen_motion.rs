@@ -670,7 +670,10 @@ impl Workspace {
                 .and_then(|screen| screen.panes.get(pane))
                 .and_then(|pane| pane.title.clone())
                 .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| format!("Terminal {}", ix + 1));
+                .unwrap_or_else(|| {
+                    let number = outgoing.model.tab_number(pane.as_str());
+                    format!("Terminal {}", number.unwrap_or(ix + 1))
+                });
             tabs = tabs.child(
                 tab_surface(&self.appearance, active, focused, ix == 0)
                     .when(rest.is_some() && !active, |tab| {

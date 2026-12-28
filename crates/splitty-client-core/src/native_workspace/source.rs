@@ -1183,12 +1183,16 @@ impl SourceRuntime {
                 connection,
                 slot,
                 pane,
+                alone,
             } => {
                 if model.connection_id() == connection
                     && model.shown_screen_id() == Some(screen.as_str())
-                    && model.minimize(&slot, &pane)
                 {
-                    out.changed = true;
+                    out.changed = if alone {
+                        model.minimize_tab(&slot, &pane)
+                    } else {
+                        model.minimize(&slot, &pane)
+                    };
                 }
                 Ok(())
             }

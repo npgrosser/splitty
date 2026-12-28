@@ -1,7 +1,8 @@
 //! In-process tests of the groups put aside through the real workspace view.
 // Not all of `super`: the toolkit has a `test` attribute of its own.
-use super::super::maximize::view_tests::{group, with_groups, with_screen, LEFT, RIGHT};
+use super::super::maximize::view_tests::{group, with_groups, with_screen, Groups, LEFT, RIGHT};
 use super::super::KeyCommand;
+use gpui_kit::{point, px, Bounds, Modifiers, MouseButton, Pixels};
 use serde_json::json;
 
 const SHELF: &str = "group-shelf";
@@ -121,5 +122,104 @@ fn the_shelf_leads_to_the_tab_that_waits() {
         groups.click("minimized-left", 1);
         assert_eq!(groups.asked(), ["select p1"]);
         assert!(groups.shows(LEFT[1]));
+    });
+}
+
+impl Groups<'_> {
+    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.window.debug_bounds(selector).expect(selector)
+    }
+
+    /// Take hold of `selector` and go a little way.
+    fn grab(&mut self, selector: &'static str) {
+        let start = self.bounds(selector).center();
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.window.simulate_mouse_down(start, left, none);
+        for way in [9., 12.] {
+            let to = start + point(px(way), px(way));
+            self.window.simulate_mouse_move(to, left, none);
+        }
+        self.draw();
+    }
+
+    /// Drop what is held at the center of the shelf.
+    fn drop_on_shelf(&mut self) {
+        let to = self.bounds(SHELF).center();
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.window.simulate_mouse_move(to, left, none);
+        self.draw();
+        assert!(self.shows("group-shelf-target"), "it is marked");
+        self.window.simulate_mouse_up(to, left, none);
+        self.draw();
+    }
+}
+
+#[test]
+fn a_tab_dropped_on_the_shelf_waits_there_alone() {
+    with_groups(|groups| {
+        let height = |groups: &mut Groups| {
+            groups.window.update(|_, cx| {
+                let area = groups.view.read(cx).float_viewport;
+                area.unwrap().size.height
+            })
+        };
+        let whole = height(groups);
+        assert!(!groups.shows(SHELF));
+        groups.grab(LEFT[0]);
+        assert!(groups.shows(SHELF), "there is one for the drag");
+        assert_eq!(height(groups), whole, "over the layout, not beside it");
+        groups.drop_on_shelf();
+        assert_eq!(groups.asked(), ["minimize p0"]);
+        assert!(groups.shows("minimized-p0"));
+        assert!(!groups.shows(LEFT[0]) && groups.shows(LEFT[1]) && groups.shows(RIGHT));
+        assert!(height(groups) < whole);
+        assert!(groups.shows("drawer-pane-minimized-p0"));
+        assert!(!groups.shows("drawer-pane-minimized-p1"));
+        // Another one beside it: the last of its group.
+        groups.grab(LEFT[1]);
+        groups.drop_on_shelf();
+        assert_eq!(groups.asked(), ["minimize p1"]);
+        assert!(groups.shows("minimized-p0") && groups.shows("minimized-left"));
+        assert!(!groups.shows(LEFT[1]));
+        groups.click("minimized-p0", 1);
+        assert_eq!(groups.asked(), ["select p0"]);
+        assert!(groups.shows(LEFT[0]) && groups.shows(LEFT[1]));
+        assert!(!groups.shows(SHELF));
+    });
+}
+
+#[test]
+fn a_drag_that_ends_elsewhere_leaves_no_shelf() {
+    with_groups(|groups| {
+        groups.grab(LEFT[0]);
+        assert!(groups.shows(SHELF));
+        let title = groups.bounds(LEFT[0]).center();
+        let none = Modifiers::default();
+        groups
+            .window
+            .simulate_mouse_move(title, MouseButton::Left, none);
+        groups
+            .window
+            .simulate_mouse_up(title, MouseButton::Left, none);
+        groups.draw();
+        assert!(!groups.shows(SHELF));
+        assert_eq!(groups.asked(), [""; 0]);
+        // A group goes there by its bar.
+        groups.grab("group-grip-left");
+        groups.drop_on_shelf();
+        assert_eq!(groups.asked(), ["minimize left"]);
+        // The last one in sight has no other place than its own.
+        groups.grab(RIGHT);
+        let shelf = groups.bounds(SHELF).center();
+        groups
+            .window
+            .simulate_mouse_move(shelf, MouseButton::Left, none);
+        groups.draw();
+        assert!(!groups.shows("group-shelf-target"));
+        groups
+            .window
+            .simulate_mouse_up(shelf, MouseButton::Left, none);
+        assert_eq!(groups.asked(), [""; 0]);
+        assert!(groups.shows(RIGHT));
     });
 }

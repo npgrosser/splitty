@@ -740,3 +740,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-27, maximize-and-minimize-groups MMG-5 (provisional, tbd). The setting for the maximize button shows or hides the minimize button too. The alternative is a setting of its own.
 
 - 2026-12-28, output frames of the desktop app OFD-1 (provisional, tbd). A terminal in sight that nobody uses shows its output at common instants, 16 times a second; the one with the keyboard, or whose program answers the pointer, at once. The alternatives are every output at once, which costs a frame of the whole window for each update of each agent, and 8 times a second as for the signs of working programs, which halves the frames and makes logs that scroll beside the work look jerky.
+
+- 2026-12-28, minimize-single-tabs MST-1 (provisional, tbd). A minimized tab stays in its group in the server's layout, and only the window leaves it out. The alternative is to move it into a group of its own and minimize that; it would come back beside its old group, and every other window would see the move.
+
+- 2026-12-28, minimize-single-tabs MST-2 (provisional, tbd). The last tab in sight of a group takes the group along, so tabs opened there meanwhile wait with it. The alternative is to put that tab aside alone as well.
+
+- 2026-12-28, minimize-single-tabs MST-3 (provisional, tbd). While nothing is minimized, a drag shows the shelf over the lower edge of the layout. The alternative is to make room for it, which resizes every terminal at the beginning and the end of each drag.

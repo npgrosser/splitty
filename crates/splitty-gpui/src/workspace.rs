@@ -558,6 +558,16 @@ impl<'a> Dragged<'a> {
             Self::Group(drag) => model.can_move_group(drag, slot, MovePlacement::Tab, before),
         }
     }
+    fn can_minimize(self, model: &SourceWorkspace) -> bool {
+        match self {
+            Self::Tab(drag) => {
+                let pane = drag.pane_id();
+                let slot = model.slot_for(pane);
+                slot.is_some_and(|slot| model.can_minimize_tab(slot, pane))
+            }
+            Self::Group(drag) => model.can_minimize(drag.slot_id()),
+        }
+    }
     /// The dragged tab, which a drop next to it does not place before; a
     /// group's tabs are in another group than the one dropped on.
     fn pane_id(self) -> &'a str {
@@ -582,6 +592,8 @@ enum DropTarget {
     },
     /// An edge of the whole layout: the pane goes beside all groups.
     Layout { placement: MovePlacement },
+    /// The shelf: the tab or the group is put aside.
+    Shelf,
 }
 
 fn slot_by_id<'a>(node: &'a LayoutNode, id: &str) -> Option<&'a LayoutNode> {
@@ -1524,8 +1536,12 @@ pub struct Workspace {
     /// What the last row of clicks began on, where that was a group's header.
     header_click: Option<HeaderClick>,
     group_motion: Option<GroupMotion>,
-    /// Where the shelf shows the groups that are put aside.
+    /// Where the shelf shows what is put aside, by its group or tab.
     shelf_bounds: HashMap<LayoutKey, Bounds<Pixels>>,
+    /// The shelf itself, as drawn last.
+    shelf_area: Option<Bounds<Pixels>>,
+    /// What is being dragged can be put aside, so there is a shelf for it.
+    shelf_wanted: bool,
     /// The zoom shown, ahead of the service's answer while steps are
     /// outstanding. `appearance.zoom` is what the layout was built with.
     zoom: PresentedZoom,
@@ -2146,6 +2162,8 @@ impl Workspace {
             header_click: None,
             group_motion: None,
             shelf_bounds: HashMap::new(),
+            shelf_area: None,
+            shelf_wanted: false,
             zoom: PresentedZoom::new(Zoom::default()),
             zoom_feedback: None,
             profiles: None,
@@ -6134,9 +6152,11 @@ impl Workspace {
             }
             return;
         }
-        let drag = event.drag(cx);
+        let drag = event.drag(cx).clone();
         let target = if drag.owner == cx.entity().entity_id() {
-            self.drop_target_at(Dragged::Tab(&drag.origin), event.event.position)
+            let dragged = Dragged::Tab(&drag.origin);
+            self.want_shelf(dragged, cx);
+            self.drop_target_at(dragged, event.event.position)
         } else {
             None
         };
@@ -6155,9 +6175,11 @@ impl Workspace {
             }
             return;
         }
-        let drag = event.drag(cx);
+        let drag = event.drag(cx).clone();
         let target = if drag.owner == cx.entity().entity_id() {
-            self.drop_target_at(Dragged::Group(&drag.origin), event.event.position)
+            let dragged = Dragged::Group(&drag.origin);
+            self.want_shelf(dragged, cx);
+            self.drop_target_at(dragged, event.event.position)
         } else {
             None
         };
@@ -6207,6 +6229,10 @@ impl Workspace {
         let model = self.selected_model()?;
         let root = model.presentation_root()?;
         let screen = self.current_screen_key()?;
+        // It covers what is under it while it is there for the drag alone.
+        if self.shelf_shown().is_some_and(|it| it.contains(&position)) {
+            return drag.can_minimize(model).then_some(DropTarget::Shelf);
+        }
         if let Some(viewport) = self.float_viewport {
             if model.presented_floats().iter().any(|entry| {
                 let projected = self
@@ -6229,8 +6255,7 @@ impl Workspace {
             }
         }
         // As in the web client, the layout's own edges win over the groups'.
-        if let (Some(viewport), LayoutNode::Split { id: root_id, .. }) = (self.float_viewport, root)
-        {
+        if let (Some(viewport), LayoutNode::Split { id: root_id, .. }) = (self.drop_area(), root) {
             let activation = px(LAYOUT_EDGE_ACTIVATION * self.appearance.zoom.window_scale());
             if let Some(placement) = model
                 .maximized_slot_id()
@@ -6436,7 +6461,10 @@ impl Workspace {
                         .find(|(id, _)| id.as_str() == shown)
                         .and_then(|(_, pane)| pane.title.clone())
                         .filter(|title| !title.is_empty())
-                        .unwrap_or_else(|| format!("Terminal {}", index + 1)),
+                        .unwrap_or_else(|| {
+                            let number = model.tab_number(shown).unwrap_or(index + 1);
+                            format!("Terminal {number}")
+                        }),
                 )
             })
             .unwrap_or_default();
@@ -6840,7 +6868,7 @@ impl Workspace {
                 }
             }
             Some(DropTarget::Layout { placement }) => layout_edge_marker(
-                viewport.size,
+                self.drop_area().unwrap_or(viewport).size,
                 *placement,
                 px(LAYOUT_EDGE_MARKER * self.appearance.zoom.window_scale()),
             ),
@@ -7005,7 +7033,11 @@ impl Workspace {
                         .and_then(|screen| screen.panes.get(pane))
                         .and_then(|pane| pane.title.clone())
                         .filter(|title| !title.is_empty())
-                        .unwrap_or_else(|| format!("Terminal {}", index + 1));
+                        .unwrap_or_else(|| {
+                            let model = self.selected_model();
+                            let number = model.and_then(|model| model.tab_number(pane.as_str()));
+                            format!("Terminal {}", number.unwrap_or(index + 1))
+                        });
                     let title = self.page_title(&pane_key, cx).unwrap_or(title);
                     let drag_title = title.clone();
                     let drag_appearance = self.appearance.clone();
@@ -7797,6 +7829,7 @@ impl Render for Workspace {
         self.sample_screen_motion(window, cx);
         self.sample_group_motion(window, cx);
         self.expire_screen_drag(cx);
+        self.shelf_wanted &= cx.has_active_drag();
         self.watch_agent_starts(window, cx);
         self.settle_web_keyboard(window, cx);
         let mut messages = Vec::new();

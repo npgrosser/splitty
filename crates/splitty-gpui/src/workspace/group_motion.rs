@@ -1,5 +1,6 @@
-//! The outline that runs from the old to the new place of a group when it is
-//! maximized or minimized and when it comes back. The layout changes at once,
+//! The outline that runs from the old to the new place of a group, or of a tab
+//! that is put aside alone, when it is maximized or minimized and when it comes
+//! back. The layout changes at once,
 //! which resizes each terminal once; the outline shows what has happened.
 use super::*;
 use gpui_kit::base::{Interpolate as _, MotionStatus, TransitionState};
@@ -71,9 +72,11 @@ impl Workspace {
         let (Some(old), Some(new)) = (old, new) else {
             return;
         };
-        let place = |model: &ScreenModel, slot: &str| {
-            if model.is_minimized(slot) {
-                Place::Shelf(screen.layout_key(slot))
+        // A group, or a tab that is put aside alone in one of the two.
+        let place = |model: &ScreenModel, slot: &str, tab: Option<&str>| {
+            let tab = tab.filter(|tab| model.is_minimized_alone(tab));
+            if tab.is_some() || model.is_minimized(slot) {
+                Place::Shelf(screen.layout_key(tab.unwrap_or(slot)))
             } else if model.maximized_slot_id() == Some(slot) {
                 Place::Area
             } else {
@@ -82,21 +85,24 @@ impl Workspace {
         };
         let special = |model: &ScreenModel| {
             let maximized = model.maximized_slot_id().map(str::to_owned);
-            let minimized = model.minimized_groups().into_iter();
-            maximized
-                .into_iter()
-                .chain(minimized.map(|group| group.id().to_string()))
-                .collect::<Vec<_>>()
+            let minimized = model.minimized().into_iter();
+            let minimized =
+                minimized.map(|entry| (entry.slot.to_owned(), entry.tab.map(str::to_owned)));
+            let maximized = maximized.into_iter().map(|slot| (slot, None));
+            maximized.chain(minimized).collect::<Vec<_>>()
         };
         let moved = special(new)
             .into_iter()
             .chain(special(old))
-            .map(|slot| (place(old, &slot), place(new, &slot)))
+            .map(|(slot, tab)| {
+                let tab = tab.as_deref();
+                (place(old, &slot, tab), place(new, &slot, tab))
+            })
             .find(|(from, to)| from != to);
         let aside: Vec<_> = new
-            .minimized_groups()
+            .minimized()
             .into_iter()
-            .map(|group| screen.layout_key(group.id().as_str()))
+            .map(|entry| screen.layout_key(entry.id()))
             .collect();
         let motion = moved.and_then(|(from, to)| Some((self.bounds_of(&from)?, to)));
         self.shelf_bounds.retain(|slot, _| aside.contains(slot));

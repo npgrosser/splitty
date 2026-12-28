@@ -3919,10 +3919,6 @@ impl Workspace {
                         .source(key.source_id())
                         .and_then(|source| source.screen(key.screen_id()));
                     for group in groups {
-                        let minimized = screen_model.is_some_and(|model| {
-                            let slot = group.first().and_then(|pane| model.slot_for(pane));
-                            slot.is_some_and(|slot| model.is_minimized(slot))
-                        });
                         let stacked = multiple_groups && group.len() > 1;
                         let mut group_view = div().flex().flex_col().flex_none();
                         if stacked {
@@ -3949,6 +3945,8 @@ impl Workspace {
                             else {
                                 continue;
                             };
+                            let minimized =
+                                screen_model.is_some_and(|model| model.is_minimized_tab(pane_id));
                             let pane_key = pane_id.to_owned();
                             let select_key = key.clone();
                             let weak = cx.entity().downgrade();

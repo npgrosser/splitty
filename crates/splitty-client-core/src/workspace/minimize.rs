@@ -1,28 +1,70 @@
-//! Tab groups that a window has put aside (`workspace-model`, Native Minimized
-//! Groups). They leave the layout in sight until somebody goes to them. The
-//! service's layout keeps them where they are, so they come back to their
-//! place, and their programs run on.
+//! Tab groups and single tabs that a window has put aside (`workspace-model`,
+//! Native Minimized Groups). They leave the layout in sight until somebody
+//! goes to them. The service's layout keeps them where they are, so they come
+//! back to their place, and their programs run on.
 use super::*;
 
-/// A group that is put aside.
+/// Something that is put aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Aside {
-    slot: String,
-    /// Its tabs in the last state. `arrange_panes` renames every group, and
-    /// one with the same tabs is still the same.
-    tabs: Vec<PaneId>,
+enum Aside {
+    /// A whole group, with the tabs that it gets meanwhile.
+    Group {
+        slot: String,
+        /// Its tabs in the last state. `arrange_panes` renames every group,
+        /// and one with the same tabs is still the same.
+        tabs: Vec<PaneId>,
+    },
+    /// A tab alone, whichever group it is in.
+    Tab(PaneId),
 }
 
-/// The groups put aside, and the layout without them.
+impl Aside {
+    /// Whether it is `group` or one of its tabs.
+    fn is_of(&self, group: &LayoutNode) -> bool {
+        match self {
+            Self::Group { slot, .. } => group.id().as_str() == slot,
+            Self::Tab(pane) => tabs_of(group).contains(pane),
+        }
+    }
+
+    fn tab(&self) -> Option<&PaneId> {
+        match self {
+            Self::Group { .. } => None,
+            Self::Tab(pane) => Some(pane),
+        }
+    }
+}
+
+/// Something put aside, for the place where it waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinimizedEntry<'a> {
+    /// Its group.
+    pub slot: &'a str,
+    /// The tab that is put aside without its group.
+    pub tab: Option<&'a str>,
+    /// The tabs that wait here.
+    pub tabs: Vec<&'a PaneId>,
+    /// The one of them that is shown when it comes back.
+    pub shown: &'a str,
+}
+
+impl<'a> MinimizedEntry<'a> {
+    /// What names it: the tab, or the group.
+    pub fn id(&self) -> &'a str {
+        self.tab.unwrap_or(self.slot)
+    }
+}
+
+/// What is put aside, and the layout without it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Minimized {
-    /// The one put aside first leads.
-    groups: Vec<Aside>,
+    /// What was put aside first leads.
+    entries: Vec<Aside>,
     /// What is left of the layout, while anything is put aside.
     left: Option<(LayoutNode, Vec<FloatingEntry>)>,
 }
 
-/// The tiled layout and the floating groups that are not put aside.
+/// The tiled layout and the floating groups without what is put aside.
 #[derive(Clone, Copy)]
 pub(super) struct Open<'a> {
     pub(super) root: &'a LayoutNode,
@@ -52,15 +94,29 @@ impl Minimized {
         }
     }
 
+    /// Whether group `slot` is put aside as a whole.
     fn holds(&self, slot: &str) -> bool {
-        self.groups.iter().any(|group| group.slot == slot)
+        let mut entries = self.entries.iter();
+        entries.any(|aside| matches!(aside, Aside::Group { slot: id, .. } if id == slot))
     }
 
-    /// Go along with a new state of the Screen, or with a change of the
-    /// groups. Where nothing would be left in the tiled layout, or in sight at
-    /// all, the group put aside last comes back.
+    /// Whether `pane` is put aside without its group.
+    pub(super) fn holds_tab(&self, pane: &str) -> bool {
+        let mut entries = self.entries.iter();
+        entries.any(|aside| matches!(aside, Aside::Tab(id) if id.as_str() == pane))
+    }
+
+    /// Whether anything of `group` is in sight.
+    fn shows(&self, group: &LayoutNode) -> bool {
+        let mut tabs = tabs_of(group).iter();
+        !self.holds(group.id().as_str()) && tabs.any(|tab| !self.holds_tab(tab.as_str()))
+    }
+
+    /// Go along with a new state of the Screen, or with a change of what is
+    /// put aside. Where nothing would be left in the tiled layout, or in sight
+    /// at all, what was put aside last comes back.
     pub(super) fn follow(&mut self, screen: &ScreenState) {
-        if self.groups.is_empty() {
+        if self.entries.is_empty() {
             self.left = None;
             return;
         }
@@ -70,31 +126,41 @@ impl Minimized {
             floating: &screen.floating,
         }
         .groups();
-        self.groups.retain_mut(|aside| {
-            let same = all
-                .iter()
-                .find(|group| group.id().as_str() == aside.slot)
-                .or_else(|| all.iter().find(|group| tabs_of(group) == aside.tabs));
-            if let Some(group) = same {
-                aside.slot = group.id().to_string();
-                aside.tabs = tabs_of(group).to_vec();
+        self.entries.retain_mut(|aside| match aside {
+            Aside::Group { slot, tabs } => {
+                let same = all
+                    .iter()
+                    .find(|group| group.id().as_str() == slot)
+                    .or_else(|| all.iter().find(|group| tabs_of(group) == tabs));
+                if let Some(group) = same {
+                    *slot = group.id().to_string();
+                    *tabs = tabs_of(group).to_vec();
+                }
+                same.is_some()
             }
-            same.is_some()
+            Aside::Tab(pane) => all.iter().any(|group| tabs_of(group).contains(pane)),
+        });
+        // A group whose tabs all wait alone has nothing to wait for itself.
+        let alone: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(Aside::tab)
+            .cloned()
+            .collect();
+        self.entries.retain(|aside| match aside {
+            Aside::Group { tabs, .. } => tabs.iter().any(|tab| !alone.contains(tab)),
+            Aside::Tab(_) => true,
         });
         for groups in [&tiled, &all] {
-            let is_gone = |group: &&LayoutNode| self.holds(group.id().as_str());
-            if groups.is_empty() || !groups.iter().all(is_gone) {
-                continue;
-            }
-            let last = self.groups.iter().rposition(|aside| {
-                let mut ids = groups.iter().map(|group| group.id().as_str());
-                ids.any(|id| id == aside.slot)
-            });
-            if let Some(last) = last {
-                self.groups.remove(last);
+            while !groups.is_empty() && !groups.iter().any(|group| self.shows(group)) {
+                let is_here = |aside: &Aside| groups.iter().any(|group| aside.is_of(group));
+                let Some(last) = self.entries.iter().rposition(is_here) else {
+                    break;
+                };
+                self.entries.remove(last);
             }
         }
-        self.left = (!self.groups.is_empty()).then(|| {
+        self.left = (!self.entries.is_empty()).then(|| {
             let root = self.without(&screen.root);
             // Only an empty layout has nothing left (see above).
             let root = root.unwrap_or_else(|| screen.root.clone());
@@ -108,11 +174,27 @@ impl Minimized {
         });
     }
 
-    /// `node` without the groups put aside. What is left of a split keeps its
-    /// ID and its share.
+    /// `node` without what is put aside. What is left of a group or a split
+    /// keeps its ID and its share.
     fn without(&self, node: &LayoutNode) -> Option<LayoutNode> {
         match node {
-            LayoutNode::Slot { id, .. } => (!self.holds(id.as_str())).then(|| node.clone()),
+            LayoutNode::Slot { id, .. } if self.holds(id.as_str()) => None,
+            LayoutNode::Slot {
+                id,
+                pane_ids,
+                active_pane_id,
+            } => {
+                let is_here = |pane: &&PaneId| !self.holds_tab(pane.as_str());
+                let left: Vec<_> = pane_ids.iter().filter(is_here).cloned().collect();
+                if left.len() == pane_ids.len() {
+                    return Some(node.clone());
+                }
+                (!left.is_empty()).then(|| LayoutNode::Slot {
+                    id: id.clone(),
+                    active_pane_id: active_pane_id.clone().filter(|pane| left.contains(pane)),
+                    pane_ids: left,
+                })
+            }
             LayoutNode::Split {
                 id,
                 axis,
@@ -146,24 +228,63 @@ impl ScreenModel {
         Some(self.open()?.root)
     }
 
-    /// The groups with tabs that are not put aside, tiled ones first.
+    /// The groups that have tabs in sight, with these, tiled ones first.
     pub fn open_groups(&self) -> Vec<&LayoutNode> {
         self.open().map(Open::groups).unwrap_or_default()
     }
 
-    /// The groups put aside, the first one first.
-    pub fn minimized_groups(&self) -> Vec<&LayoutNode> {
+    /// Group `slot` with its tabs in sight.
+    pub(super) fn open_group(&self, slot: &str) -> Option<&LayoutNode> {
+        let mut groups = self.open_groups().into_iter();
+        groups.find(|group| group.id().as_str() == slot)
+    }
+
+    /// What is put aside, the first one first.
+    pub fn minimized(&self) -> Vec<MinimizedEntry<'_>> {
         let Some(screen) = self.snapshot() else {
             return Vec::new();
         };
-        let groups = self.minimized.groups.iter();
-        groups
-            .filter_map(|aside| find_node(screen, &aside.slot))
-            .collect()
+        let entries = self.minimized.entries.iter();
+        let entries = entries.filter_map(|aside| match aside {
+            Aside::Tab(pane) => Some(MinimizedEntry {
+                slot: find_slot(screen, pane.as_str())?.id().as_str(),
+                tab: Some(pane.as_str()),
+                tabs: vec![pane],
+                shown: pane.as_str(),
+            }),
+            Aside::Group { slot, .. } => {
+                let group = find_node(screen, slot)?;
+                let is_here = |tab: &&PaneId| !self.minimized.holds_tab(tab.as_str());
+                let tabs: Vec<_> = tabs_of(group).iter().filter(is_here).collect();
+                let chosen = self.selected_pane(group);
+                let chosen = chosen.filter(|pane| tabs.iter().any(|tab| tab.as_str() == *pane));
+                Some(MinimizedEntry {
+                    slot,
+                    tab: None,
+                    shown: chosen.or(tabs.first().map(|tab| tab.as_str()))?,
+                    tabs,
+                })
+            }
+        });
+        entries.collect()
     }
 
+    /// Whether group `slot` is put aside as a whole.
     pub fn is_minimized(&self, slot: &str) -> bool {
         self.minimized.holds(slot)
+    }
+
+    /// Whether `pane` is put aside without its group.
+    pub fn is_minimized_alone(&self, pane: &str) -> bool {
+        self.minimized.holds_tab(pane)
+    }
+
+    /// Whether `pane` is put aside, alone or with its group.
+    pub fn is_minimized_tab(&self, pane: &str) -> bool {
+        self.minimized.holds_tab(pane)
+            || self
+                .slot_for(pane)
+                .is_some_and(|slot| self.is_minimized(slot))
     }
 
     /// Whether group `slot` can be put aside: something stays in sight, and in
@@ -198,10 +319,15 @@ impl ScreenModel {
         let Some(index) = at(&groups) else {
             return false;
         };
-        let tabs = tabs_of(groups[index]).to_vec();
-        if !tabs.iter().any(|tab| tab.as_str() == pane) {
+        if !tabs_of(groups[index])
+            .iter()
+            .any(|tab| tab.as_str() == pane)
+        {
             return false;
         }
+        // With those that are put aside already.
+        let tabs = self.snapshot().and_then(|screen| find_node(screen, slot));
+        let tabs = tabs.map(tabs_of).unwrap_or_default().to_vec();
         if self.focused_slot_id() == Some(slot) {
             let next = groups.get(index + 1).or(groups[..index].last());
             let next = next.and_then(|group| self.selected_pane(group));
@@ -209,7 +335,7 @@ impl ScreenModel {
         }
         self.maximized_slot = None;
         self.cancel_move_focus();
-        self.minimized.groups.push(Aside {
+        self.minimized.entries.push(Aside::Group {
             slot: slot.to_owned(),
             tabs,
         });
@@ -217,19 +343,58 @@ impl ScreenModel {
         true
     }
 
-    /// Have group `slot` back in its place.
-    pub(super) fn bring_back(&mut self, slot: &str) {
-        if self.minimized.holds(slot) {
-            self.minimized.groups.retain(|group| group.slot != slot);
+    /// Whether tab `pane` of group `slot` can be put aside: another one of the
+    /// group stays in sight, or the group can go.
+    pub fn can_minimize_tab(&self, slot: &str, pane: &str) -> bool {
+        let tabs = self.open_group(slot).map(tabs_of).unwrap_or_default();
+        tabs.iter().any(|tab| tab.as_str() == pane) && (tabs.len() > 1 || self.can_minimize(slot))
+    }
+
+    /// Put tab `pane` of group `slot` aside. The group shows the tab after it,
+    /// and is put aside itself with the last one in sight.
+    pub fn minimize_tab(&mut self, slot: &str, pane: &str) -> bool {
+        if !self.can_minimize_tab(slot, pane) {
+            return false;
+        }
+        let tabs = self.open_group(slot).map(tabs_of).unwrap_or_default();
+        let Some(index) = tabs.iter().position(|tab| tab.as_str() == pane) else {
+            return false;
+        };
+        let Some(next) = tabs.get(index + 1).or(tabs[..index].last()) else {
+            return self.minimize(slot, pane);
+        };
+        let next = next.to_string();
+        if self.focused_pane() == Some(pane) {
+            self.focused_pane = Some(next.clone());
+        }
+        if self.selected_tabs.get(slot).is_some_and(|tab| tab == pane) {
+            self.waiting.remove(&next);
+            self.selected_tabs.insert(slot.to_owned(), next);
+        }
+        self.maximized_slot = None;
+        self.cancel_move_focus();
+        self.minimized.entries.push(Aside::Tab(pane.into()));
+        self.reconcile_selection();
+        true
+    }
+
+    /// Have tab `pane` of group `slot` back in its place, with the group.
+    pub(super) fn bring_back(&mut self, slot: &str, pane: &str) {
+        let holds = self.minimized.holds(slot) || self.minimized.holds_tab(pane);
+        if holds {
+            self.minimized.entries.retain(|aside| match aside {
+                Aside::Group { slot: id, .. } => id != slot,
+                Aside::Tab(id) => id.as_str() != pane,
+            });
             if let Some(screen) = &self.snapshot {
                 self.minimized.follow(screen);
             }
         }
     }
 
-    /// Put the same groups aside as `last`, this Screen on a connection before.
+    /// Put the same aside as `last`, this Screen on a connection before.
     pub(super) fn keep_minimized(&mut self, last: &Self) {
-        self.minimized.groups.clone_from(&last.minimized.groups);
+        self.minimized.entries.clone_from(&last.minimized.entries);
         self.reconcile_selection();
     }
 

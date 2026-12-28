@@ -7,6 +7,7 @@ mod identity;
 mod maximize;
 pub use maximize::MaximizeTarget;
 mod minimize;
+pub use minimize::MinimizedEntry;
 mod ports;
 pub use ports::{ObservedPort, PortObservation};
 mod program_status;
@@ -533,7 +534,7 @@ impl ScreenModel {
         let screen = self.snapshot()?;
         Some(
             self.maximized_slot_id()
-                .and_then(|id| find_node(screen,id))
+                .and_then(|id| self.open_group(id))
                 .filter(|node| matches!(node, LayoutNode::Slot { pane_ids, .. } if !pane_ids.is_empty()))
                 .unwrap_or(self.minimized.open(screen).root),
         )
@@ -542,6 +543,15 @@ impl ScreenModel {
     pub fn focused_slot_id(&self) -> Option<&str> {
         find_slot(self.snapshot()?, self.focused_pane()?).map(|slot| slot.id().as_str())
     }
+    /// The place of `pane` among all tabs of its group, from 1, which names a
+    /// tab without a title. It counts the tabs that are put aside.
+    pub fn tab_number(&self, pane: &str) -> Option<usize> {
+        let LayoutNode::Slot { pane_ids, .. } = find_slot(self.snapshot()?, pane)? else {
+            return None;
+        };
+        let index = pane_ids.iter().position(|id| id.as_str() == pane)?;
+        Some(index + 1)
+    }
     /// The slot that holds `pane`, in the layout or a floating group.
     pub fn slot_for(&self, pane: &str) -> Option<&str> {
         find_slot(self.snapshot()?, pane).map(|slot| slot.id().as_str())
@@ -549,7 +559,7 @@ impl ScreenModel {
     /// The tab this window shows in slot `slot` and all of the slot's tabs,
     /// while the slot is displayed.
     pub fn displayed_tabs(&self, slot: &str) -> Option<(&str, Vec<&str>)> {
-        let node = find_node(self.snapshot()?, slot)?;
+        let node = self.open_group(slot)?;
         let LayoutNode::Slot { pane_ids, .. } = node else {
             return None;
         };
@@ -719,7 +729,7 @@ impl ScreenModel {
             self.maximized_slot = None;
         }
         let slot = id.to_string();
-        self.bring_back(&slot);
+        self.bring_back(&slot, pane_id);
         let changed = self.selected_tabs.get(&slot).map(String::as_str) != Some(pane_id);
         self.selected_tabs.insert(slot, pane_id.to_owned());
         self.focused_pane = Some(pane_id.to_owned());
@@ -888,9 +898,8 @@ impl ScreenModel {
             })
             .cloned()
         {
-            // Unless its group has been put aside since.
-            let slot = self.slot_for(&pane_id);
-            if !slot.is_some_and(|slot| self.is_minimized(slot)) {
+            // Unless it has been put aside since.
+            if !self.is_minimized_tab(&pane_id) {
                 self.select_tab(&pane_id);
             }
             self.pending_focus = None;
@@ -1463,12 +1472,16 @@ impl ScreenModel {
         }
         self.selected_tabs
             .retain(|slot_id, _| valid_slots.contains(slot_id));
+        self.minimized.follow(screen);
+        let open = self.minimized.open(screen);
+        // A group in sight shows one of its tabs that are.
+        for group in open.groups() {
+            reconcile_node(group, &mut self.selected_tabs, &mut valid_slots);
+        }
         self.waiting.retain(|pane| {
             screen.panes.contains_key(&PaneId::from(pane.as_str()))
                 && !self.selected_tabs.values().any(|shown| shown == pane)
         });
-        self.minimized.follow(screen);
-        let open = self.minimized.open(screen);
         // A view ends with its group, and once it hides nothing any more.
         if self
             .maximized_slot
@@ -1481,7 +1494,10 @@ impl ScreenModel {
         let root = self
             .maximized_slot
             .as_ref()
-            .and_then(|id| find_node(screen, id))
+            .and_then(|id| {
+                let mut groups = open.groups().into_iter();
+                groups.find(|group| group.id().as_str() == id)
+            })
             .unwrap_or(open.root);
         collect_visible(root, &self.selected_tabs, &mut visible);
         if self.maximized_slot.is_none() {

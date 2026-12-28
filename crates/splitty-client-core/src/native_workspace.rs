@@ -421,14 +421,16 @@ pub enum CommandKind {
         screen: String,
         connection: uuid::Uuid,
     },
-    /// Put a group of the shown Screen aside. Going to one of its tabs brings
-    /// it back.
+    /// Put a group of the shown Screen aside, or one of its tabs. Going to one
+    /// of the tabs brings it back.
     Minimize {
         screen: String,
         connection: uuid::Uuid,
         slot: String,
         /// A tab of the group when it was asked for.
         pane: String,
+        /// Only this tab, and not its group.
+        alone: bool,
     },
     /// Show a group of the shown Screen alone, or everything again.
     SetMaximized {

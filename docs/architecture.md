@@ -501,19 +501,20 @@ revokes host demand and joins every retained host, local and API stream before
 closing the owned service; published cleanup failures remain final failures.
 Each `ScreenModel` keeps
 its canonical `Arc<ScreenState>`, local tab/focus choices, an optional maximized
-canonical slot ID, the groups put aside and pane/session routes. Maximization
+canonical slot ID, the groups and tabs put aside and pane/session routes. Maximization
 (`workspace/maximize.rs`) borrows its slot, from either tiled or floating roots,
 as the sole presentation root; it sends no layout operation and maintains no
 second tree. Groups put aside (`workspace/minimize.rs`) are slot IDs with their tabs, by
-which one is found again when `arrange_panes` renames the groups. While there are
-any, the model keeps a copy of the tiled root and the floating entries without
+which one is found again when `arrange_panes` renames the groups, and a tab put
+aside alone is its pane ID, whichever group holds it. While there are any, the model
+keeps a copy of the tiled root and the floating entries without
 them, made anew with every state; splits keep their IDs in it, and
 `with_hidden_sizes` completes the sizes of a split before they are sent. Everything
 that presents the layout reads that copy through `presentation_root` and
 `presented_floats`, and operations name IDs of the canonical one. Otherwise the
 projection borrows the tiled root and all canonical floating entries. Selection,
-focus, cycling and visible-size admission share that traversal; selecting a tab of
-a group put aside takes it out of them.
+focus, cycling and visible-size admission share that traversal; selecting a tab
+that is put aside, alone or with its group, takes it out of them.
 An admitted split or cross-group pane move restores the full root, while a new tab
 or reorder in the same group and a Screen switch preserve the local choice. Snapshot reconciliation
 clears a removed slot, or one with nothing left beside it, and focuses a visible survivor. The close plan still reads

@@ -286,8 +286,10 @@ hit is kept (`header_click`), because it can bring something else under the
 pointer; the clicks after it count for that place. The
 bar of a maximized group is dyed and leads with the button that brings the layout
 back (`maximize/look.rs`), the same in the drawing of a Screen that slides out. A
-minimized group leaves the layout (`workspace/minimize.rs` here and in
-`splitty-client-core`, MMG-3 to MMG-5) and waits on the shelf under it, which is
+minimized group or tab leaves the layout (`workspace/minimize.rs` here and in
+`splitty-client-core`, MMG-3 to MMG-5, MST-1 to MST-3) and waits on the shelf under
+it. Both can be dropped there; while nothing waits, a drag has a shelf over the lower
+edge of the layout. The shelf that holds something is
 outside the sliding layer: between two Screens of which only one has a shelf, the
 layout area changes its size and the slide is left out. `group_motion.rs` draws
 the outline between the places of a group. The drop targets are a single tab's (`Dragged` in

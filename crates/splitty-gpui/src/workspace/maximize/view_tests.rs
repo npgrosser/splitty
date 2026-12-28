@@ -164,11 +164,18 @@ impl Groups<'_> {
                     let slot = target.as_ref().map(|target| &target.slot);
                     slot.map_or("restore".into(), |slot| format!("maximize {slot}"))
                 }
-                Command::Minimize { slot, pane, .. } => {
+                Command::Minimize {
+                    slot, pane, alone, ..
+                } => {
                     self.change(|model| {
-                        assert!(model.source_mut(source).unwrap().minimize(slot, pane));
+                        let mut source = model.source_mut(source).unwrap();
+                        assert!(if *alone {
+                            source.minimize_tab(slot, pane)
+                        } else {
+                            source.minimize(slot, pane)
+                        });
                     });
-                    format!("minimize {slot}")
+                    format!("minimize {}", if *alone { pane } else { slot })
                 }
                 Command::Select { pane, .. } => {
                     self.change(|model| {
