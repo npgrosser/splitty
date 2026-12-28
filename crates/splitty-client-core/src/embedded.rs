@@ -556,6 +556,30 @@ pub(crate) mod tests {
         service.close().await.unwrap();
     }
 
+    /// The system freezes an app in the background, and all its timers are over
+    /// at once when it goes on. In-process: the clock jumps under both ends.
+    #[tokio::test]
+    async fn an_app_that_was_frozen_keeps_its_service() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = EmbeddedService::remote_only(RemoteOnly {
+            config_dir: directory.path().join("config"),
+            connector: Box::new(NoHosts::default()),
+        });
+        let mut client = service.connect().await.unwrap();
+        kind(&mut client, "mux.welcome").await;
+        let api = service.api_stream().await.unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(!api.sender().context().is_closed());
+        client.create_screen("Local").unwrap();
+        kind(&mut client, "mux.op_failed").await;
+        service.close().await.unwrap();
+    }
+
     async fn event(client: &mut Client, predicate: impl Fn(&Event) -> bool) -> Event {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {

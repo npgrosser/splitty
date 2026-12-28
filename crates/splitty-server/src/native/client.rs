@@ -251,6 +251,8 @@ impl Connector {
             opening,
             context,
         } = pending;
+        // Both ends are in this process: a silent one was frozen with it.
+        let context = context.local();
         if context.is_closed() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -278,7 +280,7 @@ impl Connector {
         };
         // Exactly one service task per admitted stream. It owns its capacity
         // and pipe charge until cleanup of admitted operations is complete.
-        let server_context = self.context();
+        let server_context = self.context().local();
         let task_context = server_context.clone();
         let task = tokio::spawn(async move {
             let _pipe_bytes = pipe_bytes;
@@ -352,6 +354,8 @@ impl Connector {
             opening,
             context,
         } = pending;
+        // Within this process, too. The hub's own link to the host has deadlines.
+        let context = context.local();
         if context.is_closed() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -376,7 +380,7 @@ impl Connector {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (read, write) = tokio::io::split(client);
         let (mut server_read, mut server_write) = tokio::io::split(server);
-        let server_context = self.context();
+        let server_context = self.context().local();
         let task_context = server_context.clone();
         let task = tokio::spawn(async move {
             let _pipe_bytes = pipe_bytes;
