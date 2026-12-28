@@ -18,5 +18,8 @@
 
 - [x] 4.1 A real daemon beside the app's service (smoke: `tests/daemon_lifecycle.rs`; only the real binary finds the daemon by its record, is its bridge, and shows that no `ssh` is started)
 - [x] 4.2 Guide, architecture document, open decisions with the change of NCT-10
-- [ ] 4.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
-- [ ] 4.4 Final checks (AGENTS.md, Checks)
+- [x] 4.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - Reviewed: the integrated range up to `c7985d92`, recheck at `ce7e0b51`, by a reviewer of another model family that built nothing. Probes: saved rules for the reserved target, an incompatible daemon, a stalled local command, a typed `this-computer`, directory replies read by the previous client.
+  - Result: eight findings, all confirmed and fixed (saved rules, typed target, limits of the directory, older clients, usability of the daemon, commands that outlive their shell, place of an updated server, SSH path and editor). The recheck confirmed seven. The eighth remained for builds without a server payload; an update there now uses the server in the `PATH` or fails, as on a host. The lead covered this with a regression test in `install.rs`, without a third review round.
+- [x] 4.4 Final checks (AGENTS.md, Checks)
+  - Two tests failed once while other suites ran beside them (a busy executable, a port still held) and passed when their whole programs were repeated.

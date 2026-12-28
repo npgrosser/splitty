@@ -435,7 +435,10 @@ pub async fn prepare_own<E: Executor>(
         Running::Keep | Running::Ask => Ok(None),
     };
     let mut prepared = prepare(executor, version, running, payload_for, on_install).await?;
-    if let (Server::Path, Some(cli)) = (&prepared.server, cli.and_then(Path::to_str)) {
+    // An update without a server to install is left to the one in the `PATH`, as
+    // on a host: a daemon must not come to run from the program of the app.
+    let cli_for_asking = cli.filter(|_| running != Running::Install);
+    if let (Server::Path, Some(cli)) = (&prepared.server, cli_for_asking.and_then(Path::to_str)) {
         // The daemon of SSH clients has a directory of its own on macOS.
         let probe = &prepared.probe;
         let is_mac = probe.kernel == "Darwin";
@@ -1080,6 +1083,17 @@ mod tests {
         assert_eq!(own.server.display(), "/opt/splitty/splitty");
         assert!(own.had_payload && !own.uploaded && own.kept.is_none());
         assert_eq!(host.uploads.load(Ordering::SeqCst), 0);
+
+        // An update without a payload does not fall back to that program.
+        let update = prepare_own(
+            &host,
+            "0.1.0",
+            Running::Install,
+            cli,
+            |_, _| Ok(None),
+            |_| {},
+        );
+        assert_eq!(update.await.expect("no payload").server, Server::Path);
 
         // An explicit install puts this client's version on the host.
         let bytes = archive(true);
