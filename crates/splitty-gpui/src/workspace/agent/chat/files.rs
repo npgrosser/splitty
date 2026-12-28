@@ -37,7 +37,6 @@ impl Names {
             }
         }
         state.update(cx, |state, cx| {
-            state.set_hit_testable(!marks.is_empty(), cx);
             // They are ranges of the text that the view shows.
             let _ = state.set_range_highlights(marks, cx);
         });

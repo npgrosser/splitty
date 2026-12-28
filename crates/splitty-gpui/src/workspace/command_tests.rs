@@ -5580,6 +5580,78 @@ fn a_chat_that_changes_its_width_lays_out_only_the_messages_in_sight() {
         wait(window, 300);
         wait(window, 0);
         assert!(whole(window));
+
+        // Whoever reads further up keeps the passage, also once the messages
+        // above have their new height.
+        let scroll_to = |window: &mut VisualTestContext, share: f32| {
+            window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_scroll_to(share, cx)))
+        };
+        let middle =
+            |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).fixture_middle());
+        let offset = |window: &mut VisualTestContext| {
+            window.update(|_, cx| panel.read(cx).fixture_scroll().y)
+        };
+        scroll_to(window, 0.5);
+        wait(window, 300);
+        let ((row, _), before) = (middle(window), offset(window));
+        for (width, millis) in [(1200., 10), (1000., 10), (820., 10), (820., 300)] {
+            window.simulate_resize(size(px(width), px(700.)));
+            wait(window, millis);
+            assert_eq!(middle(window).0, row, "{width}");
+        }
+        wait(window, 300);
+        assert!(whole(window) && (offset(window) - before).abs() > px(1000.));
+        assert_eq!(middle(window).0, row);
+        // Scrolled meanwhile, that is where the user reads.
+        window.simulate_resize(size(px(900.), px(700.)));
+        wait(window, 10);
+        scroll_to(window, 0.2);
+        let there = offset(window);
+        wait(window, 10);
+        assert!((offset(window) - there).abs() < px(1.));
+        let (row, share) = middle(window);
+        for _ in 0..3 {
+            wait(window, 300);
+        }
+        let (now, at) = middle(window);
+        assert!(whole(window) && now == row, "{now}, {row}");
+        assert!((at - share).abs() < 0.05, "{at}, {share}");
+
+        // Text gets longer in a narrow pane, and code does not.
+        let prose = "Words that are wrapped in a pane of any width. ".repeat(40);
+        let code = |n: usize| format!("```\n{}```\n\n", "a line\n".repeat(n));
+        let text = format!("{prose}\n\n```\nhere\n```\n\n{}{prose}", code(43));
+        window.simulate_resize(size(px(1400.), px(700.)));
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_text("A prompt", &text, cx)));
+        for _ in 0..3 {
+            wait(window, 300);
+        }
+        scroll_to(window, 0.);
+        wait(window, 300);
+        let block = |window: &mut VisualTestContext| {
+            window.debug_bounds("agent-copy-code-here").unwrap().top()
+        };
+        let middle = window.debug_bounds("agent-viewport").unwrap().center().y;
+        let below = block(window) - middle;
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_scroll_by(below, cx)));
+        wait(window, 300);
+        let before = block(window);
+        for widths in [&[540.][..], &[1400.], &[1200., 1000., 800., 540.]] {
+            for width in widths {
+                window.simulate_resize(size(px(*width), px(700.)));
+                wait(window, 10);
+            }
+            for _ in 0..3 {
+                wait(window, 300);
+            }
+            // The line that is kept can be the one above, which is three lines
+            // in the narrow pane.
+            let now = block(window);
+            assert!(
+                (now - before).abs() < px(70.),
+                "{widths:?}: {now}, {before}"
+            );
+        }
     });
 }
 

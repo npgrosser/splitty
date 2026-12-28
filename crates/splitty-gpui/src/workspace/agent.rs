@@ -705,6 +705,10 @@ pub(super) struct Panel {
     texts: std::cell::RefCell<HashMap<String, chat::Text>>,
     /// The message in which the pointer is over the name of a file.
     over_name: Option<String>,
+    /// What stays in its place while the history is laid out anew.
+    position: Rc<chat::Position>,
+    /// Nothing moves any more, and the next frame puts that right.
+    rests: Cell<bool>,
     drafts: HashMap<Address, SharedString>,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -867,6 +871,8 @@ impl Panel {
             rows: Default::default(),
             texts: Default::default(),
             over_name: None,
+            position: Rc::default(),
+            rests: Cell::default(),
             drafts: HashMap::new(),
             focus,
             search,

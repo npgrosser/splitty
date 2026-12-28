@@ -83,7 +83,8 @@ impl Panel {
         let state = {
             let mut texts = self.texts.borrow_mut();
             let shown = texts.entry(entry.to_owned()).or_insert_with(|| Text {
-                state: cx.new(|cx| TextViewState::markdown(text, cx)),
+                // The passage that is read is found by its place.
+                state: cx.new(|cx| TextViewState::markdown(text, cx).hit_testable(true)),
                 names: Default::default(),
             });
             shown.state.update(cx, |state, cx| state.set_text(text, cx));
@@ -304,6 +305,8 @@ pub(super) struct History {
     pub(super) session: Address,
     pub(super) list: Stateful<Div>,
     pub(super) scroll: Option<ScrollHandle>,
+    pub(super) keeps: Option<reading::Keeps>,
+    pub(super) position: Option<Rc<reading::Position>>,
 }
 
 impl RenderOnce for History {
@@ -336,7 +339,12 @@ impl RenderOnce for History {
                 column()
                     .relative()
                     .size_full()
-                    .child(self.list.track_scroll(&scroll))
+                    .child(reading::Kept {
+                        list: self.list.track_scroll(&scroll).into_any_element(),
+                        scroll: scroll.clone(),
+                        keeps: self.keeps,
+                        position: self.position,
+                    })
                     .child(
                         Scrollbar::vertical(&scroll)
                             .mode(ScrollbarMode::Always)
@@ -381,6 +389,31 @@ impl Panel {
 
     pub(in crate::workspace) fn fixture_at_end(&self) -> bool {
         at_chat_end(&self.scroll)
+    }
+
+    /// The message in the middle, and the share of it above that.
+    pub(in crate::workspace) fn fixture_middle(&self) -> (String, f32) {
+        let (view, offset) = (self.scroll.bounds(), self.scroll.offset().y);
+        let rows = self.rows.borrow();
+        let mut rows = rows.iter().enumerate();
+        let first = rows.find_map(|(at, row)| {
+            let bounds = self.scroll.bounds_for_item(at)?;
+            let above = view.center().y - bounds.top() - offset;
+            (above < bounds.size.height).then(|| (row.clone(), above / bounds.size.height))
+        });
+        first.unwrap()
+    }
+
+    pub(in crate::workspace) fn fixture_scroll_to(&mut self, share: f32, cx: &mut Context<Self>) {
+        let end = self.scroll.max_offset().y;
+        self.scroll.set_offset(point(px(0.), -end * share));
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn fixture_scroll_by(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let offset = self.scroll.offset() - point(px(0.), y);
+        self.scroll.set_offset(offset);
+        cx.notify();
     }
 
     pub(in crate::workspace) fn fixture_scroll(&self) -> Point<Pixels> {

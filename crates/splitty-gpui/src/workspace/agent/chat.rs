@@ -4,10 +4,12 @@ pub(super) mod activity;
 mod completion;
 mod files;
 pub(super) mod limits;
+mod reading;
 mod records;
 mod settings;
 pub(super) use settings::Settings;
 mod text;
+pub(super) use reading::Position;
 pub(super) use text::{Press, Text};
 mod tools;
 mod writing;
@@ -1096,7 +1098,11 @@ impl Panel {
         // over all caches, and a pane that changes its width wraps all text
         // anew. What is out of sight only has to keep its place.
         let still = !filtered && self.moves(cx);
-        self.partial.set(false);
+        let was_partial = self.partial.replace(false);
+        let rests = self.rests.take();
+        let goes_on = still || was_partial || rests;
+        let keeps = (!filtered).then(|| self.keeps(goes_on, cx));
+        let keeps = keeps.flatten();
         let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
@@ -1142,7 +1148,11 @@ impl Panel {
                 steps.clear();
                 viewed.clear();
             }
-            list = list.child(centered(item.child(self.message(e, s, times[i], cx))));
+            let row = centered(item.child(self.message(e, s, times[i], cx)));
+            list = list.child(match &keeps {
+                Some(keeps) => keeps.mark(&e.id, row),
+                None => row.into_any_element(),
+            });
         }
         let under_way = match filtered {
             true => Vec::new(),
@@ -1199,6 +1209,8 @@ impl Panel {
             session: s.address.clone(),
             list,
             scroll: (!filtered).then(|| self.scroll.clone()),
+            keeps,
+            position: (!filtered).then(|| self.position.clone()),
         }
         .into_any_element()
     }
@@ -2220,7 +2232,8 @@ impl Panel {
             || (self.owner.upgrade()).is_some_and(|owner| owner.read(cx).resizes_panes())
     }
 
-    /// Lay out what the frames have left out, once nothing moves any more.
+    /// Lay out what the frames have left out, once nothing moves any more, and
+    /// put what is read exactly where it was.
     fn catch_up(&mut self, cx: &mut Context<Self>) {
         if self.settles.is_some() {
             return;
@@ -2231,6 +2244,7 @@ impl Panel {
                 let moves = panel.moves(cx);
                 if !moves {
                     panel.settles = None;
+                    panel.rests.set(true);
                     cx.notify();
                 }
                 moves
@@ -2291,6 +2305,10 @@ impl Render for Panel {
                     let now = cx.background_executor().now();
                     let is_new = before == Pixels::ZERO;
                     width.set((view.size.width, (!is_new).then_some(now)));
+                    let owner = owner.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |panel, cx| panel.catch_up(cx));
+                    });
                 }
                 let narrow = narrow(header.size.width, window);
                 // Jumps, content changes and resizes clamp the scroll position

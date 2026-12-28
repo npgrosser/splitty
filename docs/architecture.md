@@ -183,7 +183,11 @@ most words that fits is drawn.
 A new width wraps every text of the history anew. While a divider is held, the
 Drawer moves or the width has just changed, only the messages near the viewport
 are laid out and the others keep the room they had. The rest follows once the
-width has been the same for a moment (`Panel::catch_up`).
+width has been the same for a moment (`Panel::catch_up`). Heights above the reader
+change with that, so `workspace/agent/chat/reading.rs` sets the scroll position in
+the same frame, between layout and placement: the line in the middle of the view
+stays where it was. Where a line is within its message is known only from the
+frame before, so the frame after the last change is the exact one.
 
 `workspace/agent/chat/files.rs` finds the names of files that an answer sets in
 code font. The text itself is not changed: the names are colored as ranges, and
