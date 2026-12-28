@@ -55,9 +55,11 @@ Most 10 and 11 inch tablets are about 800 pixels wide in portrait and therefore 
 
 *Alternative:* a separate phone client, as in the prototype. It is independent of the desktop's code, but every feature is built twice, and a foldable loses its state with each fold.
 
-### MC-6: No connection in the background
+### MC-6: No connection in the background, except for forwards
 
-The app holds no foreground service. The system may end its connections, the sessions live on at the host, and the app reconnects when it is shown. A permanent notification only to keep SSH open costs battery and permission prompts, and it does not survive every vendor's power saving. Notices about a finished agent while the app is closed need a push path and are a change of their own.
+The app holds no foreground service to keep its connections open. The system may end its connections, the sessions live on at the host, and the app reconnects when it is shown. A permanent notification only to keep SSH open costs battery and permission prompts, and it does not survive every vendor's power saving. Notices about a finished agent while the app is closed need a push path and are a change of their own.
+
+A forward is the exception, since the program that uses it is another app, and the system freezes this one soon after the other is shown. As long as there is a forward, a foreground service of the type `specialUse` holds a notification that names the local ports, but no host since the app may be locked, and has an action that stops all forwards. The app starts the service while it is on the screen and ends it with the last forward. The service keeps the connection there is and opens no new one: a login still needs the app on the screen, so a forward whose connection is lost in the background waits for the user's return. Without the permission for notifications the service runs all the same.
 
 ### MC-7: Forwards only on request
 
@@ -120,7 +122,7 @@ All dated 2026-12-24 and open to the maintainer's feedback:
 - **MC-3:** a P-256 key in the key store; alternative: an encrypted Ed25519 file.
 - **MC-4:** passwords allowed, never stored, with an offer to add the key; alternative: the device key only.
 - **MC-5:** the compact layout is part of `splitty-gpui`, for windows below 840 by 480 pixels; alternatives: a separate phone client, or a lower limit so that tablets in portrait get the desktop workspace.
-- **MC-6:** no connection in the background; alternative: a foreground service with a permanent notification.
+- **MC-6:** no connection in the background, except while a port is forwarded, when a foreground service with a notification keeps the app running; alternatives: never one, so that a forward stops soon after the browser is shown, or one for every connection.
 - **MC-7:** forwards only on request; alternative: automatic forwarding as on the desktop, with a warning.
 - **MC-8:** the vendored GPUI backend; alternative: wait for an upstream release.
 - **MC-9:** without a server to install, the newest installed version; alternative: only one a daemon runs from.

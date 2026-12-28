@@ -17,6 +17,10 @@ reaches hosts with an SSH client of its own.
   takes the header's place.
 - A lost connection is opened again by itself.
 
+While a port is forwarded, a notification names it and keeps the app running, so
+that a browser on the device can use the forward. "Stop" there ends all of them.
+Without a forward the system may freeze the app soon after another one is shown.
+
 A host lets the app in once its public key is in `~/.ssh/authorized_keys`
 ("Copy This Device's Key" in the menu for hosts), or with a password where the
 host allows one. The private half is made in the Android key store and stays

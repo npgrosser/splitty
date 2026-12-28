@@ -64,7 +64,7 @@ An agent of a connected host that the desktop app shows as a chat SHALL be avail
 - **THEN** its terminals work and the chat is not offered for them
 
 ### Requirement: Terminal Keys Without A Hardware Keyboard
-With the software keyboard open, the app SHALL offer Escape, Tab, Control, Alt and the arrow keys. Control and Alt SHALL apply to the next key only, whichever keyboard it comes from. Text of a terminal SHALL reach the program as typed, without corrections or replacements by the keyboard.
+With the software keyboard open, the app SHALL offer Escape, Tab, Control, Alt and the arrow keys. Control and Alt SHALL apply to the next key only, whichever keyboard it comes from. Text of a terminal SHALL reach the program as typed, without corrections or replacements by the keyboard. The message field of the agent chat takes prose, so the keyboard SHALL offer its corrections and suggestions there.
 
 #### Scenario: Control for one key
 - **WHEN** the user taps Control and then types `c` and `d` on the software keyboard
@@ -86,11 +86,15 @@ A hardware keyboard SHALL type the characters of the layout chosen in the system
 - **THEN** the terminal receives `@`, and no binding with Alt or Control runs
 
 ### Requirement: Return After Suspension
-The system may suspend the app or end its connections at any time. Sessions on the hosts SHALL be unaffected. When the app is shown again, it SHALL reconnect the hosts that were connected, with no more than the confirmation of the user that `access-control` asks for where the device key is accepted, and show the Screen and terminal of before. Input typed while a host was not connected SHALL be refused visibly, never kept and sent later.
+The system may suspend the app or end its connections at any time. Sessions on the hosts SHALL be unaffected. When the app is shown again, it SHALL reconnect the hosts that were connected, with no more than the confirmation of the user that `access-control` asks for where the device key is accepted, and show the Screen and terminal of before. Input typed while a host was not connected SHALL be refused visibly, never kept and sent later. The link between the app and the service inside it SHALL have no deadline for an answer, as that of the desktop app (`mux-protocol`, transport liveness).
 
 #### Scenario: App returns from the background
 - **WHEN** the app was in the background long enough for its connection to end, and the user shows it again
 - **THEN** the terminal of before shows the program's current screen, and the program was not restarted
+
+#### Scenario: Frozen in the background
+- **WHEN** the system freezes the app in the background for ten minutes and lets it go on when the user shows it
+- **THEN** the app's own service still answers, and the user can connect to a host without starting the app anew
 
 #### Scenario: Another network
 - **WHEN** the device changes from one network to another while a terminal is shown
@@ -103,6 +107,21 @@ The system may suspend the app or end its connections at any time. Sessions on t
 #### Scenario: The system ended the app
 - **WHEN** the system ended the app while it was in the background, and the user opens it
 - **THEN** the app offers the hosts it knew and connects to the last one, and an unsent chat text may be lost
+
+### Requirement: Forwards While Another App Is Shown
+While at least one port is forwarded, the app SHALL stay running when another app is shown, and SHALL tell the user with a notification of the system that names the local port of every forward and no host, since it is there also while the app is locked. The user SHALL be able to stop all forwards from the notification, also while the app is locked. The notification SHALL go with the last forward and with the app. A forward SHALL cause no login while the app is not on the screen.
+
+#### Scenario: Page in the browser
+- **WHEN** the user forwards port 3000 of `vm1` and uses it for ten minutes in the device's browser
+- **THEN** the page keeps loading, and a notification names the port
+
+#### Scenario: Stopped from the notification
+- **WHEN** the user stops the forwards from the notification while the app is locked
+- **THEN** their loopback ports are closed, the notification is gone, and the app stays locked
+
+#### Scenario: Notifications not allowed
+- **WHEN** the user does not let the app show notifications and forwards a port
+- **THEN** the forward works, also while another app is shown
 
 ### Requirement: One Window
 The mobile app SHALL have one window, which holds every open Screen. Actions that open a window or move a Screen to another one SHALL not be offered.

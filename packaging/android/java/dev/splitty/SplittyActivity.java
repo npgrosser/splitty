@@ -1,8 +1,10 @@
 package dev.splitty;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager.Authenticators;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
@@ -25,12 +27,52 @@ public class SplittyActivity extends GpuiActivity {
     private static final int INTERRUPTED = 2;
     private static final int FAILED = 3;
 
+    private static final int NOTIFICATIONS_REQUEST = 1;
+
+    /** The user was asked in this run whether the app may show notifications. */
+    private boolean askedForNotifications;
+
     private static native void nativeAnswered(long question, int outcome, String reason);
+
+    /** The user stops the forwards from their notification. */
+    static native void nativeStopForwards();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         // The list of recent apps would show the terminals of a locked app.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
+    }
+
+    /** The native side, and with it every forward, ends with the activity. */
+    @Override protected void onDestroy() {
+        ForwardService.hide(this);
+        super.onDestroy();
+    }
+
+    /** Shows what the app forwards and keeps it running, or neither without a title. Any thread. */
+    public void showForwards(String title, String text) {
+        runOnUiThread(() -> {
+            // What the native side said before it ended is over.
+            if (isDestroyed()) return;
+            if (title == null) {
+                ForwardService.hide(this);
+                return;
+            }
+            ForwardService.show(this, title, text);
+            if (Build.VERSION.SDK_INT >= 33 && !askedForNotifications
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                            != PackageManager.PERMISSION_GRANTED) {
+                askedForNotifications = true;
+                requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS},
+                        NOTIFICATIONS_REQUEST);
+            }
+        });
+    }
+
+    /** A notification from before the permission does not appear by itself. */
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        if (request == NOTIFICATIONS_REQUEST) ForwardService.showAgain();
     }
 
     /** Whether the device has a PIN, pattern or password. Any thread. */

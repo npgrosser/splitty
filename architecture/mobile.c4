@@ -37,8 +37,13 @@ model {
       metadata { module 'splitty_mobile::lock' }
     }
 
+    mobile_forwards = component 'mobile_forwards' {
+      description 'What the system\'s notification says about the ports the app forwards. A foreground service holds it and keeps the app running as long as there is a forward.'
+      metadata { module 'splitty_mobile::forwards' }
+    }
+
     mobile_activity = component 'mobile_activity' {
-      description 'The app\'s Java activity through JNI: whether the device has a screen lock, and the system\'s question for a fingerprint or the device\'s PIN, pattern or password.'
+      description 'The app\'s Java activity through JNI: whether the device has a screen lock, the system\'s question for a fingerprint or the device\'s PIN, pattern or password, and the notification of the forwards.'
       metadata { module 'splitty_mobile::activity' }
     }
 
@@ -81,6 +86,9 @@ model {
     mobile_app -> mobile_lock 'Cover the workspace while locked and ask the user'
     mobile_device_key -> mobile_lock 'Ask the user where the key store wants to know'
     mobile_ssh -> mobile_lock 'Tell a declined login from an interrupted one'
+    mobile_app -> mobile_forwards 'Tell the system what is forwarded and stop it when asked to'
+    mobile_forwards -> splitty.gpui.gpui_main 'Name the workspace\'s forwards'
+    mobile_activity -> mobile_forwards 'Show the notification of the forwards'
     mobile_activity -> mobile_lock 'Ask the user through the system'
     mobile_key_store -> mobile_activity 'Reach the system\'s classes and find out about the screen lock'
     mobile_main -> mobile_activity 'Take the answers of the activity'

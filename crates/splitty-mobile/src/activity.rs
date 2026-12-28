@@ -1,6 +1,9 @@
 //! The app's activity (`packaging/android/java/dev/splitty/SplittyActivity.java`)
 //! through JNI, with the system's question for the user of the device.
-use crate::lock::{Answer, Asker, Refusal};
+use crate::{
+    forwards::{Notice, Text},
+    lock::{Answer, Asker, Refusal},
+};
 use android_activity::AndroidApp;
 use jni::{
     errors::ThrowRuntimeExAndDefault,
@@ -12,14 +15,18 @@ use std::{
     ffi::c_void,
     sync::{
         atomic::{AtomicI64, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
 };
+use tokio::sync::watch;
 
 /// The number of the open question and who waits for its answer. An activity
 /// that ends can still answer its question after the next one asked another.
 static WAITING: Mutex<Option<(i64, Waiting)>> = Mutex::new(None);
 static QUESTIONS: AtomicI64 = AtomicI64::new(0);
+
+/// Changes when the user stops the forwards from their notification.
+static STOPPED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
 
 type Waiting = Box<dyn FnOnce(Answer) + Send>;
 
@@ -48,14 +55,20 @@ impl Activity {
         activity.with(|env, activity| {
             let class = env.get_object_class(activity)?;
             // SAFETY: `answered` has the parameters of the static native method
-            // it is registered under, a `long`, an `int` and a `String`, and returns nothing.
+            // it is registered under, a `long`, an `int` and a `String`, and returns
+            // nothing. `stop_forwards` has none and returns nothing either.
             unsafe {
                 let method = NativeMethod::from_raw_parts(
                     jni_str!("nativeAnswered"),
                     jni_str!("(JILjava/lang/String;)V"),
                     answered as *const () as *mut c_void,
                 );
-                env.register_native_methods(&class, &[method])
+                let stop = NativeMethod::from_raw_parts(
+                    jni_str!("nativeStopForwards"),
+                    jni_str!("()V"),
+                    stop_forwards as *const () as *mut c_void,
+                );
+                env.register_native_methods(&class, &[method, stop])
             }
         })?;
         Ok(activity)
@@ -122,6 +135,43 @@ impl Asker for Activity {
             answer(question, Err(Refusal::Failed(format!("{error:#}"))));
         }
     }
+}
+
+impl Notice for Activity {
+    fn show(&self, text: Option<&Text>) {
+        let shown = self.with(|env, activity| {
+            let (title, lines) = match text {
+                Some(text) => (
+                    JObject::from(env.new_string(&text.title)?),
+                    JObject::from(env.new_string(&text.lines)?),
+                ),
+                None => (JObject::null(), JObject::null()),
+            };
+            env.call_method(
+                activity,
+                jni_str!("showForwards"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[JValue::Object(&title), JValue::Object(&lines)],
+            )?
+            .v()
+        });
+        if let Err(error) = shown {
+            log::warn!("the forwards have no notification: {error:#}");
+        }
+    }
+
+    fn stopped(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+        let mut stopped = STOPPED.subscribe();
+        Box::pin(async move {
+            // The sender lives as long as the process.
+            let _ = stopped.changed().await;
+        })
+    }
+}
+
+/// `SplittyActivity.nativeStopForwards`, on the Java UI thread.
+extern "system" fn stop_forwards<'local>(_env: EnvUnowned<'local>, _activity: JClass<'local>) {
+    STOPPED.send_replace(());
 }
 
 fn answer(question: i64, answer: Answer) {

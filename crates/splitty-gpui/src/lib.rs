@@ -688,6 +688,14 @@ fn key_help(platform: splitty_client_core::keymap::Platform) -> String {
     lines.join("\n")
 }
 
+/// A port of a host that is forwarded to this device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forward {
+    pub host: String,
+    pub remote: u16,
+    pub local: u16,
+}
+
 /// The desktop workspace inside a window that the embedder opened.
 pub struct Embedded {
     pub view: AnyView,
@@ -743,6 +751,32 @@ impl Embedded {
             }
         })
         .detach();
+    }
+
+    /// The ports of hosts that are forwarded to this device.
+    pub fn forwards(&self, cx: &App) -> Vec<Forward> {
+        let held = self.workspace.read(cx).held_forwards();
+        held.into_iter()
+            .map(|(key, local)| Forward {
+                host: key.target().to_owned(),
+                remote: key.remote(),
+                local,
+            })
+            .collect()
+    }
+
+    pub fn stop_forwards(&self, cx: &mut App) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.stop_forwards(cx))
+    }
+
+    /// Calls `changed` whenever [`Self::forwards`] may have another answer.
+    pub fn observe_forwards<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        mut changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        cx.observe(&self.workspace, move |this, _, cx| changed(this, cx))
     }
 
     /// Hides what the workspace shows outside of [`Self::view`], or shows it

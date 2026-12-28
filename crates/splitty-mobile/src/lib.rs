@@ -5,6 +5,7 @@ mod activity;
 pub mod app;
 pub mod connector;
 pub mod device_key;
+pub mod forwards;
 #[cfg(target_os = "android")]
 mod key_store;
 pub mod lock;
@@ -40,7 +41,7 @@ fn android_main(app: android_activity::AndroidApp) {
         }
     };
     let keys = key_store::AndroidKeyStore::new(activity.clone());
-    let lock = lock::Lock::new(Box::new(activity), lock::boot_time);
+    let lock = lock::Lock::new(Box::new(activity.clone()), lock::boot_time);
     gpui_platform_android::init(app);
     let platform = gpui_platform_android::current_platform(false);
     gpui_kit::Application::with_platform(platform)
@@ -49,7 +50,9 @@ fn android_main(app: android_activity::AndroidApp) {
             init(cx);
             let store = store::Store::new(directory);
             let opening = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                let app = cx.new(|cx| app::Mobile::new(store, Box::new(keys), lock, window, cx));
+                let notice = Box::new(activity);
+                let app =
+                    cx.new(|cx| app::Mobile::new(store, Box::new(keys), lock, notice, window, cx));
                 let (back, handle, context) =
                     (app.downgrade(), window.window_handle(), cx.to_async());
                 gpui_platform_android::on_back(move || {

@@ -758,7 +758,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **MC-3:** the device key is a P-256 key that the system's key store holds and does not hand out. Alternative: an Ed25519 key in an encrypted file.
   - **MC-4:** passwords and one-time codes are accepted, never stored, and followed by an offer to add the device key. Alternative: the device key only.
   - **MC-5:** windows from 840 by 480 pixels on show the desktop workspace, smaller ones a compact layout of the same workspace. Alternatives: a separate phone client, or a lower limit so that tablets in portrait get the desktop workspace.
-  - **MC-6:** no connection while the app is in the background. Alternative: a foreground service with a permanent notification.
+  - **MC-6** (extended 2026-12-28): no connection while the app is in the background, except while a port is forwarded, when a foreground service with a notification keeps the app running. Alternatives: never one, or one for every connection.
   - **MC-7:** ports of a host are forwarded only on request. Alternative: automatic forwarding as on the desktop, with a warning.
   - **MC-8:** the GPUI backend for Android stays vendored until a release has one. Alternative: wait for that release.
   - **MC-9:** a client without a server for the host uses the newest version installed there when the `PATH` has none. Alternative: only a version a daemon runs from.

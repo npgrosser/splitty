@@ -21,7 +21,7 @@ Out of scope:
 
 - iOS. The decisions here keep it open (an SSH client inside the app, no child processes, a key type its key store supports), but the GPUI backend, signing and device tests are a change of their own.
 - Terminals on the device itself. The service compiles for Android, but current Android versions refuse to start programs an app has downloaded, so a useful shell needs a package system.
-- Staying connected in the background, and notifications while the app is closed.
+- Staying connected in the background without a forward, and notifications while the app is closed.
 - More than one window of the app.
 - Importing existing keys, SSH agents, jump hosts and `~/.ssh/config`.
 - Sharing a port of the device with a host (reverse forwards).

@@ -6,6 +6,7 @@
 use crate::{
     connector::AppConnector,
     device_key::{DeviceKey, KeyStore},
+    forwards::{Notice, Text},
     lock::{Lock, Refusal},
     store::Store,
 };
@@ -50,7 +51,10 @@ pub struct Mobile {
     ask: bool,
     /// Why the last question did not open the lock.
     refused: Option<String>,
-    _subscriptions: [Subscription; 3],
+    /// The system's notification of the forwards, and what it says.
+    notice: Box<dyn Notice>,
+    noticed: Option<Text>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl Mobile {
@@ -58,6 +62,7 @@ impl Mobile {
         store: Store,
         keys: Box<dyn KeyStore>,
         lock: Arc<Lock>,
+        notice: Box<dyn Notice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -88,6 +93,8 @@ impl Mobile {
                 }
             });
         });
+        let forwards = workspace.observe_forwards(cx, |app, cx| app.notice_forwards(cx));
+        Self::stop_when_asked(notice.stopped(), cx);
         let mut app = Self {
             workspace,
             key,
@@ -99,15 +106,43 @@ impl Mobile {
             asking: false,
             ask: false,
             refused: None,
+            notice,
+            noticed: None,
             _subscriptions: [
                 Embedded::observe_questions(cx, |_, cx| cx.notify()),
                 phases,
                 keystrokes,
+                forwards,
             ],
         };
         app.cover(window, cx);
         app.unlock(window, cx);
         app
+    }
+
+    /// Shows the forwards there are, which keeps the app running with them.
+    fn notice_forwards(&mut self, cx: &mut Context<Self>) {
+        let text = Text::of(&self.workspace.forwards(cx));
+        if text != self.noticed {
+            self.notice.show(text.as_ref());
+            self.noticed = text;
+        }
+    }
+
+    /// Ends the forwards when the user says so in the notification, also while
+    /// the app is locked or away.
+    fn stop_when_asked(
+        stopped: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            stopped.await;
+            let _ = this.update(cx, |this, cx| {
+                Self::stop_when_asked(this.notice.stopped(), cx);
+                this.workspace.stop_forwards(cx);
+            });
+        })
+        .detach();
     }
 
     /// The app leaves the screen or comes back to it.
@@ -117,6 +152,10 @@ impl Mobile {
             AppLifecyclePhase::Foreground => {
                 let returned = self.lock.returned();
                 self.cover(window, cx);
+                // The system refuses to keep an app running that asks for it
+                // from the background.
+                self.noticed = None;
+                self.notice_forwards(cx);
                 self.ask = returned && self.lock.locked();
                 if returned && !self.lock.locked() {
                     self.workspace.reconnect(cx);

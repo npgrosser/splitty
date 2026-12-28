@@ -5419,6 +5419,7 @@ impl Workspace {
                 } => self.host_update_rejected(owner, request_id, reason, window, cx),
                 Update::Forwards(snapshot) => {
                     if self.ports.accept(snapshot) {
+                        self.stop_left_forwards(cx);
                         cx.notify();
                     }
                 }

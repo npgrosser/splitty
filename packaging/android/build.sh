@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/lib/$abi" "$work/classes"
 javac --release 11 -Xlint:-options -classpath "$platform" -d "$work/classes" \
     vendor/gpui_platform_android/java/dev/zed/gpui/GpuiActivity.java \
-    packaging/android/java/dev/splitty/SplittyActivity.java
+    packaging/android/java/dev/splitty/*.java
 if [[ "$mode" == --check ]]; then
     # The backend in vendor/ stays close to its source, also in its style.
     cargo clippy --no-deps -p splitty-mobile --lib --target "$triple" "$@" -- -D warnings
