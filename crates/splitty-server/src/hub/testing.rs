@@ -229,6 +229,10 @@ impl ScriptedHost {
         self
     }
 
+    pub fn runs_a_daemon(&self) -> bool {
+        self.daemon.lock().expect("daemon").is_some()
+    }
+
     /// The daemon's own server does not know this client's handshake.
     pub fn with_silent_daemon_server(mut self) -> Self {
         self.daemon_server_silent = true;
@@ -470,6 +474,7 @@ impl Connector for ScriptedHost {
         &'a self,
         target: &'a SshTarget,
         prepared: &'a Prepared,
+        ensure_daemon: bool,
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<splitty_transport::budget::Charged<Handshake>, HubError>> {
         Box::pin(async move {
@@ -491,6 +496,14 @@ impl Connector for ScriptedHost {
                     ),
                 )
                 .into());
+            }
+            if !ensure_daemon && self.daemon.lock().expect("daemon").is_none() {
+                let answer = br#"{"handshake":2,"server":{"version":"0.1.0","protocol":1,"path":"/p","transportVersions":[1]},"daemon":{"running":false},"screens":[]}"#;
+                return Ok(handshake::parse_budgeted(
+                    target.as_str(),
+                    answer,
+                    &context.budget,
+                )?);
             }
             let (daemon, started) = {
                 let mut running = self.daemon.lock().expect("daemon");

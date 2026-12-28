@@ -45,6 +45,9 @@ pub enum ForwardError {
     ActiveConflict { local: u16 },
     #[error("Cannot write remote-forwards.json: {0}")]
     Storage(#[from] std::io::Error),
+    /// Its ports are open to this computer already.
+    #[error("A port of this computer needs no forward. Open it directly.")]
+    OwnMachine,
     #[error("Forward operation ended before completion.")]
     OperationEnded,
     /// A reverse forward's port is in use on the host.
@@ -66,6 +69,7 @@ impl ForwardError {
             Self::Paused => Some("forward_paused"),
             Self::ActiveConflict { .. } => Some("active_mapping_conflict"),
             Self::Storage(_) => Some("storage_failure"),
+            Self::OwnMachine => Some("own_machine"),
             Self::OperationEnded => Some("internal"),
             Self::HostPortConflict { .. } => Some("host_port_conflict"),
             Self::LocalPortReserved { .. } => Some("local_port_reserved"),
@@ -779,6 +783,9 @@ fn check_port(port: i64) -> Result<u16, ForwardError> {
 
 fn key(target: &str, port: i64) -> Result<(SshTarget, Key), ForwardError> {
     let target = SshTarget::parse(target)?;
+    if target.is_own_machine() {
+        return Err(ForwardError::OwnMachine);
+    }
     let key = Key {
         target: target.as_str().to_owned(),
         remote: check_port(port)?,

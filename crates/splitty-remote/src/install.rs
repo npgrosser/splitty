@@ -13,7 +13,7 @@
 //! be fish or csh, only parses that outer line.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use splitty_transport::budget::{ConnectionBudget, Lease};
@@ -416,6 +416,31 @@ pub enum Running {
     Keep,
     /// Install this client's server beside it.
     Install,
+}
+
+/// The server for the own machine: the one its daemon runs from, as on a host,
+/// or this client's own `cli`. Nothing is installed.
+pub async fn prepare_own<E: Executor>(
+    executor: &E,
+    version: &str,
+    running: Running,
+    cli: Option<&Path>,
+) -> Result<Prepared, InstallError> {
+    let mut prepared = prepare(executor, version, running, |_, _| Ok(None), |_| {}).await?;
+    if let (None, Some(cli)) = (&prepared.kept, cli.and_then(Path::to_str)) {
+        // A daemon that was started over SSH has a directory of its own on
+        // macOS, unless the user has chosen one for both.
+        let own_dir =
+            prepared.probe.kernel == "Darwin" && std::env::var_os(CONFIG_DIR_VARIABLE).is_none();
+        let config_dir = own_dir.then(|| format!("{}/{MACOS_CONFIG_DIR}", prepared.probe.home));
+        prepared.server = Server::Installed {
+            path: cli.to_owned(),
+            config_dir,
+        };
+    }
+    // This client can replace an older daemon by its own server.
+    prepared.had_payload = cli.is_some();
+    Ok(prepared)
 }
 
 /// Make sure the host has a server to run and say how to run it: this

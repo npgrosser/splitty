@@ -513,6 +513,9 @@ fn check_port(port: i64) -> Result<u16, ForwardError> {
 
 fn key(target: &str, port: i64) -> Result<(SshTarget, Key), ForwardError> {
     let target = SshTarget::parse(target)?;
+    if target.is_own_machine() {
+        return Err(ForwardError::OwnMachine);
+    }
     let key = Key {
         target: target.as_str().to_owned(),
         remote: check_port(port)?,

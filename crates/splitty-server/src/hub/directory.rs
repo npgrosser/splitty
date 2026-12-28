@@ -5,6 +5,7 @@ use splitty_core::native_api::directory::{
     Directory, DirectoryHost, DirectoryScreen, DirectorySource,
 };
 use splitty_remote::hosts::Source;
+use splitty_remote::ssh::OWN_MACHINE;
 
 use super::{catalog::CatalogScreen, Hub};
 
@@ -23,16 +24,20 @@ impl Hub {
     /// Reads metadata only; neither discovery nor saved rules initiate SSH.
     pub fn directory(&self) -> Directory {
         let preferences = self.host_preferences();
+        // The own machine is there only while its daemon is
+        // ([`Hub::current_directory`]).
         let hidden: HashSet<_> = preferences
             .hosts
             .iter()
             .filter(|p| p.hidden)
             .map(|p| p.target.as_str())
+            .chain([OWN_MACHINE])
             .collect();
         let catalog = self.catalog();
         let mut hosts: Vec<_> = self
             .known_hosts()
             .into_iter()
+            .filter(|host| host.target != OWN_MACHINE)
             .map(|host| {
                 let mut response = DirectoryHost::new(host.target);
                 response.alias = host.alias;

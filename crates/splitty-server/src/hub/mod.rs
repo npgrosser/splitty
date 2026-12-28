@@ -35,6 +35,7 @@ mod directory;
 mod failure;
 mod forwards;
 mod native;
+mod own;
 mod preferences;
 mod remembered;
 mod reverse;
@@ -82,6 +83,11 @@ const BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How the hub reaches hosts: [`SshConnector`] with the system `ssh`, a
 /// scripted host in tests.
 pub trait Connector: Send + Sync {
+    /// Whether a daemon can run on this machine, told without asking it.
+    fn has_own_daemon(&self) -> bool {
+        true
+    }
+
     /// Make sure `target` has a server to run: this client's, installed when
     /// this client carries one for the host, or with [`Running::Keep`] the
     /// one its daemon already runs from. `on_install` gets the host's
@@ -94,11 +100,13 @@ pub trait Connector: Send + Sync {
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<Prepared, HubError>>;
 
-    /// The format-2 handshake ensures a private daemon without a port hint.
+    /// The format-2 handshake, which ensures a private daemon without a port
+    /// hint unless it only looks for one.
     fn handshake<'a>(
         &'a self,
         target: &'a SshTarget,
         prepared: &'a Prepared,
+        ensure_daemon: bool,
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<Charged<Handshake>, HubError>>;
 
@@ -296,6 +304,7 @@ pub struct Hub {
     backends: Mutex<HashMap<String, Weak<admission::Backend>>>,
     authentication: splitty_remote::askpass::Sessions,
     auto_forwards: auto_forward::AutoForwards,
+    own: own::OwnDaemon,
     /// The service's settings, for `remote.autoForwardPorts`; without them
     /// nothing is forwarded automatically.
     settings: Option<Arc<std::sync::RwLock<splitty_core::config::HomeConfig>>>,
@@ -329,6 +338,7 @@ impl Hub {
             backends: Mutex::default(),
             authentication: splitty_remote::askpass::Sessions::default(),
             auto_forwards: auto_forward::AutoForwards::default(),
+            own: own::OwnDaemon::default(),
             settings: None,
         }
     }
@@ -715,7 +725,7 @@ impl Hub {
         let opening = admission
             .begin(admission::Assignment::new(backend, domain))
             .map_err(|e| HubError::Capacity(e.to_string()))?;
-        let host = target.as_str().to_owned();
+        let host = target.name().to_owned();
         let report = |step: Step, message: std::fmt::Arguments<'_>| -> Result<(), HubError> {
             let report = context
                 .budget
@@ -762,7 +772,10 @@ impl Hub {
             Step::Daemon,
             format_args!("Asking {host} for its Splitty daemon..."),
         )?;
-        let first = self.connector.handshake(&target, &prepared, context).await;
+        let first = self
+            .connector
+            .handshake(&target, &prepared, true, context)
+            .await;
         // A kept server that cannot answer (an older one may not know this
         // handshake), or whose daemon this client cannot use as it is, gives
         // way to this client's own, which decides what is offered.
@@ -775,7 +788,7 @@ impl Hub {
                     .prepare(&target, Running::Install, on_install(), context)
                     .await?;
                 self.connector
-                    .handshake(&target, &prepared, context)
+                    .handshake(&target, &prepared, true, context)
                     .await?
             }
         };
@@ -800,7 +813,7 @@ impl Hub {
                 // post-mutation discovery errors are permanent, never replayed.
                 self.connector.migrate_legacy(&target, &prepared.server, daemon, context)
                     .await.map_err(|error| HubError::MigrationFailed(Box::new(error)))?;
-                let updated = self.connector.handshake(&target, &prepared, context)
+                let updated = self.connector.handshake(&target, &prepared, true, context)
                     .await.map_err(|error| HubError::MigrationFailed(Box::new(error)))?;
                 let (updated, reservation) = updated.into_parts();
                 handshake = updated;
@@ -834,7 +847,7 @@ impl Hub {
                     .await?;
                 let updated = self
                     .connector
-                    .handshake(&target, &prepared, context)
+                    .handshake(&target, &prepared, true, context)
                     .await?;
                 let (updated, reservation) = updated.into_parts();
                 handshake = updated;

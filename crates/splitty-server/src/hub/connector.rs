@@ -22,6 +22,11 @@ use super::{Connector, Forwarding, HubError, VERSION};
 pub struct SshConnector;
 
 impl Connector for SshConnector {
+    /// On macOS a daemon that was started over SSH has its record elsewhere.
+    fn has_own_daemon(&self) -> bool {
+        cfg!(target_os = "macos") || matches!(crate::host::running_daemon(), Ok(Some(_)))
+    }
+
     fn prepare<'a>(
         &'a self,
         target: &'a SshTarget,
@@ -31,6 +36,11 @@ impl Connector for SshConnector {
     ) -> BoxFuture<'a, Result<Prepared, HubError>> {
         Box::pin(async move {
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
+            if target.is_own_machine() {
+                let cli = splitty_core::pty::cli_path::current_cli_dir();
+                let cli = cli.map(|dir| dir.join("splitty"));
+                return Ok(install::prepare_own(&ssh, VERSION, running, cli.as_deref()).await?);
+            }
             let prepared =
                 install::prepare(&ssh, VERSION, running, install::payload_for, |probe| {
                     on_install(&probe.arch)
@@ -44,11 +54,12 @@ impl Connector for SshConnector {
         &'a self,
         target: &'a SshTarget,
         prepared: &'a Prepared,
+        ensure_daemon: bool,
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<splitty_transport::budget::Charged<Handshake>, HubError>> {
         Box::pin(async move {
             let ssh = Ssh::stdio_only(target.clone()).with_context(context.clone());
-            match handshake::handshake(&ssh, &prepared.server, true).await {
+            match handshake::handshake(&ssh, &prepared.server, ensure_daemon).await {
                 // `prepare` found neither this version installed nor a payload
                 // for the host, and the host's `PATH` has no splitty either.
                 Err(HandshakeError::Ssh(SshError::NotFound {

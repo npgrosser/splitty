@@ -47,6 +47,10 @@ pub(crate) fn build_for_instance(
             ))
         }
     };
+    let hub = match server_mode {
+        "embedded" => crate::hub::Hub::system().with_own_daemon(),
+        _ => crate::hub::Hub::system(),
+    };
     assemble(
         server_mode,
         initial_state,
@@ -58,7 +62,7 @@ pub(crate) fn build_for_instance(
             config_path: splitty_core::config::config_path(),
             themes_dir,
             template_store,
-            hub: crate::hub::Hub::system(),
+            hub,
         },
     )
 }

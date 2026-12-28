@@ -329,6 +329,7 @@ pub(crate) fn forward_failed(target: &str, error: crate::hub::ForwardError) -> R
         | ForwardError::PreferenceLimit
         | ForwardError::LocalConflict { .. }
         | ForwardError::ActiveConflict { .. }
+        | ForwardError::OwnMachine
         | ForwardError::Paused
         | ForwardError::HostPortConflict { .. }
         | ForwardError::LocalPortReserved { .. } => StatusCode::CONFLICT,

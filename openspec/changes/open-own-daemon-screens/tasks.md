@@ -3,11 +3,11 @@
 ## 1. The own machine as a target
 
 - [x] 1.1 The reserved target beside SSH destinations, and its commands and bridge without `ssh`, with a clean environment (unit: `splitty-remote`)
-- [ ] 1.2 The hub connects to it, never installs or starts a daemon for it, and refuses forwards and shares (in-process: `hub`)
+- [x] 1.2 The hub connects to it, never installs or starts a daemon for it, and refuses forwards and shares (in-process: `hub`)
 
 ## 2. The offer
 
-- [ ] 2.1 A running daemon with its Screens in the directory, without those that this app has handed over (in-process: `hub/directory.rs`)
+- [x] 2.1 A running daemon with its Screens in the directory, without those that this app has handed over (in-process: `hub/directory.rs`)
 - [ ] 2.2 Drawer and Hosts page: the offer, opening one or all, names (view tests)
 
 ## 3. Ports and links

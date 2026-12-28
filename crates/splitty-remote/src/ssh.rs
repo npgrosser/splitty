@@ -128,6 +128,14 @@ impl SshTarget {
         &self.0
     }
 
+    /// For messages: the target as the user named it, or what it is.
+    pub fn name(&self) -> &str {
+        match self.is_own_machine() {
+            true => "this computer",
+            false => &self.0,
+        }
+    }
+
     /// OpenSSH takes a port as `-p`, never as part of its destination.
     pub fn destination(&self) -> String {
         let (user, host) = self
@@ -607,7 +615,7 @@ pub(crate) fn startup_timeout(command: &Command, default: Duration) -> Duration 
 
 impl Executor for Ssh {
     fn host(&self) -> &str {
-        self.target.as_str()
+        self.target.name()
     }
 
     fn budget(&self) -> ConnectionBudget {

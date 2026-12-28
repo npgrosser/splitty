@@ -14,7 +14,7 @@ use splitty_core::daemon::{self, DaemonInfo};
 
 /// Read-only discovery. A stale observation must never remove a replacement's
 /// record; only the instance-locked daemon lifecycle may rewrite discovery.
-fn running_daemon() -> Result<Option<DaemonInfo>, String> {
+pub(crate) fn running_daemon() -> Result<Option<DaemonInfo>, String> {
     let info = daemon::read_info_checked()
         .map_err(|error| format!("cannot verify daemon discovery: {error}"))?;
     match info {
