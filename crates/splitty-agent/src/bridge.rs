@@ -184,6 +184,11 @@ async fn handshake(
 }
 
 impl Hub {
+    /// A hub without agents.
+    pub fn unavailable() -> Self {
+        Self::run(|_| async {})
+    }
+
     pub fn start_wsl(command: Command) -> Self {
         Self::run(move |rx| async move {
             let Ok(mut child) = tokio::process::Command::from(command)

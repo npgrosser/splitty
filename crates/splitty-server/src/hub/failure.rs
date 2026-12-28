@@ -10,7 +10,7 @@ use std::io;
 use serde::Serialize;
 use splitty_remote::handshake::{HandshakeError, Screen};
 use splitty_remote::install::InstallError;
-use splitty_remote::ssh::{self, SshError, TargetError};
+use splitty_remote::ssh::{self, ConnectionCause, SshError, TargetError};
 use splitty_remote::tunnel::{MigrationOffer, PortTunnelError, ReverseTunnelError};
 
 /// Why a socket failed before the relay.
@@ -299,6 +299,15 @@ fn connection_failure(host: &str, error: &SshError) -> Option<Failure> {
             Code::Internal,
             error.to_string(),
             Some("Splitty reaches hosts with the system's OpenSSH client; install it.".to_owned()),
+        )),
+        SshError::Connection(failed) => Some(Failure::new(
+            match failed.cause {
+                ConnectionCause::HostKey => Code::HostKey,
+                ConnectionCause::Authentication => Code::Auth,
+                ConnectionCause::Unreachable => Code::Unreachable,
+            },
+            format!("Failed to reach {host}: {error}"),
+            failed.hint.clone(),
         )),
         SshError::Failed {
             status: Some(255),
@@ -730,6 +739,33 @@ mod tests {
     /// ssh's own failures (255), wherever they happen, say whether the host
     /// key, the login or the network failed.
     #[cfg(unix)]
+    /// The app's own SSH client names the cause itself; its text decides nothing.
+    #[test]
+    fn typed_connection_failures_tell_host_key_login_and_network_apart() {
+        for (cause, code, retryable) in [
+            (ConnectionCause::HostKey, Code::HostKey, false),
+            (ConnectionCause::Authentication, Code::Auth, false),
+            (ConnectionCause::Unreachable, Code::Unreachable, true),
+        ] {
+            let error = || {
+                SshError::Connection(ssh::ConnectionError {
+                    cause,
+                    message: "Permission denied (publickey).".into(),
+                    hint: Some("Remove the pin".into()),
+                })
+            };
+            for failed in [
+                HubError::Install(InstallError::Ssh(error())),
+                HubError::Handshake(HandshakeError::Ssh(error())),
+                HubError::Bridge(error()),
+            ] {
+                let failure = failed.failure("vm1");
+                assert_eq!((failure.code, failure.retryable), (code, retryable));
+                assert_eq!(failure.hint.as_deref(), Some("Remove the pin"));
+            }
+        }
+    }
+
     #[test]
     fn ssh_failures_tell_host_key_login_and_network_apart() {
         let host_key = HubError::Install(InstallError::Ssh(classified(

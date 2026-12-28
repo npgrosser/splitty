@@ -12,7 +12,7 @@ model {
 
   remote_host = system 'Remote host' {
     #external
-    description 'A VM or DevPod workspace reached over SSH (system OpenSSH client, the user\'s config and agent). Runs a Splitty daemon of its own, reachable through its private native socket over SSH exec pipes.'
+    description 'A VM or DevPod workspace reached over SSH (the system OpenSSH client with the user\'s config and agent, or the mobile app\'s own client). Runs a Splitty daemon of its own, reachable through its private native socket over SSH exec pipes.'
   }
 
   wsl = system 'WSL 2' {
@@ -60,6 +60,11 @@ model {
       description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses only splitty-client-core among the workspace crates; a separate offscreen web-engine experiment stays behind a feature.'
     }
 
+    mobile = container 'splitty-mobile' {
+      technology 'Rust, GPUI, crates/splitty-mobile'
+      description 'The Android app, a client of hosts only. It shows the desktop workspace of splitty-gpui over an embedded service without local terminals, and a single terminal in windows too small for that. It reaches hosts with an SSH client of its own, since a mobile system has none.'
+    }
+
     mcp = container 'MCP server' {
       #planned
       technology 'Rust'
@@ -86,6 +91,14 @@ model {
   splitty.server -> splitty.agent 'runs WSL and SSH host adapters'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
+  user -> splitty.mobile 'works on hosts from a tablet or phone'
+  splitty.mobile -> splitty.gpui 'embeds the desktop workspace and its terminal view'
+  splitty.mobile -> splitty.client_core 'starts the embedded service without local terminals'
+  splitty.mobile -> splitty.remote 'reuses installation, handshake, native bridge and SSH questions over its own connections'
+  splitty.mobile -> splitty.server 'supplies the connector of the hub'
+  splitty.mobile.mobile_ssh -> remote_host 'one connection per host, a channel per command, stream and forwarded connection' {
+    technology 'SSH'
+  }
   splitty.client_core -> splitty.server 'links the server and starts it in-process on Linux and macOS (the embedded service), then connects over its native framed pipe'
   splitty.gpui -> wsl 'chooses the distribution and installs the backend that ships beside the executable in' {
     technology 'wsl.exe'

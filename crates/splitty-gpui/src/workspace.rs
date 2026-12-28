@@ -8,6 +8,7 @@ mod chrome;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod command_tests;
 mod commands;
+mod compact;
 mod drawer;
 mod drawer_ports;
 mod empty_page;
@@ -33,6 +34,7 @@ mod popover;
 mod ports;
 mod program_status;
 mod prompt;
+pub(crate) use prompt::cover;
 mod pty_size;
 mod remote_screen_create;
 mod restart;
@@ -1452,6 +1454,12 @@ pub struct Workspace {
     away: HashMap<SourceId, host_sign::Away>,
     /// The window this view is, among the windows of the application.
     window_id: WindowId,
+    /// The window shows one pane at a time (`compact`).
+    compact: bool,
+    /// The layout the worker was told last, and by which connection.
+    compact_told: Option<(SourceToken, bool)>,
+    /// The compact layout shows its list in place of the pane.
+    compact_list: bool,
     /// Whether the window held a Screen since it opened or last emptied.
     held_screens: bool,
     commands: Commands,
@@ -2104,6 +2112,9 @@ impl Workspace {
             away: HashMap::new(),
             window_id,
             held_screens: false,
+            compact: false,
+            compact_told: None,
+            compact_list: false,
             commands,
             stopping,
             cleanup_complete,
@@ -2750,6 +2761,7 @@ impl Workspace {
     fn show_ssh_prompts(
         &mut self,
         list: &[splitty_client_core::native_workspace::SshPrompt],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (commands, owner) = (self.commands.clone(), self.lifecycle_token());
@@ -2761,7 +2773,12 @@ impl Workspace {
                 ));
             }
         });
-        if crate::windows::Windows::serving(cx) {
+        if crate::device::remote_only(cx) {
+            cx.default_global::<crate::askpass::Prompts>();
+            cx.update_global::<crate::askpass::Prompts, _>(|prompts, cx| {
+                prompts.show_in_place(list, &sink, window, cx)
+            });
+        } else if crate::windows::Windows::serving(cx) {
             // Every window hears of the questions; the application asks once.
             cx.default_global::<crate::askpass::Prompts>();
             cx.update_global::<crate::askpass::Prompts, _>(|prompts, cx| {
@@ -2799,6 +2816,22 @@ impl Workspace {
     }
     /// The page of a window without any Screen, local or of a host.
     fn render_no_screens_page(&self, cx: &mut Context<Self>) -> Div {
+        if crate::device::remote_only(cx) {
+            return self.render_empty_page(
+                empty_page::EmptyPage {
+                    id: "no-screens-page",
+                    icon: IconName::Server,
+                    title: "No Screens open",
+                    detail: "Connect to a host to open its Screens or to create one there.",
+                    action_id: "connect-host-empty",
+                    action: "Connect to a Host",
+                    shortcut: KeyCommand::ConnectHost,
+                    disabled: self.local_model().is_none(),
+                },
+                cx,
+                |this, window, cx| this.connect_host(window, cx),
+            );
+        }
         self.render_empty_page(
             empty_page::EmptyPage {
                 id: "no-screens-page",
@@ -2824,10 +2857,42 @@ impl Workspace {
             },
         )
     }
+    /// A new Screen on the host of the shown one. Without a shown Screen the
+    /// hosts are offered instead.
+    fn create_screen_beside_the_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .model
+            .as_ref()
+            .and_then(|model| Some(model.shown_key()?.source_id()));
+        if !shown.is_some_and(|source| self.create_screen_on(source, window, cx)) {
+            self.connect_host(window, cx)
+        }
+    }
+    /// A new Screen on a host. Returns whether `source` is one.
+    fn create_screen_on(
+        &mut self,
+        source: SourceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let capture = self.model.as_ref().and_then(|model| {
+            let group = hosts::HostGroupTarget::capture(model, source)?;
+            let target = model.host(source)?.action_target().clone();
+            Some((group, target, model.source(source)?.source_token()))
+        });
+        let Some((group, target, source)) = capture else {
+            return false;
+        };
+        self.create_remote_screen(Some(&group), &target, source, window, cx);
+        true
+    }
     fn create_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drawer_panel(window, cx);
         if self.destination != Destination::Screens || self.template_dialog.is_some() {
             return;
+        }
+        if crate::device::remote_only(cx) {
+            return self.create_screen_beside_the_shown(window, cx);
         }
         let Some(model) = self.local_model() else {
             return;
@@ -4073,11 +4138,16 @@ impl Workspace {
 
     fn reconcile(
         &mut self,
-        window_model: WindowWorkspace,
+        mut window_model: WindowWorkspace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let ends = window_model.service_end().is_some() && !self.service_has_ended();
+        // The layout is the window's; the worker may not have heard of it yet.
+        if self.compact != window_model.is_compact() {
+            window_model.set_compact(self.compact);
+            self.visible_pending = true;
+        }
         self.notifications.reconcile(&window_model);
         self.program_status_seen.reconcile(&window_model);
         self.prepare_screen_motion(&window_model, window, cx);
@@ -4534,6 +4604,9 @@ impl Workspace {
     }
     fn flush_visible(&mut self, cx: &mut Context<Self>) {
         if self.visible_pending {
+            if !self.tell_layout() {
+                return;
+            }
             let Some(source) = self.visible_owner else {
                 return;
             };
@@ -5329,7 +5402,7 @@ impl Workspace {
                     self.shares = Some(list);
                     cx.notify();
                 }
-                Update::SshPrompts(list) => self.show_ssh_prompts(&list, cx),
+                Update::SshPrompts(list) => self.show_ssh_prompts(&list, window, cx),
                 Update::RememberedScreens(list) => {
                     self.hosts.remembered = Some(list);
                     cx.notify();
@@ -5347,6 +5420,7 @@ impl Workspace {
                 } => self.host_update_rejected(owner, request_id, reason, window, cx),
                 Update::Forwards(snapshot) => {
                     if self.ports.accept(snapshot) {
+                        self.stop_left_forwards(cx);
                         cx.notify();
                     }
                 }
@@ -6909,6 +6983,34 @@ impl Workspace {
         )
     }
 
+    /// Why a pane shows no terminal.
+    /// Why the terminal of a pane does not open. None while it still may.
+    fn missing_terminal(&self, pane: &str) -> Option<String> {
+        self.selected_model()
+            .and_then(|model| model.template_launch_error(pane))
+            .map(|reason| format!("Terminal failed to start: {reason}"))
+            .or_else(|| job_outcome(self.selected_model()?.snapshot()?, pane))
+    }
+    /// What keeps the shown Screen of a host from being used right now.
+    fn shown_screen_message(&self) -> Option<&'static str> {
+        use splitty_client_core::workspace::OpenedScreenState;
+        if !self.is_remote_selected() {
+            return None;
+        }
+        let key = self.current_screen_key()?;
+        let opened = self.model.as_ref()?.opened();
+        match opened.iter().find(|entry| entry.key() == &key)?.state() {
+            OpenedScreenState::Ready => None,
+            OpenedScreenState::Loading => Some("Opening remote Screen…"),
+            OpenedScreenState::Missing => {
+                Some("This Screen is missing on its host. Detach it from Screens.")
+            }
+            OpenedScreenState::Reconnecting => Some("Reconnecting to the host… Terminal input is paused, and the picture is the last one received."),
+            OpenedScreenState::Offline => {
+                Some("Host offline. Terminal input is unavailable until reconnection.")
+            }
+        }
+    }
     fn render_node(
         &self,
         node: &LayoutNode,
@@ -7388,17 +7490,12 @@ impl Workspace {
                         slot = slot
                             .child(div().flex_1().min_h_0().child(self.render_viewer(pane, cx)));
                     } else {
-                        let message = self
-                            .selected_model()
-                            .and_then(|model| model.template_launch_error(pane))
-                            .map(|reason| format!("Terminal failed to start: {reason}"))
-                            .or_else(|| job_outcome(self.selected_model()?.snapshot()?, pane));
-                        slot = slot.child(div().relative().flex_1().min_h_0().map(
-                            |d| match message {
+                        slot = slot.child(div().relative().flex_1().min_h_0().map(|d| {
+                            match self.missing_terminal(pane) {
                                 Some(message) => d.p_3().child(message),
                                 None => d.child(working::Wait(OPENING.into())),
-                            },
-                        ));
+                            }
+                        }));
                     }
                 }
                 match if surface == Surface::Tiled {
@@ -7840,6 +7937,7 @@ impl Render for Workspace {
         self.shelf_wanted &= cx.has_active_drag();
         self.watch_agent_starts(window, cx);
         self.settle_web_keyboard(window, cx);
+        self.settle_layout(window, cx);
         let mut messages = Vec::new();
         if !self.status.is_empty() {
             messages.push(self.status.clone());
@@ -7870,6 +7968,9 @@ impl Render for Workspace {
             messages.push(format!("Notifications: {error}"));
         }
         messages.extend(self.arrange_hint());
+        if self.compact {
+            return self.render_compact(messages, window, cx);
+        }
         let drawer_fraction = transition(
             "drawer-visibility",
             if self.drawer_visible || self.drawer_overlay_open || self.has_drawer_panel() {
@@ -8376,6 +8477,7 @@ impl Render for Workspace {
             .children(self.render_tab_context_menu(window, cx))
             .children(self.render_drawer_popover(window, cx))
             .children(self.render_palette(cx))
+            .into_any_element()
     }
 }
 fn first_selected_slot(model: &SourceWorkspace, node: &LayoutNode) -> Option<(String, String)> {

@@ -25,6 +25,18 @@ fn listed(command: KeyCommand) -> bool {
     command != KeyCommand::CommandPalette
 }
 
+/// Opens another window of the application or moves something to one.
+fn needs_windows(command: KeyCommand) -> bool {
+    matches!(
+        command,
+        KeyCommand::NewWindow
+            | KeyCommand::MoveScreenToNewWindow
+            | KeyCommand::MoveScreenToNextWindow
+            | KeyCommand::MoveScreenGroupToNewWindow
+            | KeyCommand::MoveScreenGroupToNextWindow
+    )
+}
+
 /// Every command of the window in the registry's order, with its key in
 /// `keymap`.
 pub(super) fn palette_entries(keymap: &keymap::Keymap) -> Vec<PaletteEntry> {
@@ -140,7 +152,14 @@ impl Workspace {
             shortcut: None,
             command: PaletteCommand::OpenPage(address),
         });
-        let commands = filter_entries(palette_entries(&crate::keys::keymap(cx)), &query);
+        let mut commands = palette_entries(&crate::keys::keymap(cx));
+        if crate::device::remote_only(cx) {
+            commands.retain(|entry| match entry.command {
+                PaletteCommand::Run(command) => !needs_windows(command),
+                PaletteCommand::OpenPage(_) => true,
+            });
+        }
+        let commands = filter_entries(commands, &query);
         page.into_iter().chain(commands).collect()
     }
 

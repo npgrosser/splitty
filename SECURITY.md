@@ -54,6 +54,18 @@ and lifetime boundaries summarized here.
 - Remote connections use SSH exec stdio to the host's private native socket.
   Validated targets cannot inject SSH options. Native negotiation verifies
   the expected daemon instance and protocol before application input.
+- The Android app has an SSH client of its own
+  (`crates/splitty-mobile/src/ssh.rs`). It sends no login before the host's key
+  matches its pin or the user confirmed it, and a changed key ends the attempt.
+  Passwords and one-time codes are asked for each connection and not stored.
+  It reads no SSH configuration and rejects every channel a host opens. The
+  device's key is a P-256 key made in the Android key store, which signs logins
+  and does not hand the private half out. The app's directory has its public
+  half only. A key the key store has lost is replaced at the user's request,
+  not silently. It signs only for 15 minutes after a fingerprint or the device's
+  PIN, pattern or password, and the app itself locks at its start and after five
+  minutes in the background. Within these times, whoever holds the unlocked
+  device can use the hosts that accept it.
 
 Reverse-share admissions coordinate through a private
 per-user reservation registry across configuration directories. Ambiguous

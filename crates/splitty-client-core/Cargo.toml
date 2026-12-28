@@ -33,4 +33,5 @@ splitty-server = { path = "../splitty-server" }
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
 splitty-core = { path = "../splitty-core", features = ["testing"] }
 splitty-remote = { path = "../splitty-remote", features = ["testing"] }
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

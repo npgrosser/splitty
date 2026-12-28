@@ -91,6 +91,8 @@ pub(crate) struct WindowState {
     /// The window's own corner radius, in place of the theme's.
     pub(crate) corner_radius: Option<Pixels>,
     pub(crate) transparent_surface: bool,
+    /// Draws none of the layers, which stay as they are.
+    layers_hidden: bool,
     pub(crate) active_sheet: Option<ActiveSheet>,
     pub(crate) active_dialogs: Vec<ActiveDialog>,
     pub(super) focused_input: Option<AnyInputState>,
@@ -194,6 +196,7 @@ impl WindowState {
             tooltip_trigger_lifetime: std::rc::Weak::new(),
             tooltip_pressed_trigger: None,
             native_menu_overlay: cx.new(|_| FallbackMenuOverlay::new()),
+            layers_hidden: false,
             touch_selection_overlay: cx.new(|cx| WindowTouchSelectionOverlay::new(window, cx)),
             sheet_size: None,
             pending_focus_restore: None,
@@ -285,6 +288,15 @@ impl WindowState {
     {
         let root = Self::entity(window, cx)?;
         Some(root.update(cx, |root, cx| f(root, window, cx)))
+    }
+
+    /// Hides sheets, dialogs, notifications, tooltips and menus above the
+    /// content without closing them, or shows them again.
+    pub fn set_layers_hidden(hidden: bool, window: &mut Window, cx: &mut App) {
+        Self::try_update(window, cx, |state, _, cx| {
+            state.layers_hidden = hidden;
+            cx.notify();
+        });
     }
 
     pub fn read<'a>(window: &'a Window, cx: &'a App) -> &'a Self {
@@ -1039,6 +1051,9 @@ impl gpui_base::RootPlugin for WindowStateHost {
 
 impl Render for WindowState {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.layers_hidden {
+            return div();
+        }
         div()
             .absolute()
             .inset_0()

@@ -82,11 +82,29 @@ fn agent_tooltip(label: &str, cx: &App) -> String {
     }
 }
 
-fn mode_switch(
+/// How much room the switch between terminal and chat has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SwitchSize {
+    Labels,
+    Icons,
+    /// Icons a finger can hit.
+    Touch,
+}
+impl SwitchSize {
+    fn new(compact: bool) -> Self {
+        if compact {
+            Self::Icons
+        } else {
+            Self::Labels
+        }
+    }
+}
+
+pub(super) fn mode_switch(
     owner: WeakEntity<Workspace>,
     route: &TerminalToken,
     chat: bool,
-    words: bool,
+    size: SwitchSize,
     cx: &App,
 ) -> Div {
     let button = |show_agent: bool, label: &'static str, icon: IconName| {
@@ -94,7 +112,11 @@ fn mode_switch(
         let owner = owner.clone();
         Button::new(label)
             .icon(Icon::new(icon))
-            .when(words, |b| b.label(label))
+            .when(size == SwitchSize::Labels, |b| b.label(label))
+            .when(size == SwitchSize::Touch, |b| {
+                b.w(chrome_rems(super::compact::TOUCH))
+                    .h(chrome_rems(super::compact::TOUCH))
+            })
             .accessibility_label(format!("Show {label}"))
             .when(show_agent != chat, |b| {
                 b.tooltip(agent_tooltip(
@@ -715,6 +737,8 @@ pub(super) struct Panel {
     reading: Entity<chat::Part>,
     turn: Entity<chat::Part>,
     draft: Entity<TextareaState>,
+    /// The draft takes fewer lines, beside a keyboard that leaves little room.
+    cramped: bool,
     sending: bool,
     media: media::Media,
     pending: Vec<Pending>,
@@ -791,8 +815,12 @@ impl Panel {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .submit_on_enter(true)
-                .auto_grow(2, 8)
+                .auto_grow(chat::DRAFT_ROWS.0, chat::DRAFT_ROWS.1)
                 .placeholder("Message the agent…")
+                // What a software keyboard does for prose. A terminal takes
+                // everything as typed.
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
         });
         cx.subscribe_in(
             &draft,
@@ -879,6 +907,7 @@ impl Panel {
             reading: chat::Part::history(&cx.entity(), cx),
             turn: chat::Part::turn(&cx.entity(), cx),
             draft,
+            cramped: false,
             sending: false,
             media: media::Media::default(),
             pending: Vec::new(),
@@ -1490,6 +1519,12 @@ impl Panel {
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn test_models(&self) -> bool {
         self.frame.models.is_some()
+    }
+
+    /// What a software keyboard is asked to do for the message.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn test_draft_keyboard(&self, cx: &App) -> TextInputConfiguration {
+        self.draft.read(cx).text_input_configuration()
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]

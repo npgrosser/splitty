@@ -156,7 +156,8 @@ impl SshTarget {
         format!("{user}{host}")
     }
 
-    fn port(&self) -> Option<&str> {
+    /// The port the target names, for a client that is no `ssh` command line.
+    pub fn port(&self) -> Option<&str> {
         let host = self
             .0
             .rsplit_once('@')
@@ -906,11 +907,48 @@ pub(crate) fn kept_end_for(
     }
 }
 
+/// What kept an SSH client from logging in to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionCause {
+    /// The host's key is not the confirmed one, or was not confirmed.
+    HostKey,
+    /// The host accepted no credential, or the user gave none.
+    Authentication,
+    Unreachable,
+}
+
+/// A failed connection of an SSH client inside this process, which knows the
+/// cause where the system's `ssh` only prints it. An [`Executor`] reports it
+/// inside the `io::Error` of a command that did not start.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ConnectionError {
+    pub cause: ConnectionCause,
+    pub message: String,
+    /// What the user can do about it.
+    pub hint: Option<String>,
+}
+
+impl From<ConnectionError> for io::Error {
+    fn from(error: ConnectionError) -> Self {
+        let kind = match error.cause {
+            // Neither kind counts as a protocol failure of a bridge.
+            ConnectionCause::HostKey | ConnectionCause::Authentication => io::ErrorKind::Other,
+            ConnectionCause::Unreachable => io::ErrorKind::ConnectionRefused,
+        };
+        io::Error::new(kind, error)
+    }
+}
+
 /// Why a command on the host failed.
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
     #[error("ssh could not be started: {0}")]
     Spawn(io::Error),
+
+    /// The SSH client inside this process did not reach the host.
+    #[error(transparent)]
+    Connection(ConnectionError),
 
     /// The host's shell did not find the program (status 127).
     #[error("the command was not found on {host}")]
@@ -936,7 +974,20 @@ impl SshError {
     pub fn hint(&self) -> Option<&str> {
         match self {
             SshError::Failed { hint, .. } => hint.as_deref(),
+            SshError::Connection(error) => error.hint.as_deref(),
             SshError::Spawn(_) | SshError::NotFound { .. } => None,
+        }
+    }
+
+    /// A command that did not start: over a connection that failed, or
+    /// because the `ssh` program did not run.
+    pub fn from_start(error: io::Error) -> Self {
+        let connection = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<ConnectionError>());
+        match connection {
+            Some(connection) => Self::Connection(connection.clone()),
+            None => Self::Spawn(error),
         }
     }
 }
@@ -950,6 +1001,22 @@ pub fn host_key_failed(stderr: &str) -> bool {
 /// The message `ssh` printed when the host accepted none of its credentials.
 pub fn authentication_failed(stderr: &str) -> bool {
     stderr.contains("Permission denied (") || stderr.contains("Too many authentication failures")
+}
+
+/// The exit status of a command whose end only a number told, as an SSH client
+/// inside this process learns it.
+pub fn exit_status(code: u32) -> ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        // The wait status of a process that exited holds its code there.
+        ExitStatus::from_raw(((code & 0xff) as i32) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt;
+        ExitStatus::from_raw(code)
+    }
 }
 
 /// Turn a failed command into the error the user can act on.
@@ -1033,7 +1100,10 @@ pub async fn run_checked<E: Executor>(
     line: &CommandLine,
     input: Option<Vec<u8>>,
 ) -> Result<CapturedOutput, SshError> {
-    let output = executor.run(line, input).await.map_err(SshError::Spawn)?;
+    let output = executor
+        .run(line, input)
+        .await
+        .map_err(SshError::from_start)?;
     if output.status.success() {
         Ok(output)
     } else {
@@ -1054,6 +1124,46 @@ pub async fn run_checked<E: Executor>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fails to log in, as an SSH client inside this process reports it.
+    struct Refused(ConnectionCause);
+    impl Executor for Refused {
+        fn host(&self) -> &str {
+            "vm"
+        }
+        async fn run(&self, _: &CommandLine, _: Option<Vec<u8>>) -> io::Result<CapturedOutput> {
+            Err(ConnectionError {
+                cause: self.0,
+                message: "no login".into(),
+                hint: Some("do this".into()),
+            }
+            .into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_over_a_failed_connection_keeps_the_cause() {
+        for cause in [
+            ConnectionCause::HostKey,
+            ConnectionCause::Authentication,
+            ConnectionCause::Unreachable,
+        ] {
+            let error = run_checked(&Refused(cause), &CommandLine::new("true"), None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.hint(), Some("do this"));
+            assert!(matches!(error, SshError::Connection(error) if error.cause == cause));
+        }
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert!(matches!(SshError::from_start(missing), SshError::Spawn(_)));
+    }
+
+    #[test]
+    fn an_exit_status_keeps_its_number() {
+        assert!(exit_status(0).success());
+        assert_eq!(exit_status(127).code(), Some(127));
+        assert_eq!(exit_status(255).code(), Some(255));
+    }
 
     #[cfg(any(unix, windows))]
     fn success() -> ExitStatus {

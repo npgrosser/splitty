@@ -80,11 +80,12 @@ fn filesystem(dir: &PrivateDir) -> io::Result<()> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = fs;
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "native peer verification is supported on Linux and macOS",
-        ));
+        ))
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Ok(())
 }
 
@@ -144,6 +145,7 @@ fn in_directory<T: Send>(
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn bind_in(dir: &PrivateDir, name: &OsStr) -> io::Result<UnixListener> {
     #[cfg(target_os = "linux")]
     let listener = std::os::unix::net::UnixListener::bind(dir.descriptor_path(name)?)?;
@@ -151,16 +153,16 @@ fn bind_in(dir: &PrivateDir, name: &OsStr) -> io::Result<UnixListener> {
     let listener = in_directory(dir, || {
         std::os::unix::net::UnixListener::bind(Path::new(name))
     })?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let listener: std::os::unix::net::UnixListener = {
-        let _ = (dir, name);
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported native socket platform",
-        ));
-    };
     listener.set_nonblocking(true)?;
     UnixListener::from_std(listener)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn bind_in(_: &PrivateDir, _: &OsStr) -> io::Result<UnixListener> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "unsupported native socket platform",
+    ))
 }
 
 async fn connect_in(dir: &PrivateDir, name: &OsStr) -> io::Result<UnixStream> {

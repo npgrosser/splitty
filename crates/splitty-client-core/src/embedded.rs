@@ -1,5 +1,6 @@
 //! App ownership of an isolated service, independently of its client streams.
 use crate::connection::Client;
+use splitty_core::pty::terminal::TerminalFactory;
 use splitty_remote::ssh::SshTarget;
 use splitty_server::{control, native::client::Connector, service};
 use splitty_transport::{admission, budget::Charged, queue, wire};
@@ -13,6 +14,36 @@ use uuid::Uuid;
 pub fn askpass_helper() -> Option<io::Result<()>> {
     (std::env::var_os("SPLITTY_BROWSER_ASKPASS").as_deref() == Some(std::ffi::OsStr::new("1")))
         .then(splitty_remote::askpass::helper)
+}
+
+/// What an app without local terminals brings for its service.
+pub struct RemoteOnly {
+    /// Settings, known hosts and remembered Screens, private to the app.
+    pub config_dir: std::path::PathBuf,
+    /// How the service's hub reaches hosts.
+    pub connector: Box<dyn splitty_server::hub::Connector>,
+}
+impl std::fmt::Debug for RemoteOnly {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RemoteOnly").finish_non_exhaustive()
+    }
+}
+
+/// Starts nothing: every terminal of such a service is one of a host.
+struct NoTerminals;
+impl TerminalFactory for NoTerminals {
+    fn start(
+        &self,
+        _: &splitty_core::pty::terminal::SessionSpec,
+        _: Arc<dyn splitty_core::pty::terminal::Feed>,
+    ) -> Result<Box<dyn splitty_core::pty::terminal::Terminal>, splitty_core::pty::PtyError> {
+        Err(splitty_core::pty::PtyError::SpawnFailed(
+            "this device has no terminals of its own".into(),
+        ))
+    }
+    fn available(&self) -> bool {
+        false
+    }
 }
 
 pub struct EmbeddedService {
@@ -120,6 +151,40 @@ impl EmbeddedService {
             connector: connector(),
             scratch: None,
         }
+    }
+
+    /// A service for an app without local terminals, which reaches its hosts
+    /// with an SSH client of its own. It keeps its files below
+    /// `parts.config_dir`, reads no SSH configuration and opens no control
+    /// socket, since no program on the device could use one. Call inside the
+    /// Tokio runtime, as `start`.
+    pub fn remote_only(parts: RemoteOnly) -> Self {
+        let runtime = service::runtime::build_in(
+            "embedded",
+            None,
+            Arc::new(NoTerminals),
+            &parts.config_dir.join("control.sock"),
+            service::runtime::Home {
+                config_dir: parts.config_dir,
+                ssh_dir: None,
+                connector: parts.connector,
+            },
+        );
+        Self {
+            runtime: Some(runtime),
+            control: None,
+            connector: connector(),
+            scratch: None,
+        }
+    }
+
+    /// Whether the service holds Screens of its own.
+    pub fn has_terminals(&self) -> bool {
+        let runner = |runtime: &service::runtime::Runtime| {
+            let client_state = &runtime.state.client_state;
+            client_state.effect_runner.has_terminals()
+        };
+        self.runtime.as_ref().is_none_or(runner)
     }
 
     pub async fn connect(&self) -> io::Result<Client> {
@@ -339,12 +404,13 @@ pub(crate) mod offline {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{AnnotationDraft, Event, ScreenIds};
     use serde_json::json;
     use splitty_core::protocol::capability;
     use splitty_core::pty::Backend as _;
+    use splitty_server::hub;
     use std::time::Duration;
 
     fn service() -> EmbeddedService {
@@ -376,6 +442,142 @@ mod tests {
         };
         let streams = tokio::try_join!(three(), three(), three(), three()).unwrap();
         drop(streams);
+        service.close().await.unwrap();
+    }
+
+    /// A connector that knows no host. It keeps the targets it was asked for.
+    #[derive(Clone, Default)]
+    pub(crate) struct NoHosts(pub Arc<std::sync::Mutex<Vec<String>>>);
+    type Answer<'a, T> =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, hub::HubError>> + Send + 'a>>;
+    impl hub::Connector for NoHosts {
+        fn prepare<'a>(
+            &'a self,
+            target: &'a SshTarget,
+            _: splitty_remote::install::Running,
+            _: Box<dyn FnOnce(&str) + Send + 'a>,
+            _: &'a queue::Context,
+        ) -> Answer<'a, splitty_remote::install::Prepared> {
+            self.0.lock().unwrap().push(target.as_str().into());
+            let host = target.as_str().into();
+            Box::pin(async { Err(hub::HubError::NoDaemon { host }) })
+        }
+        fn handshake<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: &'a splitty_remote::install::Prepared,
+            _: &'a queue::Context,
+        ) -> Answer<'a, Charged<splitty_remote::handshake::Handshake>> {
+            unreachable!("no host was prepared")
+        }
+        fn stop_daemon<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: &'a splitty_remote::install::Server,
+            _: &'a splitty_remote::handshake::RunningDaemon,
+            _: &'a queue::Context,
+        ) -> Answer<'a, ()> {
+            unreachable!("no host was prepared")
+        }
+        fn migrate_legacy<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: &'a splitty_remote::install::Server,
+            _: &'a splitty_remote::handshake::RunningDaemon,
+            _: &'a queue::Context,
+        ) -> Answer<'a, ()> {
+            unreachable!("no host was prepared")
+        }
+        fn bridge<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: &'a splitty_remote::install::Server,
+            _: &'a splitty_remote::handshake::RunningDaemon,
+            _: (
+                splitty_transport::admission::Carrier,
+                splitty_transport::admission::Opening,
+            ),
+            _: &'a queue::Context,
+        ) -> Answer<'a, splitty_remote::bridge::NativeBridge> {
+            unreachable!("no host was prepared")
+        }
+        fn forward<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: splitty_remote::tunnel::PortReservation,
+            _: u16,
+        ) -> Answer<'a, Box<dyn hub::Forwarding>> {
+            unreachable!("nothing is forwarded")
+        }
+        fn reserve_share(
+            &self,
+            _: u16,
+        ) -> Answer<'_, Option<splitty_remote::tunnel::exposure::Share>> {
+            unreachable!("nothing is shared")
+        }
+        fn reverse<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: u16,
+            _: u16,
+            _: Option<&'a splitty_remote::tunnel::exposure::Share>,
+        ) -> Answer<'a, Box<dyn hub::Forwarding>> {
+            unreachable!("nothing is shared")
+        }
+    }
+
+    /// A service without terminals keeps no Screen, whoever asks for one, and
+    /// reaches hosts through the connector it was given.
+    #[tokio::test]
+    async fn a_remote_only_service_has_no_screens_and_uses_its_own_connector() {
+        let directory = tempfile::tempdir().unwrap();
+        let hosts = NoHosts::default();
+        let service = EmbeddedService::remote_only(RemoteOnly {
+            config_dir: directory.path().join("config"),
+            connector: Box::new(hosts.clone()),
+        });
+        assert!(!service.has_terminals());
+        let mut client = service.connect().await.unwrap();
+        kind(&mut client, "mux.welcome").await;
+        let ids = client.create_screen("Local").unwrap();
+        let refused = kind(&mut client, "mux.op_failed").await;
+        let refused = refused.json().unwrap();
+        assert_eq!(refused["op"], "create_screen");
+        assert_eq!(refused["paneId"], ids.pane_id);
+        assert!(refused["error"].as_str().unwrap().contains("no terminals"));
+        let state = &service.runtime.as_ref().unwrap().state;
+        assert!(state.mux_store.get_workspace_state().screens.is_empty());
+
+        let target = SshTarget::parse("me@host.example").unwrap();
+        let opened = service.host_stream(target, false, queue::Context::default(), |_| {});
+        let error = opened.await.err().expect("no such host");
+        assert!(error.to_string().contains("No Splitty daemon"), "{error}");
+        assert_eq!(*hosts.0.lock().unwrap(), ["me@host.example"]);
+        assert!(!directory.path().join("config/control.sock").exists());
+        service.close().await.unwrap();
+    }
+
+    /// The system freezes an app in the background, and all its timers are over
+    /// at once when it goes on. In-process: the clock jumps under both ends.
+    #[tokio::test]
+    async fn an_app_that_was_frozen_keeps_its_service() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = EmbeddedService::remote_only(RemoteOnly {
+            config_dir: directory.path().join("config"),
+            connector: Box::new(NoHosts::default()),
+        });
+        let mut client = service.connect().await.unwrap();
+        kind(&mut client, "mux.welcome").await;
+        let api = service.api_stream().await.unwrap();
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(!api.sender().context().is_closed());
+        client.create_screen("Local").unwrap();
+        kind(&mut client, "mux.op_failed").await;
         service.close().await.unwrap();
     }
 

@@ -356,7 +356,8 @@ pub(super) struct Placed {
 }
 
 /// The part of the window a panel may cover: the viewport less any
-/// client-drawn frame and the fixed margin.
+/// client-drawn frame, what a mobile system covers (its bars and the software
+/// keyboard) and the fixed margin.
 fn menu_area(window: &Window) -> Bounds<Pixels> {
     let margin = chrome_rems(VIEWPORT_MARGIN).to_pixels(window.rem_size());
     let inset = window.client_inset().unwrap_or_default();
@@ -369,11 +370,16 @@ fn menu_area(window: &Window) -> Bounds<Pixels> {
             left: if tiling.left { px(0.) } else { inset },
         },
     };
+    let covered = window.insets();
+    let bottom = covered.safe_area.bottom.max(covered.ime.bottom);
     let viewport = window.viewport_size();
-    let top_left = point(frame.left + margin, frame.top + margin);
+    let top_left = point(
+        frame.left + covered.safe_area.left + margin,
+        frame.top + covered.safe_area.top + margin,
+    );
     let bottom_right = point(
-        (viewport.width - frame.right - margin).max(top_left.x),
-        (viewport.height - frame.bottom - margin).max(top_left.y),
+        (viewport.width - frame.right - covered.safe_area.right - margin).max(top_left.x),
+        (viewport.height - frame.bottom - bottom - margin).max(top_left.y),
     );
     Bounds::from_corners(top_left, bottom_right)
 }

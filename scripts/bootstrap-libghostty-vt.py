@@ -27,6 +27,8 @@ ZIG_ARCHIVES = {
     "aarch64-macos": ("tar.xz", "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"),
     "x86_64-windows": ("zip", "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"),
 }
+# Built on any of these hosts, with the C library of the NDK in ANDROID_NDK_HOME.
+ANDROID_TARGETS = ("aarch64-linux-android", "x86_64-linux-android")
 RELEASE_BASE = f"https://release.files.ghostty.org/libghostty-vt/{VERSION}"
 
 
@@ -101,11 +103,11 @@ def extract_zip(archive, root):
                     shutil.copyfileobj(content, output)
 
 
-def verify_prefix(prefix, target):
+def verify_prefix(prefix, target, host):
     archive = "ghostty-vt-static.lib" if target.endswith("windows") else "libghostty-vt.a"
     version_header = prefix / "include" / "ghostty" / "vt" / "version.h"
     marker = prefix / ".splitty-ghostty-vt-build"
-    expected_marker = "\n".join((VERSION, target, SOURCE_SHA256, DEPS_SHA256, ZIG_ARCHIVES[target][1], ""))
+    expected_marker = "\n".join((VERSION, target, SOURCE_SHA256, DEPS_SHA256, ZIG_ARCHIVES[host][1], ""))
     return (
         marker.is_file()
         and marker.read_text(encoding="ascii") == expected_marker
@@ -140,27 +142,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, help="absolute install prefix (defaults to the user cache)")
     parser.add_argument("--check", action="store_true", help="compile and run a Rust static-link smoke check")
+    parser.add_argument("--target", choices=ANDROID_TARGETS, help="build for Android instead of this machine")
     args = parser.parse_args()
-    target = host_target()
+    host = host_target()
+    target = args.target or host
+    if args.target and args.check:
+        parser.error("--check runs the library, which this machine cannot do for Android")
     prefix = args.prefix or default_prefix(target)
     if not prefix.is_absolute():
         parser.error("--prefix must be an absolute path")
     prefix = prefix.resolve(strict=False)
     if prefix.exists() or prefix.is_symlink():
-        if verify_prefix(prefix, target):
+        if verify_prefix(prefix, target, host):
             if args.check:
                 check_static_link(prefix)
             print(prefix)
             return
         raise RuntimeError(f"{prefix} exists but is not a matching verified build; choose another prefix")
 
+    if args.target and not Path(os.environ.get("ANDROID_NDK_HOME", "")).is_absolute():
+        parser.error("ANDROID_NDK_HOME must be the absolute path of an Android NDK")
+
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ghostty-vt-build-", dir=prefix.parent) as temporary:
         work = Path(temporary)
         source_archive = work / f"libghostty-vt-{VERSION}.tar.gz"
         deps_archive = work / f"libghostty-vt-{VERSION}-deps.tar.gz"
-        zig_extension, zig_hash = ZIG_ARCHIVES[target]
-        zig_name = f"zig-{target}-{ZIG_VERSION}.{zig_extension}"
+        zig_extension, zig_hash = ZIG_ARCHIVES[host]
+        zig_name = f"zig-{host}-{ZIG_VERSION}.{zig_extension}"
         zig_archive = work / zig_name
         download(f"{RELEASE_BASE}/{source_archive.name}", source_archive, SOURCE_SHA256)
         download(f"{RELEASE_BASE}/{deps_archive.name}", deps_archive, DEPS_SHA256)
@@ -174,7 +183,7 @@ def main():
 
         source = work / f"libghostty-vt-{VERSION}"
         dependencies = work / f"libghostty-vt-{VERSION}-deps"
-        zig = work / f"zig-{target}-{ZIG_VERSION}" / ("zig.exe" if target.endswith("windows") else "zig")
+        zig = work / f"zig-{host}-{ZIG_VERSION}" / ("zig.exe" if host.endswith("windows") else "zig")
         if not (source / "LIB_VERSION").is_file() or (source / "LIB_VERSION").read_text().strip() != VERSION:
             raise RuntimeError("release source is missing the expected LIB_VERSION")
         if not dependencies.is_dir() or not zig.is_file():
@@ -189,13 +198,15 @@ def main():
         environment = os.environ.copy()
         environment["ZIG_GLOBAL_CACHE_DIR"] = str(work / "zig-cache")
         command = [str(zig), "build", "--system", str(dependencies), "-Doptimize=ReleaseFast", "-Dcpu=baseline", "--prefix", str(prefix)]
+        if args.target:
+            command.append(f"-Dtarget={target}")
         prefix.mkdir()
         try:
             print("Building pinned libghostty-vt", VERSION, "for", target, file=sys.stderr)
             subprocess.run(command, cwd=source, env=environment, check=True)
             marker = prefix / ".splitty-ghostty-vt-build"
             marker.write_text("\n".join((VERSION, target, SOURCE_SHA256, DEPS_SHA256, zig_hash, "")), encoding="ascii")
-            if not verify_prefix(prefix, target):
+            if not verify_prefix(prefix, target, host):
                 raise RuntimeError("libghostty-vt build did not install the expected headers and static library")
         except BaseException:
             shutil.rmtree(prefix)

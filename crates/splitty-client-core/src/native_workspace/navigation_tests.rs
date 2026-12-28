@@ -1,6 +1,6 @@
 //! Navigation intents cross the worker without relying on a fresh UI model.
 use super::*;
-use crate::workspace::SourceWorkspace;
+use crate::workspace::{LayoutNode, SourceWorkspace};
 use splitty_core::ids::PaneId;
 use std::time::Duration;
 
@@ -389,4 +389,96 @@ async fn remote_screen_order_dispatch_requires_no_live_transport() {
     local.client.finish().await.unwrap();
     service.close().await.unwrap();
     let _ = std::fs::remove_dir_all(path);
+}
+
+/// mobile-client, Compact Layout Leaves The Host's Layout Alone: the next
+/// layout change is the service's first one after the pane was changed.
+#[tokio::test]
+async fn a_compact_window_goes_through_the_panes_without_an_operation() {
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let (commands, receiver) = mpsc::channel(64);
+    let (sender, mut updates) = mpsc::channel(64);
+    let worker = Worker::start_isolated(receiver, sender);
+    let ready = |model: &SourceWorkspace, panes: usize| {
+        model.routes().len() == panes
+            && model
+                .routes()
+                .iter()
+                .all(|route| model.session_ready(&route.session_id))
+    };
+    let first = model_where(&mut updates, |model| {
+        model.catalog_initialized() && ready(model, 1)
+    })
+    .await;
+    let scope = first.source_token();
+    let screen = first.screen_key(first.shown_screen_id().unwrap());
+    let send = async |kind| commands.send(Command::new(scope, kind)).await.unwrap();
+    let pane = first.routes()[0].pane_id.clone();
+    let split = |pane: &str| CommandKind::Split {
+        screen: screen.clone(),
+        pane: pane.to_owned(),
+        axis: Axis::Horizontal,
+    };
+    send(split(&pane)).await;
+    model_where(&mut updates, |model| ready(model, 2)).await;
+    send(CommandKind::Tab {
+        screen: screen.clone(),
+        pane: pane.clone(),
+    })
+    .await;
+    let full = model_where(&mut updates, |model| {
+        ready(model, 3) && model.displayed_panes().len() == 2
+    })
+    .await;
+    // The tabs in front on the host. The Screen's revision says less: it rises
+    // with a title that a shell reports late, too.
+    let front = |model: &SourceWorkspace| {
+        let mut slots = std::collections::BTreeMap::new();
+        let mut open = vec![&model.shown().unwrap().server_snapshot().unwrap().root];
+        while let Some(node) = open.pop() {
+            match node {
+                LayoutNode::Slot {
+                    id, active_pane_id, ..
+                } => {
+                    let active = active_pane_id.as_ref().map(ToString::to_string);
+                    slots.insert(id.to_string(), active);
+                }
+                LayoutNode::Split { children, .. } => open.extend(children),
+            }
+        }
+        slots
+    };
+    let before = front(&full);
+    let tab = Some(pane.clone());
+    assert!(
+        !before.values().any(|front| *front == tab),
+        "the new tab is"
+    );
+
+    send(CommandKind::SetCompact(true)).await;
+    model_where(&mut updates, |model| model.displayed_panes().len() == 1).await;
+    // It ends at the tab that is not in front on the host.
+    let every = full.routes().into_iter().map(|route| route.pane_id);
+    for chosen in every.chain([pane.clone()]) {
+        send(CommandKind::Select {
+            screen: screen.clone(),
+            pane: chosen.clone(),
+        })
+        .await;
+        model_where(&mut updates, |model| model.displayed_panes() == [&*chosen]).await;
+    }
+    send(split(&pane)).await;
+    let changed = model_where(&mut updates, |model| ready(model, 4)).await;
+    // The split is an operation behind all of these choices.
+    let mut after = front(&changed);
+    after.retain(|slot, _| before.contains_key(slot));
+    assert_eq!(after, before);
+    assert_eq!(changed.displayed_panes().len(), 1);
+
+    send(CommandKind::SetCompact(false)).await;
+    model_where(&mut updates, |model| model.displayed_panes().len() == 3).await;
+    drop(commands);
+    worker.shutdown().unwrap();
 }

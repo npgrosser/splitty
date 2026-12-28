@@ -99,6 +99,11 @@ pub trait Terminal: Send + Sync {
 pub trait TerminalFactory: Send + Sync {
     fn start(&self, spec: &SessionSpec, feed: Arc<dyn Feed>)
         -> Result<Box<dyn Terminal>, PtyError>;
+    /// Whether this backend starts terminals at all. Without them it holds no
+    /// Screen either.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 /// Terminals in this process.

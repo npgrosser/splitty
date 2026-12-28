@@ -406,19 +406,73 @@ pub fn configure(command: &mut tokio::process::Command, target: &str) -> Option<
     Some(program.clone())
 }
 
+/// Questions of an SSH client inside this process. They need no listener, no
+/// helper and no capability.
+static ASKED: Mutex<BTreeMap<String, Asked>> = Mutex::new(BTreeMap::new());
+
+struct Asked {
+    prompt: Prompt,
+    answer: tokio::sync::oneshot::Sender<Option<String>>,
+}
+
+/// The most questions of this process that wait at once.
+const MAX_ASKED: usize = 16;
+/// How long a question waits, as one of an askpass helper does.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(110);
+
+/// Asks the local service's clients for an SSH client inside this process and
+/// returns the answer, `yes` for a confirmed question. `None` when the user
+/// cancelled, nobody answered in time or too many questions wait. Dropping the
+/// future withdraws the question.
+pub async fn ask(target: &str, prompt: String, confirm: bool) -> Option<Zeroizing<String>> {
+    /// Removes a question that nobody waits for any more.
+    struct Withdraw(String);
+    impl Drop for Withdraw {
+        fn drop(&mut self) {
+            if ASKED.lock().unwrap().remove(&self.0).is_some() {
+                changed();
+            }
+        }
+    }
+    let id = random_id();
+    let (send, answer) = tokio::sync::oneshot::channel();
+    {
+        let mut asked = ASKED.lock().unwrap();
+        if asked.len() >= MAX_ASKED || prompt.len() > LIMIT {
+            return None;
+        }
+        let prompt = Prompt {
+            id: id.clone(),
+            target: target.to_owned(),
+            prompt,
+            confirm,
+        };
+        asked.insert(
+            id.clone(),
+            Asked {
+                prompt,
+                answer: send,
+            },
+        );
+    }
+    let _withdraw = Withdraw(id);
+    changed();
+    tokio::time::timeout(ANSWER_TIMEOUT, answer)
+        .await
+        .ok()?
+        .ok()?
+        .map(Zeroizing::new)
+}
+
 pub fn prompts() -> Vec<Prompt> {
-    BROKER
-        .get()
-        .and_then(Option::as_ref)
-        .map_or_else(Vec::new, |broker| {
-            broker
-                .pending
-                .lock()
-                .unwrap()
-                .values()
-                .map(|entry| entry.prompt.clone())
-                .collect()
-        })
+    let mut prompts: Vec<Prompt> = (ASKED.lock().unwrap().values())
+        .map(|asked| asked.prompt.clone())
+        .collect();
+    if let Some(broker) = BROKER.get().and_then(Option::as_ref) {
+        let pending = broker.pending.lock().unwrap();
+        prompts.extend(pending.values().map(|entry| entry.prompt.clone()));
+    }
+    prompts
 }
 
 pub fn respond(id: &str, answer: Option<String>) -> bool {
@@ -427,6 +481,11 @@ pub fn respond(id: &str, answer: Option<String>) -> bool {
         .is_some_and(|answer| answer.len() > LIMIT || answer.contains(['\n', '\r', '\0']))
     {
         return false;
+    }
+    let asked = ASKED.lock().unwrap().remove(id);
+    if let Some(asked) = asked {
+        changed();
+        return asked.answer.send(answer).is_ok();
     }
     BROKER
         .get()
@@ -564,6 +623,54 @@ mod tests {
         assert!(is_confirmation("Allow this SSH request?", Some("confirm")));
         assert!(!is_confirmation("demo@localhost's password:", None));
         assert!(!is_confirmation("Enter passphrase for key:", None));
+    }
+
+    /// The question of `target` once it is published.
+    async fn asked(target: &str) -> Prompt {
+        let mut feed = changes();
+        loop {
+            if let Some(prompt) = prompts().into_iter().find(|prompt| prompt.target == target) {
+                return prompt;
+            }
+            tokio::time::timeout(Duration::from_secs(5), feed.changed())
+                .await
+                .expect("the question is published")
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_of_this_process_is_answered_once() {
+        let question = tokio::spawn(ask("in-process-1", "Password:".into(), false));
+        let prompt = asked("in-process-1").await;
+        assert_eq!(
+            (prompt.prompt.as_str(), prompt.confirm),
+            ("Password:", false)
+        );
+        assert!(!respond(&prompt.id, Some("two\nlines".into())), "one line");
+        assert!(respond(&prompt.id, Some("secret".into())));
+        assert_eq!(question.await.unwrap().unwrap().as_str(), "secret");
+        assert!(!respond(&prompt.id, Some("late".into())), "settled");
+        assert!(!prompts().iter().any(|other| other.id == prompt.id));
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_question_of_this_process_has_no_answer() {
+        let question = tokio::spawn(ask("in-process-2", "Trust it?".into(), true));
+        let prompt = asked("in-process-2").await;
+        assert!(prompt.confirm);
+        assert!(respond(&prompt.id, None));
+        assert!(question.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_question_of_this_process_is_withdrawn() {
+        let question = tokio::spawn(ask("in-process-3", "Password:".into(), false));
+        let prompt = asked("in-process-3").await;
+        question.abort();
+        let _ = question.await;
+        assert!(!prompts().iter().any(|other| other.id == prompt.id));
+        assert!(!respond(&prompt.id, Some("late".into())));
     }
 
     fn connect(broker: &Broker, token: String) -> TcpStream {

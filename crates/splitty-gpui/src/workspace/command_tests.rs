@@ -1084,6 +1084,95 @@ fn a_new_agent_chat_knows_what_its_terminal_reported_before() {
     }
 }
 
+/// mobile-client, Agents In Both Layouts: the small window has the switch in
+/// its header, and the message goes to the shown terminal's agent. A draft
+/// outlives the change of the layout.
+#[test]
+fn a_compact_window_switches_to_the_chat_and_keeps_its_draft() {
+    use super::chrome::view_tests::click;
+    use gpui_kit::{TouchEvent, TouchId, TouchPhase};
+    with_view(|window, view| {
+        window.update(|_, cx| {
+            cx.set_global(crate::device::RemoteOnly {
+                device_key: Some("ecdsa-sha2-nistp256 AAAA test".into()),
+            })
+        });
+        let resize = |window: &mut VisualTestContext, width: f32, height: f32| {
+            window.simulate_resize(gpui_kit::size(px(width), px(height)));
+            for _ in 0..2 {
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                window.run_until_parked();
+            }
+        };
+        let mut receiver = setup(window, &view, attached_model());
+        resize(window, 412., 892.);
+        assert!(window.debug_bounds("compact-layout").is_some());
+        assert!(
+            window.debug_bounds("agent-toggle").is_none(),
+            "no agent yet"
+        );
+        let terminal = update(window, &view, |workspace, _, cx| {
+            workspace.fixture_agents_menu("p0", false, cx);
+            workspace.focused_terminal().unwrap()
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let button = window.debug_bounds("agent-toggle").expect("the switch");
+        assert!(button.size.height >= px(44.) && button.size.width >= px(44.));
+        assert!(window.debug_bounds("agent-strip").is_none(), "one switch");
+        let mut cli = Cli::default();
+        cli.paint(window, &terminal);
+        click(window, "agent-toggle");
+        let (panel, _requests) = update(window, &view, |workspace, window, cx| {
+            let panel = workspace
+                .panes
+                .values()
+                .find_map(|pane| pane.agent.clone())
+                .unwrap();
+            let requests = panel.update(cx, |panel, cx| panel.fixture_chat(window, cx));
+            (panel, requests)
+        });
+        cli.run(window, &mut receiver, &terminal);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_draft(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(inputs(&press(window, &mut receiver, "h")).is_empty());
+        // A tap on the history leaves the keyboard with the message.
+        let history = window.debug_bounds("agent-panel").unwrap().center();
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            window.simulate_event(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position: history,
+                predicted_position: None,
+                force: None,
+            });
+        }
+        window.update(|window, cx| assert!(panel.read(cx).test_draft_state(window, cx).2));
+        assert!(inputs(&press(window, &mut receiver, "i")).is_empty());
+
+        // Both directions keep the chat, its draft and the keyboard.
+        for (width, height, compact) in [(1200., 800., false), (915., 412., true)] {
+            resize(window, width, height);
+            assert_eq!(window.debug_bounds("compact-layout").is_some(), compact);
+            assert!(window.debug_bounds("agent-panel").is_some());
+            window.update(|window, cx| {
+                let panel = panel.read(cx);
+                assert_eq!(panel.draft_text(cx), "hi");
+                assert!(panel.has_focus(window, cx));
+            });
+        }
+        window.simulate_keystrokes("enter");
+        cli.run(window, &mut receiver, &terminal);
+        assert_eq!(cli.sent, ["hi"]);
+
+        click(window, "agent-back");
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(window.debug_bounds("agent-panel").is_none());
+        assert_eq!(inputs(&press(window, &mut receiver, "x")), [b"x".to_vec()]);
+    });
+}
+
 #[test]
 fn agent_chat_types_into_its_terminal_and_waits_for_the_record() {
     use super::chrome::view_tests::click;
@@ -1813,6 +1902,11 @@ fn agent_chat_takes_text_after_a_click_beside_its_field() {
         let composer = window.debug_bounds("agent-composer").unwrap();
         let edge = composer.bottom_left() + point(px(160.), px(-6.));
         window.simulate_click(edge, Modifiers::default());
+        // A software keyboard corrects prose here, unlike in a terminal.
+        window.update(|_, cx| {
+            let keyboard = panel.read(cx).test_draft_keyboard(cx);
+            assert!(keyboard.autocorrect && keyboard.suggestions);
+        });
         assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
         assert_eq!(draft(window), "a");
         // The history takes the click, but nothing there takes text.

@@ -15,6 +15,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     targets: Vec<CargoTarget>,
 }
 
@@ -28,7 +29,7 @@ struct CargoTarget {
 const LIBRARY_KINDS: &[&str] = &["lib", "rlib", "dylib", "staticlib", "cdylib", "proc-macro"];
 
 /// The library and binary targets of every workspace member except `exclude` (the check's own
-/// crate). Tests, examples, benchmarks and build scripts are not part of the model.
+/// crate) and copies of other projects below `vendor/`. Tests, examples, benchmarks and build scripts are not part of the model.
 pub fn targets(repository: &Path, exclude: &str) -> Result<Vec<Target>, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -51,7 +52,9 @@ pub fn targets(repository: &Path, exclude: &str) -> Result<Vec<Target>, String> 
     let metadata: Metadata = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("unexpected cargo metadata output: {error}"))?;
     let mut targets = Vec::new();
-    for package in metadata.packages.into_iter().filter(|p| p.name != exclude) {
+    let vendored = repository.join("vendor");
+    let ours = |p: &Package| p.name != exclude && !p.manifest_path.starts_with(&vendored);
+    for package in metadata.packages.into_iter().filter(ours) {
         for target in package.targets {
             let library = target
                 .kind

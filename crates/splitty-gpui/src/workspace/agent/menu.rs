@@ -489,6 +489,15 @@ impl Workspace {
         Some(row.backend.as_str()).filter(|cli| !cli.is_empty())
     }
 
+    /// Whether the pane's terminal has an agent whose chat can be shown, or
+    /// shows it.
+    pub(in crate::workspace) fn has_chat(&self, view: &PaneView, cx: &App) -> bool {
+        self.agent_current(&view.route)
+            && (view.show_agent
+                || self.detected_agent(view, cx).is_some()
+                || (view.agent.as_ref()).is_some_and(|p| p.read(cx).launch.is_some()))
+    }
+
     pub(in crate::workspace) fn agent_strip(
         &self,
         view: &PaneView,
@@ -534,7 +543,7 @@ impl Workspace {
                 owner.clone(),
                 &view.route,
                 false,
-                words > 0,
+                SwitchSize::new(words == 0),
                 cx,
             ))
         }))

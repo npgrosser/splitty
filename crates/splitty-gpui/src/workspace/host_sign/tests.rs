@@ -227,6 +227,34 @@ fn a_sign_appears_after_a_moment_and_leaves_the_content_in_place() {
     });
 }
 
+/// An application that was suspended connects again by itself, once, but not
+/// where the user declined the login.
+#[test]
+fn a_return_connects_lost_hosts_again_but_no_declined_ones() {
+    with_view(|window, view| {
+        let (mut model, id) = host();
+        let mut commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+        model.ui_test_reconnecting(id).unwrap();
+        model.ui_test_offline(id).unwrap();
+        let mut retried = |window: &mut VisualTestContext, tried: &mut Vec<String>| {
+            window.update(|_, cx| view.update(cx, |view, cx| view.retry_lost_hosts(tried, cx)));
+            sent(&mut commands)
+                .iter()
+                .filter(|sent| matches!(sent.kind(), Command::RetryHost { .. }))
+                .count()
+        };
+        show(window, &view, &model);
+        let mut tried = Vec::new();
+        assert_eq!(retried(window, &mut tried), 1);
+        assert_eq!(retried(window, &mut tried), 0, "once for a return");
+        for (code, retryable, attempts) in [("auth", false, 0), ("unreachable", true, 1)] {
+            model.ui_test_refused(id, code, retryable).unwrap();
+            show(window, &view, &model);
+            assert_eq!(retried(window, &mut Vec::new()), attempts, "{code}");
+        }
+    });
+}
+
 /// The way to every host leads through the service of this computer. A window
 /// says that it has ended over whatever it shows, and keeps that.
 #[test]
