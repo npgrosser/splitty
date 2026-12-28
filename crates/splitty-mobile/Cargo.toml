@@ -1,0 +1,34 @@
+[package]
+name = "splitty-mobile"
+description = "The Android app: a client of remote hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+splitty-client-core = { path = "../splitty-client-core" }
+splitty-gpui = { path = "../splitty-gpui" }
+splitty-remote = { path = "../splitty-remote" }
+splitty-server = { path = "../splitty-server" }
+splitty-transport = { path = "../splitty-transport" }
+anyhow = "1"
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "component"] }
+libc = "0.2"
+log = "0.4"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
+russh = { version = "0.67", default-features = false, features = ["key-ecdsa", "ring"] }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.15"
+gpui_platform_android = { path = "../../vendor/gpui_platform_android" }
+jni = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
