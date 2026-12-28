@@ -15,7 +15,7 @@ use splitty_core::native_api::forwards::{
     ForwardInfo as ActiveForward, ForwardPreferences as Preferences, ForwardState as ActiveState,
     SavedForward,
 };
-use splitty_remote::ssh::SshTarget;
+use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
 use splitty_transport::budget::{Charged, Lease};
 use std::{
     collections::BTreeMap,
@@ -131,7 +131,7 @@ impl ForwardRequest {
     /// What to open in place of a forward where the port is one of this
     /// computer. The service forwards none of those.
     pub fn address_here(&self) -> Option<WebUrl> {
-        if self.key.target != crate::hub::OWN_MACHINE {
+        if self.key.target != OWN_MACHINE {
             return None;
         }
         match &self.link {

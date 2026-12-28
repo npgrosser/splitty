@@ -428,14 +428,12 @@ pub async fn prepare_own<E: Executor>(
 ) -> Result<Prepared, InstallError> {
     let mut prepared = prepare(executor, version, running, |_, _| Ok(None), |_| {}).await?;
     if let (None, Some(cli)) = (&prepared.kept, cli.and_then(Path::to_str)) {
-        // A daemon that was started over SSH has a directory of its own on
-        // macOS, unless the user has chosen one for both.
-        let own_dir =
-            prepared.probe.kernel == "Darwin" && std::env::var_os(CONFIG_DIR_VARIABLE).is_none();
-        let config_dir = own_dir.then(|| format!("{}/{MACOS_CONFIG_DIR}", prepared.probe.home));
+        // The daemon of SSH clients has a directory of its own on macOS.
+        let probe = &prepared.probe;
+        let is_mac = probe.kernel == "Darwin";
         prepared.server = Server::Installed {
             path: cli.to_owned(),
-            config_dir,
+            config_dir: is_mac.then(|| format!("{}/{MACOS_CONFIG_DIR}", probe.home)),
         };
     }
     // This client can replace an older daemon by its own server.
@@ -1061,6 +1059,15 @@ mod tests {
             kept.server.display(),
             old.join("splitty").to_str().expect("path")
         );
+        // On the own machine that is the same, and this client's own program
+        // stands in for an install.
+        let cli = Some(Path::new("/opt/splitty/splitty"));
+        let own = prepare_own(&host, "0.1.0", Running::Keep, cli).await;
+        assert_eq!(own.expect("own daemon").server, kept.server);
+        let own = prepare_own(&host, "0.1.0", Running::Install, cli).await;
+        let own = own.expect("own program");
+        assert_eq!(own.server.display(), "/opt/splitty/splitty");
+        assert!(own.had_payload && !own.uploaded && own.kept.is_none());
         assert_eq!(host.uploads.load(Ordering::SeqCst), 0);
 
         // An explicit install puts this client's version on the host.
@@ -1155,6 +1162,24 @@ mod tests {
             format!("{config_dir}\n")
         );
         assert!(!marker.exists(), "nothing from $HOME was executed");
+    }
+
+    #[tokio::test]
+    async fn the_own_mac_is_asked_for_the_daemon_of_ssh_clients() {
+        let home = home();
+        let mut host = LocalShell::new(home.path().to_path_buf());
+        let bin = fake_uname("Darwin", "arm64");
+        host.bin = Some(bin.path().to_path_buf());
+        let cli = Some(Path::new("/opt/splitty/splitty"));
+        let own = prepare_own(&host, "0.1.0", Running::Keep, cli).await;
+        let config_dir = home.path().join(MACOS_CONFIG_DIR);
+        assert_eq!(
+            own.expect("own daemon").server,
+            Server::Installed {
+                path: "/opt/splitty/splitty".into(),
+                config_dir: config_dir.to_str().map(str::to_owned),
+            }
+        );
     }
 
     #[tokio::test]

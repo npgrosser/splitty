@@ -14,6 +14,7 @@ Non-goals: the app does not move its own Screens into the daemon (that is `scree
 - **OWN-2 (provisional, tbd): offered, and opened by a click.** After days of work from elsewhere the daemon can hold many Screens, and the app would start with all of them. Once opened, they come back like those of a host.
 - **OWN-3 (provisional, tbd): no forwards for this target.** The address of a link or a port is opened as it stands, and the hub refuses a forward or a share for it. A forward could take the port before the program that is to listen there.
 - **OWN-4 (provisional, tbd): only a daemon that runs is used.** Nothing is installed or started for the offer. It is read from the daemon's own record and its list of Screens.
+- **OWN-6 (provisional, tbd): the daemon that SSH clients use.** On macOS it has a configuration directory of its own, so a daemon that was started there with `splitty daemon start` is another one and is not offered.
 - **OWN-5 (provisional, tbd): SSH to `localhost` is not redirected.** The name says nothing about the machine behind it.
 
 ## Risks / Trade-offs

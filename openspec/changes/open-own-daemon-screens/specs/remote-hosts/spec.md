@@ -2,7 +2,7 @@
 
 ### Requirement: Daemon Of The Own Machine
 
-Where a daemon of the same account runs on the machine of the app's service and has Screens, the app SHALL offer them as Screens of this computer. It SHALL NOT open them by itself, and it SHALL NOT start or install a daemon for the offer. Opened, they SHALL follow the rules for the Screens of a host: detaching or closing the app leaves them running, a lost connection is built again, and other clients of the daemon can show them at the same time. The connection SHALL NOT use SSH and SHALL ask for no login. A Screen that the app has handed to that daemon itself (see `screen-handoff`) SHALL NOT be offered.
+Where the daemon that SSH clients of the same account use runs on the machine of the app's service and has Screens, the app SHALL offer them as Screens of this computer. It SHALL NOT open them by itself, and it SHALL NOT start or install a daemon for the offer. Opened, they SHALL follow the rules for the Screens of a host: detaching or closing the app leaves them running, a lost connection is built again, and other clients of the daemon can show them at the same time. The connection SHALL NOT use SSH and SHALL ask for no login. A Screen that the app has handed to that daemon itself (see `screen-handoff`) SHALL NOT be offered.
 
 An address on the loopback interface in such a Screen SHALL mean the machine as it is: a link or a port SHALL open directly, and no port SHALL be forwarded or shared. An SSH target SHALL stay one, also when its name is `localhost`.
 

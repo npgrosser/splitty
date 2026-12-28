@@ -34,6 +34,7 @@ the selected system SSH client.
 | --- | --- | --- | --- |
 | Desktop, local | In-process channels, or the pipes of an app-owned child process | None | Local sessions end when the app exits |
 | Separate local daemon | Private Unix client socket, for example with `splitty attach` | None | Keeper-backed sessions outlive clients and ordinary daemon restarts |
+| Desktop, Screens of a separate local daemon | The local backend's hub: native stream over the pipes of a child process, then the daemon's private client socket | None | Like those of an SSH host |
 | Desktop, SSH host | The local backend's hub: native stream over SSH exec stdin/stdout, then the host's private client socket | None; uses the existing SSH service | Host sessions survive client exit and connection loss |
 
 Closing a pane deliberately can end its session. Closing a remote view or losing
@@ -43,7 +44,9 @@ shutdown, and `daemon stop --end-sessions` deliberately ends kept sessions.
 ## The local desktop backend
 
 The app always starts its own backend, even if a separate local daemon is
-already running. It neither attaches to that daemon nor adopts its old keepers.
+already running. It does not take that daemon over, nor its old keepers. It lists
+the daemon's Screens and opens them when you ask, see
+[Back at the computer](remote.md#back-at-the-computer).
 
 | Platform | Local backend location | Connection |
 | --- | --- | --- |

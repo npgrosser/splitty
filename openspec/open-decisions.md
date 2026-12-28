@@ -463,7 +463,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - **`native-client-transports` NCT-8** (scope clarified 2026-11-03): bound application-owned transport bytes and admit application-owned client state before allocation/dial/spawn. Framework-owned pre-handler ingress, generic framework replies, unrelated engine storage and total RSS are excluded; retained native output stays charged through platform completion/disposal. This provides authority isolation, not complete availability isolation from a compromised packaged renderer. Initial caps: 16 MiB/frame, 1 MiB/API body, 64 pending RPCs, 32 MiB/connection, 128 MiB/process; 256 carriers, 128 streams, 16 pending opens and 32 SSH/helper workers per process, plus the design's backend/window quotas and deadlines. No automatic mutation/input replay.
 - **`native-client-transports` NCT-9** (2026-11-01, provisional, tbd): require full API/feature parity and one coordinated default cutover; diagnose incompatible clients/daemons rather than silently using HTTP or starting another workspace.
 
-- **`native-client-transports` NCT-10** (2026-11-01, provisional, tbd): local desktop sessions always use an app-owned embedded service on Linux, macOS and Windows/WSL and end with the app. Do not discover/adopt/restart independent local daemons or keepers. Persistent local access is explicit through CLI/browser; remote sessions remain persistent.
+- **`native-client-transports` NCT-10** (2026-11-01, provisional, tbd): local desktop sessions always use an app-owned embedded service on Linux, macOS and Windows/WSL and end with the app. Do not adopt/restart independent local daemons or keepers. Persistent local access is explicit through CLI/browser; remote sessions remain persistent. Changed 2026-12-28 by `open-own-daemon-screens`: the app lists the Screens of a running daemon and opens them on request.
 
 - **`frontend-client-core` CC-1** (2026-11-04, provisional, tbd): the UI-free core and the platform ports live in `frontend/src/core/` and `frontend/src/platform/`. Alternative: a separate `frontend/core` package in a pnpm workspace, once a second consumer such as a mobile shell exists.
 - **`frontend-client-core` CC-2** (2026-11-04, provisional, tbd): the boundary is enforced by a TypeScript project for `core/` without the DOM library, run in `pnpm check`, and a vitest import test. Alternative: ESLint `no-restricted-imports`, which needs ESLint in the repository.
@@ -752,3 +752,15 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-28, open-files-from-chat OFC-2 (provisional, tbd). Only names in code font are links, and only in answers. The alternative is to find paths in plain words too, where they have no clear end.
 
 - 2026-12-28, open-files-from-chat OFC-3 (provisional, tbd). The file opens at its beginning, also when the link names a line. The alternative is to scroll to that line, which the record of a viewer pane has no place for.
+
+- 2026-12-28, open-own-daemon-screens OWN-1 (provisional, tbd). The daemon of the own machine is a host with the reserved target `@this-computer`, whose commands run without SSH. The alternative is a second kind of source through all layers, which would repeat the life of a host.
+
+- 2026-12-28, open-own-daemon-screens OWN-2 (provisional, tbd). Its Screens are offered and open after a click. The alternative is to open them with the app, which after days of work from elsewhere can be many.
+
+- 2026-12-28, open-own-daemon-screens OWN-3 (provisional, tbd). Its ports are opened as they stand, and the service refuses to forward or share them. The alternative is a forward to the same machine, which can take the port before the program that is to listen there.
+
+- 2026-12-28, open-own-daemon-screens OWN-4 (provisional, tbd). Only a daemon that runs is offered; none is installed or started. The alternative is to start one that has kept sessions, for example after a restart of the computer.
+
+- 2026-12-28, open-own-daemon-screens OWN-5 (provisional, tbd). SSH to `localhost` stays SSH, since the name can lead to another machine. The alternative is to compare the identity of the daemon behind it and to suggest the direct way.
+
+- 2026-12-28, open-own-daemon-screens OWN-6 (provisional, tbd). It is the daemon that SSH clients use. On macOS one that was started with `splitty daemon start` is another and is not offered. The alternative is to offer both.

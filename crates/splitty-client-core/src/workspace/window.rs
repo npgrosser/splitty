@@ -1,7 +1,7 @@
 //! The window owns source membership, global selection and aggregate admission.
 //! Source collections retain their canonical Screens; there is no window mux tree.
 use super::*;
-use splitty_remote::ssh::SshTarget;
+use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
 use splitty_transport::{
     budget::{Budget, ConnectionBudget},
     wire::Purpose,
@@ -336,7 +336,7 @@ impl WindowWorkspace {
     /// Whether `localhost` in its Screens is this computer: its own service, or
     /// the daemon that runs beside it.
     pub fn is_on_this_computer(&self, id: SourceId) -> bool {
-        id == self.local.source_id() || self.source_target(id) == Some(crate::hub::OWN_MACHINE)
+        id == self.local.source_id() || self.source_target(id) == Some(OWN_MACHINE)
     }
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)

@@ -33,6 +33,7 @@ impl Connector for GatedForward {
         &'a self,
         _: &'a SshTarget,
         _: &'a Prepared,
+        _: bool,
         _: &'a queue::Context,
     ) -> BoxFuture<'a, Result<Charged<Handshake>, HubError>> {
         unreachable!("no Screen handshake")

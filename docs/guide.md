@@ -113,7 +113,8 @@ More in [Files and editors](files-and-editors.md) and
 - The server holds the layout and the terminals, so several windows can show
   the same screens and stay in sync.
 - The desktop app owns its local backend and closes its local sessions when
-  you quit. A separately started daemon runs independently. On an SSH host,
+  you quit. A separately started daemon runs independently, and the app offers
+  its screens. On an SSH host,
   Splitty runs as a daemon and keeps each session in a small keeper process,
   so sessions survive disconnects and daemon restarts or updates.
 - For remote screens, the local server is a hub: it installs and starts

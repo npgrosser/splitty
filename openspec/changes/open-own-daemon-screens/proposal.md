@@ -19,6 +19,7 @@ None.
 ### Modified Capabilities
 
 - `remote-hosts`: the daemon of the own machine as a source of Screens without SSH.
+- `server-modes`: the app asks a running local daemon for its list of Screens, and connects to it when the user chooses them. It still starts, stops and adopts none.
 
 ## Impact
 
