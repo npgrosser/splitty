@@ -1902,6 +1902,11 @@ fn agent_chat_takes_text_after_a_click_beside_its_field() {
         let composer = window.debug_bounds("agent-composer").unwrap();
         let edge = composer.bottom_left() + point(px(160.), px(-6.));
         window.simulate_click(edge, Modifiers::default());
+        // A software keyboard corrects prose here, unlike in a terminal.
+        window.update(|_, cx| {
+            let keyboard = panel.read(cx).test_draft_keyboard(cx);
+            assert!(keyboard.autocorrect && keyboard.suggestions);
+        });
         assert!(inputs(&press(window, &mut receiver, "a")).is_empty());
         assert_eq!(draft(window), "a");
         // The history takes the click, but nothing there takes text.

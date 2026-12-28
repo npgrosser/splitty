@@ -817,6 +817,10 @@ impl Panel {
                 .submit_on_enter(true)
                 .auto_grow(chat::DRAFT_ROWS.0, chat::DRAFT_ROWS.1)
                 .placeholder("Message the agent…")
+                // What a software keyboard does for prose. A terminal takes
+                // everything as typed.
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
         });
         cx.subscribe_in(
             &draft,
@@ -1515,6 +1519,12 @@ impl Panel {
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(super) fn test_models(&self) -> bool {
         self.frame.models.is_some()
+    }
+
+    /// What a software keyboard is asked to do for the message.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn test_draft_keyboard(&self, cx: &App) -> TextInputConfiguration {
+        self.draft.read(cx).text_input_configuration()
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
