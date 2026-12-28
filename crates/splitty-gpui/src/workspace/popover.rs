@@ -9,6 +9,7 @@ use super::*;
 use gpui_kit::base::DeferredPopover;
 use splitty_client_core::external_links::WebUrl;
 use splitty_client_core::hub::HostManagementRequest;
+use splitty_client_core::hub::OWN_MACHINE;
 use splitty_client_core::ports::{ForwardRequest, ForwardState, MappingKey};
 use splitty_client_core::workspace::HostActionTarget;
 
@@ -529,22 +530,25 @@ impl Workspace {
                     return;
                 }
             }
-            let action = self
-                .project_host_rows()
-                .into_iter()
-                .find_map(|row| match row {
-                    HostRow::Host {
-                        target: row,
-                        action,
-                        ..
-                    } if row == target => action,
-                    _ => None,
-                });
+            let action = self.host_row_action(target);
             if let Some(action @ (HostAction::Connect { .. } | HostAction::Retry(_))) = action {
                 self.host_action(action, cx);
             }
         }
         cx.notify();
+    }
+
+    /// What the list of hosts offers to do with one now.
+    pub(super) fn host_row_action(&self, target: &str) -> Option<HostAction> {
+        let rows = self.project_host_rows();
+        rows.into_iter().find_map(|row| match row {
+            HostRow::Host {
+                target: row,
+                action,
+                ..
+            } if row == target => action,
+            _ => None,
+        })
     }
 
     fn popover_show_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1051,15 +1055,17 @@ impl Workspace {
                 .separated(),
             );
         }
-        content.entries.push(
-            MenuEntry::new(
-                "host-settings",
-                "Host settings…",
-                move |this, window, cx| this.manage_host(&host, window, cx),
-            )
-            .icon(IconName::SlidersHorizontal)
-            .separated_if(!self.hosts.is_saved(target)),
-        );
+        if target != OWN_MACHINE {
+            content.entries.push(
+                MenuEntry::new(
+                    "host-settings",
+                    "Host settings…",
+                    move |this, window, cx| this.manage_host(&host, window, cx),
+                )
+                .icon(IconName::SlidersHorizontal)
+                .separated_if(!self.hosts.is_saved(target)),
+            );
+        }
         content.entries.push(
             MenuEntry::new("all-hosts", "Other hosts…", |this, window, cx| {
                 this.popover_show_connect(window, cx)
@@ -1112,7 +1118,8 @@ impl Workspace {
             Some(_) => None,
         };
         content.notes.extend(note.map(SharedString::from));
-        let can_manage = self.ports.can_manage();
+        let here = group.target() == OWN_MACHINE;
+        let can_manage = here || self.ports.can_manage();
         let listed = rows
             .iter()
             .any(|row| Some(row.key().remote()) == typed_port(&query));
@@ -1126,7 +1133,10 @@ impl Workspace {
                         move |this, _, cx| this.popover_open_port(&host, &key, None, cx),
                     )
                     .icon(IconName::ExternalLink)
-                    .detail("Forward and open in the browser")
+                    .detail(match here {
+                        true => "Open in the browser",
+                        false => "Forward and open in the browser",
+                    })
                     .enabled(can_manage),
                 );
             }
@@ -1166,6 +1176,7 @@ impl Workspace {
                     (ForwardState::Rebuilding, _) => "Reconnecting…".into(),
                     (ForwardState::Failed, _) => "Failed · opens a new forward".into(),
                     (ForwardState::Paused, _) => "Paused · forwards and opens".into(),
+                    _ if here => "Opens in the browser".into(),
                     (ForwardState::Saved | ForwardState::Detected, _) => {
                         "Forwards and opens in the browser".into()
                     }
@@ -1220,6 +1231,9 @@ impl Workspace {
             content
                 .notes
                 .push(format!("{hidden} more ports; type to narrow the list.").into());
+        }
+        if here {
+            return content;
         }
         let host = group.clone();
         content.entries.push(

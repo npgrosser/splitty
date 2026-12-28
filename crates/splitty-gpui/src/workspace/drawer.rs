@@ -3155,8 +3155,9 @@ impl Workspace {
                             .map(|target| {
                                 owner
                                     .and_then(|owner| self.hosts.accepted_alias(owner, target))
-                                    .unwrap_or_else(|| {
-                                        target.rsplit_once('@').map_or(target, |(_, host)| host)
+                                    .unwrap_or_else(|| match target.rsplit_once('@') {
+                                        Some((user, host)) if !user.is_empty() => host,
+                                        _ => target,
                                     })
                             })
                             .map(super::hosts::display)
@@ -4256,6 +4257,7 @@ impl Workspace {
                     remote_groups = remote_groups.child(block);
                 }
             }
+            list = list.children(self.render_own_daemon_offer(window, cx));
             list = list.child(remote_groups);
             if let Some(pending) =
                 window_model

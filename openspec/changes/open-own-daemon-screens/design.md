@@ -18,6 +18,6 @@ Non-goals: the app does not move its own Screens into the daemon (that is `scree
 
 ## Risks / Trade-offs
 
-- A Screen that this app has handed to the daemon is in the daemon's list and in the window already. It must not be offered a second time.
+- A Screen that this app has handed to the daemon stays in the app's helper. The daemon only leads clients there and does not list it among its own Screens, so it is not offered a second time.
 - The environment of the app is not that of a login over SSH. A command for the own machine must not inherit what names another service, such as `SPLITTY_SOCK`, and has to find the same configuration directory as the daemon.
 - The limit on SSH workers counts these commands too.

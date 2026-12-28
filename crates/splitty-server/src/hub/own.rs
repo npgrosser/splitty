@@ -73,7 +73,7 @@ impl Hub {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::hub::{testing::ScriptedHost, ForwardError};
+    use crate::hub::{failure::Code, testing::ScriptedHost, ForwardError};
     use splitty_core::protocol::PROTOCOL_VERSION;
 
     fn targets(directory: &Directory) -> Vec<&str> {
@@ -100,6 +100,21 @@ mod tests {
         // What was seen once is no host to connect to later.
         hub.observe_handshake(OWN_MACHINE, &[]);
         assert!(hub.directory().hosts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_ended_since_the_offer_is_not_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path());
+        let hub = Hub::new(Box::new(host.clone()), dir.path().into(), None).with_own_daemon();
+        let (progress, _reports) = tokio::sync::mpsc::channel(8);
+        let context = splitty_transport::queue::Context::default();
+        let reached = hub
+            .reach(SshTarget::own_machine(), false, progress, &context)
+            .await;
+        let error = reached.err().expect("no daemon runs");
+        assert_eq!(error.failure(OWN_MACHINE).code, Code::Daemon, "{error}");
+        assert!(!host.runs_a_daemon());
     }
 
     #[tokio::test]

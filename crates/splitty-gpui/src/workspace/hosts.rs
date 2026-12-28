@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 use splitty_client_core::hub::{
     HostDirectoryState, HostManagementAction, HostManagementOutcome, HostManagementResult,
-    HubUpdate, RememberedScreens,
+    HubUpdate, RememberedScreens, OWN_MACHINE,
 };
 use splitty_client_core::workspace::{
     CatalogState, HostActionTarget, HostUpdatePlan, HostUpdateState, SourceStatus,
@@ -243,7 +243,7 @@ impl HostsView {
         true
     }
 
-    fn snapshot(&self) -> Option<&Arc<splitty_client_core::hub::HostDirectorySnapshot>> {
+    pub(super) fn snapshot(&self) -> Option<&Arc<splitty_client_core::hub::HostDirectorySnapshot>> {
         match &self.state {
             HostDirectoryState::Loading { previous }
             | HostDirectoryState::Failed { previous, .. } => previous.as_ref(),
@@ -386,7 +386,12 @@ fn age(timestamp: u64, now: u64) -> String {
     }
 }
 
+/// Text from elsewhere as the window shows it. The name of a host passes here
+/// too, and the own daemon has none that a user has chosen.
 pub(super) fn display(text: &str) -> String {
+    if text == OWN_MACHINE {
+        return "Background Screens".into();
+    }
     text.chars()
         .map(|ch| {
             if ch.is_control()
@@ -1258,6 +1263,18 @@ impl Workspace {
 
     fn refresh_hosts_captured(&mut self, source: SourceToken, cx: &mut Context<Self>) {
         self.refresh_ports(cx);
+        self.read_hosts(source, cx);
+    }
+
+    /// Work over SSH may have begun Screens on this computer since the window
+    /// was last in use.
+    pub(super) fn refresh_own_daemon(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = self.local_model().map(SourceWorkspace::source_token) {
+            self.read_hosts(source, cx);
+        }
+    }
+
+    fn read_hosts(&mut self, source: SourceToken, cx: &mut Context<Self>) {
         if !self.hosts.can_refresh() {
             return;
         }
@@ -1363,13 +1380,20 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The ports of hosts. Those of this computer need no forward.
+    fn forwardable_ports(&self) -> Vec<splitty_client_core::ports::ForwardRow> {
+        let mut rows = self.ports.rows(self.model.as_ref());
+        rows.retain(|row| row.key().target() != OWN_MACHINE);
+        rows
+    }
+
     pub(super) fn project_host_rows(&self) -> Vec<HostRow> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let mut rows = Vec::<HostRow>::new();
-        let forward_rows = self.ports.rows(self.model.as_ref());
+        let forward_rows = self.forwardable_ports();
         let mut entries: Vec<_> = self
             .hosts
             .snapshot()
@@ -2022,7 +2046,7 @@ impl Workspace {
                             }),
                     );
                 }
-                if *saved {
+                if *saved && target != OWN_MACHINE {
                     let owner = *owner;
                     let menu_target = target.clone();
                     let menu_alias = alias.clone();
@@ -2313,7 +2337,7 @@ impl Workspace {
 
     pub(super) fn render_hosts(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let compact = window.viewport_size().width / window.rem_size() < 46.;
-        let forward_rows = self.ports.rows(self.model.as_ref());
+        let forward_rows = self.forwardable_ports();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let danger = theme.danger;
@@ -2399,11 +2423,10 @@ impl Workspace {
                 continue;
             }
             let list_title = if alias.is_none() {
-                display(
-                    target
-                        .rsplit_once('@')
-                        .map_or(target.as_str(), |(_, host)| host),
-                )
+                display(match target.rsplit_once('@') {
+                    Some((user, host)) if !user.is_empty() => host,
+                    _ => target.as_str(),
+                })
             } else {
                 title.clone()
             };

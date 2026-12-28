@@ -252,7 +252,10 @@ impl Workspace {
         Some(Recorded {
             source: model.source_token(),
             screen: screen.to_owned(),
-            host: model.target().map(str::to_owned),
+            host: model
+                .target()
+                .filter(|target| *target != splitty_client_core::hub::OWN_MACHINE)
+                .map(str::to_owned),
             page: (viewer.revision, viewer.source.page_address()?.to_owned()),
         })
     }

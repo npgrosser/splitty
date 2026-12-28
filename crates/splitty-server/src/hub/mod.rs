@@ -772,9 +772,12 @@ impl Hub {
             Step::Daemon,
             format_args!("Asking {host} for its Splitty daemon..."),
         )?;
+        // The daemon of the own machine is offered while it runs. One that has
+        // ended since has nothing to show.
+        let ensure_daemon = !target.is_own_machine();
         let first = self
             .connector
-            .handshake(&target, &prepared, true, context)
+            .handshake(&target, &prepared, ensure_daemon, context)
             .await;
         // A kept server that cannot answer (an older one may not know this
         // handshake), or whose daemon this client cannot use as it is, gives
@@ -788,7 +791,7 @@ impl Hub {
                     .prepare(&target, Running::Install, on_install(), context)
                     .await?;
                 self.connector
-                    .handshake(&target, &prepared, true, context)
+                    .handshake(&target, &prepared, ensure_daemon, context)
                     .await?
             }
         };

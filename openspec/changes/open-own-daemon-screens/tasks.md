@@ -8,11 +8,11 @@
 ## 2. The offer
 
 - [x] 2.1 A running daemon with its Screens in the directory, without those that this app has handed over (in-process: `hub/directory.rs`)
-- [ ] 2.2 Drawer and Hosts page: the offer, opening one or all, names (view tests)
+- [x] 2.2 Drawer and Hosts page: the offer, opening one or all, names (view tests)
 
 ## 3. Ports and links
 
-- [ ] 3.1 Links, pages and the list of ports open directly (unit: `splitty-client-core`; view tests)
+- [x] 3.1 Links, pages and the list of ports open directly (unit: `splitty-client-core`; view tests)
 
 ## 4. Completion
 

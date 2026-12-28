@@ -128,6 +128,17 @@ impl ForwardRequest {
         request.action = ForwardAction::Open;
         Ok(request)
     }
+    /// What to open in place of a forward where the port is one of this
+    /// computer. The service forwards none of those.
+    pub fn address_here(&self) -> Option<WebUrl> {
+        if self.key.target != crate::hub::OWN_MACHINE {
+            return None;
+        }
+        match &self.link {
+            Some(link) => Some(link.url.clone()),
+            None => WebUrl::parse(&format!("http://localhost:{}/", self.key.remote)),
+        }
+    }
     pub fn open_link(
         key: MappingKey,
         terminal: Option<TerminalToken>,

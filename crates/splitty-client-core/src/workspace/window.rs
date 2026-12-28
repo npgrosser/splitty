@@ -333,6 +333,11 @@ impl WindowWorkspace {
             .find(|source| source.id == id)
             .map(|source| source.presentation.action.target.as_str())
     }
+    /// Whether `localhost` in its Screens is this computer: its own service, or
+    /// the daemon that runs beside it.
+    pub fn is_on_this_computer(&self, id: SourceId) -> bool {
+        id == self.local.source_id() || self.source_target(id) == Some(crate::hub::OWN_MACHINE)
+    }
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)
     }

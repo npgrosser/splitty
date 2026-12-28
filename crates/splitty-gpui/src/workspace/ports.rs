@@ -1441,6 +1441,12 @@ impl Workspace {
         origin: OpenOrigin,
         cx: &mut Context<Self>,
     ) {
+        if let Some(address) = request.address_here() {
+            if request.action() == ForwardAction::Open {
+                cx.open_url(address.as_str());
+            }
+            return;
+        }
         let Some(owner) = self
             .ports
             .owner

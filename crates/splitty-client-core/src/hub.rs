@@ -2,6 +2,7 @@
 use crate::api_stream::{decode, ApiStream};
 use splitty_core::native_api::{directory::Directory, Operation};
 use splitty_remote::ssh::SshTarget;
+pub use splitty_remote::ssh::OWN_MACHINE;
 use splitty_transport::budget::Charged;
 use std::{
     collections::{HashSet, VecDeque},
@@ -49,6 +50,17 @@ impl HostDirectorySnapshot {
         Self::ui_test_fixture_with_aliases(connection_id, generation, &entries)
     }
 
+    /// The daemon of this computer with these Screens.
+    #[cfg(any(test, feature = "ui-test-support"))]
+    #[doc(hidden)]
+    pub fn ui_test_own_daemon_fixture(connection_id: Uuid, screens: &[&str]) -> Self {
+        use splitty_core::native_api::directory::{DirectoryHost, DirectoryScreen};
+        let mut own = DirectoryHost::new(OWN_MACHINE);
+        let named = |id: &&str| DirectoryScreen::new(*id, Some((*id).into()), 1);
+        own.screens = screens.iter().map(named).collect();
+        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![own])).unwrap()
+    }
+
     #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
     pub fn ui_test_fixture_with_aliases(
@@ -67,6 +79,11 @@ impl HostDirectorySnapshot {
                 })
                 .collect(),
         );
+        Self::ui_test_of(connection_id, generation, directory)
+    }
+
+    #[cfg(any(test, feature = "ui-test-support"))]
+    fn ui_test_of(connection_id: Uuid, generation: u64, directory: Directory) -> io::Result<Self> {
         let budget = splitty_transport::budget::ConnectionBudget::default();
         validate(&directory, &budget)?;
         let bytes = serde_json::to_vec(&directory).map_err(io::Error::other)?;

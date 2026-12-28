@@ -282,6 +282,7 @@ pub(crate) mod offline {
             &'a self,
             target: &'a SshTarget,
             _: &'a Prepared,
+            _: bool,
             _: &'a queue::Context,
         ) -> BoxFuture<'a, Result<Charged<Handshake>, HubError>> {
             unreachable(target)

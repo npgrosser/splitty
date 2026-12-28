@@ -25,6 +25,7 @@ mod keyboard;
 mod maximize;
 mod menu_style;
 mod minimize;
+mod own_daemon;
 mod palette;
 mod pane_command;
 mod picture;
@@ -1979,6 +1980,7 @@ impl Workspace {
             if window.is_window_active() {
                 this.user_acted();
                 crate::windows::Windows::activated(this.window_id, cx);
+                this.refresh_own_daemon(cx);
             }
             this.refresh_notification_watch(cx);
             if !window.is_window_active() && this.cancel_screen_drag() {
@@ -4268,9 +4270,8 @@ impl Workspace {
         }
         self.follow_agent_hosts(&window_model, cx);
         for route in window_model.routes() {
-            let origin = if route.terminal().source_token().source_id()
-                == window_model.local_source().source_id()
-            {
+            let source = route.terminal().source_token().source_id();
+            let origin = if window_model.is_on_this_computer(source) {
                 terminal::LinkOrigin::Local
             } else {
                 terminal::LinkOrigin::Remote
@@ -5583,9 +5584,8 @@ impl Workspace {
                             model
                                 .route_for_session(source, output.session_id)
                                 .map(|route| {
-                                    let origin = if route.terminal().source_token().source_id()
-                                        == model.local_source().source_id()
-                                    {
+                                    let source = route.terminal().source_token().source_id();
+                                    let origin = if model.is_on_this_computer(source) {
                                         terminal::LinkOrigin::Local
                                     } else {
                                         terminal::LinkOrigin::Remote
