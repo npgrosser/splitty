@@ -66,7 +66,7 @@ computer**: **3 background Screens**. A click lists them; open one, or all with
 **Open all … Screens**. There is no SSH and no login, and another computer that
 is still connected shows the same screens at the same time.
 
-- They form a group of their own, **Background Screens**, and follow the rules of a host's screens: detaching them or quitting the app leaves them running, and **Reconnect at start** in the group's panel brings them back with the app.
+- They form a group of their own, **Background**, and follow the rules of a host's screens: detaching them or quitting the app leaves them running, and **Reconnect at start** in the group's panel brings them back with the app.
 - Links and ports open directly, since they are ports of this computer. Nothing is forwarded.
 - The app only offers what a running daemon has. It starts none, for example after a restart of the computer.
 - On a Mac this is the daemon that SSH clients use, not one that you have started with `splitty daemon start`. On Windows it is the daemon in the app's WSL distribution.

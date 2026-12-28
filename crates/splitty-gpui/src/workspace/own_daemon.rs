@@ -8,6 +8,8 @@ use gpui_kit::base::Selectable as _;
 use splitty_client_core::hub::OWN_MACHINE;
 
 const ANCHOR: &str = "own-daemon";
+/// As the names of hosts below it.
+const TEXT: f32 = 12.5;
 
 impl Workspace {
     /// How many there are, while none of them is open here. Then their group
@@ -46,11 +48,21 @@ impl Workspace {
             cx,
         )
         .debug_selector(|| "drawer-own-daemon".into())
+        .accessibility_label(label.clone())
         .small()
         .w_full()
         .selected(self.drawer_popover_host() == Some(OWN_MACHINE))
-        .icon(Icon::new(IconName::PanelsTopLeft).size(chrome_rems(13.)))
-        .label(label)
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(chrome_rems(TEXT))
+                .child(Icon::new(IconName::PanelsTopLeft).size(chrome_rems(13.)))
+                .child(div().min_w_0().truncate().child(label)),
+        )
         .tooltip("Screens that keep running on this computer, for example from work over SSH")
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if this.lifecycle_token() == owner {
@@ -60,6 +72,7 @@ impl Workspace {
         let row = div()
             .relative()
             .mx(chrome_rems(drawer::CARD_INSET))
+            .mt_1()
             .child(self.anchor_probe(ANCHOR))
             .child(button);
         Some(row.into_any_element())

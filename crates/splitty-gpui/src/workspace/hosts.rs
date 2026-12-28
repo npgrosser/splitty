@@ -390,7 +390,7 @@ fn age(timestamp: u64, now: u64) -> String {
 /// too, and the own daemon has none that a user has chosen.
 pub(super) fn display(text: &str) -> String {
     if text == OWN_MACHINE {
-        return "Background Screens".into();
+        return "Background".into();
     }
     text.chars()
         .map(|ch| {
