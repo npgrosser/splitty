@@ -738,3 +738,5 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-27, maximize-and-minimize-groups MMG-4 (provisional, tbd). Groups put aside wait in one row under the layout. The alternative is to collapse a group in place, to a strip or its tab bar, without room to say who waits in a narrow column.
 
 - 2026-12-27, maximize-and-minimize-groups MMG-5 (provisional, tbd). The setting for the maximize button shows or hides the minimize button too. The alternative is a setting of its own.
+
+- 2026-12-28, output frames of the desktop app OFD-1 (provisional, tbd). A terminal in sight that nobody uses shows its output at common instants, 16 times a second; the one with the keyboard, or whose program answers the pointer, at once. The alternatives are every output at once, which costs a frame of the whole window for each update of each agent, and 8 times a second as for the signs of working programs, which halves the frames and makes logs that scroll beside the work look jerky.

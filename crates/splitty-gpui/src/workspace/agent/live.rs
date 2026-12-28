@@ -3,7 +3,7 @@
 //! needs more than a message.
 use super::prompt::{self, Prompt, Setup};
 use super::*;
-use crate::terminal::{pasted, Entered, Pasted};
+use crate::terminal::{pasted, Entered, Output, Pasted};
 use splitty_client_core::workspace::{BlockedKind, ProgramState, ProgramStatus};
 use worker::{Facts, Report, Shown};
 
@@ -119,7 +119,7 @@ pub(super) struct Live {
     /// The host leaves something open about its target. None in it once nobody
     /// waits for the answer any more.
     pub unclear: Option<Option<Task<()>>>,
-    _watch: Subscription,
+    _watch: [Subscription; 2],
 }
 
 impl Live {
@@ -187,13 +187,17 @@ impl Live {
         (title, status): Reported,
         cx: &mut Context<Panel>,
     ) -> Self {
-        let watch = cx.observe(&terminal, |panel, _, cx| {
+        let look = |panel: &mut Panel, cx: &mut Context<Panel>| {
             // A question that is over must not take another key.
             match panel.live.focused.get() {
                 true => panel.scan(cx),
                 false => panel.scan_soon(cx),
             }
-        });
+        };
+        let watch = [
+            cx.observe(&terminal, move |panel, _, cx| look(panel, cx)),
+            cx.subscribe(&terminal, move |panel, _, _: &Output, cx| look(panel, cx)),
+        ];
         // The host learns at once that this desktop reports, and what a quiet
         // terminal does not say again.
         facts.send_replace(Some(facts_of(title.as_deref(), status.as_ref())));

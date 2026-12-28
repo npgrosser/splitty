@@ -11,7 +11,7 @@ struct Fixture {
 }
 
 impl Render for Fixture {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -23,7 +23,12 @@ impl Render for Fixture {
                     .h(px(24.))
                     .child("Focusable control"),
             )
-            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.terminal.read(cx).surface()),
+            )
     }
 }
 

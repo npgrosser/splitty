@@ -1537,7 +1537,7 @@ impl Panel {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.live.terminal.clone()),
+                    .child(self.live.terminal.read(cx).part()),
             )
     }
 

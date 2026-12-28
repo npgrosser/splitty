@@ -1027,7 +1027,10 @@ impl Workspace {
         let bracketed = terminal.read(cx).bracketed_paste();
         match annotations::review_delivery(&review.text, form, bracketed) {
             ReviewDelivery::Paste(text) => {
-                terminal.update(cx, |terminal, _| terminal.paste_text(&text));
+                terminal.update(cx, |terminal, cx| {
+                    terminal.paste_text(&text);
+                    cx.notify();
+                });
                 self.viewer_review_sent(
                     key.clone(),
                     target,

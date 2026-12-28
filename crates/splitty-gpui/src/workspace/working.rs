@@ -3,18 +3,14 @@
 //! An agent can work for hours. A sign that moves with every frame would lay
 //! out and draw the whole window all that time, so these move in steps.
 use super::chrome_rems;
+use crate::terminal::surface::{since_start, until_next};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Bounds,
     ContentMask, Context, Div, Hsla, IntoElement, Path, PathBuilder, Pixels, Rems, ScrollHandle,
     SharedString, Task, Window,
 };
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 const STEP: Duration = Duration::from_millis(125);
 const SPOKES: usize = 8;
@@ -26,19 +22,11 @@ struct Clock {
     _tick: Task<()>,
 }
 
-fn since_start(now: Instant) -> Duration {
-    static START: OnceLock<Instant> = OnceLock::new();
-    now.saturating_duration_since(*START.get_or_init(|| now))
-}
-
 impl Clock {
     fn new(cx: &mut Context<Self>) -> Self {
         let _tick = cx.spawn(async move |this, cx| loop {
             let executor = cx.background_executor().clone();
-            let passed = since_start(executor.now()).as_nanos() % STEP.as_nanos();
-            let rest = STEP.as_nanos() - passed;
-            let rest = Duration::from_nanos(u64::try_from(rest).unwrap_or(1));
-            executor.timer(rest).await;
+            executor.timer(until_next(STEP, executor.now())).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
                 break;
             }

@@ -43,6 +43,8 @@ mod shell_profiles;
 #[cfg(test)]
 mod source_routing_tests;
 mod startup_page;
+#[cfg(all(test, feature = "ui-test-support"))]
+mod surface_tests;
 mod templates;
 mod terminal_menu;
 mod title;
@@ -7332,7 +7334,7 @@ impl Workspace {
                                     {
                                         panel.clone().into_any_element()
                                     } else {
-                                        view.terminal.clone().into_any_element()
+                                        view.terminal.read(cx).surface().into_any_element()
                                     }
                                 })
                                 .when(blank, |d| d.child(working::Wait(OPENING.into()))),
@@ -7786,6 +7788,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, feature = "ui-test-support"))]
+        surface_tests::note_frame();
         // The pointer took over: whatever Tab focused shows no ring any more.
         if !window.last_input_was_keyboard() {
             set_focus_visible(false, cx);

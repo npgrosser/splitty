@@ -6,6 +6,7 @@ mod links;
 mod scrollbar;
 mod search;
 mod snapshot;
+pub(crate) mod surface;
 pub(crate) use connection::Refused;
 pub(crate) use links::LinkOrigin;
 use splitty_client_core::external_links::WebUrl;
@@ -73,6 +74,11 @@ pub(crate) enum Entered {
 }
 
 impl EventEmitter<Entered> for Terminal {}
+
+/// The program has put something out, whether or not somebody sees it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Output;
+impl EventEmitter<Output> for Terminal {}
 
 pub(crate) enum Pasted {
     Text(String),
@@ -876,6 +882,9 @@ pub struct Terminal {
     /// its way. A second one would stop the agent.
     pub(crate) leaves_list: bool,
     command_error: Option<String>,
+    /// Somebody's input that the program has not put out anything after.
+    asked: bool,
+    surface: Entity<surface::Surface>,
     focus: FocusHandle,
     pane_bounds: Bounds<Pixels>,
     bounds: Bounds<Pixels>,
@@ -993,6 +1002,11 @@ impl Terminal {
             silent: false,
             leaves_list: false,
             command_error: None,
+            asked: false,
+            surface: {
+                let terminal = cx.entity();
+                cx.new(|cx| surface::Surface::new(&terminal, cx))
+            },
             focus: cx.focus_handle(),
             pane_bounds: Bounds::default(),
             bounds: Bounds::default(),
@@ -1196,6 +1210,14 @@ impl Terminal {
         (&self.face, self.metrics.font_size)
     }
 
+    /// As after an engine that could not be made.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(crate) fn ui_test_lose_engine(&mut self) {
+        self.engine = None;
+        self.geometry_ready = false;
+        self.resized_pixel_cell = None;
+    }
+
     /// What it shows, up to date or not.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(crate) fn ui_test_screen(&mut self) -> Option<crate::terminal_engine::Screen> {
@@ -1244,6 +1266,7 @@ impl Terminal {
                         this.hold_size_marker(cx);
                     }
                     this.report_size();
+                    cx.notify();
                 }
             });
         }));
@@ -1280,6 +1303,10 @@ impl Terminal {
     pub fn feed(&mut self, bytes: &[u8], replay: bool, cx: &mut Context<Self>) {
         self.start_over(cx);
         let answered = self.feed_replacement(bytes, replay, cx);
+        if self.bytes == 0 {
+            // Until then its pane says that it opens.
+            cx.notify();
+        }
         self.bytes += bytes.len();
         let started = Instant::now();
         let result = self
@@ -1308,7 +1335,10 @@ impl Terminal {
         }
         self.search_wake(cx);
         self.watch_held_frame(cx);
-        cx.notify();
+        cx.emit(Output);
+        let answers = std::mem::take(&mut self.asked);
+        self.surface
+            .update(cx, |surface, cx| surface.output(answers, cx));
     }
 
     /// What live output asks for: an answer to the program, or a text on the
@@ -1321,7 +1351,7 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         if let Some(reply) = self.output(result) {
-            self.send_bytes(reply);
+            self.reply(reply);
         }
         if let Some(text) = copied.filter(|_| self.clipboard_writes) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1538,7 +1568,7 @@ impl Terminal {
             self.geometry_ready = true;
         }
         if let Some(reply) = result.and_then(|result| self.output(result)) {
-            self.send_bytes(reply);
+            self.reply(reply);
         }
         self.content_revision += 1;
         self.search_wake(cx);
@@ -1565,6 +1595,7 @@ impl Terminal {
         }
         match (self.commands)(command) {
             Ok(()) if is_input => {
+                self.asked = true;
                 self.command_error = None;
                 true
             }
@@ -1589,6 +1620,13 @@ impl Terminal {
             generation: self.generation,
             bytes,
         })
+    }
+
+    /// What the terminal answers its program by itself. Nobody uses it for that.
+    fn reply(&mut self, bytes: Vec<u8>) {
+        let asked = self.asked;
+        self.send_bytes(bytes);
+        self.asked = asked;
     }
 
     fn output(&mut self, result: Result<Vec<u8>>) -> Option<Vec<u8>> {
@@ -2530,6 +2568,7 @@ impl Terminal {
         } else if let Err(reason) = self.link_origin.activate(&url, |url| cx.open_url(url)) {
             // The workspace paints command_error; status alone is only shown by the probe.
             self.reject_command(reason.into());
+            cx.notify();
         }
     }
 
@@ -2700,12 +2739,7 @@ impl Terminal {
     }
 
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = (
-            self.pane_bounds,
-            self.bounds,
-            self.metrics,
-            self.display_scale,
-        );
+        let previous = self.measured();
         self.pane_bounds = bounds;
         self.bounds = bounds;
         let font_id = window.text_system().resolve_font(&self.face);
@@ -2738,14 +2772,7 @@ impl Terminal {
         self.bounds = bounds;
         let scale = window.scale_factor();
         self.display_scale = scale;
-        if previous
-            != (
-                self.pane_bounds,
-                self.bounds,
-                self.metrics,
-                self.display_scale,
-            )
-        {
+        if previous != self.measured() {
             self.invalidate_presentation();
         }
         let was_ready = self.geometry_ready;
@@ -2834,6 +2861,26 @@ impl Terminal {
         if self.size_report_pending && self.size_report_hold.is_none() {
             self.report_size();
         }
+        // What lies on the grid was placed before this layout, and nothing can
+        // ask for a frame while one is drawn. One that never gets ready, for
+        // lack of an engine, has nothing to wait for.
+        let ready = self.geometry_ready && !was_ready;
+        if pane_changed || ready || previous != self.measured() {
+            let surface = self.surface.downgrade();
+            cx.defer(move |cx| {
+                let _ = surface.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+
+    /// What a layout can change.
+    fn measured(&self) -> (Bounds<Pixels>, Bounds<Pixels>, TerminalMetrics, f32) {
+        (
+            self.pane_bounds,
+            self.bounds,
+            self.metrics,
+            self.display_scale,
+        )
     }
 
     fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3701,7 +3748,8 @@ fn paint_cursor(
     Ok(())
 }
 
-impl Render for Terminal {
+impl Terminal {
+    /// What [`surface::Surface`] shows.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Whatever kept a replacement waiting ends with a new frame.
         self.settle_replacement(window, cx);
@@ -4067,7 +4115,7 @@ mod presentation_tests {
     }
 
     impl Render for Fixture {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().overflow_hidden().child(
                 if let Some(presentation) = &self.presentation {
                     div()
@@ -4079,7 +4127,9 @@ mod presentation_tests {
                         .child(presentation.clone())
                         .into_any_element()
                 } else {
-                    self.terminal.clone().into_any_element()
+                    // Tests change it and draw in one step, where no
+                    // change has been reported yet.
+                    self.terminal.read(cx).part().into_any_element()
                 },
             )
         }

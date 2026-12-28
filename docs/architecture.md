@@ -1127,7 +1127,15 @@ WSL-side success alone is not evidence of Windows endpoint reachability.
 The terminal view owns a thread-confined Ghostty VT engine behind an owned Rust
 wrapper; the wrapper contains the C interface and hands the view bounded render
 snapshots. Cached glyph shaping and change-driven GPUI notifications avoid
-reshaping unchanged cells and repainting an idle window. While a program has
+reshaping unchanged cells and repainting an idle window. A frame lays out and
+paints the whole window, and a window redraws with every entity that its last
+frame has read. A pane therefore embeds a view of its own per terminal
+(`terminal::surface`), and output tells only that view: output of a terminal
+that is out of sight or behind its chat costs no frame, and one without news
+keeps its pixels. The terminal in use shows its output at once, and a flood of it
+every 16 ms. The others show theirs at common instants every 62.5 ms, together
+with the signs of working programs, since several agents at work would otherwise
+cost a frame for each update of each of them. While a program has
 synchronized output set (DEC private mode 2026), a paint shows the snapshot from
 before the update began; the mode's reset, a resize, a reset, a local scroll or
 selection, or one second since the update began bring the terminal's state back

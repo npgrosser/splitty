@@ -701,7 +701,7 @@ impl Render for Probe {
                 .child(div().id("resync").cursor_pointer().px_2().child("Resync").on_click(cx.listener(|this, _, _, cx| this.send(Command::Resync, cx))))
                 .child(div().id("reconnect").cursor_pointer().px_2().child("Reattach").on_click(cx.listener(|this, _, _, cx| this.send(Command::Reconnect, cx)))))
             .child(div().flex().flex_1().min_h_0().gap_2().px_2()
-                .child(div().w(relative(0.55)).h_full().overflow_hidden().child(self.terminal.clone()))
+                .child(div().w(relative(0.55)).h_full().overflow_hidden().child(self.terminal.read(cx).part()))
                 .child(div().flex_1().h_full().min_w_0().p_3().bg(rgb(0x1b2430)).overflow_hidden().child(self.document.render())))
             .child(web_panel)
             .child(div().p_2().text_size(px(12.)).child(format!("{} · {} annotations · {} · {}", self.status, self.document.count(), self.document.status, self.terminal.read(cx).status)))
