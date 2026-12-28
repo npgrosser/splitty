@@ -6,11 +6,11 @@ Defines how the Splitty server runs and what outlives what: the embedded and dae
 ## Requirements
 
 ### Requirement: Desktop App Hosting On macOS And Linux
-On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. The runtime SHALL be hosted by a private helper. Private Screens and managed jobs SHALL end when the app quits. Retained Screens, and a desktop whose app is gone without having quit, follow screen-handoff. The app SHALL NOT automatically connect to, start, restart or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
+On macOS and Linux the desktop app SHALL always start an owned embedded local service without a UI TCP listener. The runtime SHALL be hosted by a private helper. Private Screens and managed jobs SHALL end when the app quits. Retained Screens, and a desktop whose app is gone without having quit, follow screen-handoff. The app SHALL NOT by itself start, restart, update or stop an independent local daemon, adopt its keepers or modify its discovery/workspace files. By itself it SHALL ask a running one for nothing but its list of Screens, which it offers (see `remote-hosts`, Daemon Of The Own Machine); it SHALL connect to that daemon for Screens only after the user has chosen them, or has chosen to have them back at start. Existing, incompatible, unreachable, stale or corrupt daemon discovery SHALL not change desktop startup. Persistent local access remains explicit through `splitty daemon start`.
 
 #### Scenario: Daemon available
 - **WHEN** a compatible local daemon is already running
-- **THEN** the app starts its own private embedded workspace and leaves the daemon and its sessions untouched
+- **THEN** the app starts its own private embedded workspace, offers the Screens of the daemon and leaves its sessions untouched
 
 #### Scenario: No daemon
 - **WHEN** there is no daemon and no kept session
@@ -18,11 +18,11 @@ On macOS and Linux the desktop app SHALL always start an owned embedded local se
 
 #### Scenario: Independent daemon cannot admit clients
 - **WHEN** a local daemon is incompatible or unreachable
-- **THEN** normal embedded desktop startup still works without connecting to or updating that daemon
+- **THEN** normal embedded desktop startup still works without waiting for or updating that daemon, whose Screens are not offered
 
 #### Scenario: Daemon does not issue a code
 - **WHEN** an independent local daemon runs
-- **THEN** the desktop app starts its own embedded service through its helper without requesting anything from the daemon or reading a credential file
+- **THEN** the desktop app starts its own embedded service through its helper without requesting a credential from the daemon or reading a credential file
 
 #### Scenario: Stale daemon file
 - **WHEN** local daemon discovery is stale or corrupt
@@ -37,7 +37,7 @@ On macOS and Linux the desktop app SHALL always start an owned embedded local se
 - **THEN** its private local sessions and jobs end, while the independent daemon and remote sessions keep running
 
 ### Requirement: Desktop App Hosting On Windows
-The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-handoff open` for ordinary startup. It SHALL need no localhost forwarding and discover no local daemon. On exit it SHALL say that it quits (see screen-handoff), close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
+The native Windows app SHALL run its local embedded backend in the selected supported WSL 2 distribution through inherited pipes using `desktop-handoff open` for ordinary startup. It SHALL need no localhost forwarding. A daemon in that distribution SHALL be treated like an independent local daemon on Linux (see Desktop App Hosting On macOS And Linux). On exit it SHALL say that it quits (see screen-handoff), close input, wait up to 3 seconds, then terminate only its owned bridge if needed, never the distribution. Without a usable WSL distribution it SHALL report that it needs one and start no backend.
 
 #### Scenario: App exit stops the backend
 - **WHEN** the Windows app quits
