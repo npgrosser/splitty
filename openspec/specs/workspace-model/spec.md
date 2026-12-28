@@ -607,7 +607,7 @@ The native client SHALL display canonical floating groups alongside the tiled la
 
 #### Scenario: Dock a floating group
 - **WHEN** the native Dock action is confirmed for a floating group
-- **THEN** all of its panes move to the first tiled slot without restarting their sessions, including when the tiled root is empty
+- **THEN** all of its panes move to the first tiled slot in sight without restarting their sessions, including when the tiled root is empty
 
 ### Requirement: Native Floating Focus and Visibility
 The native client's focus, tab cycling and visible-size reporting SHALL include floating groups. Maximizing any canonical slot SHALL show only that slot without changing the server layout; restoring SHALL reveal the other groups. Hidden groups SHALL retain terminal output without claiming a visible PTY size. Local stacking changes SHALL NOT mutate the workspace.
@@ -656,7 +656,7 @@ A `create_screen` op with `onlyIfEmpty: true` SHALL be applied only to a workspa
 - **THEN** a second screen is created as before
 
 ### Requirement: Native Tab Group Move
-In a native workspace window, dragging the empty area of a tiled tab group's tab bar SHALL drag the whole group; a press there without a drag SHALL do nothing. The group SHALL have a single tab's drop targets: beside another group or the whole layout, or into another group before a tab or last. The window SHALL send the result as one `arrange_panes` of the root layout it shows, keeping each group's tab order and shown tab, and nothing for a drop on the group itself or one that changes nothing.
+In a native workspace window, dragging the empty area of a tiled tab group's tab bar SHALL drag the whole group; a single click there SHALL do nothing (for a double click see Native Local Group Maximization in `client-connections`). A maximized group SHALL NOT be dragged. The group SHALL have a single tab's drop targets: beside another group or the whole layout, or into another group before a tab or last. The window SHALL send the result as one `arrange_panes` of the root layout it shows, with the groups put aside in their places, keeping each group's tab order and shown tab, and nothing for a drop on the group itself or one that changes nothing.
 
 #### Scenario: Group dropped into another group
 - **WHEN** the group `[p1, p2]` showing `p2` is dropped into the group `[p3]`
@@ -773,3 +773,25 @@ On `move_screen`, the server SHALL place the named existing ordered Screen immed
 #### Scenario: Placement does not navigate
 - **WHEN** an already correctly placed Screen is moved to the same position or names itself as the anchor
 - **THEN** the effective order and active Screen stay unchanged and no session effect occurs
+
+### Requirement: Native Minimized Groups
+A native window SHALL be able to put a tab group of a Screen aside, tiled or floating. The group SHALL leave the layout in sight, whose other groups take its room, and SHALL wait in a place that the window shows while it holds a group and none is maximized. This SHALL belong to the window: nothing of it is stored or sent to the server, whose layout keeps the group with its place, size and tabs. The programs of the group SHALL run on, and its terminals SHALL claim no visible size. Going to one of its tabs, from the place where it waits, the Drawer, a notification or a command, SHALL bring the group back to its place with that tab, a floating one before the others. The answer to an operation that was sent before SHALL NOT bring it back. Where a group waits, the window SHALL show that a program in it waits for the user, and SHALL go to that program's tab first.
+
+At least one group SHALL stay in sight, and one of the tiled groups where the layout has any: the last one SHALL NOT be put aside, and when it closes, the group put aside last SHALL come back. A group SHALL stay aside through a rearrangement that gives it a new ID, over the loss and return of the connection to its host, and when another window takes its Screen over. Resizing a split SHALL leave the shares of its groups put aside as they are, and docking a floating group SHALL use a tiled group in sight.
+
+#### Scenario: Group put aside and back
+- **WHEN** the layout holds the groups `[p1]`, `[p2, p3]` and `[p4]` side by side, the user minimizes the middle one and later chooses `p3` in the Drawer
+- **THEN** the window shows `p1` and `p4` over the whole width, and afterwards all three groups in their places and sizes with `p3` shown in the middle
+- **AND** no operation on the layout is sent, and no session is ended or replayed
+
+#### Scenario: Last group in sight closes
+- **WHEN** a Screen shows one group while two others are put aside, and the tabs of that group close
+- **THEN** the group that was put aside last is in sight again, and the other one still waits
+
+#### Scenario: Rearranged while a group is aside
+- **WHEN** a group is put aside and another one is moved with an `arrange_panes`, which gives every group a new ID
+- **THEN** the same group is still aside
+
+#### Scenario: Program in a group put aside waits
+- **WHEN** a program in a group put aside reports that it waits for the user, and the user clicks the group where it waits
+- **THEN** the window has shown that it waits, and the click shows that program's tab

@@ -308,7 +308,9 @@ A normal close of the experimental owned local application (its last window, or 
 - **AND** a failed send or closed update channel alone is not treated as cleanup completion
 
 ### Requirement: Native Local Group Maximization
-The native local workspace SHALL support maximizing and restoring a tab group as window-local state. Maximization SHALL preserve the authoritative layout, pane/session identities and tab selection. Only displayed terminals SHALL claim visibility and size; hidden terminals SHALL continue receiving output. Each Screen SHALL retain its own valid maximize choice while hidden.
+The native local workspace SHALL support maximizing and restoring a tab group, tiled or floating, as window-local state. Maximization SHALL preserve the authoritative layout, pane/session identities and tab selection. Only displayed terminals SHALL claim visibility and size, besides the tabs behind them (see Client Size Reports in `terminal-sessions`); hidden terminals SHALL continue receiving output. Each Screen SHALL retain its own valid maximize choice while hidden, over the loss and return of the connection to its host, and when another window takes it over. A group SHALL NOT be maximized where that would hide nothing, and the layout SHALL be restored once nothing is hidden any more.
+
+A double click on a tab, on the empty area of a tab bar or on the header of a floating group SHALL maximize the group; one on a tab SHALL select that tab too. While a group is maximized, a double click in its tab bar, `pane.maximize` and a visible control SHALL each restore the layout, and the window SHALL show when a program that it hides waits for the user. The clicks of a row SHALL count for what the first of them hit: where that was a button or another tab bar, they SHALL NOT make a double click, and a button that has come under the pointer since SHALL take none of them, but for the buttons that close the tabs of one bar one after the other.
 
 #### Scenario: Maximize and restore a running group
 - **WHEN** a client maximizes a local tab group and later restores it
@@ -332,6 +334,23 @@ The native local workspace SHALL support maximizing and restoring a tab group as
 - **WHEN** Screen or window close is requested while a group is maximized
 - **THEN** close assessment includes all affected sessions, including groups hidden by maximization
 - **AND** cancelling the decision preserves both sessions and the current viewport
+
+#### Scenario: Double click in a tab bar
+- **WHEN** a Screen holds the group `[p1, p2]` beside `[p3]` and the user double-clicks the tab of `p2`, then double-clicks in that tab bar again
+- **THEN** the window shows `[p1, p2]` alone with `p2` selected, and afterwards the whole layout
+- **AND** the server's layout changes in nothing but the selected tab of the group
+
+#### Scenario: Nothing to hide
+- **WHEN** a Screen holds one tiled group and the user double-clicks in its tab bar or presses the key of `pane.maximize`
+- **THEN** the window shows the Screen as before, without the sign of a maximized group
+
+#### Scenario: Button that comes under the pointer
+- **WHEN** the user double-clicks a tab, whose selection by the first click brings the button that closes it under the pointer
+- **THEN** the second click maximizes the group, and no tab closes
+
+#### Scenario: Tabs closed one after the other
+- **WHEN** the user closes a tab with its button and the second click of a fast pair hits the tab or the empty area that has moved under the pointer
+- **THEN** nothing is maximized
 
 ### Requirement: Native Terminal Application Pointer Input
 The native terminal SHALL honor application-requested mouse tracking and coordinate encoding for button presses, releases, motion and supported wheel reports. A gesture SHALL remain assigned to its original terminal. Without applicable mouse reporting, normal scrollback and alternate-screen cursor-key scrolling SHALL remain available.
