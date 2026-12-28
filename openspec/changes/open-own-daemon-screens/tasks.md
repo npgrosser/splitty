@@ -17,6 +17,6 @@
 ## 4. Completion
 
 - [x] 4.1 A real daemon beside the app's service (smoke: `tests/daemon_lifecycle.rs`; only the real binary finds the daemon by its record, is its bridge, and shows that no `ssh` is started)
-- [ ] 4.2 Guide, architecture document, open decisions with the change of NCT-10
+- [x] 4.2 Guide, architecture document, open decisions with the change of NCT-10
 - [ ] 4.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
 - [ ] 4.4 Final checks (AGENTS.md, Checks)

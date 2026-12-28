@@ -27,4 +27,4 @@ None.
 
 ## Architecture impact
 
-None expected: the parts and their relationships stay, since the own machine goes the way of a host.
+The parts stay, since the own machine goes the way of a host. The hub now asks the host commands whether a daemon of its machine has a record, and the terminal layer for the program of its own service (`architecture/server.c4`).
