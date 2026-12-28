@@ -510,6 +510,11 @@ Hardening candidates, not open holes.
 - **The search in a chat leaves out an answer that is still written** (found on 2026-12-25 in the review of
   `stream-agent-text`). The words are on the screen, and the search finds them once the message is recorded.
   Let `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` look through `Frame::writing` too.
+- **An answer that is still written loses its place when the chat changes its width** (found on 2026-12-28 in the
+  review of `open-files-from-chat`, seen in a view test; v0.7.15 does the same). Whoever reads further up in the
+  history keeps the passage, but `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` draws
+  `Frame::writing` without a row of its own, so `chat/reading.rs` cannot find it again. Give it a row, and check
+  that a drag still leaves out only what is far from sight.
 - **Text of a Codex answer can miss its first step** (found on 2026-12-25 in the review of
   `stream-agent-text`, with a stand-in for the service). `WsClient::exchange` in
   `vendor/agentctl/crates/libagentctl/src/backends/codex.rs` drops notifications that arrive before the answer

@@ -17,4 +17,5 @@
   - Confirmed and fixed, each with a test: a document that is shown again while its tab is minimized took the keyboard and the selection out of sight; a tab dropped on itself beside a minimized one changed the order for all windows; the wrong tab came back when the last group in sight closed.
   - Tabs of floating groups cannot be dragged, which is an older limit. The menu of the tab minimizes them.
   - Recheck: the last two are fixed. The first one left a case open, a document whose group is minimized too, and a second recheck found that fixed.
-- [ ] 3.2 Final checks (AGENTS.md, Checks)
+- [x] 3.2 Final checks (AGENTS.md, Checks)
+  - Format, Clippy over the workspace and with the view tests, the workspace's tests, 744 view tests, the architecture check, the main specs.
