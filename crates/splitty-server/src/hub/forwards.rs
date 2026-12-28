@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use splitty_remote::ssh::{SshTarget, TargetError};
+use splitty_remote::ssh::{SshTarget, TargetError, OWN_MACHINE};
 use splitty_remote::tunnel::{self, backoff, PortReservation};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
@@ -439,6 +439,9 @@ impl Forwards {
     /// Called only after successfully sending remote.ready. Claim scheduled
     /// work now; each task rechecks current consent inside its key's lane.
     pub fn restore(&self, target: &str) {
+        if target == OWN_MACHINE {
+            return;
+        }
         let keys: Vec<_> = {
             let mut state = lock(&self.shared.state);
             state

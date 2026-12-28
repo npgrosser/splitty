@@ -186,6 +186,7 @@ mod tests {
             let fixture = model.ui_test_remote_terminal_fixture(OWN_MACHINE);
             let (screen, terminal) = fixture.unwrap();
             assert!(model.is_on_this_computer(screen.source_id()));
+            assert_eq!(model.ssh_target(screen.source_id()), None);
             let mut commands = setup(window, &view, model, &["api", "web"]);
             assert!(window.debug_bounds(OFFER).is_none(), "its group has them");
             let link = "http://127.0.0.1:5173/a";

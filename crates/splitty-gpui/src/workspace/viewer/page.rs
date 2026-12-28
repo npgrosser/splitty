@@ -175,7 +175,7 @@ impl Workspace {
         let Some(screen) = model.screen_for(pane.pane_id()).map(str::to_owned) else {
             return;
         };
-        let host = model.target().map(str::to_owned);
+        let host = model.ssh_target().map(str::to_owned);
         self.allow_page(host.as_deref(), &address, cx);
         // What was typed before does not hold it back.
         self.presence.wrote();
@@ -252,10 +252,7 @@ impl Workspace {
         Some(Recorded {
             source: model.source_token(),
             screen: screen.to_owned(),
-            host: model
-                .target()
-                .filter(|target| *target != splitty_client_core::hub::OWN_MACHINE)
-                .map(str::to_owned),
+            host: model.ssh_target().map(str::to_owned),
             page: (viewer.revision, viewer.source.page_address()?.to_owned()),
         })
     }

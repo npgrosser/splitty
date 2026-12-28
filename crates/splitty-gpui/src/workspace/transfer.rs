@@ -387,7 +387,7 @@ impl Workspace {
     fn tab_menu_remote_target(&self, menu: &TabContextMenu) -> Option<&str> {
         self.model
             .as_ref()?
-            .source_target(menu.source.source_token().source_id())
+            .ssh_target(menu.source.source_token().source_id())
     }
 
     fn tab_menu_rows(&self, menu: &TabContextMenu) -> Vec<TabMenuRow> {

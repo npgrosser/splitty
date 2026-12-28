@@ -13,6 +13,11 @@ pub struct Directory {
     pub version: u32,
     pub order: Vec<String>,
     pub hosts: Vec<DirectoryHost>,
+    /// The daemon of the service's own machine, while it has Screens. It is no
+    /// SSH target, so it stands apart: a client that does not know it refuses
+    /// a list of hosts that has it.
+    #[serde(default, rename = "ownDaemon", skip_serializing_if = "Option::is_none")]
+    pub own_daemon: Option<DirectoryHost>,
 }
 
 impl Directory {
@@ -21,6 +26,7 @@ impl Directory {
             version: 1,
             order,
             hosts,
+            own_daemon: None,
         }
     }
 }

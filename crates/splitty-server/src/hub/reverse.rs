@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde::Deserialize;
 use splitty_remote::hosts;
-use splitty_remote::ssh::SshTarget;
+use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
 use splitty_remote::tunnel::{backoff, ReverseTunnelError};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
@@ -264,6 +264,9 @@ impl Reverses {
     /// enabled rules that are not active. Each task rechecks the rule in its
     /// lane.
     pub fn restore(&self, target: &str) {
+        if target == OWN_MACHINE {
+            return;
+        }
         let keys: Vec<_> = {
             let mut state = lock(&self.shared.state);
             state

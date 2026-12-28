@@ -6,7 +6,7 @@
 //!
 //! The service of a desktop learns from the writes which hosts are open. If the
 //! application is lost, it names them to the next one with the list.
-use super::valid_target;
+use super::{valid_target, OWN_MACHINE};
 use crate::api_stream::{decode, ApiStream};
 pub use splitty_core::native_api::remembered::RememberedScreen;
 use splitty_core::native_api::{
@@ -256,7 +256,7 @@ fn checked(
     if reply.uncertain {
         return Err(invalid());
     }
-    let document = decode::<Remembered>(client, reply)?;
+    let document = decode::<Remembered>(client, reply)?.map(|list| list.joined(OWN_MACHINE));
     if document.version != FORMAT
         || document.screens.len().max(document.lost_hosts.len()) > MAX_SCREENS
     {

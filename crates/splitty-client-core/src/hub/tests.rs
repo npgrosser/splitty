@@ -24,6 +24,28 @@ fn sample() -> Directory {
 }
 
 #[test]
+fn the_own_daemon_joins_the_hosts_and_an_invalid_one_takes_none_along() {
+    let budget = budget();
+    let mut own = DirectoryHost::new(OWN_MACHINE);
+    own.screens.push(DirectoryScreen::new("s1", None, 1));
+    let targets = |own: DirectoryHost| {
+        let mut directory = sample();
+        directory.own_daemon = Some(own);
+        let joined = with_own_daemon(directory, &budget);
+        assert_eq!(joined.own_daemon, None);
+        let hosts = joined.hosts.into_iter();
+        hosts.map(|host| host.target).collect::<Vec<_>>()
+    };
+    assert_eq!(targets(own.clone()), [OWN_MACHINE, "build.example"]);
+    own.screens[0].name = Some("x".repeat(201));
+    assert_eq!(targets(own), ["build.example"]);
+    assert_eq!(targets(DirectoryHost::new("vm1")), ["build.example"]);
+    // It is offered; what a user types is an SSH target.
+    assert!(HostManagementRequest::connect(OWN_MACHINE, None).is_err());
+    assert!(HostManagementRequest::connect("this-computer", None).is_ok());
+}
+
+#[test]
 fn validates_boundaries_without_a_twenty_host_cap() {
     let budget = budget();
     let mut directory = sample();

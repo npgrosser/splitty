@@ -386,11 +386,14 @@ fn age(timestamp: u64, now: u64) -> String {
     }
 }
 
+/// The name of the group with the Screens of this computer's daemon.
+pub(super) const OWN_DAEMON: &str = "Background";
+
 /// Text from elsewhere as the window shows it. The name of a host passes here
 /// too, and the own daemon has none that a user has chosen.
 pub(super) fn display(text: &str) -> String {
     if text == OWN_MACHINE {
-        return "Background".into();
+        return OWN_DAEMON.into();
     }
     text.chars()
         .map(|ch| {

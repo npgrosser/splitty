@@ -171,6 +171,9 @@ impl Workspace {
             return;
         };
         let host = model.source_target(source.source_id()).map(|target| {
+            if target == splitty_client_core::hub::OWN_MACHINE {
+                return super::hosts::OWN_DAEMON;
+            }
             owner
                 .and_then(|owner| self.hosts.accepted_alias(owner, target))
                 .unwrap_or(target)

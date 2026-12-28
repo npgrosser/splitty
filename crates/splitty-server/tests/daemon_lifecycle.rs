@@ -2464,7 +2464,7 @@ async fn the_desktop_opens_the_screens_of_the_own_daemon_without_ssh() {
         .env("SPLITTY_SOCK", sandbox.path("another.sock"));
     let protocol = splitty_core::protocol::PROTOCOL_VERSION;
     let owner = Owner::spawn(command.into(), protocol).await.unwrap();
-    let hosts = || async {
+    let own_daemon = || async {
         // The list keeps what it has seen for a moment.
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let mut stream = owner
@@ -2482,18 +2482,18 @@ async fn the_desktop_opens_the_screens_of_the_own_daemon_without_ssh() {
         let directory: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
         drop(reply);
         stream.finish().await.unwrap();
-        directory["hosts"].clone()
+        directory["ownDaemon"].clone()
     };
-    assert_eq!(hosts().await, serde_json::json!([]));
+    assert!(own_daemon().await.is_null());
     assert!(!sandbox.path("run/splitty/daemon.json").exists());
     let idle = sandbox.json(&["remote-handshake", "--json"]);
     assert_eq!(idle["daemon"]["running"], false, "the offer starts none");
 
     sandbox.start_daemon();
     let (screen, pane, _) = sandbox.shell();
-    let offered = hosts().await;
-    assert_eq!(offered[0]["target"], OWN_MACHINE, "{offered}");
-    assert_eq!(offered[0]["screens"][0]["id"], screen, "{offered}");
+    let offered = own_daemon().await;
+    assert_eq!(offered["target"], OWN_MACHINE, "{offered}");
+    assert_eq!(offered["screens"][0]["id"], screen, "{offered}");
 
     let open = owner.open_context(
         Some(SshTarget::own_machine()),

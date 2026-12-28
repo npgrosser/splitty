@@ -31,6 +31,38 @@ pub struct Remembered {
     /// lost. The stored list does not have them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost_hosts: Vec<String>,
+    /// The entries of the service's own machine in an answer, see
+    /// [`Self::set_apart`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_screens: Vec<RememberedScreen>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_was_lost: bool,
+}
+
+impl Remembered {
+    /// Take the entries of `own`, which is no SSH target, out of the lists. A
+    /// client that does not know it would refuse them as a whole.
+    pub fn set_apart(mut self, own: &str) -> Self {
+        let (own_screens, screens) = std::mem::take(&mut self.screens)
+            .into_iter()
+            .partition(|screen| screen.target == own);
+        (self.own_screens, self.screens) = (own_screens, screens);
+        let hosts = self.lost_hosts.len();
+        self.lost_hosts.retain(|host| host != own);
+        self.own_was_lost = self.lost_hosts.len() < hosts;
+        self
+    }
+
+    /// Undo [`Self::set_apart`].
+    pub fn joined(mut self, own: &str) -> Self {
+        let apart = std::mem::take(&mut self.own_screens);
+        let apart = apart.into_iter().filter(|screen| screen.target == own);
+        self.screens.extend(apart);
+        if std::mem::take(&mut self.own_was_lost) {
+            self.lost_hosts.push(own.to_owned());
+        }
+        self
+    }
 }
 
 impl Default for Remembered {
@@ -39,6 +71,8 @@ impl Default for Remembered {
             version: FORMAT,
             screens: Vec::new(),
             lost_hosts: Vec::new(),
+            own_screens: Vec::new(),
+            own_was_lost: false,
         }
     }
 }
@@ -152,6 +186,25 @@ mod tests {
                 .map(|name| name.chars().count()),
             Some(MAX_NAME)
         );
+    }
+
+    #[test]
+    fn the_own_machine_stands_apart_in_an_answer() {
+        let list = Remembered {
+            screens: ["vm1", "@own"]
+                .map(|target| RememberedScreen::new(target, "a", None))
+                .into(),
+            lost_hosts: vec!["vm1".into(), "@own".into()],
+            ..Remembered::default()
+        };
+        let answer = serde_json::to_value(list.clone().set_apart("@own")).unwrap();
+        assert_eq!(
+            answer,
+            json!({"version": FORMAT, "screens": [{"target":"vm1","screenId":"a"}], "lostHosts": ["vm1"],
+                "ownScreens": [{"target":"@own","screenId":"a"}], "ownWasLost": true})
+        );
+        let read: Remembered = serde_json::from_value(answer).unwrap();
+        assert_eq!(read.joined("@own"), list);
     }
 
     #[test]

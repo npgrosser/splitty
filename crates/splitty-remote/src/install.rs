@@ -29,9 +29,7 @@ pub const PAYLOAD_VARIABLE: &str = "SPLITTY_REMOTE_PAYLOAD";
 /// The kernels a host may run, as `uname -s` names them.
 pub const KERNELS: [&str; 2] = ["Linux", "Darwin"];
 
-/// The variable that gives the server a configuration directory of its own
-/// (the server's `SPLITTY_CONFIG_DIR`).
-pub const CONFIG_DIR_VARIABLE: &str = "SPLITTY_CONFIG_DIR";
+pub use crate::ssh::CONFIG_DIR_VARIABLE;
 
 /// The configuration directory of the server installed on a macOS host,
 /// below the host's home directory: apart from the desktop app's
@@ -416,18 +414,28 @@ pub enum Running {
     Keep,
     /// Install this client's server beside it.
     Install,
+    /// Use this client's server and install nothing: for the own machine
+    /// ([`prepare_own`]).
+    Ask,
 }
 
 /// The server for the own machine: the one its daemon runs from, as on a host,
-/// or this client's own `cli`. Nothing is installed.
+/// or this client's own `cli`. Only an update that the user has confirmed
+/// installs one, where clients that come over SSH find it later.
 pub async fn prepare_own<E: Executor>(
     executor: &E,
     version: &str,
     running: Running,
     cli: Option<&Path>,
+    payload_for: impl FnOnce(&str, &str) -> Result<Option<Payload>, InstallError>,
+    on_install: impl FnOnce(&Probe),
 ) -> Result<Prepared, InstallError> {
-    let mut prepared = prepare(executor, version, running, |_, _| Ok(None), |_| {}).await?;
-    if let (None, Some(cli)) = (&prepared.kept, cli.and_then(Path::to_str)) {
+    let payload_for = |kernel: &str, arch: &str| match running {
+        Running::Install => payload_for(kernel, arch),
+        Running::Keep | Running::Ask => Ok(None),
+    };
+    let mut prepared = prepare(executor, version, running, payload_for, on_install).await?;
+    if let (Server::Path, Some(cli)) = (&prepared.server, cli.and_then(Path::to_str)) {
         // The daemon of SSH clients has a directory of its own on macOS.
         let probe = &prepared.probe;
         let is_mac = probe.kernel == "Darwin";
@@ -437,7 +445,7 @@ pub async fn prepare_own<E: Executor>(
         };
     }
     // This client can replace an older daemon by its own server.
-    prepared.had_payload = cli.is_some();
+    prepared.had_payload |= cli.is_some();
     Ok(prepared)
 }
 
@@ -480,7 +488,7 @@ pub async fn prepare<E: Executor>(
     // The running daemon's own server, where it is another version's.
     let kept = match running {
         Running::Keep => probe.daemon.clone().filter(|running| running != version),
-        Running::Install => None,
+        Running::Install | Running::Ask => None,
     };
 
     let Some(payload) = payload_for(&probe.kernel, &probe.arch)? else {
@@ -1062,9 +1070,12 @@ mod tests {
         // On the own machine that is the same, and this client's own program
         // stands in for an install.
         let cli = Some(Path::new("/opt/splitty/splitty"));
-        let own = prepare_own(&host, "0.1.0", Running::Keep, cli).await;
+        let none = |_: &str, _: &str| -> Result<Option<Payload>, InstallError> {
+            panic!("nothing is installed for an offer")
+        };
+        let own = prepare_own(&host, "0.1.0", Running::Keep, cli, none, |_| {}).await;
         assert_eq!(own.expect("own daemon").server, kept.server);
-        let own = prepare_own(&host, "0.1.0", Running::Install, cli).await;
+        let own = prepare_own(&host, "0.1.0", Running::Ask, cli, none, |_| {}).await;
         let own = own.expect("own program");
         assert_eq!(own.server.display(), "/opt/splitty/splitty");
         assert!(own.had_payload && !own.uploaded && own.kept.is_none());
@@ -1082,6 +1093,10 @@ mod tests {
         .await
         .expect("installed");
         assert!(installed.uploaded && installed.kept.is_none());
+        // A confirmed update of the own daemon uses the same place.
+        let same = |_: &str, _: &str| Ok(Some(Payload::new(bytes.clone(), PayloadSource::Itself)));
+        let own = prepare_own(&host, "0.1.0", Running::Install, cli, same, |_| {}).await;
+        assert_eq!(own.expect("own update").server, installed.server);
         assert!(version_dir(home.path(), "0.1.0").join("splitty").exists());
 
         // Once this version is installed, it is the one that is used.
@@ -1171,7 +1186,10 @@ mod tests {
         let bin = fake_uname("Darwin", "arm64");
         host.bin = Some(bin.path().to_path_buf());
         let cli = Some(Path::new("/opt/splitty/splitty"));
-        let own = prepare_own(&host, "0.1.0", Running::Keep, cli).await;
+        let none = |_: &str, _: &str| -> Result<Option<Payload>, InstallError> {
+            panic!("nothing is installed for an offer")
+        };
+        let own = prepare_own(&host, "0.1.0", Running::Keep, cli, none, |_| {}).await;
         let config_dir = home.path().join(MACOS_CONFIG_DIR);
         assert_eq!(
             own.expect("own daemon").server,

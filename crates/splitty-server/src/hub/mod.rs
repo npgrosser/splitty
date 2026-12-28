@@ -54,7 +54,7 @@ use splitty_remote::handshake::{Handshake, RunningDaemon, Screen};
 use splitty_remote::hosts::{self, HostPreferences, KnownHost};
 pub use splitty_remote::hosts::{HostOrder, HostPreference, PreferenceError};
 use splitty_remote::install::{Prepared, Running, Server};
-use splitty_remote::ssh::{self, SshError, SshTarget};
+use splitty_remote::ssh::{self, SshError, SshTarget, OWN_MACHINE};
 use splitty_remote::tunnel::PortReservation;
 use splitty_remote::tunnel::{migration_offer, update_plan, UpdatePlan};
 use splitty_transport::{
@@ -468,10 +468,11 @@ impl Hub {
     pub fn remembered_screens(&self) -> Remembered {
         // By itself, since the note would stay locked for a whole expression.
         let lost_hosts = self.open_hosts().lost();
-        Remembered {
+        let remembered = Remembered {
             lost_hosts,
             ..remembered::read(&self.config_dir)
-        }
+        };
+        remembered.set_apart(OWN_MACHINE)
     }
 
     /// Replace the remembered remote screens with the list a client sent,
@@ -483,7 +484,7 @@ impl Hub {
         let remembered = remembered::check(document)?;
         let _writing = hosts::lock(&self.config_dir)?;
         remembered::write(&self.config_dir, &remembered)?;
-        Ok(remembered)
+        Ok(remembered.set_apart(OWN_MACHINE))
     }
 
     /// Replace the remembered Screens of one host with those a client sent,
@@ -501,7 +502,7 @@ impl Hub {
         remembered::replace_host(&mut stored, &host);
         remembered::write(&self.config_dir, &stored)?;
         stored.lost_hosts = self.open_hosts().lost();
-        Ok(stored)
+        Ok(stored.set_apart(OWN_MACHINE))
     }
 
     /// The last observed host directories.
@@ -688,6 +689,47 @@ impl Hub {
         reached
     }
 
+    /// The server of a host, and what it says about the daemon there.
+    async fn discover(
+        &self,
+        target: &SshTarget,
+        running: Running,
+        on_install: &(dyn Fn() -> Box<dyn FnOnce(&str) + Send> + Send + Sync),
+        asking: &(dyn Fn() -> Result<(), HubError> + Send + Sync),
+        context: &splitty_transport::queue::Context,
+    ) -> Result<(Prepared, Charged<Handshake>), HubError> {
+        let own = target.is_own_machine();
+        let mut prepared = self
+            .connector
+            .prepare(target, running, on_install(), context)
+            .await?;
+        asking()?;
+        // The daemon of the own machine is offered while it runs. One that has
+        // ended since has nothing to show.
+        let first = self
+            .connector
+            .handshake(target, &prepared, !own, context)
+            .await;
+        // A kept server that cannot answer (an older one may not know this
+        // handshake), or whose daemon this client cannot use as it is, gives
+        // way to this client's own, which decides what is offered.
+        let handshake = match first {
+            Ok(answer) if prepared.kept.is_none() || usable(target.name(), &answer) => answer,
+            Err(error) if prepared.kept.is_none() => return Err(error),
+            _ => {
+                let running = if own { Running::Ask } else { Running::Install };
+                prepared = self
+                    .connector
+                    .prepare(target, running, on_install(), context)
+                    .await?;
+                self.connector
+                    .handshake(target, &prepared, !own, context)
+                    .await?
+            }
+        };
+        Ok((prepared, handshake))
+    }
+
     async fn reach_authenticated(
         &self,
         target: SshTarget,
@@ -763,38 +805,15 @@ impl Hub {
         } else {
             Running::Keep
         };
-        let mut prepared = self
-            .connector
-            .prepare(&target, server, on_install(), context)
-            .await?;
-
-        report(
-            Step::Daemon,
-            format_args!("Asking {host} for its Splitty daemon..."),
-        )?;
-        // The daemon of the own machine is offered while it runs. One that has
-        // ended since has nothing to show.
-        let ensure_daemon = !target.is_own_machine();
-        let first = self
-            .connector
-            .handshake(&target, &prepared, ensure_daemon, context)
-            .await;
-        // A kept server that cannot answer (an older one may not know this
-        // handshake), or whose daemon this client cannot use as it is, gives
-        // way to this client's own, which decides what is offered.
-        let handshake = match first {
-            Ok(handshake) if prepared.kept.is_none() || usable(&host, &handshake) => handshake,
-            Err(error) if prepared.kept.is_none() => return Err(error),
-            _ => {
-                prepared = self
-                    .connector
-                    .prepare(&target, Running::Install, on_install(), context)
-                    .await?;
-                self.connector
-                    .handshake(&target, &prepared, ensure_daemon, context)
-                    .await?
-            }
+        let asking = || {
+            report(
+                Step::Daemon,
+                format_args!("Asking {host} for its Splitty daemon..."),
+            )
         };
+        let (prepared, handshake) = self
+            .discover(&target, server, &on_install, &asking, context)
+            .await?;
         let (mut handshake, reservation) = handshake.into_parts();
         let mut metadata = Some(reservation);
         let result = async {

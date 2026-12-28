@@ -2375,6 +2375,10 @@ interface RememberedScreens {
    * answers to GET and to PUT /api/remote/screens/host, absent when empty and
    * not in the file. */
   lostHosts?: string[];
+  /** The same for the daemon of the service's own machine (see
+   * HubDirectory.ownDaemon), which stands apart in the answers only. */
+  ownScreens?: RememberedScreen[];
+  ownWasLost?: boolean;
 }
 
 interface RememberedScreen {
@@ -3172,6 +3176,11 @@ interface HubDirectory {
   hosts: { target: string; alias?: string; source?: "recent" | "ssh-config";
     lastConnected?: number; lastSeen?: number;
     screens: { id: string; name?: string; panes: number }[] }[];
+  /** The daemon of the service's own machine, while one runs that this version
+   * can use and that has Screens. Only the service of a desktop asks for it.
+   * Its target is reserved ("@this-computer"), is no SSH target and is reached
+   * without SSH. It stands apart since older clients refuse it among `hosts`. */
+  ownDaemon?: HubDirectory["hosts"][number];
 }
 /** Sent only on the local service connection; no application frames are
  * injected into a host relay after remote.ready. Refresh passive reads. */

@@ -300,7 +300,7 @@ impl Workspace {
             .model
             .as_ref()
             .filter(|_| remote)
-            .and_then(|model| model.source_target(target.route.source_token().source_id()))
+            .and_then(|model| model.ssh_target(target.route.source_token().source_id()))
             .map(str::to_owned);
         let ssh = remote_target
             .as_deref()
@@ -543,8 +543,8 @@ impl Workspace {
             .model
             .as_ref()
             .filter(|_| remote)
-            .and_then(|model| model.source_target(target.route.source_token().source_id()));
-        let editors: &[EditorChoice] = if remote {
+            .and_then(|model| model.ssh_target(target.route.source_token().source_id()));
+        let editors: &[EditorChoice] = if remote_target.is_some() {
             &[EditorChoice::VsCode, EditorChoice::Zed, EditorChoice::Sftp]
         } else {
             &[EditorChoice::VsCode, EditorChoice::Zed]
@@ -935,9 +935,7 @@ impl Workspace {
                     self.model
                         .as_ref()
                         .filter(|_| self.is_remote_selected())
-                        .and_then(|model| {
-                            model.source_target(target.route.source_token().source_id())
-                        })
+                        .and_then(|model| model.ssh_target(target.route.source_token().source_id()))
                         .zip(cwd)
                         .and_then(|(host, cwd)| transfer::ssh_path(host, &cwd))
                 };
@@ -1019,12 +1017,13 @@ impl Workspace {
             return;
         };
         let remote = self.is_remote_selected();
-        let remote_target =
-            self.model.as_ref().filter(|_| remote).and_then(|model| {
-                model.source_target(menu.target.route.source_token().source_id())
-            });
+        let remote_target = self
+            .model
+            .as_ref()
+            .filter(|_| remote)
+            .and_then(|model| model.ssh_target(menu.target.route.source_token().source_id()));
         match transfer::editor_uri(choice, remote_target, &cwd, PathKind::Folder) {
-            Ok(uri) => Self::open_editor(choice, &uri, &cwd, remote, cx),
+            Ok(uri) => Self::open_editor(choice, &uri, &cwd, remote_target.is_some(), cx),
             Err(reason) => {
                 self.status = format!("Cannot open folder in {}: {reason}", choice.label())
             }

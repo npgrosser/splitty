@@ -361,7 +361,7 @@ impl Workspace {
             .model
             .as_ref()
             .filter(|model| source.source_id() != model.local_source().source_id())
-            .and_then(|model| model.source_target(source.source_id()))
+            .and_then(|model| model.ssh_target(source.source_id()))
             .map(str::to_owned);
         let connection = target
             .as_ref()

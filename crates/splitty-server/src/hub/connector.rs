@@ -39,7 +39,15 @@ impl Connector for SshConnector {
             if target.is_own_machine() {
                 let cli = splitty_core::pty::cli_path::current_cli_dir();
                 let cli = cli.map(|dir| dir.join("splitty"));
-                return Ok(install::prepare_own(&ssh, VERSION, running, cli.as_deref()).await?);
+                return Ok(install::prepare_own(
+                    &ssh,
+                    VERSION,
+                    running,
+                    cli.as_deref(),
+                    install::payload_for,
+                    |probe| on_install(&probe.arch),
+                )
+                .await?);
             }
             let prepared =
                 install::prepare(&ssh, VERSION, running, install::payload_for, |probe| {

@@ -208,10 +208,12 @@ impl Hub {
         )?;
         crate::native::relay::forward(&client.sender, &first.frame)?;
         drop(first);
-        if let Err(error) = hosts::record_recent_if_visible(&self.config_dir, &target) {
-            tracing::warn!(%error, "could not remember the connected host");
+        if !target.is_own_machine() {
+            if let Err(error) = hosts::record_recent_if_visible(&self.config_dir, &target) {
+                tracing::warn!(%error, "could not remember the connected host");
+            }
+            self.observe_handshake(target.as_str(), &screens);
         }
-        self.observe_handshake(target.as_str(), &screens);
         self.forwards.restore(target.as_str());
         self.reverses.restore(target.as_str());
         let mut ports = self.auto_forwards.watch(target.as_str());

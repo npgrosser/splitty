@@ -50,6 +50,10 @@ impl HostManagementRequest {
     }
     fn new(target: &str, alias: Option<&str>, action: HostManagementAction) -> io::Result<Self> {
         let target = SshTarget::parse(target).map_err(io::Error::other)?;
+        // It is offered and never typed.
+        if target.is_own_machine() && action == HostManagementAction::Connect {
+            return Err(io::Error::other("This is not an SSH target"));
+        }
         if let Some(alias) = alias {
             if alias.chars().any(char::is_control) || alias.trim().chars().count() > 200 {
                 return Err(io::Error::new(

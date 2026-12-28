@@ -48,6 +48,10 @@ pub const MAX_TARGET_BYTES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget(String);
 
+/// The variable that gives the server a configuration directory of its own
+/// (the server's `SPLITTY_CONFIG_DIR`).
+pub const CONFIG_DIR_VARIABLE: &str = "SPLITTY_CONFIG_DIR";
+
 /// The machine of the service itself, whose commands need no `ssh`. No SSH
 /// destination has an empty user, so neither a name nor an alias is the same,
 /// and a version that does not know it refuses it.
@@ -541,7 +545,10 @@ impl Ssh {
     pub(crate) fn run_line(&self, line: &CommandLine) -> Command {
         if self.target.is_own_machine() {
             let mut command = Command::new("/bin/sh");
-            command.arg("-c").arg(line.as_str()).kill_on_drop(true);
+            // The program takes the place of the shell, so that who gives up
+            // on it ends it and not only the shell.
+            let line = format!("exec {}", line.as_str());
+            command.arg("-c").arg(line).kill_on_drop(true);
             // As in a login over SSH: nothing names the service or the pane
             // that this process belongs to.
             for (name, _) in std::env::vars_os() {
@@ -583,7 +590,7 @@ impl Ssh {
 /// Whether a variable tells a program in which service, screen or pane it runs.
 /// The configuration directory is a choice of the user, and the daemon has it too.
 fn names_a_service(variable: &str) -> bool {
-    variable.starts_with("SPLITTY_") && variable != crate::install::CONFIG_DIR_VARIABLE
+    variable.starts_with("SPLITTY_") && variable != CONFIG_DIR_VARIABLE
 }
 
 fn configure_askpass(command: &mut Command, options: &mut [String], program: &Path) {
@@ -1565,6 +1572,25 @@ mod tests {
         let output = ssh.run(&line, Some(b"input".to_vec())).await.unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"it's $HOME|input");
+        // Giving up on a command ends it, not only a shell around it.
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let line = CommandLine::new("sh")
+            .word("-c")
+            .value(r#"echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 600"#)
+            .word("name")
+            .value(pid.to_str().unwrap());
+        let given_up = tokio::time::timeout(Duration::from_secs(2), ssh.run(&line, None)).await;
+        assert!(given_up.is_err());
+        let pid = std::fs::read_to_string(pid).unwrap();
+        let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
+        for _ in 0..100 {
+            if nix::sys::signal::kill(pid, None).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(nix::sys::signal::kill(pid, None).is_err(), "still runs");
         for ours in ["SPLITTY_SOCK", "SPLITTY_PANE_ID", "SPLITTY_ASKPASS_TOKEN"] {
             assert!(names_a_service(ours));
         }

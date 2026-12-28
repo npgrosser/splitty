@@ -453,12 +453,31 @@ async fn read(
         ));
     }
     let directory = decode::<Directory>(client, &reply)?;
-    validate(&directory, &client.sender().context().budget)?;
+    let budget = &client.sender().context().budget;
+    validate(&directory, budget)?;
+    let directory = directory.map(|directory| with_own_daemon(directory, budget));
     Ok(HostDirectorySnapshot {
         connection_id: owner,
         generation,
         directory,
     })
+}
+
+/// The daemon of this computer is the first of the hosts from here on. One that
+/// is not valid is left out and takes no host along.
+fn with_own_daemon(
+    mut directory: Directory,
+    budget: &splitty_transport::budget::ConnectionBudget,
+) -> Directory {
+    let own = directory.own_daemon.take();
+    if let Some(own) = own.filter(|own| own.target == OWN_MACHINE) {
+        let alone = Directory::new(Vec::new(), vec![own]);
+        if validate(&alone, budget).is_ok() {
+            directory.hosts.retain(|host| host.target != OWN_MACHINE);
+            directory.hosts.splice(0..0, alone.hosts);
+        }
+    }
+    directory
 }
 
 fn validate(

@@ -338,6 +338,11 @@ impl WindowWorkspace {
     pub fn is_on_this_computer(&self, id: SourceId) -> bool {
         id == self.local.source_id() || self.source_target(id) == Some(OWN_MACHINE)
     }
+    /// How SSH reaches the machine of a Screen, if it is another one.
+    pub fn ssh_target(&self, id: SourceId) -> Option<&str> {
+        self.source_target(id)
+            .filter(|target| *target != OWN_MACHINE)
+    }
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)
     }

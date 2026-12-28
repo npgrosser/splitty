@@ -24,8 +24,7 @@ impl Hub {
     /// Reads metadata only; neither discovery nor saved rules initiate SSH.
     pub fn directory(&self) -> Directory {
         let preferences = self.host_preferences();
-        // The own machine is there only while its daemon is
-        // ([`Hub::current_directory`]).
+        // The own machine is no host ([`Hub::current_directory`]).
         let hidden: HashSet<_> = preferences
             .hosts
             .iter()
@@ -83,7 +82,8 @@ impl Hub {
                 host.screens = saved.screens.iter().map(screen_response).collect();
             }
         }
-        let order = self.host_order().order;
+        let mut order = self.host_order().order;
+        order.retain(|target| target != OWN_MACHINE);
         hosts.sort_by_key(|h| {
             order
                 .iter()

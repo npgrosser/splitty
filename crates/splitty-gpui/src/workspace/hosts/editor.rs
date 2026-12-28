@@ -2,7 +2,7 @@
 use super::*;
 use gpui_kit::component::input::{Input as KitInput, InputGroup};
 use gpui_kit::component::{dialog::DialogFooter, WindowExt as _};
-use splitty_client_core::hub::HostManagementRequest;
+use splitty_client_core::hub::{HostManagementRequest, OWN_MACHINE};
 use std::cell::Cell;
 
 #[derive(Clone)]
@@ -20,6 +20,7 @@ fn connect_options(
     let mut rows: Vec<_> = snapshot
         .into_iter()
         .flat_map(|snapshot| &snapshot.directory().hosts)
+        .filter(|host| host.target != OWN_MACHINE)
         .filter(|host| {
             needle.is_empty()
                 || host.target.to_lowercase().contains(&needle)
@@ -860,6 +861,17 @@ mod tests {
             alias.origin.y + alias.size.height + px(48.) <= surface.origin.y + surface.size.height,
             "alias input must fit above the dialog footer: alias={alias:?}, surface={surface:?}"
         );
+    }
+
+    #[test]
+    fn a_typed_name_never_finds_the_own_daemon() {
+        let seen = HostDirectorySnapshot::ui_test_own_daemon_fixture(uuid::Uuid::new_v4(), &["a"]);
+        let options = super::connect_options(Some(&seen), "this-computer");
+        let targets: Vec<_> = options
+            .iter()
+            .map(|option| option.target.as_str())
+            .collect();
+        assert_eq!(targets, ["this-computer"], "an SSH host of that name");
     }
 
     #[test]

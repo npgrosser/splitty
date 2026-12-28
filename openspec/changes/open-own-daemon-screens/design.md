@@ -19,6 +19,10 @@ Non-goals: the app does not move its own Screens into the daemon (that is `scree
 
 ## Risks / Trade-offs
 
+- A client of an older version can be connected to a newer service: a desktop that was left with kept Screens. It refuses a list of hosts with a target that it does not know, as a whole. So the own daemon has a field of its own in the answers (`ownDaemon`, `ownScreens`, `ownWasLost`), and is not in the stored order, among the recent hosts or in the catalog.
+- The daemon names its Screens freely. The service cuts them to the limits of the directory, and the client leaves out an own daemon that is not valid instead of refusing the hosts with it.
+- An update of the own daemon, which the user confirms, installs the server as on a host. The daemon then runs from where a client that comes over SSH looks for it, and not from the program of the app.
+- A typed target is one for SSH. The reserved one is refused there, so a host named `this-computer` cannot be mistaken for it.
 - A Screen that this app has handed to the daemon stays in the app's helper. The daemon only leads clients there and does not list it among its own Screens, so it is not offered a second time.
 - "Reconnect at start" stores the reserved target in the settings. Only hosts in the directory are connected at start, so nothing fails while no daemon runs, and an older version passes over the entry.
 - The environment of the app is not that of a login over SSH. A command for the own machine must not inherit what names another service, such as `SPLITTY_SOCK`, and has to find the same configuration directory as the daemon.
