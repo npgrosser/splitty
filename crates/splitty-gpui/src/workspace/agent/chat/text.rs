@@ -364,6 +364,10 @@ impl Panel {
         cx.notify();
     }
 
+    pub(in crate::workspace) fn fixture_at_end(&self) -> bool {
+        at_chat_end(&self.scroll)
+    }
+
     pub(in crate::workspace) fn fixture_scroll(&self) -> Point<Pixels> {
         self.scroll.offset()
     }

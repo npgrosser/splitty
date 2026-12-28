@@ -669,6 +669,12 @@ pub(super) struct Panel {
     /// Height below the header in the last frame. A terminal alone in the
     /// pane has as much.
     room: Rc<Cell<Pixels>>,
+    /// The width in the last frame and when it changed.
+    width: Rc<Cell<(Pixels, Option<Instant>)>>,
+    /// The last frame has left out messages far from sight.
+    partial: Cell<bool>,
+    /// Waits for the pane to keep its size, to lay all of them out again.
+    settles: Option<gpui::Task<()>>,
     /// The running step in the history. Its sign turns, which must not lay
     /// out the history again.
     running: crate::workspace::working::Place,
@@ -838,6 +844,9 @@ impl Panel {
             live,
             refocus: true,
             room: Rc::default(),
+            width: Rc::default(),
+            partial: Cell::default(),
+            settles: None,
             running: Default::default(),
             seen: false,
             goal_open: false,

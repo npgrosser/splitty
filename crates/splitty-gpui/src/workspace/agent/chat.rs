@@ -1091,8 +1091,10 @@ impl Panel {
         let slots = tool_slots(&self.frame, &times);
         let mut previous = None;
         // A drag redraws the window with every move of the mouse and passes
-        // over all caches. What is out of sight only has to keep its place.
-        let still = !filtered && cx.has_active_drag();
+        // over all caches, and a pane that changes its width wraps all text
+        // anew. What is out of sight only has to keep its place.
+        let still = !filtered && self.moves(cx);
+        self.partial.set(false);
         let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
@@ -1123,6 +1125,7 @@ impl Panel {
                 steps.clear();
                 viewed.clear();
                 list = list.child(div().flex_none().h(height));
+                self.partial.set(true);
                 continue;
             }
             let mut item = column();
@@ -1185,7 +1188,8 @@ impl Panel {
         if !filtered {
             self.rows.replace(shown);
         }
-        if still {
+        // Those left out are still there to leaf through.
+        if self.partial.get() {
             self.shown_pictures.replace(shown_before);
         }
         text::History {
@@ -2200,12 +2204,52 @@ impl Part {
     }
 }
 
+/// How long a pane keeps its width before it counts as settled.
+const SETTLED: Duration = Duration::from_millis(150);
+
+impl Panel {
+    /// Whether the next frames follow at once and each lays out the history:
+    /// something is dragged, or the pane changes its width.
+    fn moves(&self, cx: &App) -> bool {
+        let changed = self.width.get().1;
+        let now = cx.background_executor().now();
+        cx.has_active_drag()
+            || changed.is_some_and(|at| now.duration_since(at) < SETTLED)
+            || (self.owner.upgrade()).is_some_and(|owner| owner.read(cx).resizes_panes())
+    }
+
+    /// Lay out what the frames have left out, once nothing moves any more.
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if self.settles.is_some() {
+            return;
+        }
+        self.settles = Some(cx.spawn(async move |panel, cx| loop {
+            cx.background_executor().timer(SETTLED).await;
+            let goes_on = panel.update(cx, |panel, cx| {
+                let moves = panel.moves(cx);
+                if !moves {
+                    panel.settles = None;
+                    cx.notify();
+                }
+                moves
+            });
+            if !goes_on.unwrap_or(false) {
+                break;
+            }
+        }));
+    }
+}
+
 impl Render for Part {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content;
         let shown = self.panel.update(cx, |panel, cx| {
             let session = panel.session()?.into_owned();
-            content(panel, &session, cx)
+            let content = content(panel, &session, cx);
+            if panel.partial.get() {
+                panel.catch_up(cx);
+            }
+            content
         });
         column().size_full().children(shown.ok().flatten())
     }
@@ -2222,6 +2266,7 @@ impl Render for Panel {
         let scroll = self.scroll.clone();
         let was_at_end = at_chat_end(&scroll);
         let room = self.room.clone();
+        let width = self.width.clone();
         let viewport = scroll.bounds().size;
         let following = was_at_end && session.is_some() && !self.prompts && !self.searching;
         let covered = (!self.shows_terminal()).then(|| self.live.terminal.clone());
@@ -2238,6 +2283,12 @@ impl Render for Panel {
                     pane.origin.y += header.size.height;
                     pane.size.height = height;
                     terminal.update(cx, |terminal, cx| terminal.cover(pane, window, cx));
+                }
+                let (before, _) = width.get();
+                if before != view.size.width {
+                    let now = cx.background_executor().now();
+                    let is_new = before == Pixels::ZERO;
+                    width.set((view.size.width, (!is_new).then_some(now)));
                 }
                 let narrow = narrow(header.size.width, window);
                 // Jumps, content changes and resizes clamp the scroll position

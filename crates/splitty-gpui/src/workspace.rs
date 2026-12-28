@@ -1503,6 +1503,8 @@ pub struct Workspace {
     drawer_visible: bool,
     drawer_authoritative_pinned: bool,
     drawer_width: i32,
+    /// The room of the pinned Drawer changes with each frame.
+    drawer_moves: bool,
     drawer_edge_reveal: bool,
     drawer_overlay_open: bool,
     /// The overlay Drawer was opened by a keyboard command and closes when
@@ -2137,6 +2139,7 @@ impl Workspace {
             drawer_visible: true,
             drawer_authoritative_pinned: true,
             drawer_width: 200,
+            drawer_moves: false,
             drawer_edge_reveal: true,
             drawer_overlay_open: false,
             drawer_keyboard_reveal: false,
@@ -6544,6 +6547,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether a divider is held or the Drawer makes or takes room.
+    fn resizes_panes(&self) -> bool {
+        self.drag.is_some() || self.drawer_moves
+    }
+
     fn begin_resize(
         &mut self,
         source: SourceToken,
@@ -7884,6 +7892,8 @@ impl Render for Workspace {
             window,
             cx,
         );
+        let room = i32::from(self.drawer_visible) * self.drawer_width;
+        self.drawer_moves = reserved_width != room as f32;
         let template_overlay = self.template_overlay(window, cx);
         let max_panel_width = (f32::from(window.viewport_size().width)
             / self.appearance.zoom.window_scale()

@@ -5476,7 +5476,11 @@ fn a_drag_lays_out_only_the_messages_in_sight() {
             });
             start.elapsed()
         };
+        // The pane has kept its width for a while.
         for _ in 0..3 {
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(300));
             draw(window);
         }
         let place = |window: &mut VisualTestContext| {
@@ -5504,6 +5508,78 @@ fn a_drag_lays_out_only_the_messages_in_sight() {
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-body-m0").is_some());
         assert_eq!(place(window), before, "nothing jumps");
+    });
+}
+
+/// A new width wraps every text anew, with each move of a divider.
+#[test]
+fn a_chat_that_changes_its_width_lays_out_only_the_messages_in_sight() {
+    use gpui_kit::{point, px, Modifiers, MouseButton};
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let group = |id: &str, pane: &str| serde_json::json!({"type":"slot","id":id,"paneIds":[pane],"activePaneId":pane});
+        let root = serde_json::json!({"type":"split","id":"split","axis":"horizontal",
+            "sizes":[0.5,0.5],"children":[group("left", "p0"), group("right", "p1")]});
+        let mut model = model(root, no_floats(), &["p0", "p1"], "p0");
+        let owner = model.lifecycle_token();
+        model
+            .source_mut(owner.source_id())
+            .unwrap()
+            .observe_attached(owner.connection_id(), "s0");
+        window.simulate_resize(size(px(1400.), px(700.)));
+        let mut receiver = setup(window, &view, model);
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let text = "Some **text** that is long enough to be wrapped in a pane.\n\n".repeat(6);
+        window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_long(&text, cx)));
+        let wait = |window: &mut VisualTestContext, millis: u64| {
+            window
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(millis));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let whole = |window: &mut VisualTestContext| window.debug_bounds("agent-body-m0").is_some();
+        let width = |window: &mut VisualTestContext| {
+            window.debug_bounds("agent-body-m99").unwrap().size.width
+        };
+        wait(window, 1000);
+        wait(window, 1000);
+        assert!(whole(window));
+        let before = width(window);
+
+        let bounds = window.update(|_, cx| {
+            let workspace = view.read(cx);
+            workspace.slot_bounds[&workspace.current_layout_key("left").unwrap()]
+        });
+        let divider = point(bounds.right() + px(1.), bounds.center().y);
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        window.simulate_mouse_down(divider, left, none);
+        for x in [-60., -120., -180.] {
+            window.simulate_mouse_move(divider + point(px(x), px(0.)), left, none);
+            wait(window, 0);
+            assert!(!whole(window), "{x}");
+        }
+        assert!(width(window) < before - px(100.));
+        // Held still, it is a drag all the same.
+        wait(window, 1000);
+        assert!(!whole(window));
+        window.simulate_mouse_up(divider + point(px(-180.), px(0.)), left, none);
+        for _ in 0..4 {
+            wait(window, 300);
+        }
+        assert!(whole(window), "all are back once it is over");
+        window.update(|_, cx| assert!(panel.read(cx).fixture_at_end(), "and nothing jumps"));
+
+        // As with the window's own border. The first frame cannot know.
+        for width in [1380., 1360., 1340.] {
+            window.simulate_resize(size(px(width), px(700.)));
+            wait(window, 10);
+        }
+        assert!(!whole(window));
+        wait(window, 300);
+        wait(window, 0);
+        assert!(whole(window));
     });
 }
 

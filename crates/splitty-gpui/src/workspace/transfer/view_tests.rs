@@ -598,7 +598,8 @@ fn submenu_opens_on_hover_beside_its_row_and_closes_on_other_rows() {
             let row = bounds(window, "tab-context-move");
             let submenu = bounds(window, "tab-context-move-menu");
             assert_eq!(submenu.left(), panel.right() + px(4.));
-            assert_eq!(submenu.top(), row.top());
+            // A row can begin between two pixels.
+            assert!((submenu.top() - row.top()).abs() < px(1.));
             let other = bounds(window, "tab-context-transfer-other");
             let new = bounds(window, "tab-context-transfer-new");
             assert!(other.top() < new.top(), "existing Screens come first");
