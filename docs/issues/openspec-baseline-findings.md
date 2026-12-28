@@ -435,6 +435,14 @@ Hardening candidates, not open holes.
   payloads a machine's hosts do not need would shorten a local build further; a host of a left-out system
   would then need the release's setup.
 
+- **The dependency audit fails since 2026-12-27: `zbus` (RUSTSEC-2026-0724).** Affected versions end their connection
+  to D-Bus at a message with a header field that they do not know. In the Linux app that is the way to notifications,
+  portals, the keyring and accessibility, and any program of the same user can send such a message. The lock file has
+  two affected versions. 6.3.0 (`ashpd` 0.14, `oo7`) goes to 6.9 with `cargo update`. For 5.19.0 (`accesskit_unix`,
+  `atspi`, `ashpd` 0.13 and `notify-rust`, all through `gpui_platform_linux`) no corrected version exists, so those
+  crates have to move to `zbus` 6 first. Until then the audit stays red, or `deny.toml` names the advisory with a
+  reason and a date to look again.
+
 ### processes and sockets on macOS
 
 - **Apple Bash does not restore the Splitty CLI path through the current startup integration**
