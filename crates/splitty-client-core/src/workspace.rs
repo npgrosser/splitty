@@ -1472,7 +1472,12 @@ impl ScreenModel {
         }
         self.selected_tabs
             .retain(|slot_id, _| valid_slots.contains(slot_id));
-        self.minimized.follow(screen);
+        if let Some(back) = self.minimized.follow(screen) {
+            if let Some(slot) = find_slot(screen, back.as_str()) {
+                self.selected_tabs
+                    .insert(slot.id().to_string(), back.to_string());
+            }
+        }
         let open = self.minimized.open(screen);
         // A group in sight shows one of its tabs that are.
         for group in open.groups() {

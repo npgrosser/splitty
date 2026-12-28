@@ -45,6 +45,15 @@ impl ScreenModel {
                 self.waiting.insert(document);
                 continue;
             }
+            // Shown again, it comes back from where it was put aside alone.
+            let id = slot.id().as_str();
+            if self.is_minimized_alone(&document) {
+                if self.is_minimized(id) {
+                    self.waiting.insert(document);
+                    continue;
+                }
+                self.bring_back(id, &document);
+            }
             if self.focused_pane.as_ref() == Some(&front) {
                 self.focused_pane = Some(document.clone());
             }
@@ -264,6 +273,32 @@ mod tests {
         let notes = open(&mut model, "a", "/notes.md", &[]);
         assert_eq!(model.displayed_panes(), [notes.as_str(), "c"]);
         assert_eq!(model.focused_pane(), Some("c"));
+    }
+
+    #[test]
+    fn a_document_put_aside_comes_back_when_it_is_shown_again() {
+        let mut model = window();
+        let plan = open(&mut model, "a", "/plan.md", &[]);
+        assert!(model.minimize_tab("group", &plan));
+        assert!(model.focus_pane("a"));
+        // Somebody writes in the terminal: it stays where it is, with a mark.
+        open(&mut model, "a", "/plan.md", &["a"]);
+        assert!(model.is_minimized_alone(&plan) && model.document_waits(&plan));
+        assert_eq!(model.focused_pane(), Some("a"));
+        open(&mut model, "a", "/plan.md", &[]);
+        assert!(!model.is_minimized_tab(&plan));
+        assert_eq!(model.focused_pane(), Some(plan.as_str()));
+        assert_eq!(model.displayed_panes(), [plan.as_str(), "c"]);
+        // Its group is aside as well: nothing comes back by itself, and the
+        // group keeps the tab that it had in front.
+        assert!(model.minimize_tab("group", &plan));
+        assert_eq!(model.focused_pane(), Some("b"));
+        assert!(model.minimize("group", "b"));
+        open(&mut model, "b", "/plan.md", &[]);
+        assert_eq!(model.displayed_panes(), ["c"]);
+        assert_eq!(model.focused_pane(), Some("c"));
+        assert_eq!(model.minimized()[1].shown, "b");
+        assert!(model.document_waits(&plan));
     }
 
     #[test]

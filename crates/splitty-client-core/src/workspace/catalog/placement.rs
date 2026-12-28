@@ -93,7 +93,11 @@ impl SourceWorkspace {
                 return Ok(false);
             }
         }
-        Ok(!at_position(pane_ids, &drag.pane, before))
+        // Nor does a tab move to where the window shows it already, whatever is
+        // put aside beside it.
+        let is_there = matches!(model.open_group(target),
+            Some(LayoutNode::Slot { pane_ids, .. }) if at_position(pane_ids, &drag.pane, before));
+        Ok(!is_there && !at_position(pane_ids, &drag.pane, before))
     }
 
     pub fn can_place_tab(&self, drag: &PaneDrag, target: &str, before: Option<&str>) -> bool {

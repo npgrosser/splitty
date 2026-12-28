@@ -114,12 +114,14 @@ impl Minimized {
 
     /// Go along with a new state of the Screen, or with a change of what is
     /// put aside. Where nothing would be left in the tiled layout, or in sight
-    /// at all, what was put aside last comes back.
-    pub(super) fn follow(&mut self, screen: &ScreenState) {
+    /// at all, what was put aside last comes back. Returns the tab to show with
+    /// it, if that was put aside alone.
+    pub(super) fn follow(&mut self, screen: &ScreenState) -> Option<PaneId> {
         if self.entries.is_empty() {
             self.left = None;
-            return;
+            return None;
         }
+        let mut back = None;
         let tiled = groups_of(&screen.root);
         let all = Open {
             root: &screen.root,
@@ -152,12 +154,17 @@ impl Minimized {
             Aside::Tab(_) => true,
         });
         for groups in [&tiled, &all] {
-            while !groups.is_empty() && !groups.iter().any(|group| self.shows(group)) {
-                let is_here = |aside: &Aside| groups.iter().any(|group| aside.is_of(group));
-                let Some(last) = self.entries.iter().rposition(is_here) else {
-                    break;
-                };
-                self.entries.remove(last);
+            if groups.is_empty() || groups.iter().any(|group| self.shows(group)) {
+                continue;
+            }
+            let last = self.entries.iter().rev().find_map(|aside| {
+                let group = groups.iter().find(|group| aside.is_of(group))?;
+                Some((aside.tab().cloned(), group.id().to_string()))
+            });
+            // A tab can have come into a group that is put aside itself.
+            if let Some((tab, group)) = last {
+                self.release(&group, tab.as_ref().map(PaneId::as_str));
+                back = tab.or(back);
             }
         }
         self.left = (!self.entries.is_empty()).then(|| {
@@ -171,6 +178,15 @@ impl Minimized {
                 })
             });
             (root, floating.collect())
+        });
+        back
+    }
+
+    /// Put group `slot` aside no longer, nor its tab `pane` alone.
+    fn release(&mut self, slot: &str, pane: Option<&str>) {
+        self.entries.retain(|aside| match aside {
+            Aside::Group { slot: id, .. } => id != slot,
+            Aside::Tab(id) => Some(id.as_str()) != pane,
         });
     }
 
@@ -382,10 +398,7 @@ impl ScreenModel {
     pub(super) fn bring_back(&mut self, slot: &str, pane: &str) {
         let holds = self.minimized.holds(slot) || self.minimized.holds_tab(pane);
         if holds {
-            self.minimized.entries.retain(|aside| match aside {
-                Aside::Group { slot: id, .. } => id != slot,
-                Aside::Tab(id) => id.as_str() != pane,
-            });
+            self.minimized.release(slot, Some(pane));
             if let Some(screen) = &self.snapshot {
                 self.minimized.follow(screen);
             }

@@ -17,6 +17,7 @@ enum TabMenuAction {
     Close,
     CloseOthers,
     CloseRight,
+    Minimize,
     CopyDirectory,
     CopySshPath,
     MoveToScreen,
@@ -30,6 +31,7 @@ impl TabMenuAction {
             Self::Close => "close",
             Self::CloseOthers => "close-others",
             Self::CloseRight => "close-right",
+            Self::Minimize => "minimize",
             Self::CopyDirectory => "copy-cwd",
             Self::CopySshPath => "copy-ssh",
             Self::MoveToScreen => "move",
@@ -414,6 +416,13 @@ impl Workspace {
                 "Close Tabs to the Right",
                 index.is_some_and(|index| index + 1 < group.len()),
             ),
+            row(
+                TabMenuAction::Minimize,
+                "Minimize Tab",
+                model
+                    .slot_for(pane)
+                    .is_some_and(|slot| model.can_minimize_tab(slot, pane)),
+            ),
         ];
         if let Some(cwd) = pane_cwd(model, pane) {
             rows.push(TabMenuRow {
@@ -722,6 +731,17 @@ impl Workspace {
             }
             TabMenuAction::CloseRight => {
                 self.choose_close_tabs(pane, TabCloseScope::Right, window, cx)
+            }
+            TabMenuAction::Minimize => {
+                let menu = self.take_tab_menu(pane, window, cx);
+                let slot = menu.and_then(|menu| {
+                    let model = self.selected_model()?;
+                    model.validate_pane_action(&menu.source).ok()?;
+                    model.slot_for(pane).map(str::to_owned)
+                });
+                if let Some(slot) = slot {
+                    self.put_aside(&slot, pane, true, window, cx);
+                }
             }
             TabMenuAction::CopyDirectory | TabMenuAction::CopySshPath => {
                 self.choose_copy(pane, action, window, cx)

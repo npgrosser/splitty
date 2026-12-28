@@ -495,6 +495,25 @@ fn a_tab_put_aside_follows_the_service_and_replaces_the_last_one_in_sight() {
     // The tab it was beside closes: the group has nothing in sight.
     show(&mut workspace, columns(3, [&["a1"], &["a2"], &["c1"]]));
     assert_eq!(workspace.displayed_panes(), ["a1", "c1"]);
+    // It has come into a group that is aside, and the last one in sight closes.
+    // It comes back with that group, and not another one that was there before.
+    let mut other = workspace.clone();
+    show(
+        &mut other,
+        columns(4, [&["a1"], &["b1", "b2"], &["c1", "a2"]]),
+    );
+    assert!(other.focus_pane("a2") && other.focus_pane("a1"));
+    assert!(other.minimize("a", "a1") && other.minimize("b", "b1"));
+    assert!(other.minimize_tab("c", "a2"));
+    let mut left = columns(5, [&["a1"], &["b1", "a2"], &[]]);
+    left["screen"]["root"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    left["screen"]["root"]["sizes"] = json!([0.4, 0.6]);
+    show(&mut other, left);
+    assert_eq!(aside(other.shown().unwrap()), ["a"]);
+    assert_eq!(other.displayed_panes(), ["a2"]);
     // The others close as well.
     let mut last = columns(4, [&["a2"], &[], &[]]);
     last["screen"]["root"] = last["screen"]["root"]["children"][0].clone();

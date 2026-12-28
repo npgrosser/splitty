@@ -5,7 +5,7 @@ Only a whole tab group can be minimized. A single tab that is not needed for a w
 ## What Changes
 
 - A tab can be minimized without its group: it leaves the tab bar and waits on the shelf beside the minimized groups. Going to it brings it back to its place in its group.
-- A tab or a whole group is minimized by dropping it on the shelf. While one is dragged there is a shelf also when nothing is minimized yet.
+- A tab or a whole group is minimized by dropping it on the shelf. While one is dragged there is a shelf also when nothing is minimized yet. The menu of a tab minimizes it too, also in a floating group, whose tabs cannot be dragged.
 - "Close Other Tabs" and "Close Tabs to the Right" leave a minimized tab of the group alone.
 
 ## Capabilities

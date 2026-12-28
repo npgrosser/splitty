@@ -309,6 +309,7 @@ fn entries_follow_the_web_order_with_the_group_entry_last() {
                     TabMenuAction::Close,
                     TabMenuAction::CloseOthers,
                     TabMenuAction::CloseRight,
+                    TabMenuAction::Minimize,
                     TabMenuAction::CopyDirectory,
                     TabMenuAction::MoveToScreen,
                     TabMenuAction::MoveGroupToScreen,
@@ -367,7 +368,7 @@ fn keyboard_skips_disabled_rows_wraps_and_copies_the_directory() {
             keys(window, "down");
             assert_eq!(
                 selected(window).0,
-                Some(TabMenuAction::CopyDirectory),
+                Some(TabMenuAction::Minimize),
                 "Close Tabs to the Right is disabled for the last tab"
             );
             keys(window, "end down");

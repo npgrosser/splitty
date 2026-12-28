@@ -416,3 +416,16 @@ fn coherent_cross_screen_refresh_settles_an_earlier_tab_placement() {
         assert_eq!(model.session_for("a"), Some("session-a"));
     }
 }
+
+#[test]
+fn a_tab_dropped_where_it_is_beside_one_put_aside_moves_nothing() {
+    let mut model = workspace();
+    assert!(model.minimize_tab("left", "b"));
+    let drag = model.capture_drag("a").unwrap();
+    assert!(!model.check_place_tab(&drag, "left", Some("c")).unwrap());
+    assert!(model.check_place_tab(&drag, "left", None).unwrap());
+    // Nor does the last one in sight, behind which another one is aside.
+    assert!(model.minimize_tab("left", "c"));
+    assert!(!model.check_place_tab(&drag, "left", None).unwrap());
+    assert!(model.check_place_tab(&drag, "right", None).unwrap());
+}

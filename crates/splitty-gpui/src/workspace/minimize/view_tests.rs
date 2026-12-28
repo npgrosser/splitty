@@ -223,3 +223,26 @@ fn a_drag_that_ends_elsewhere_leaves_no_shelf() {
         assert!(groups.shows(RIGHT));
     });
 }
+
+/// Its tabs cannot be dragged.
+#[test]
+fn a_tab_of_a_floating_group_is_minimized_from_its_menu() {
+    let floating = json!([{"id":"one","root":group("float", &["p1", "p2"]),
+        "bounds":{"x":0.2,"y":0.2,"w":0.5,"h":0.5}}]);
+    let panes = ["p0", "p1=First", "p2=Second"];
+    with_screen(group("left", &["p0"]), floating, &panes, |groups| {
+        let tab = groups.bounds("tab-title-p2-Second").center();
+        let none = Modifiers::default();
+        groups
+            .window
+            .simulate_mouse_down(tab, MouseButton::Right, none);
+        groups
+            .window
+            .simulate_mouse_up(tab, MouseButton::Right, none);
+        groups.draw();
+        groups.click("tab-context-minimize", 1);
+        assert_eq!(groups.asked(), ["minimize p2"]);
+        assert!(groups.shows("minimized-p2") && groups.shows("tab-title-p1-First"));
+        assert!(!groups.shows("tab-title-p2-Second"));
+    });
+}

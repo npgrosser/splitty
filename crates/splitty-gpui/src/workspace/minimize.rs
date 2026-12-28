@@ -28,7 +28,7 @@ impl Workspace {
     }
 
     /// Put tab `pane` of group `slot` aside if it is `alone`, or the group.
-    fn put_aside(
+    pub(super) fn put_aside(
         &mut self,
         slot: &str,
         pane: &str,
