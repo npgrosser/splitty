@@ -17,6 +17,12 @@ pub(super) fn plain(text: impl Into<SharedString>) -> impl IntoElement {
     SelectableText::new("plain", text)
 }
 
+/// The parsed text of a message and the files that it names.
+pub(in crate::workspace::agent) struct Text {
+    pub(super) state: Entity<TextViewState>,
+    pub(super) names: files::Names,
+}
+
 /// Where and on what the user pressed the button.
 pub(in crate::workspace::agent) struct Press {
     at: Point<Pixels>,
@@ -42,7 +48,7 @@ impl Press {
 
     /// Whether the pointer is still on what it was pressed on. The history
     /// changes while an agent works, and any change can move or extend a link.
-    fn holds(&self, entry: &str, now: &Frame, offset: Point<Pixels>) -> bool {
+    pub(super) fn holds(&self, entry: &str, now: &Frame, offset: Point<Pixels>) -> bool {
         let before = &self.frame;
         let at = before.entries.iter().position(|e| e.id == entry);
         let same = match at {
@@ -66,17 +72,31 @@ impl Panel {
     }
 
     /// The panel keeps the parsed text, so that a message can leave the
-    /// layout for a while.
-    pub(super) fn markdown(&self, text: &str, entry: &str, cx: &mut Context<Self>) -> TextView {
-        let state = self.texts.borrow().get(entry).cloned();
-        let state = state.unwrap_or_else(|| {
-            let state = cx.new(|cx| TextViewState::markdown(text, cx));
+    /// layout for a while. In an `answer`, names of files open them.
+    pub(super) fn markdown(
+        &self,
+        text: &str,
+        entry: &str,
+        answer: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = {
             let mut texts = self.texts.borrow_mut();
-            texts.insert(entry.to_owned(), state.clone());
-            state
-        });
-        state.update(cx, |state, cx| state.set_text(text, cx));
-        markdown(&state, entry, cx.weak_entity())
+            let shown = texts.entry(entry.to_owned()).or_insert_with(|| Text {
+                state: cx.new(|cx| TextViewState::markdown(text, cx)),
+                names: Default::default(),
+            });
+            shown.state.update(cx, |state, cx| state.set_text(text, cx));
+            if answer {
+                shown.names.mark(&shown.state, text, cx);
+            }
+            shown.state.clone()
+        };
+        let view = markdown(&state, entry, cx.weak_entity());
+        match answer {
+            true => self.with_names(entry, view, cx).into_any_element(),
+            false => view.into_any_element(),
+        }
     }
 }
 
@@ -192,18 +212,13 @@ fn markdown(state: &Entity<TextViewState>, entry: &str, panel: WeakEntity<Panel>
 
 impl Panel {
     /// Open a link as the terminal does, so that `localhost` means the
-    /// machine of the agent.
+    /// machine of the agent, or a file of that machine.
     fn open_link(&mut self, target: &str, cx: &mut Context<Self>) {
         if let Some(url) = WebUrl::parse(target) {
             let terminal = &self.live.terminal;
             return terminal.update(cx, |terminal, cx| terminal.open_link(url, cx));
         }
-        // Agents also link files. Only web pages open, and a click should
-        // never do nothing.
-        cx.write_to_clipboard(ClipboardItem::new_string(target.to_owned()));
-        let target = excerpt(target, 120);
-        self.problem = Some(format!("Not a web page. Copied: {target}").into());
-        cx.notify();
+        self.open_linked(target, cx);
     }
 }
 

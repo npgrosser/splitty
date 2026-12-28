@@ -332,6 +332,36 @@ impl Shows for Workspace {
 }
 
 impl Workspace {
+    /// Show a file that the chat over `pane` names, as `splitty open` does
+    /// there. `path` tells which one it is from `folder`, where the agent works,
+    /// or else from the folder of the terminal. Whether it is a file.
+    pub(super) fn open_file(
+        &mut self,
+        pane: &TerminalToken,
+        folder: Option<String>,
+        path: impl FnOnce(Option<&str>) -> Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let source = pane.source_token();
+        let Some(model) = self.model_for_source(source.source_id()) else {
+            return false;
+        };
+        let folder = folder.or_else(|| super::transfer::pane_cwd(model, pane.pane_id()));
+        let Some((path, screen)) = path(folder.as_deref()).zip(model.screen_for(pane.pane_id()))
+        else {
+            return false;
+        };
+        let command = Command::OpenFile {
+            screen: screen.to_owned(),
+            pane: pane.pane_id().to_owned(),
+            path,
+        };
+        // The user has asked for it: what was typed before does not hold it back.
+        self.presence.wrote();
+        self.send_captured(source, command, cx);
+        true
+    }
+
     /// Saves or copies the picture of a pane without opening it.
     fn take_viewer_picture(
         &mut self,

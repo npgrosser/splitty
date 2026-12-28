@@ -2,12 +2,13 @@
 //! through the terminal.
 pub(super) mod activity;
 mod completion;
+mod files;
 pub(super) mod limits;
 mod records;
 mod settings;
 pub(super) use settings::Settings;
 mod text;
-pub(super) use text::Press;
+pub(super) use text::{Press, Text};
 mod tools;
 mod writing;
 use super::*;
@@ -444,7 +445,8 @@ impl Panel {
             let content = if mine {
                 text::plain(text.to_owned()).into_any_element()
             } else {
-                self.markdown(text, &e.id, cx).into_any_element()
+                let answer = !(peer || system || writing);
+                self.markdown(text, &e.id, answer, cx)
             };
             let pages = Some((self.owner.clone(), self.route.clone()));
             body = body.child(text::selectable(

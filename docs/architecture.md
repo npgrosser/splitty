@@ -180,6 +180,18 @@ All other settings are commands in the terminal. The bar above a chat and above
 its terminal has several forms (`workspace/agent/fitting.rs`). The one with the
 most words that fits is drawn.
 
+A new width wraps every text of the history anew. While a divider is held, the
+Drawer moves or the width has just changed, only the messages near the viewport
+are laid out and the others keep the room they had. The rest follows once the
+width has been the same for a moment (`Panel::catch_up`).
+
+`workspace/agent/chat/files.rs` finds the names of files that an answer sets in
+code font. The text itself is not changed: the names are colored as ranges, and
+a click asks the text view what is drawn below the pointer. Which words are
+names, and which path a name or the target of a link stands for, is decided in
+`client-core::external_links` without I/O. The click sends the `open_viewer` of
+`splitty open` with the terminal of the agent as its anchor.
+
 **Opening and resting.** With `agents.openInChat`, each pane follows its agent
 (`Start` in `workspace/agent.rs`). An agent whose process has just started
 (`Row::fresh`) opens its chat at once. For any other one the chat loads behind

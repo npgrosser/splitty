@@ -103,6 +103,7 @@ model {
     client_pages -> splitty.core.native_api 'Name a loopback address as a browser needs it'
     client_pages -> splitty.core.ids 'Tell the forwards of a port apart'
     client_pages -> splitty.core.mux 'Offer a pane only addresses that a record may have'
+    external_links -> splitty.core.mux 'Open only files that a viewer pane may name'
     native_workspace -> external_links 'Carry the validated address of a page to open'
     client_ports -> splitty.core.native_api 'Use existing LocalHub forwarding operations and response bounds'
     client_ports -> splitty.core.ids 'Tell the forwards of a port apart'
@@ -141,7 +142,7 @@ model {
     }
 
     external_links = component 'external_links' {
-      description 'Pure bounded absolute HTTP(S) target admission and normalization; no gesture or platform effects.'
+      description 'Pure bounded absolute HTTP(S) target admission and normalization, and which file a name or link in a message stands for; no gesture or platform effects.'
       metadata { module 'splitty_client_core::external_links' }
     }
 

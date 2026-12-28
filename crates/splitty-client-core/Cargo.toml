@@ -24,6 +24,7 @@ uuid = { workspace = true }
 base64 = "0.22"
 dirs = "6"
 url = "2.5.8"
+percent-encoding = "2"
 
 # The embedded service on Linux and macOS.
 [target.'cfg(not(target_os = "windows"))'.dependencies]

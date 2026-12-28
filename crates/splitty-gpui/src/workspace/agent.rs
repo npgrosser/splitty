@@ -24,7 +24,6 @@ use fitting::Fitting;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::text::TextViewState;
 use helper::Helper;
 pub(super) use helper::{follow_service, service_ended};
 use link::{Gap, Link};
@@ -703,7 +702,9 @@ pub(super) struct Panel {
     press: Option<chat::Press>,
     /// The messages in the order of the last frame.
     rows: std::cell::RefCell<Vec<String>>,
-    texts: std::cell::RefCell<HashMap<String, Entity<TextViewState>>>,
+    texts: std::cell::RefCell<HashMap<String, chat::Text>>,
+    /// The message in which the pointer is over the name of a file.
+    over_name: Option<String>,
     drafts: HashMap<Address, SharedString>,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -865,6 +866,7 @@ impl Panel {
             press: None,
             rows: Default::default(),
             texts: Default::default(),
+            over_name: None,
             drafts: HashMap::new(),
             focus,
             search,

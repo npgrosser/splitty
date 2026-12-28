@@ -746,3 +746,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-28, minimize-single-tabs MST-2 (provisional, tbd). The last tab in sight of a group takes the group along, so tabs opened there meanwhile wait with it. The alternative is to put that tab aside alone as well.
 
 - 2026-12-28, minimize-single-tabs MST-3 (provisional, tbd). While nothing is minimized, a drag shows the shelf over the lower edge of the layout. The alternative is to make room for it, which resizes every terminal at the beginning and the end of each drag.
+
+- 2026-12-28, open-files-from-chat OFC-1 (provisional, tbd). A word in code font counts as a file by its extension, or as one of a few names such as `Makefile`; whether it exists is seen in the pane. The alternative is to ask the host first, which needs a new message and a newer host.
+
+- 2026-12-28, open-files-from-chat OFC-2 (provisional, tbd). Only names in code font are links, and only in answers. The alternative is to find paths in plain words too, where they have no clear end.
+
+- 2026-12-28, open-files-from-chat OFC-3 (provisional, tbd). The file opens at its beginning, also when the link names a line. The alternative is to scroll to that line, which the record of a viewer pane has no place for.

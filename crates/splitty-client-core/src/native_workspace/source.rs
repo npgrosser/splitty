@@ -421,6 +421,7 @@ impl SourceRuntime {
                 | CommandKind::ProfileTab { .. }
                 | CommandKind::OpenTextViewer { .. }
                 | CommandKind::OpenPage { .. }
+                | CommandKind::OpenFile { .. }
                 | CommandKind::NewTerminal { .. }
         );
         if shown_action
@@ -1285,6 +1286,26 @@ impl SourceRuntime {
                     ))
                 } else {
                     let result = self.client.open_page(&screen, &pane, address.as_str());
+                    if result.is_ok() {
+                        model.mark_screen_dirty(&screen);
+                    }
+                    result
+                }
+            }
+            CommandKind::OpenFile { screen, pane, path } => {
+                if !model.viewers_supported() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "This host does not open files in panes. Update Splitty there",
+                    ))
+                } else if model.shown_screen_id() != Some(screen.as_str())
+                    || model.screen_for(&pane) != Some(screen.as_str())
+                {
+                    Err(crate::connection::invalid(
+                        "The pane is no longer on the shown Screen",
+                    ))
+                } else {
+                    let result = self.client.open_file(&screen, &pane, &path);
                     if result.is_ok() {
                         model.mark_screen_dirty(&screen);
                     }
@@ -3938,6 +3959,56 @@ mod tests {
         let model = shown.window.source(id).unwrap();
         assert_eq!(model.displayed_panes(), [terminal.as_str()]);
         client.finish().await.unwrap();
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// agent-session-view, Links in messages: a file opens in front of the
+    /// terminal of the agent that named it.
+    #[tokio::test]
+    async fn a_window_opens_a_file_that_a_chat_names() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let screen = client.create_screen("Screen 1").unwrap().screen_id;
+        let mut shown = ShownWindow::open(client, &screen, in_use(), (50, 30)).await;
+        let (id, token, terminal) = (shown.id, shown.token, shown.pane.clone());
+        let open = |shown: &mut ShownWindow, pane: &str| {
+            let kind = CommandKind::OpenFile {
+                screen: screen.clone(),
+                pane: pane.into(),
+                path: "/w/docs/plan.md".into(),
+            };
+            let effects = shown
+                .source
+                .command(&mut shown.window, Command::new(token, kind));
+            let updates = effects.unwrap().updates;
+            updates.into_iter().find_map(|update| match update {
+                Update::Status(why) => Some(why),
+                _ => None,
+            })
+        };
+        let refused = open(&mut shown, "another").expect("a reason");
+        assert!(refused.contains("no longer"), "{refused}");
+        assert_eq!(open(&mut shown, &terminal), None);
+        let files = |shown: &ShownWindow| -> Vec<String> {
+            let model = shown.window.source(id).unwrap();
+            let panes = model.snapshot().unwrap().panes.values();
+            let viewers = panes.filter_map(|pane| pane.viewer.as_ref());
+            let paths = viewers.filter_map(|viewer| match &viewer.source {
+                splitty_core::mux::ViewerSource::File { path, .. } => Some(path.clone()),
+                _ => None,
+            });
+            paths.collect()
+        };
+        shown
+            .pump("the file", |shown| !files(shown).is_empty())
+            .await;
+        assert_eq!(files(&shown), ["/w/docs/plan.md"]);
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);

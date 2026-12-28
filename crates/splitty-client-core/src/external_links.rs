@@ -1,5 +1,8 @@
-//! Pure policy for generic external browser targets. Terminal output is
-//! untrusted; only an explicit UI gesture may dispatch an accepted target.
+//! Pure policy for generic external browser targets and for the files that a
+//! message names. Terminal output is untrusted; only an explicit UI gesture may
+//! dispatch an accepted target.
+use percent_encoding::percent_decode_str;
+use splitty_core::mux::viewer_path_is_valid;
 
 const MAX_URL_BYTES: usize = 16 * 1024;
 
@@ -69,6 +72,119 @@ pub fn named_addresses(text: &str) -> Vec<WebUrl> {
     found
 }
 
+/// What a pane shows and an agent writes about. A word with a dot is often no
+/// file, such as `self.drag` or `example.com`.
+const EXTENSIONS: &str = " adoc astro bash bat bib c c4 cc cfg cjs clj cmake cmd conf cpp cs css \
+    csv cts cxx d2 dart diff erl ex exs fish fs gif glsl go gql gradle graphql h hcl hh hlsl hpp \
+    hs htm html ini ipynb java jl jpeg jpg js json json5 jsonl jsx kt kts less lock log lua m md \
+    mdx mjs mk ml mm mmd mts nim nix patch php pl plist png proto ps1 py pyi r rb rs rst sass \
+    scala scss service sh sql svelte svg swift tex tf toml ts tsv tsx txt vue webp wgsl xml yaml \
+    yml zig zsh ";
+/// Names of files without an extension that says so.
+const FILES: &str =
+    " .bashrc .dockerignore .editorconfig .env .gitattributes .gitignore .gitmodules \
+    .npmrc .profile .zshrc Containerfile Dockerfile Gemfile Justfile LICENSE Makefile Procfile \
+    Rakefile justfile ";
+/// Words of programs and products that end like a file.
+const NO_FILES: &str =
+    " chart.js console.log d3.js docs.rs express.js logger.log math.log next.js \
+    node.js nuxt.js p5.js react.js req.json request.json res.json response.json three.js vue.js ";
+
+/// Whether a word that a message sets in code font is the name of a file, with
+/// or without a place in it such as `:12`.
+pub fn names_file(word: &str) -> bool {
+    let path = without_place(word);
+    let is_listed = |list: &str, word: &str| list.contains(&format!(" {word} "));
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let has_extension = name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty() && is_listed(EXTENSIONS, &extension.to_ascii_lowercase())
+    });
+    let is_plain = |c: char| !c.is_whitespace() && !"*?<>|{}$\"'`\\,;=".contains(c);
+    path.chars().all(is_plain)
+        && !path.contains("://")
+        && (has_extension || is_listed(FILES, name))
+        && !is_listed(NO_FILES, &path.to_ascii_lowercase())
+}
+
+/// The file that the target of a link in a message stands for, as an absolute
+/// path on the machine of its agent, which works in `folder`. A place in the
+/// file is left out.
+pub fn linked_file(target: &str, folder: Option<&str>) -> Option<String> {
+    let target = match target.strip_prefix("file://") {
+        // The file is on the agent's machine, whatever name that has.
+        Some(path) if !path.starts_with('/') => return None,
+        Some(path) => path,
+        None => target,
+    };
+    let decoded = percent_decode_str(without_place(target)).decode_utf8();
+    located(&decoded.ok()?, folder)
+}
+
+/// The file that a name in a message stands for, as [`linked_file`]. A name is
+/// no address: it means the characters that the reader sees.
+pub fn named_file(name: &str, folder: Option<&str>) -> Option<String> {
+    located(without_place(name), folder)
+}
+
+fn located(name: &str, folder: Option<&str>) -> Option<String> {
+    let folder = folder.filter(|folder| folder.starts_with('/'));
+    let (base, path) = match name.strip_prefix("~/") {
+        Some(path) => (home(folder?)?, path),
+        None if name.starts_with('/') => ("", name),
+        // Another scheme, or a place in the message itself.
+        None if name.starts_with(['#', '?']) => return None,
+        None if name.split('/').next()?.contains(':') => return None,
+        None => (folder?, name),
+    };
+    if matches!(path.rsplit('/').next(), None | Some("" | "." | "..")) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in base.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    let path = format!("/{}", parts.join("/"));
+    viewer_path_is_valid(&path).then_some(path)
+}
+
+/// `name` without the place in the file: `:12`, `:12:5`, `:12-20` or `#L12-L20`.
+fn without_place(name: &str) -> &str {
+    let is_place = |place: &str, others: &str| {
+        place.starts_with(|c: char| c.is_ascii_digit())
+            && place
+                .chars()
+                .all(|c| c.is_ascii_digit() || others.contains(c))
+    };
+    if let Some((file, place)) = name.split_once("#L") {
+        if is_place(place, "-LC") {
+            return file;
+        }
+    }
+    let shorter = |name| match str::rsplit_once(name, ':') {
+        Some((file, place)) if is_place(place, "-") => file,
+        _ => name,
+    };
+    shorter(shorter(name))
+}
+
+/// The home of the user whose folder this is.
+fn home(folder: &str) -> Option<&str> {
+    if folder == "/root" || folder.starts_with("/root/") {
+        return Some("/root");
+    }
+    let rest = folder
+        .strip_prefix("/home/")
+        .or_else(|| folder.strip_prefix("/Users/"))?;
+    let user = rest.split('/').next().filter(|user| !user.is_empty())?;
+    Some(&folder[..folder.len() - rest.len() + user.len()])
+}
+
 /// Whether a URL names the machine that opens it.
 pub(crate) fn is_own_machine(url: &url::Url) -> bool {
     match url.host() {
@@ -91,6 +207,97 @@ pub(crate) fn is_own_machine(url: &url::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_in_code_font_names_a_file_by_its_end() {
+        for word in [
+            "/home/me/app/before-after.png",
+            "docs/plan.md",
+            "crates/app/src/main.rs:120",
+            "src/a.ts:12:5",
+            "Cargo.toml",
+            "../notes.txt#L12-L20",
+            "~/.bashrc",
+            "Makefile",
+            "app/[slug]/page.tsx",
+            "IMAGE.PNG",
+        ] {
+            assert!(names_file(word), "{word}");
+        }
+        for word in [
+            "",
+            "/",
+            "/release",
+            "/home/me/app",
+            "docs/",
+            "fix/chat-resize",
+            "self.drag",
+            "example.com",
+            "console.log",
+            "v0.7.15",
+            ".md",
+            "cat notes.md",
+            "src/*.rs",
+            "https://example.com/a.md",
+            "{name}.json",
+            "a=b.py",
+        ] {
+            assert!(!names_file(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_linked_file_is_one_on_the_machine_of_the_agent() {
+        let folder = Some("/home/me/app");
+        for (target, path) in [
+            ("/w/a.png", "/w/a.png"),
+            ("docs/plan.md:12", "/home/me/app/docs/plan.md"),
+            ("./a.md#L3", "/home/me/app/a.md"),
+            ("../b/a.ts:12:5", "/home/me/b/a.ts"),
+            ("~/.config/x.toml", "/home/me/.config/x.toml"),
+            ("file:///w/two%20words.md", "/w/two words.md"),
+            ("/w/a:b/c.md", "/w/a:b/c.md"),
+            ("LICENSE", "/home/me/app/LICENSE"),
+        ] {
+            assert_eq!(
+                linked_file(target, folder).as_deref(),
+                Some(path),
+                "{target}"
+            );
+        }
+        for target in [
+            "",
+            "/",
+            "/w/",
+            "..",
+            "#section",
+            "mailto:me@example.com",
+            "https://example.com/a.md",
+            "file://host/w/a.md",
+            "../../../../a.md",
+            "/w/a\\b.md",
+            "/w/%00.md",
+            "/w/a\u{202e}dm.md",
+        ] {
+            assert_eq!(linked_file(target, folder), None, "{target}");
+        }
+        // A name has no codes in it, so another file never opens than the one
+        // that the reader sees.
+        for (name, path) in [
+            ("/w/%2e%2e/a.md", "/w/%2e%2e/a.md"),
+            ("one%20two.md:12", "/home/me/app/one%20two.md"),
+            ("../b/a.ts", "/home/me/b/a.ts"),
+        ] {
+            assert_eq!(named_file(name, folder).as_deref(), Some(path), "{name}");
+        }
+        assert_eq!(linked_file("docs/plan.md", None), None);
+        assert_eq!(linked_file("~/a.md", Some("/srv/app")), None);
+        assert_eq!(
+            linked_file("~/a.md", Some("/root")).as_deref(),
+            Some("/root/a.md")
+        );
+        assert_eq!(linked_file("/w/a.md", None).as_deref(), Some("/w/a.md"));
+    }
 
     #[test]
     fn a_message_names_addresses_and_those_of_its_machine_first() {

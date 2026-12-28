@@ -230,6 +230,13 @@ pub enum CommandKind {
         pane: String,
         address: crate::external_links::WebUrl,
     },
+    /// Show a file of the pane's machine, by its absolute path, in a pane in
+    /// front of this one or beside its other documents.
+    OpenFile {
+        screen: String,
+        pane: String,
+        path: String,
+    },
     /// Change the annotations of a viewer pane.
     Annotate {
         screen: String,

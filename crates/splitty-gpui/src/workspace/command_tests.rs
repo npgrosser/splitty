@@ -6665,14 +6665,36 @@ fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb()
             selected
         );
 
-        // A plain click opens a titled web page and nothing else.
-        for (link, opened) in [
+        // A plain click opens a titled web page or shows a file, also one that
+        // is only named, and copies anything else.
+        let file = |receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            let commands = std::iter::from_fn(|| receiver.try_recv().ok());
+            let mut files = commands.filter_map(|command| match command.kind() {
+                Command::OpenFile { pane, path, .. } => Some(format!("{pane} {path}")),
+                _ => None,
+            });
+            files.next()
+        };
+        file(&mut receiver);
+        for (link, opened, shown) in [
             (
                 "[Release notes](https://example.test/notes)",
                 Some("https://example.test/notes"),
+                None,
             ),
-            ("[main.rs](src/main.rs:12)", None),
-            ("[Release notes](file:///etc/hosts)", None),
+            // Nobody knows the folder of this agent.
+            ("[main.rs](src/main.rs:12)", None, None),
+            ("[Release notes](mailto:me@example.test)", None, None),
+            (
+                "[Release notes](file:///w/notes.md#L3)",
+                None,
+                Some("p0 /w/notes.md"),
+            ),
+            (
+                "`/w/before-after.png`",
+                None,
+                Some("p0 /w/before-after.png"),
+            ),
         ] {
             window.update(|w, cx| {
                 panel.update(cx, |panel, cx| panel.fixture_text(PROMPT, link, cx));
@@ -6685,8 +6707,10 @@ fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb()
             let at = reply.origin + point(px(12.), px(8.));
             window.simulate_click(at, Modifiers::default());
             window.run_until_parked();
+            assert_eq!(file(&mut receiver).as_deref(), shown, "{link}");
             match opened {
                 Some(url) => assert_eq!(window.opened_url().as_deref(), Some(url)),
+                None if shown.is_some() => assert_eq!(window.opened_url(), before),
                 None => {
                     assert_eq!(window.opened_url(), before);
                     let copied = window.read_from_clipboard().unwrap().text().unwrap();

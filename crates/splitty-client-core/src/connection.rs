@@ -920,6 +920,19 @@ impl Client {
         })
     }
 
+    /// A file of the service's machine in a viewer pane, placed as a document
+    /// that a program shows from `anchor_pane_id`.
+    pub fn open_file(&self, screen_id: &str, anchor_pane_id: &str, path: &str) -> io::Result<()> {
+        identifier(screen_id)?;
+        identifier(anchor_pane_id)?;
+        self.command(path.len(), || {
+            json!({"type":"mux.op", "screenId":screen_id, "op":{
+                "type":"open_viewer", "paneId":anchor_pane_id, "placement":"tab",
+                "source":{"kind":"file", "path":path}
+            }})
+        })
+    }
+
     pub fn open_markdown(
         &self,
         screen_id: &str,
