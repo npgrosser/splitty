@@ -2428,6 +2428,108 @@ fn remote_handshake_reports_a_daemon_that_cannot_start() {
 /// Only the signed sibling used by desktop-handoff proves that the packaged
 /// hub carries the replacements. Keep the daemon and bridge local and change
 /// only the versions in their handshake. No SSH command reaches the network.
+/// remote-hosts, Daemon Of The Own Machine. Smoke: only the real binary finds
+/// the daemon by its record, runs itself as its bridge and shows that no `ssh`
+/// is started.
+#[tokio::test]
+async fn the_desktop_opens_the_screens_of_the_own_daemon_without_ssh() {
+    use splitty_remote::{owner::Owner, ssh::SshTarget, ssh::OWN_MACHINE};
+    use std::os::unix::fs::PermissionsExt;
+    if !splitty_core::pty::testing::pty_available() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let ssh = bin.join("ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\necho called >> \"$HOME/ssh-called\"\nexit 255\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_splitty"));
+    command.args([
+        "desktop-backend",
+        "--transport",
+        "native-v1",
+        "--backend",
+        "embedded",
+        "--owner",
+    ]);
+    sandbox
+        .isolate(&mut command)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        // As in an app that was started from a pane of another service.
+        .env("SPLITTY_SOCK", sandbox.path("another.sock"));
+    let protocol = splitty_core::protocol::PROTOCOL_VERSION;
+    let owner = Owner::spawn(command.into(), protocol).await.unwrap();
+    let hosts = || async {
+        // The list keeps what it has seen for a moment.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let mut stream = owner
+            .open_context(None, false, Default::default(), |_| {})
+            .await
+            .unwrap();
+        let reply = stream
+            .request(
+                "remote.directory.get".into(),
+                Default::default(),
+                Some(READ_TIMEOUT),
+            )
+            .await
+            .unwrap();
+        let directory: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        drop(reply);
+        stream.finish().await.unwrap();
+        directory["hosts"].clone()
+    };
+    assert_eq!(hosts().await, serde_json::json!([]));
+    assert!(!sandbox.path("run/splitty/daemon.json").exists());
+    let idle = sandbox.json(&["remote-handshake", "--json"]);
+    assert_eq!(idle["daemon"]["running"], false, "the offer starts none");
+
+    sandbox.start_daemon();
+    let (screen, pane, _) = sandbox.shell();
+    let offered = hosts().await;
+    assert_eq!(offered[0]["target"], OWN_MACHINE, "{offered}");
+    assert_eq!(offered[0]["screens"][0]["id"], screen, "{offered}");
+
+    let open = owner.open_context(
+        Some(SshTarget::own_machine()),
+        false,
+        Default::default(),
+        |_| {},
+    );
+    let mut connection = tokio::time::timeout(READ_TIMEOUT, open)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut seen = Vec::new();
+    while !seen.iter().any(|kind| kind == "mux.welcome") {
+        let message = tokio::time::timeout(READ_TIMEOUT, connection.recv()).await;
+        let message: serde_json::Value = message.unwrap().unwrap().frame.decode().unwrap();
+        if message["type"] == "remote.ready" {
+            assert_eq!(message["screens"][0]["id"], screen, "{message}");
+            assert_eq!(message["daemon"]["started"], false, "{message}");
+        }
+        seen.push(message["type"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(seen, ["remote.ready", "mux.welcome"]);
+    // A client that has come over SSH works in the same Screen meanwhile.
+    sandbox.type_line(
+        &screen,
+        &pane,
+        &format!("echo $$ > {}", sandbox.path("pid").display()),
+    );
+    let shell = sandbox.wait_for("pid");
+    connection.finish().await.unwrap();
+    owner.quit().await.unwrap();
+    assert!(alive(&shell), "closing the app ends nothing there");
+    assert_eq!(sandbox.json(&["list-screens", "--json"])[0]["id"], screen);
+    assert!(!sandbox.path("ssh-called").exists());
+}
+
 #[tokio::test]
 async fn desktop_helper_offers_only_available_host_updates() {
     use splitty_remote::{owner::Owner, ssh::SshTarget};
