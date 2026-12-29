@@ -124,7 +124,7 @@ A viewer pane SHALL be closed, moved, stacked, floated, docked, arranged and mov
 - **THEN** it shows the same document there, and no session is started or ended
 
 ### Requirement: Reading A Document
-A client SHALL read a viewer pane's document with `{"type":"viewer.read","requestId","paneId","offset"}` over the connection whose screen holds the pane, starting at offset 0 and then at the next offset, every later message carrying the `version` of the first answer. For a pane of several pictures the message SHALL name one by its place as `picture`, the first by 0 or by leaving it out, in every message of the read. The server SHALL answer every such message with `{"type":"viewer.chunk","requestId","offset","size","version","data","eof"}`, holding at most 1 MiB of the document as base64 and `eof` true for the last chunk; with `{"type":"viewer.unchanged","requestId","version"}` when a read at offset 0 carries an `ifVersion` equal to the document's current version; or with `{"type":"viewer.failed","requestId","code","error"}`. For a `file` document the server SHALL follow symbolic links, read only a regular file of at most 8 MiB without waiting on a FIFO or a device, and take the version from the file it opened, so that a file which changes between two chunks fails the read with `changed` rather than mixing two versions. A `text` document SHALL be read in the same way from the server's copy. The codes SHALL be `unknown_pane` (no viewer pane with that ID), `not_found`, `not_a_file`, `too_large`, `unreadable`, `changed`, `busy` (four reads of the connection are already in flight, or the connection's output has no room for the chunk) and `invalid` (a malformed message, a later chunk without `version`, or a `picture` that the document does not have). Reading SHALL change no workspace state and SHALL send nothing to other clients.
+A client SHALL read a viewer pane's document with `{"type":"viewer.read","requestId","paneId","offset"}` over the connection whose screen holds the pane, starting at offset 0 and then at the next offset, every later message carrying the `version` of the first answer. For a pane of several pictures the message SHALL name one by its place as `picture`, the first by 0 or by leaving it out, in every message of the read. The server SHALL answer every such message with `{"type":"viewer.chunk","requestId","offset","size","version","data","eof"}`, holding at most 1 MiB of the document as base64 and `eof` true for the last chunk; with `{"type":"viewer.unchanged","requestId","version"}` when a read at offset 0 carries an `ifVersion` equal to the document's current version; or with `{"type":"viewer.failed","requestId","code","error"}`. For a `file` document the server SHALL follow symbolic links, read only a regular file of at most 8 MiB (96 MiB for an audio or video file when the client explicitly sets `media` to true) without waiting on a FIFO or a device, and take the version from the file it opened, so that a file which changes between two chunks fails the read with `changed` rather than mixing two versions. A `text` document SHALL be read in the same way from the server's copy. The codes SHALL be `unknown_pane` (no viewer pane with that ID), `not_found`, `not_a_file`, `too_large`, `unreadable`, `changed`, `busy` (four reads of the connection are already in flight, or the connection's output has no room for the chunk) and `invalid` (a malformed message, a later chunk without `version`, or a `picture` that the document does not have). Reading SHALL change no workspace state and SHALL send nothing to other clients.
 
 #### Scenario: A file in two chunks
 - **WHEN** a client reads a viewer pane's file of 1.5 MiB
@@ -139,7 +139,7 @@ A client SHALL read a viewer pane's document with `{"type":"viewer.read","reques
 - **THEN** the server answers `viewer.failed` with `changed`
 
 #### Scenario: Too large
-- **WHEN** a viewer pane names a file of 9 MiB
+- **WHEN** a viewer pane names a file of 9 MiB and the client makes a normal read
 - **THEN** a read answers `viewer.failed` with `too_large` and no data
 
 #### Scenario: A FIFO
@@ -166,7 +166,7 @@ While a viewer pane of a `file` document is shown in a visible window, the clien
 - **THEN** the pane says that the file is gone, and within a few seconds of its return shows it again
 
 ### Requirement: Showing A Document
-A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, an HTML file runs with its scripts instead ("Running A Document").
+A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, an HTML file runs with its scripts instead ("Running A Document").
 
 #### Scenario: A Markdown plan
 - **WHEN** a viewer pane shows `PLAN.md`
@@ -183,6 +183,14 @@ A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or 
 #### Scenario: A terminal selection
 - **WHEN** a viewer pane shows a terminal selection, a text without a format, that holds Markdown
 - **THEN** the window shows it as plain text
+
+#### Scenario: Preview a recording
+- **WHEN** a compatible desktop opens an MP4 recording of 56 MiB on an updated host
+- **THEN** it can play and seek within the version read from that host
+
+#### Scenario: Inspect a PDF
+- **WHEN** a user turns to the second page of a PDF
+- **THEN** the viewer shows that page without running document scripts
 
 ### Requirement: Viewer Capability
 The server SHALL announce `viewer-v1` in `mux.welcome.capabilities`. A client SHALL offer to open viewer panes on a server's screens, and SHALL build a pane of the role `viewer` as a viewer pane, only when that server announced it. A client SHALL never start a terminal session for a pane of the role `viewer`; when its record is missing or malformed, the pane SHALL say that it cannot be shown.
@@ -366,3 +374,17 @@ The user SHALL be able to save the picture that a viewer pane shows to a place o
 #### Scenario: One of several pictures
 - **WHEN** a pane shows the second of three pictures and the user saves it
 - **THEN** the suggested name and the content are those of the second picture
+
+### Requirement: File location
+The desktop SHALL let users copy the current file path and open an absolute or sibling path on the same host without executing a shell command.
+
+#### Scenario: A remote sibling
+- **WHEN** a user enters a relative file name in a remote file viewer
+- **THEN** the window opens it relative to the shown file on that host and preserves the original review
+
+### Requirement: Source text clipboard
+A source viewer SHALL copy selected document text without line numbers, preserving tabs and logical line breaks. Selecting the whole document SHALL include offscreen rows. A replacement document SHALL discard the old text selection.
+
+#### Scenario: Copy from a long source file
+- **WHEN** a reader selects all and copies a file that extends below the visible pane
+- **THEN** the clipboard holds its complete normalized source, including blank lines and any final newline

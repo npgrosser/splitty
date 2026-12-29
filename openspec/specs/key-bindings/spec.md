@@ -79,3 +79,18 @@ On platforms with agent views, the window SHALL offer configurable commands to t
 #### Scenario: Return to an unfinished prompt
 - **WHEN** a user toggles to the terminal and back in the same linked session
 - **THEN** the draft is still present, ready for input, and neither command has sent a message or typed into the terminal
+
+### Requirement: Find in the focused pane
+The desktop SHALL route Find to the focused terminal, chat or searchable document. With default keys Ctrl+F on Linux and Windows SHALL find in a chat or searchable document and SHALL remain program input in a terminal. Cmd+F on macOS SHALL find in the focused pane. Find SHALL keep queries local. Chat search SHALL include visible text in an unfinished reply.
+
+#### Scenario: Focus moves
+- **WHEN** focus moves from a chat to its terminal on Linux and Ctrl+F is pressed with default keys
+- **THEN** only the program receives that key
+
+#### Scenario: A streaming answer
+- **WHEN** a searched word occurs in the current answer before it is recorded
+- **THEN** the chat finds it without waiting for the answer to finish
+
+#### Scenario: Document search
+- **WHEN** the user searches a text document and steps past the last match
+- **THEN** the first match becomes current and the search sends no input to another pane
