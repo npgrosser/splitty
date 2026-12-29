@@ -1,73 +1,60 @@
 <h1><img src="icon.png" alt="" width="40" align="top"> Splitty</h1>
 
-A graphical terminal multiplexer for Linux, macOS and Windows.
+A terminal multiplexer for **Linux, macOS and Windows** (WSL 2).
+Give each project a screen. Keep shells, coding agents and SSH sessions in
+one window, with tabs in every split.
 
-![Local screens and the screens of two SSH hosts, with terminals in splits and tabs](https://github.com/npgrosser/splitty/raw/media/overview.webp)
+[**Download Splitty**](https://github.com/npgrosser/splitty/releases/latest) ·
+[Install](docs/install.md) · [First steps](docs/guide.md)
 
-## Install
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/npgrosser/splitty/dfb6bb2100db54ec0a7ffab56cc6e98afe614d2c/session-still.webp">
+  <img src="https://raw.githubusercontent.com/npgrosser/splitty/dfb6bb2100db54ec0a7ffab56cc6e98afe614d2c/session.webp" width="100%" alt="A Codex session switches from Terminal to Chat. The homepage updates in the next pane, and Claude Code reports that the tests passed.">
+</picture>
 
-[Install](docs/install.md) has the commands to copy for each system; the
-files are on the
-[latest release](https://github.com/npgrosser/splitty/releases/latest) page.
+## One session, two views
 
-| System | How |
-|---|---|
-| [Windows 10/11](docs/install.md#windows) (x64, with WSL 2) | Installer |
-| [macOS](docs/install.md#macos) (Apple silicon, Intel) | Disk image |
-| [Debian, Ubuntu](docs/install.md#debian-ubuntu) (x86_64) | deb |
-| [Fedora, openSUSE](docs/install.md#fedora-opensuse) (x86_64) | rpm |
-| [Any other Linux](docs/install.md#any-other-linux) (x86_64) | `curl -fsSL https://raw.githubusercontent.com/npgrosser/splitty/main/packaging/linux/native/install.sh \| sh` |
-| [NixOS, Nix](docs/install.md#nix) (x86_64) | `nix run github:npgrosser/splitty` |
-| [Everything else](docs/install.md#not-supported) | Not supported |
+Run **Claude Code**, **Codex** or **Antigravity** in a terminal. Switch to
+**Chat** to read the conversation and reply. Switch back to **Terminal**
+and you’re still in the same session.
 
-> A personal project in active development (0.x), used daily on all three
-> systems. Expect rough edges and changes between versions.
+While one agent edits the homepage, another can run the tests. The drawer
+shows which tabs need your attention, even on another screen.
 
-## Full control with the keyboard or the mouse
+**Toggle chat** with `Alt+Shift+A` on Linux and Windows or `⇧⌘A` on macOS.
 
-Splits and tabs are opened, moved, resized and closed entirely with keys:
+## See what changed
 
-![Splits and tabs opened with keys, a pane maximized and restored](https://github.com/npgrosser/splitty/raw/media/splits.webp)
+Open this README beside your shell. Edit the file and the preview updates.
 
-Or entirely with the mouse:
+```sh
+splitty open --split README.md
+```
 
-![Tabs dragged out of a group into splits, splits resized](https://github.com/npgrosser/splitty/raw/media/pointer.webp)
+On Windows and macOS, you can also [open a dev server in a pane](docs/files-and-editors.md#show-a-web-page-in-a-pane)
+with hot reload. Run this on an SSH host and Splitty forwards the port for you.
 
-Every key can be changed: [Keyboard](docs/keyboard.md).
+```sh
+splitty open http://localhost:5173
+```
 
-## Multiple screens on local and remote machines
+## Take your screens with you
 
-![Named screens on this computer and a screen of an SSH host beside them](https://github.com/npgrosser/splitty/raw/media/screens.webp)
+[Remote screens](docs/remote.md) keep running when you close your laptop.
+Reconnect to the same tabs, shells and running jobs. The experimental
+[Android preview](https://github.com/npgrosser/splitty/releases/tag/android-preview)
+can open those screens too. It needs Android 9 or later on ARM64.
 
-Splitty connects with your `ssh` and installs itself on the host. Remote
-sessions keep running when you disconnect or close the app, without tmux or
-screen: [Remote development](docs/remote.md).
+Back at your desk, double-click a tab to give one terminal the whole screen.
+Double-click again to bring the rest back.
 
-Ports that programs open on the host are detected and forwarded with a click:
+---
 
-![A port a program opened on the host is forwarded and reached locally](https://github.com/npgrosser/splitty/raw/media/ports.webp)
+[Keyboard](docs/keyboard.md) · [Files and editors](docs/files-and-editors.md) · [Themes](docs/themes.md) ·
+[CLI](docs/cli.md) · [Managed jobs](docs/cli-jobs.md) ·
+[Known issues](docs/known-issues.md) · [Security](SECURITY.md) ·
+[Architecture](docs/architecture.md) · [Networking](docs/networking.md) ·
+[Development](docs/development.md)
 
-## Customize themes and keys
-
-![Themes change the whole window; the settings list every key](https://github.com/npgrosser/splitty/raw/media/customize.webp)
-
-[Themes](docs/themes.md) · [Keyboard](docs/keyboard.md)
-
-## More
-
-| | |
-|---|---|
-| [Guide](docs/guide.md) | First steps, templates, how it works |
-| [Install](docs/install.md) | Packages, the `splitty` command, building from source |
-| [Remote development](docs/remote.md) | Remote screens, ports, host requirements |
-| [Files and editors](docs/files-and-editors.md) | Uploads, screenshots, `splitty download`, `splitty open`, editors |
-| [The `splitty` command](docs/cli.md) · [Managed jobs](docs/cli-jobs.md) | `attach`, `daemon`, in-pane commands, `splitty run` |
-| [Keyboard](docs/keyboard.md) · [Themes](docs/themes.md) | Every command and its keys; themes and palettes |
-| [Security](SECURITY.md) | Threat model and guarantees |
-| [Known issues](docs/known-issues.md) | Platform quirks, with workarounds |
-| [Architecture](docs/architecture.md) · [Networking](docs/networking.md) · [Development](docs/development.md) | How it is built |
-
-Written in Rust; terminal emulation by [libghostty](https://ghostty.org).
-Bugs and ideas are welcome as
-[GitHub issues](https://github.com/npgrosser/splitty/issues). MIT, see
-[LICENSE](LICENSE).
+Built in Rust with [GPUI](https://www.gpui.rs) and [libghostty](https://ghostty.org).
+Splitty is in active development. [Report an issue](https://github.com/npgrosser/splitty/issues) · [MIT license](LICENSE)

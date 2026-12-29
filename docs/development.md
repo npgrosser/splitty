@@ -246,14 +246,17 @@ goes with `make uninstall-no-gui`).
 
 ## The README's clips
 
-The clips of the README are recorded from scripted scenes, so they can be made
-again after the interface changes:
+The current README follows one change through Terminal, Chat and a live
+preview. The [media branch](https://github.com/npgrosser/splitty/tree/media)
+describes the recordings and holds both the animation and its still frame.
+
+To record the earlier standalone demos, run
 
 ```sh
 python3 scripts/demo/record.py --app target/release/splitty-gpui --out build/clips
 ```
 
-records every scene of `scripts/demo/scenes*.py` (or the scenes named on the
+This records every scene of `scripts/demo/scenes*.py` (or the scenes named on the
 command line) as an animated WebP and a GIF. Each scene starts the app in a
 private X server with a home, configuration and shell of its own (a copy of
 `scripts/demo/home/`, with stand-in programs for a server, a test run, a
