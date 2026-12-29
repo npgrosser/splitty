@@ -4,12 +4,12 @@
 
 [**Download for Linux, macOS or Windows**](https://github.com/npgrosser/splitty/releases/latest) · [Android preview](https://github.com/npgrosser/splitty/releases/tag/android-preview) · [User guide](docs/guide.md)
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace-still.webp">
-  <img src="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp" width="100%" alt="Switching between a local Codex session and an SSH host, then splitting a new screen to run tests alongside Claude Code.">
-</picture>
-
-[Full resolution · 1920 × 1080](https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp) · Splitty 0.7.18 on Linux · 19.7 s
+<a href="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp" title="Open the animation at full resolution (1920 × 1080)">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace-still.webp">
+    <img src="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp" width="100%" alt="Switching between a local Codex session and an SSH host, then splitting a new screen to run tests alongside Claude Code.">
+  </picture>
+</a>
 
 ## Install
 
