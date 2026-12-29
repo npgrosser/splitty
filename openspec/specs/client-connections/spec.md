@@ -471,6 +471,7 @@ Native chrome navigation SHALL leave terminal wheel input with the terminal's ex
 
 ### Requirement: Independent Connection Lifetimes
 Each application connection, direct or through an app-owned helper, SHALL retain its own service client identity, attachments, resize contributions, subscriptions and file/editor registration. Closing or stalling one client SHALL not close another or transfer its pending responses, registrations or authority. Closing or reloading a document SHALL NOT end the app-owned embedded service. Control-socket requests SHALL retain their existing actor semantics independently of the native connections' attachments.
+The desktop SHALL consume session broadcasts on dedicated local API connections even between requests. If its settings or Screen retention connection ends while the same local service remains available, the desktop SHALL reconnect and read the current state without replaying submitted mutations or replacing the terminal connection.
 
 #### Scenario: Two native clients
 - **WHEN** two `splitty attach` terminals use one daemon and one of them closes
@@ -485,6 +486,18 @@ Each application connection, direct or through an app-owned helper, SHALL retain
 - **THEN** only that connection is revoked, the service instance and local sessions remain available to the other and replacement connections
 - **AND** an invalid host-open or saturated data stream cannot terminate the other document connections
 - **AND** closing the app-owned outer pipe ends the embedded service and its local sessions/jobs
+
+#### Scenario: Background activity between settings reads
+- **WHEN** session events continue at a sustainable rate for longer than one delivery allowance between API requests
+- **THEN** the next settings read succeeds and the session connection still receives its events in order
+
+#### Scenario: Lost settings connection
+- **WHEN** the local settings connection ends and the service remains available
+- **THEN** a fresh read restores current settings for the same workspace without a restart
+
+#### Scenario: Lost Screen retention connection
+- **WHEN** the desktop loses its Screen retention connection before it receives confirmation
+- **THEN** it queries the same service for confirmed state without resubmitting the change
 
 ### Requirement: Native Transport Version Negotiation
 A native connection SHALL negotiate transport version 1 independently of mux and verify the service instance/limits before application requests. Each framing/service handshake SHALL fail within 5 seconds if incomplete. A launcher MAY report preparation progress under its existing startup deadlines, but SHALL admit no application input until service negotiation completes. Unsupported versions, invalid framing and mismatched discovery SHALL fail before dispatch without a fallback listener. The transport hello SHALL carry no host-open intent: a hello with `openHost` SHALL be refused before transport acceptance on every carrier, and host streams SHALL be opened only through the owner helper's open command (see Remote Screen Hub Access in `access-control`).
