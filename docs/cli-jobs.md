@@ -125,13 +125,12 @@ Jobs execute as the server user and do not inherit Claude's sandbox. Allowing a
 generic `splitty run` is allowing its requested program to execute, not a read-only
 permission. See [SECURITY.md](../SECURITY.md).
 
-Suggested Claude project instruction:
+To request Splitty for a specific task, tell the agent:
 
-> Use Splitty for visible terminals and background processes; first read `splitty agent guide`.
+> Run this task in Splitty. First read `splitty agent guide`.
 
-Add that sentence yourself to `CLAUDE.md`/`AGENTS.md` or the agent's initial prompt.
-Splitty does not edit those files, install a skill or inject instructions into the
-agent automatically. The CLI carries the workflow so every project need not copy it.
+You can also name a category in your project instructions, for example development
+servers. Routine commands and unrelated tasks keep using the agent's usual tools.
 
 The integration does not automatically redirect Claude's built-in background tools.
 MCP and automatic Claude Agent Teams adapters are follow-ups on the same API.

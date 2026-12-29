@@ -38,6 +38,13 @@ mod tests {
             "splitty stop JOB_ID --json",
             "splitty forget JOB_ID --json",
             "splitty split -H",
+            "only when explicitly requested",
+            "named process, task, or category",
+            "other shell commands, tests, builds, subprocesses, and agent delegation",
+            "When explicitly asked to delegate through Splitty",
+            "-- codex \"$PROMPT\"",
+            "-- claude -- \"$PROMPT\"",
+            "-- agy --prompt-interactive \"$PROMPT\"",
             "NOT service readiness",
             "SPLITTY_AGENT_SOCK",
             "NOT reading or typing",
@@ -67,6 +74,7 @@ mod tests {
         ] {
             assert!(guide.contains(term), "guide missing {term}");
         }
+        assert!(guide.find("only when explicitly requested") < guide.find("splitty run --tab"));
         assert!(guide.find("splitty jobs --json") < guide.find("splitty run --tab"));
     }
 }

@@ -84,9 +84,10 @@ With `--json` each pane also carries its session's record as `programStatus` (`s
 ## Visible background jobs for agents
 
 `splitty agent guide` prints the installed CLI's short agent workflow guide, even
-without a running server (`--json` is also supported). A single project instruction
-is enough to point a coding agent at it: **Use Splitty for visible terminals and
-background processes; first read `splitty agent guide`.** No separate skill is needed.
+without a running server (`--json` is also supported). Ask the agent to read it
+when you want a specific process or agent session in Splitty:
+
+> Run this task in Splitty. First read `splitty agent guide`.
 
 ```sh
 splitty run --tab --background --name backend --cwd ./backend --json -- npm run dev
