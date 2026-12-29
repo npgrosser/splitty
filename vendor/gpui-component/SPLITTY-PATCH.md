@@ -44,3 +44,10 @@ the theme's color and menu separators are etched. A beveled check or radio box
 keeps the field color when checked and draws its mark in the text color.
 `input_background` returns `field` where it is set; button faces use the
 previous rule. Without a bevel every component renders as before.
+
+# Hidden layers
+
+Local change: `set_layers_hidden` (`src/root.rs`, exported from the crate) draws
+none of the window's layers above its content, while sheets, dialogs and
+notifications stay as they are. The mobile app's lock uses it, since those layers
+lie outside the view that the lock replaces.

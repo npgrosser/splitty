@@ -6,7 +6,7 @@ use crate::terminal::{LocalAction, ScrollStep};
 
 impl Workspace {
     /// The terminal of the focused pane of the shown Screen.
-    pub(super) fn focused_terminal(&self) -> Option<Entity<Terminal>> {
+    pub(crate) fn focused_terminal(&self) -> Option<Entity<Terminal>> {
         let model = self.selected_model()?;
         let pane = model.focused_pane()?;
         self.panes
@@ -413,10 +413,15 @@ impl Workspace {
     /// Open the Connect panel, centered under the top of the window.
     pub(super) fn connect_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
+        let half = if self.compact {
+            chrome_rems(popover::PANEL_WIDTH / 2.).to_pixels(window.rem_size())
+        } else {
+            px(120.)
+        };
         self.open_drawer_popover(
             popover::PopoverKind::Connect,
             popover::PopoverAnchor::Pointer(point(
-                viewport.width / 2. - px(120.),
+                viewport.width / 2. - half,
                 viewport.height * palette::PANEL_TOP,
             )),
             None,
@@ -556,6 +561,9 @@ impl Workspace {
         start: splitty_client_core::native_workspace::WindowStart,
         cx: &mut Context<Self>,
     ) {
+        if crate::device::remote_only(cx) {
+            return;
+        }
         let Some(owner) = self.lifecycle_token() else {
             return;
         };

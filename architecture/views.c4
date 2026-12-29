@@ -58,6 +58,12 @@ views {
     include splitty.gpui.*, splitty.gpui.* -> splitty.client_core.*
   }
 
+  view mobile of splitty.mobile {
+    title 'splitty-mobile components'
+    description 'The Android app and what it uses of the other crates.'
+    include splitty.mobile.*, splitty.mobile.* -> splitty.gpui.*, splitty.mobile.* -> splitty.client_core.*, splitty.mobile.* -> splitty.server.*, splitty.mobile.* -> splitty.remote.*
+  }
+
   view connections {
     title 'Connection components'
     description 'Code dependencies implementing native and SSH connections. These are modules, not runtime processes; docs/networking.md shows the physical transports and their lifetimes.'

@@ -165,6 +165,9 @@ pub enum LocalBackend {
     Wsl(WslLaunch),
     /// A WSL target still being prepared on its own thread.
     Preparing(WslPreparation),
+    /// The embedded service of an app without local terminals.
+    #[cfg(not(target_os = "windows"))]
+    RemoteOnly(crate::embedded::RemoteOnly),
 }
 
 impl LocalBackend {
@@ -173,6 +176,8 @@ impl LocalBackend {
             Self::Handoff(request) => Some(*request),
             Self::Wsl(launch) => launch.handoff,
             Self::Embedded | Self::Preparing(_) => None,
+            #[cfg(not(target_os = "windows"))]
+            Self::RemoteOnly(_) => None,
         }
     }
 }
@@ -336,6 +341,15 @@ impl OwnedService {
         matches!(self, Self::Owned { handoff: true, .. })
     }
 
+    /// Whether a workspace that is empty at first gets a local Screen.
+    pub fn has_terminals(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            Self::Embedded(service) => service.has_terminals(),
+            Self::Owned { .. } => true,
+        }
+    }
+
     pub async fn start(backend: LocalBackend, stop: &AtomicBool) -> io::Result<Self> {
         match backend {
             LocalBackend::Preparing(_) => Err(io::Error::new(
@@ -344,6 +358,10 @@ impl OwnedService {
             )),
             #[cfg(not(target_os = "windows"))]
             LocalBackend::Embedded => Ok(crate::EmbeddedService::start().into()),
+            #[cfg(not(target_os = "windows"))]
+            LocalBackend::RemoteOnly(parts) => {
+                Ok(crate::EmbeddedService::remote_only(parts).into())
+            }
             #[cfg(not(target_os = "windows"))]
             LocalBackend::Handoff(request) => {
                 let command = request.command(&std::env::current_exe()?);

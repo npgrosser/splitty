@@ -36,7 +36,7 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo sets CARGO_CFG_TARGET_OS");
     let archive_name = match target_os.as_str() {
-        "linux" | "macos" => "libghostty-vt.a",
+        "linux" | "macos" | "android" => "libghostty-vt.a",
         "windows" => "ghostty-vt-static.lib",
         other => panic!("libghostty-vt is not configured for target OS {other}"),
     };

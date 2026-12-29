@@ -1,0 +1,98 @@
+// The Android app: a client of hosts only, with an SSH client of its own.
+
+model {
+  extend splitty.mobile {
+    mobile_main = component 'mobile_main' {
+      description 'Entry point of the Android app: logging, the private directory as home and the one window.'
+      metadata { module 'splitty_mobile' }
+    }
+
+    mobile_app = component 'mobile_app' {
+      description 'The window: the desktop workspace, which shows one pane at a time where the window is small. SSH questions appear above it, a row of keys supplements the software keyboard, and the system\'s Back action goes to the workspace.'
+      metadata { module 'splitty_mobile::app' }
+    }
+
+    mobile_connector = component 'mobile_connector' {
+      description 'The hub\'s connector over the app\'s SSH client: preparation, handshake, native bridges and forwards of a host share one connection, which ends shortly after its last user. Shares nothing of the device with a host.'
+      metadata { module 'splitty_mobile::connector' }
+    }
+
+    mobile_ssh = component 'mobile_ssh' {
+      description 'SSH client inside the app: checks the host key against its pin or asks before any login, logs in with the device key, then with a password or a keyboard-interactive login that is asked for each time, runs commands on channels and refuses everything a host opens towards the app. Reads no SSH configuration.'
+      metadata { module 'splitty_mobile::ssh' }
+    }
+
+    mobile_store = component 'mobile_store' {
+      description 'Private files of the app: the public half of the device key and the pinned host keys, each replaced as a whole and readable by the app only.'
+      metadata { module 'splitty_mobile::store' }
+    }
+
+    mobile_device_key = component 'mobile_device_key' {
+      description 'The device\'s P-256 key as the SSH client uses it: its public half as a line for a host, and logins signed by the key store, with the signature turned into the format of SSH. Makes the key on the first start, reports a lost one and replaces it only when asked to.'
+      metadata { module 'splitty_mobile::device_key' }
+    }
+
+    mobile_lock = component 'mobile_lock' {
+      description 'When the app asks who holds the device: at its start, after five minutes in the background, and when the device key needs it for a login. One question serves everyone who waits, and a login asks only while the app is open and on the screen.'
+      metadata { module 'splitty_mobile::lock' }
+    }
+
+    mobile_forwards = component 'mobile_forwards' {
+      description 'What the system\'s notification says about the ports the app forwards. A foreground service holds it and keeps the app running as long as there is a forward.'
+      metadata { module 'splitty_mobile::forwards' }
+    }
+
+    mobile_activity = component 'mobile_activity' {
+      description 'The app\'s Java activity through JNI: whether the device has a screen lock, the system\'s question for a fingerprint or the device\'s PIN, pattern or password, and the notification of the forwards.'
+      metadata { module 'splitty_mobile::activity' }
+    }
+
+    mobile_key_store = component 'mobile_key_store' {
+      description 'The Android key store through JNI: makes a P-256 key that only signs, and only for a while after the user confirmed who they are, reads its public half and signs with it. The private half never reaches the app.'
+      metadata { module 'splitty_mobile::key_store' }
+    }
+
+    mobile_main -> mobile_app 'Show the app in its window'
+    mobile_main -> mobile_store 'Open the private directory'
+    mobile_main -> splitty.gpui.gpui_main 'Prepare the desktop workspace\'s toolkit'
+    mobile_app -> mobile_connector 'Give the embedded service its way to the hosts'
+    mobile_app -> mobile_device_key 'Open the device key, show a missing one and make a new one when asked to'
+    mobile_app -> mobile_store 'Keep the pins and find the service\'s directory'
+    mobile_app -> splitty.gpui.gpui_main 'Embed the desktop workspace and show its SSH questions'
+    mobile_app -> splitty.client_core.embedded 'Name the directory and connector of the service'
+    mobile_app -> splitty.client_core.owned_service 'Choose the service without local terminals'
+    mobile_connector -> mobile_ssh 'Open connections and run commands on them'
+    mobile_connector -> splitty.server.hub 'Implement the connector with the hub\'s own preparation steps'
+    mobile_connector -> splitty.remote.bridge 'Open the native bridge over a channel'
+    mobile_connector -> splitty.remote.handshake 'Return the verified daemon'
+    mobile_connector -> splitty.remote.install 'Return the server found or installed'
+    mobile_connector -> splitty.remote.ssh 'Targets and typed connection failures'
+    mobile_connector -> splitty.remote.tunnel 'Take over the reserved port of a forward'
+    mobile_connector -> splitty.transport.admission 'Pass the capacity of a bridge on'
+    mobile_connector -> splitty.transport.budget 'Charged handshake metadata'
+    mobile_connector -> splitty.transport.negotiation 'Name the expected daemon'
+    mobile_connector -> splitty.transport.queue 'End a step with its caller'
+    mobile_connector -> splitty.transport.wire 'Identity of the expected daemon'
+    mobile_ssh -> splitty.remote.ssh 'Run commands as the system client does, with the same failures'
+    mobile_ssh -> splitty.remote.ssh_askpass 'Ask for host keys, passwords and codes'
+    mobile_ssh -> splitty.remote.bridge 'Give a bridge the streams of a command'
+    mobile_ssh -> splitty.transport.budget 'Charge command output'
+    mobile_ssh -> splitty.transport.queue 'End a command with its caller'
+    mobile_store -> mobile_ssh 'Keep the pins'
+    mobile_ssh -> mobile_device_key 'Offer the public half and sign the login'
+    mobile_connector -> mobile_device_key 'Log in to every host with the one key'
+    mobile_device_key -> mobile_store 'Remember the public half'
+    mobile_key_store -> mobile_device_key 'Implement the key store'
+    mobile_app -> mobile_lock 'Cover the workspace while locked and ask the user'
+    mobile_device_key -> mobile_lock 'Ask the user where the key store wants to know'
+    mobile_ssh -> mobile_lock 'Tell a declined login from an interrupted one'
+    mobile_app -> mobile_forwards 'Tell the system what is forwarded and stop it when asked to'
+    mobile_forwards -> splitty.gpui.gpui_main 'Name the workspace\'s forwards'
+    mobile_activity -> mobile_forwards 'Show the notification of the forwards'
+    mobile_activity -> mobile_lock 'Ask the user through the system'
+    mobile_key_store -> mobile_activity 'Reach the system\'s classes and find out about the screen lock'
+    mobile_main -> mobile_activity 'Take the answers of the activity'
+    mobile_main -> mobile_lock 'Start locked'
+    mobile_main -> mobile_key_store 'Open the system\'s key store'
+  }
+}

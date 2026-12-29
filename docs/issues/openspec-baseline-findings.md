@@ -783,6 +783,10 @@ that area touches them.
   `splitty-core` failed once under load (2026-12-24) and passed 112 times after that. It collects frames up to
   `OutputEnded` and expects the `InputResult` among them. The program exits right after it read the input, so the
   answer can come after the end of the output; nothing promises their order. Let the test wait for both.
+- `control::tests::a_host_has_at_most_32_forwards` in `splitty-server` failed once (2026-12-25) because its port
+  20004 was in use, and passed eight times alone. `hub::testing::free_port` hands out each port from 20000 on once
+  per test process, so runs in two checkouts at the same time can take the same ones. Let it skip a port that
+  cannot be bound.
 - `control::tests::managed_jobs::managed_jobs_routes_enforce_transport_scope_and_payload_bounds` read
   the logs of a finished job before its last line once under load (2026-12-23). Passed eight times alone.
 - **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
@@ -995,6 +999,13 @@ that area touches them.
   wall-clock limits on a loaded runner. Not yet investigated. On 2026-12-25 six copies of the
   `splitty-client-core` tests at once each lost up to 13 tests that attach to a real service in this way, most of
   them in `native_workspace::source::tests`. Alone, 11 runs in a row passed.
+  On 2026-12-28 one workspace run on a loaded machine lost four in the same way, among them
+  `source::tests::a_flood_of_output_does_not_cost_the_connection` and
+  `zoom_tests::persisted_zoom_keeps_input_alive_and_owned_shutdown_joins` (no update within 15 s). The four
+  passed three times in a run of their own.
+  In another run that day `the_hub_waits_for_real_ssh_bind_after_the_pre_auth_gate` (`splitty-server`,
+  `tests/remote_connect.rs`) still saw a listener right after its forward had ended ("owned listener is
+  released"). It passed eight times alone and in three runs of the whole file; the cause is not known.
 - Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
   `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
   66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,

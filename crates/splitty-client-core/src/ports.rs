@@ -381,6 +381,15 @@ impl ForwardSnapshot {
         let mut active = self.active.iter().flat_map(|active| active.iter());
         active.find(|active| active.target == key.target && active.remote == key.remote)
     }
+    /// Every forward the service holds, with its local port, also one that is
+    /// built anew at present.
+    pub fn held(&self) -> impl Iterator<Item = (MappingKey, u16)> + '_ {
+        let active = self.active.iter().flat_map(|active| active.iter());
+        active.map(|active| {
+            let (target, remote) = (active.target.clone(), active.remote);
+            (MappingKey { target, remote }, active.local)
+        })
+    }
     /// The forward of a port of a host, though it may be down at present.
     pub fn id(&self, key: &MappingKey) -> Option<ForwardId> {
         self.forward(key).map(id_of)

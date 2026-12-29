@@ -429,6 +429,9 @@ pub enum CommandKind {
         screen: String,
         connection: uuid::Uuid,
     },
+    /// Show the focused pane alone, or the layout again
+    /// (`WindowWorkspace::set_compact`).
+    SetCompact(bool),
     /// Put a group of the shown Screen aside, or one of its tabs. Going to one
     /// of the tabs brings it back.
     Minimize {
@@ -1807,7 +1810,8 @@ async fn run_service_with_presence(
     // The presence of every window; the first window's cell is the worker's.
     let presences = WindowPresences::from(presence);
     let mut local = source::SourceRuntime::new(client, window.lifecycle_token())
-        .with_window_presence(presences.clone());
+        .with_window_presence(presences.clone())
+        .with_first_screen(service.has_terminals());
     // Whether a window was visible at the last turn: once none is any more,
     // every connection is idle.
     let mut seen_visible = presences.any_visible();
@@ -2205,6 +2209,10 @@ async fn run_service_with_presence(
                                 Err(error)=>publish(&updates,Update::Status(error.to_string()),&stop).await?,
                             }
                         }
+                        CommandKind::SetCompact(compact) => {
+                            window.set_compact(compact);
+                            publish_model(&updates,&mut window,&stop).await?;
+                        }
                         CommandKind::MoveScreen {screen,before} => {
                             match move_window_screen(&mut window,&local,captured.expect("admitted local owner"),&screen,before.as_ref()) {
                                 Ok(true)=>publish_model(&updates,&mut window,&stop).await?,
@@ -2476,6 +2484,7 @@ fn local_command(kind: &CommandKind) -> bool {
             | CommandKind::CloseHost { .. }
             | CommandKind::DetachRemoteScreen { .. }
             | CommandKind::SwitchScreen(_)
+            | CommandKind::SetCompact(_)
             | CommandKind::MoveScreen { .. }
             | CommandKind::CycleScreen { .. }
             | CommandKind::RefreshHostDirectory { .. }

@@ -177,6 +177,10 @@ impl Manager {
 
 #[async_trait]
 impl Backend for Manager {
+    fn has_terminals(&self) -> bool {
+        self.terminals.available()
+    }
+
     async fn create_program(
         &self,
         opts: CreateSessionOpts,

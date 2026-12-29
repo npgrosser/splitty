@@ -1,4 +1,5 @@
 //! Native terminal presentation. The service owns the PTY; Ghostty owns VT state.
+mod armed;
 mod connection;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod keyboard_tests;
@@ -7,6 +8,7 @@ mod scrollbar;
 mod search;
 mod snapshot;
 pub(crate) mod surface;
+pub use armed::ArmedModifiers;
 pub(crate) use connection::Refused;
 pub(crate) use links::LinkOrigin;
 use splitty_client_core::external_links::WebUrl;
@@ -2501,6 +2503,12 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         self.focus_pty(window, cx);
+        // Focusing a terminal shows the software keyboard. A tap on the focused
+        // one brings back a keyboard that was closed.
+        #[cfg(target_os = "android")]
+        if event.button == MouseButton::Left {
+            window.request_virtual_keyboard();
+        }
         self.pointer_down(event, window, cx.platform_info().is_mac());
         if event.button == MouseButton::Right
             && self.pointer.route(MouseButton::Right) == Some(PointerRoute::Local)
@@ -3990,7 +3998,8 @@ impl EntityInputHandler for Terminal {
         self.operation(result);
         self.links.cancel();
         self.search_wake(cx);
-        self.entered(Entered::Text(text.to_owned()), cx);
+        let text = ArmedModifiers::apply(text.to_owned(), cx);
+        self.entered(Entered::Text(text), cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }

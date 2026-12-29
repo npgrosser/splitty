@@ -121,8 +121,16 @@ features = [
     "const_new",
 ]
 
+[dependencies.skrifa]
+version = "0.44"
+
 [dependencies.swash]
 version = "0.2.6"
+
+[dependencies.tiny-skia]
+version = "0.12"
+features = ["std", "simd"]
+default-features = false
 
 [dependencies.ttf-parser]
 version = "0.25"
@@ -224,3 +232,7 @@ required-features = ["test-support"]
 [[test]]
 name = "variable_font"
 path = "tests/variable_font.rs"
+
+[[test]]
+name = "color_font"
+path = "tests/color_font.rs"

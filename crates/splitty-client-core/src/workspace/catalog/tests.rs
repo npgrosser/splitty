@@ -226,6 +226,55 @@ fn alone(slot: &str, pane: &str) -> MaximizeTarget {
     }
 }
 
+/// mobile-client, Compact Layout Leaves The Host's Layout Alone.
+#[test]
+fn a_compact_window_shows_each_pane_alone_and_tells_the_service_nothing() {
+    let mut workspace = model(&["a", "b"]);
+    workspace.set_tab_selection_supported(true);
+    let connection = workspace.connection_id();
+    let mut snapshot = split_snapshot("a", 1, &["a1", "a2"], &["a3", "a4"]);
+    snapshot["screen"]["panes"]["f"] = json!({"id":"f"});
+    snapshot["screen"]["floating"] = json!([{"id":"float","bounds":{"x":0.1,"y":0.1,"w":0.5,"h":0.5},
+        "root":{"type":"slot","id":"float-slot","paneIds":["f"],"activePaneId":"f"}}]);
+    workspace.apply_snapshot(connection, &snapshot).unwrap();
+    let unsent = |workspace: &SourceWorkspace| workspace.models["a"].selections_to_sync();
+    assert_eq!(workspace.displayed_panes(), ["a1", "a3", "f"]);
+
+    workspace.set_compact(true);
+    assert_eq!(workspace.displayed_panes(), ["a1"]);
+    for pane in ["a2", "f", "a4", "a1", "a2"] {
+        workspace.select_tab(pane);
+        assert_eq!(workspace.displayed_panes(), [pane]);
+        assert!(workspace.presented_floats().is_empty());
+        assert_eq!(unsent(&workspace), []);
+    }
+    // A snapshot in between keeps the pane, and a new model is compact too.
+    snapshot["screen"]["revision"] = json!(2);
+    workspace.apply_snapshot(connection, &snapshot).unwrap();
+    assert_eq!(workspace.displayed_panes(), ["a2"]);
+    workspace
+        .apply_snapshot(connection, &split_snapshot("b", 1, &["b1"], &["b2"]))
+        .unwrap();
+    workspace.shown = Some("b".into());
+    assert_eq!(workspace.displayed_panes(), ["b1"]);
+    workspace.shown = Some("a".into());
+
+    // The wide window shows the layout with that pane, still its own choice.
+    workspace.set_compact(false);
+    assert_eq!(workspace.displayed_panes(), ["a2", "a4", "f"]);
+    assert_eq!(workspace.focused_pane(), Some("a2"));
+    workspace.focus_pane("a4");
+    assert_eq!(unsent(&workspace), []);
+    workspace.select_tab("a3");
+    workspace.select_tab("a1");
+    workspace.select_tab("a2");
+    assert_eq!(
+        unsent(&workspace),
+        [("left-a".to_owned(), "a2".to_owned())],
+        "a choice in the wide window counts"
+    );
+}
+
 #[test]
 fn maximized_group_borrows_canonical_slot_and_survives_tabs_and_screen_switches() {
     let mut workspace = model(&["a", "b"]);

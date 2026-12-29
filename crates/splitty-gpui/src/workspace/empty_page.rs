@@ -118,6 +118,9 @@ impl Workspace {
                             .icon(Icon::new(IconName::Plus))
                             .primary()
                             .small()
+                            .when(self.compact, |button| {
+                                button.h(chrome_rems(super::compact::TOUCH)).px_4()
+                            })
                             .focus_ring(focus_visible(cx))
                             .disabled(page.disabled)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -136,6 +139,7 @@ impl Workspace {
 mod tests {
     use super::{Command, WindowWorkspace, WorkerCommand, Workspace};
     use gpui_kit::{px, size, AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use splitty_client_core::keymap::Command as KeyCommand;
     use splitty_client_core::native_workspace::Worker;
     use std::{
         cell::RefCell,
@@ -150,8 +154,19 @@ mod tests {
         model: WindowWorkspace,
         run: impl FnOnce(&mut VisualTestContext, Entity<Workspace>, mpsc::Receiver<WorkerCommand>),
     ) {
+        with_window_on(None, model, run)
+    }
+
+    fn with_window_on(
+        device: Option<crate::device::RemoteOnly>,
+        model: WindowWorkspace,
+        run: impl FnOnce(&mut VisualTestContext, Entity<Workspace>, mpsc::Receiver<WorkerCommand>),
+    ) {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
+        if let Some(device) = device {
+            app.update(|cx| cx.set_global(device));
+        }
         let content = Rc::new(RefCell::new(None));
         let (_, window) = app.add_window_view({
             let content = content.clone();
@@ -219,6 +234,81 @@ mod tests {
                 "named by the service"
             );
             assert!(receiver.try_recv().is_err(), "requested once");
+        });
+    }
+
+    fn device() -> Option<crate::device::RemoteOnly> {
+        Some(crate::device::RemoteOnly {
+            device_key: Some("ecdsa-sha2-nistp256 AAAA test".into()),
+        })
+    }
+
+    /// mobile-client, Hosts Only: without a Screen the way on is a host, and
+    /// no command creates a local one.
+    #[test]
+    fn a_remote_only_window_without_screens_leads_to_a_host() {
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        model
+            .ui_test_screen_order_fixture(&[], None)
+            .expect("empty local catalog");
+        with_window_on(device(), model, |window, view, mut receiver| {
+            assert!(window.debug_bounds("new-screen-empty").is_none());
+            let action = window
+                .debug_bounds("connect-host-empty")
+                .expect("the page's one action");
+            window.simulate_click(action.center(), Modifiers::default());
+            let offered = |view: &Entity<Workspace>, window: &mut VisualTestContext| {
+                window.update(|_, cx| view.read(cx).drawer_popover.is_some())
+            };
+            assert!(offered(&view, window), "the hosts are offered");
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace.close_drawer_popover(window, cx);
+                    workspace.run_command(KeyCommand::NewScreen, window, cx);
+                });
+            });
+            assert!(offered(&view, window), "a new Screen needs a host as well");
+            while let Ok(command) = receiver.try_recv() {
+                assert!(!matches!(command.kind(), Command::CreateScreen(_)));
+            }
+        });
+    }
+
+    /// mobile-client, Hosts Only: a new Screen goes to the host of the shown
+    /// one, and commands that need a second window are not listed.
+    #[test]
+    fn a_remote_only_window_creates_screens_on_the_shown_host() {
+        let mut model = WindowWorkspace::new(Uuid::new_v4());
+        let key = model
+            .ui_test_empty_screen_fixture(Some("empty.test"))
+            .expect("empty Screen");
+        with_window_on(device(), model, |window, view, mut receiver| {
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace.run_command(KeyCommand::CommandPalette, window, cx);
+                    let listed = workspace.palette_matches(cx);
+                    assert!(listed.iter().any(|entry| entry.label == "New Screen"));
+                    assert!(listed
+                        .iter()
+                        .all(|entry| !entry.label.contains("Window")
+                            || entry.label == "Close Window"));
+                    workspace.close_palette(window, cx);
+                    workspace.new_window(cx);
+                    workspace.run_command(KeyCommand::NewScreen, window, cx);
+                });
+            });
+            let command = receiver.try_recv().expect("a Screen is requested");
+            assert!(matches!(
+                command.kind(),
+                Command::CreateRemoteScreen { request }
+                    if request.target().source_id() == key.source_id()
+            ));
+            while let Ok(command) = receiver.try_recv() {
+                assert!(!matches!(
+                    command.kind(),
+                    Command::OpenWindow { .. } | Command::CreateScreen(_)
+                ));
+            }
         });
     }
 

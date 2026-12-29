@@ -97,6 +97,7 @@ pub struct WindowWorkspace {
     local: SourceWorkspace,
     remotes: Vec<RemoteSource>,
     selected: Option<ScreenKey>,
+    compact: bool,
     host_order: Vec<String>,
     next_open_order: u64,
     backend_version: Option<Arc<splitty_transport::budget::Charged<String>>>,
@@ -115,6 +116,7 @@ impl WindowWorkspace {
         let local = SourceWorkspace::new(connection);
         Self {
             selected: None,
+            compact: false,
             staged: local.staged.clone(),
             local,
             remotes: Vec::new(),
@@ -136,6 +138,22 @@ impl WindowWorkspace {
                         plan.matches(host.action_target(), offer, self.backend_version())
                     })
             })
+    }
+    /// A compact window shows the focused pane of its Screen alone, whatever
+    /// the layout. Going to another pane then changes nothing at the service:
+    /// no other window sees another tab in front. For a client with a single
+    /// window.
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+        self.local.set_compact(compact);
+        for source in &mut self.remotes {
+            if let Some(workspace) = &mut source.workspace {
+                workspace.set_compact(compact);
+            }
+        }
+    }
+    pub fn is_compact(&self) -> bool {
+        self.compact
     }
     pub fn backend_version(&self) -> Option<&str> {
         self.backend_version.as_deref().map(|value| value.as_str())
@@ -733,6 +751,7 @@ impl WindowWorkspace {
             ),
         };
         workspace.staged = self.staged.clone();
+        workspace.set_compact(self.compact);
         workspace.ready = false;
         workspace.clear_port_observation();
         source.workspace = Some(workspace);
