@@ -267,6 +267,13 @@ fn day(date: Date, today: Date, cx: &App) -> Div {
         .child(rule())
 }
 
+type Hits = std::rc::Rc<Vec<(String, std::ops::Range<usize>)>>;
+pub(super) struct Matches {
+    frame: std::sync::Weak<Frame>,
+    query: String,
+    hits: Hits,
+}
+
 impl Panel {
     fn message(
         &self,
@@ -444,7 +451,46 @@ impl Panel {
             .line_height(chrome_rems(23.))
             .min_w_0();
         if !text.is_empty() {
-            let content = if mine {
+            let content = if self.searching && !self.search.read(cx).value().trim().is_empty() {
+                let hits = self.hits(cx);
+                let current = hits.get(self.search_at.get() % hits.len().max(1));
+                let source = if writing {
+                    self.frame
+                        .writing
+                        .iter()
+                        .find(|w| w.id == e.id)
+                        .map_or(&*e.text, |w| w.text.as_str())
+                } else {
+                    &*e.text
+                };
+                let start = current.map_or(0, |(_, range)| {
+                    source.floor_char_boundary(range.start.saturating_sub(320))
+                });
+                let end = current.map_or(source.len(), |(_, range)| {
+                    source.ceil_char_boundary((range.end + 480).min(source.len()))
+                });
+                let ranges = hits
+                    .iter()
+                    .filter(|(id, r)| *id == e.id && r.start >= start && r.end <= end)
+                    .map(|pair| {
+                        let active = Some(pair) == current;
+                        (
+                            pair.1.start - start..pair.1.end - start,
+                            HighlightStyle {
+                                background_color: Some(cx.theme().primary.opacity(if active {
+                                    1.
+                                } else {
+                                    0.25
+                                })),
+                                color: active.then_some(cx.theme().primary_foreground),
+                                ..Default::default()
+                            },
+                        )
+                    });
+                StyledText::new(source[start..end].to_owned())
+                    .with_highlights(ranges)
+                    .into_any_element()
+            } else if mine {
                 text::plain(text.to_owned()).into_any_element()
             } else {
                 let answer = !(peer || system || writing);
@@ -971,6 +1017,27 @@ impl Panel {
             window.prevent_default();
             return;
         }
+        if self.searching
+            && self.search.read(cx).focus_handle(cx).is_focused(window)
+            && !self.search.read(cx).is_composing()
+            && key.key == "enter"
+            && key.modifiers.is_subset_of(&Modifiers {
+                shift: true,
+                ..Default::default()
+            })
+        {
+            self.move_hit(key.modifiers.shift, cx);
+            cx.notify();
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.searching && key.key == "escape" {
+            self.back_to_chat(None, window, cx);
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.live.focused.get() {
             return;
         }
@@ -1054,6 +1121,92 @@ impl Panel {
         )
     }
 
+    pub(in crate::workspace) fn open_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.stage() != Stage::Chat || self.settings.open || self.live.focused.get() {
+            return false;
+        }
+        self.prompts = false;
+        self.searching = true;
+        self.search.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.select_all(window, cx)
+        });
+        cx.notify();
+        true
+    }
+
+    fn hits(&self, cx: &App) -> Hits {
+        let query = self.search.read(cx).value();
+        let frame = Arc::downgrade(&self.frame);
+        if let Some(cache) = self
+            .hit_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.frame.ptr_eq(&frame) && c.query == query.trim())
+        {
+            return cache.hits.clone();
+        }
+        let Some(re) = crate::workspace::viewer::find::literal(query.trim()) else {
+            return Hits::default();
+        };
+        let live = self
+            .frame
+            .writing
+            .iter()
+            .rev()
+            .map(|w| (&w.id, w.text.as_str()));
+        let saved = self
+            .frame
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| !aside(e))
+            .map(|e| (&e.id, e.text.as_str()));
+        let hits = std::rc::Rc::new(
+            live.chain(saved)
+                .flat_map(|(id, text)| re.find_iter(text).map(move |m| (id.clone(), m.range())))
+                .take(10001)
+                .collect::<Vec<_>>(),
+        );
+        // Newly streamed matches precede recorded messages. Keep the same
+        // occurrence selected when its message is still present.
+        if let Some(previous) = self
+            .hit_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.query == query.trim())
+        {
+            let at = self.search_at.get();
+            let retained = previous
+                .hits
+                .get(at)
+                .and_then(|hit| hits.iter().position(|candidate| candidate == hit));
+            self.search_at
+                .set(retained.unwrap_or_else(|| at.min(hits.len().saturating_sub(1))));
+        }
+        self.hit_cache.replace(Some(Matches {
+            frame,
+            query: query.trim().into(),
+            hits: hits.clone(),
+        }));
+        hits
+    }
+
+    fn move_hit(&mut self, back: bool, cx: &App) {
+        let n = self.hits(cx).len();
+        if n > 0 {
+            self.search_at.set(if back {
+                (self.search_at.get() + n - 1) % n
+            } else {
+                (self.search_at.get() + 1) % n
+            });
+        }
+    }
+
     fn back_to_chat(&mut self, entry: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.searching = false;
         self.prompts = false;
@@ -1070,7 +1223,15 @@ impl Panel {
         if !filtered && self.flash.is_none() && at_chat_end(&self.scroll) {
             self.scroll.scroll_to_bottom();
         }
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.search.read(cx).value();
+        let finding = self.searching && !query.trim().is_empty();
+        let hits = if finding {
+            self.hits(cx)
+        } else {
+            Hits::default()
+        };
+        let hit = hits.get(self.search_at.get() % hits.len().max(1));
+        let show = |id: &str| !finding || hit.is_some_and(|(key, _)| key == id);
         let mode = if self.prompts {
             "agent-prompts-list"
         } else if filtered {
@@ -1108,12 +1269,17 @@ impl Panel {
         let mut empty = true;
         let n = self.frame.entries.len();
         let (mut steps, mut viewed) = (Vec::new(), Vec::new());
+        if self.searching {
+            for w in self.frame.writing.iter().rev().filter(|w| show(&w.id)) {
+                let entry = writing::entry(w, s);
+                list = list.child(centered(self.message(&entry, s, None, cx)));
+                empty = false;
+            }
+        }
         for row in 0..n {
             let i = if filtered { n - row - 1 } else { row };
             let e = &self.frame.entries[i];
-            if (self.prompts && !prompt(e))
-                || (self.searching && !query.is_empty() && !e.text.to_lowercase().contains(&query))
-            {
+            if (self.prompts && !prompt(e)) || !show(&e.id) {
                 continue;
             }
             if !filtered {
@@ -1463,10 +1629,7 @@ impl Panel {
                             if this.searching {
                                 this.back_to_chat(None, window, cx);
                             } else {
-                                this.prompts = false;
-                                this.searching = true;
-                                this.search.update(cx, |s, cx| s.focus(window, cx));
-                                cx.notify();
+                                this.open_find(window, cx);
                             }
                         },
                     )),
@@ -2399,6 +2562,31 @@ impl Render for Panel {
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(div().flex_1().min_w_0().child(Input::new(&self.search)));
+                let n = self.hits(cx).len();
+                let count = if n > 10000 {
+                    "Too many matches".to_owned()
+                } else {
+                    format!(
+                        "{} / {n}",
+                        if n > 0 {
+                            self.search_at.get() % n + 1
+                        } else {
+                            0
+                        }
+                    )
+                };
+                strip = strip.child(count);
+                for (id, icon, label, back) in [
+                    ("prev-match", IconName::ChevronUp, "Previous match", true),
+                    ("next-match", IconName::ChevronDown, "Next match", false),
+                ] {
+                    strip = strip.child(icon_button(id, icon, label).disabled(n == 0).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.move_hit(back, cx);
+                            cx.notify()
+                        }),
+                    ));
+                }
             } else {
                 strip = strip.child(div().flex_1().child("Recent prompts"));
             }

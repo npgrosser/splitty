@@ -738,6 +738,8 @@ pub(super) struct Panel {
     /// The details also list the subagents that are over.
     finished: bool,
     prompts: bool,
+    hit_cache: std::cell::RefCell<Option<chat::Matches>>,
+    search_at: std::cell::Cell<usize>,
     searching: bool,
     scroll: ScrollHandle,
     // Use the entry identity rather than an index into a rolling history page.
@@ -782,8 +784,10 @@ impl Panel {
         let live = Live::new(terminal, facts, focused, reported, cx);
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Find sessions or recent messages"));
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.search_at.set(0);
+                this.hit_cache.take();
                 cx.notify()
             }
         })
@@ -895,6 +899,8 @@ impl Panel {
             details: false,
             finished: false,
             prompts: false,
+            hit_cache: Default::default(),
+            search_at: Default::default(),
             searching: false,
             scroll: ScrollHandle::new(),
             anchor: None,

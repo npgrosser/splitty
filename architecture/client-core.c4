@@ -268,6 +268,7 @@ model {
     connection -> splitty.transport.codec 'Bound decoded session JSON'
     connection -> splitty.transport.peer 'Receive and send native frames'
     connection -> splitty.transport.wire 'Frame kinds and negotiated service readiness'
+    client_document -> splitty.core.mux 'Use the shared upper bound on media ranges'
     client_document -> connection 'Route versioned reads through their owning client'
     client_document -> appearance 'Use isolated real-service fixtures to reject reused document identities from another connection'
     client_document -> client_root 'Open independent fixture clients through the public embedded service seam'

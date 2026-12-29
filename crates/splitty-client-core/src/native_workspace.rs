@@ -254,6 +254,7 @@ pub enum CommandKind {
     /// Read the document of a viewer pane, of several pictures the one at this
     /// place, unless it still is `if_version`.
     ReadViewer {
+        media: Option<crate::document::MediaPosition>,
         pane: String,
         picture: usize,
         if_version: Option<String>,

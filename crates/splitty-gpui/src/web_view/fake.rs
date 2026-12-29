@@ -141,6 +141,10 @@ impl Shown {
         self.0.give(content);
     }
 
+    pub(super) fn find(&self, _: &str, _: Option<bool>) -> bool {
+        AVAILABLE
+    }
+
     pub(super) fn go(&self, to: Go) {
         self.0.steps.borrow_mut().push(to);
     }

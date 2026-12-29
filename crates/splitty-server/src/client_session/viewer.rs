@@ -78,6 +78,7 @@ impl Code {
 /// Where a read starts and which version it expects.
 #[derive(Debug)]
 struct Position {
+    media: bool,
     offset: u64,
     /// The version of the first chunk; required after it.
     version: Option<String>,
@@ -104,6 +105,8 @@ impl ReadRequest {
             pane_id: String,
             #[serde(default)]
             picture: usize,
+            #[serde(default)]
+            media: bool,
             offset: u64,
             #[serde(default)]
             version: Option<String>,
@@ -125,6 +128,7 @@ impl ReadRequest {
                     pane_id: read.pane_id,
                     picture: read.picture,
                     at: Position {
+                        media: read.media,
                         offset: read.offset,
                         version: read.version,
                         if_version: read.if_version,
@@ -541,7 +545,12 @@ fn read_file(at: &Position, path: &str, budget: &ConnectionBudget) -> Answer {
         Err(OpenError::Unreadable) => return Answer::Failed(Code::Unreadable),
         Err(OpenError::NotAFile) => return Answer::Failed(Code::NotAFile),
     };
-    if metadata.len() > MAX_FILE_BYTES {
+    let limit = if at.media && splitty_core::mux::viewer_media_type(path).is_some() {
+        splitty_core::mux::VIEWER_MEDIA_LIMIT as u64
+    } else {
+        MAX_FILE_BYTES
+    };
+    if metadata.len() > limit {
         return Answer::Failed(Code::TooLarge);
     }
     let version = file_version(&metadata);
@@ -804,7 +813,13 @@ mod tests {
         std::fs::File::create(&at_limit)
             .and_then(|file| file.set_len(MAX_FILE_BYTES))
             .expect("sparse file");
+        let movie = dir.path().join("clip.MP4");
+        std::fs::File::create(&movie)
+            .unwrap()
+            .set_len(56 * 1024 * 1024)
+            .unwrap();
         let mut documents = vec![
+            ("movie", file(&movie)),
             ("large", file(&large)),
             ("missing", file(&missing)),
             ("folder", file(dir.path())),
@@ -858,6 +873,20 @@ mod tests {
         let chunk = answer(&mut rx).await;
         assert_eq!(chunk["type"], "viewer.chunk", "8 MiB itself is shown");
         assert_eq!(chunk["size"], MAX_FILE_BYTES);
+        for (pane, media, ok) in [
+            ("movie", false, false),
+            ("large", true, false),
+            ("movie", true, true),
+        ] {
+            reads.read(&json!({"type":"viewer.read","requestId":"preview","paneId":pane,"offset":0,"media":media}));
+            let result = answer(&mut rx).await;
+            if ok {
+                assert_eq!(result["size"], 56 * 1024 * 1024);
+                assert_eq!(decoded(&result).len(), 1024 * 1024);
+            } else {
+                assert_eq!(result["code"], "too_large");
+            }
+        }
     }
 
     /// viewer-panes, Reading A Document (The third picture).

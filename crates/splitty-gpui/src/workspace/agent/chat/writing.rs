@@ -383,4 +383,45 @@ mod view_tests {
             }
         });
     }
+    #[test]
+    fn find_sees_words_before_and_after_the_record() {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, _, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            writes(window, &panel, "uncommon uncommon");
+            let key = window.update(|_, cx| {
+                if cx.platform_info().is_mac() {
+                    "cmd-f"
+                } else {
+                    "ctrl-f"
+                }
+            });
+            window.simulate_keystrokes(key);
+            window.simulate_keystrokes("u n c o m m o n");
+            let check = |window: &mut VisualTestContext, at| {
+                window.update(|_, cx| {
+                    let p = panel.read(cx);
+                    assert!(p.searching);
+                    assert_eq!(p.hits(cx).len(), 2);
+                    assert_eq!(p.search_at.get(), at);
+                })
+            };
+            check(window, 0);
+            window.simulate_keystrokes("enter");
+            check(window, 1);
+            records(window, &panel, "final");
+            check(window, 1);
+            writes(window, &panel, "another uncommon answer");
+            window.update(|_, cx| {
+                let p = panel.read(cx);
+                let hits = p.hits(cx);
+                assert_eq!(hits.len(), 3);
+                assert_eq!(p.search_at.get(), 2);
+                assert_eq!(hits[2].0, "final");
+            });
+            window.simulate_keystrokes("escape");
+            window.update(|_, cx| assert!(!panel.read(cx).searching));
+        })
+    }
 }

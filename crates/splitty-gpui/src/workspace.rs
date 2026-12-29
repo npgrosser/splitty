@@ -1413,6 +1413,7 @@ pub struct Workspace {
     file_notices: Vec<file_transfer::FileNotice>,
     activity_serial: u64,
     /// The documents of the viewer panes that were shown, by pane.
+    viewer_bar: Option<viewer::find::Bar>,
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
     pages: HashMap<PaneKey, viewer::PagePane>,
     /// The picture of a viewer pane over the whole window.
@@ -2080,6 +2081,7 @@ impl Workspace {
             file_stores: HashMap::new(),
             file_notices: Vec::new(),
             activity_serial: 0,
+            viewer_bar: None,
             viewers: HashMap::new(),
             pages: HashMap::new(),
             picture: None,
@@ -4604,6 +4606,7 @@ impl Workspace {
             return;
         }
         if self.focused_pane_scratchpad_focused(window, cx)
+            || self.field_focused(window, cx)
             || self.viewer_field_has_keyboard(window, cx)
             || self.page_field_has_keyboard(window, cx)
         {
@@ -4948,6 +4951,11 @@ impl Workspace {
                 return;
             }
         }
+        if self.pane_key_action(&event.keystroke, command, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if matches!(
             command,
             Some(KeyCommand::ToggleAgentChat | KeyCommand::Agents)
@@ -5122,7 +5130,9 @@ impl Workspace {
             KeyCommand::Agents => self.toggle_agents_overview(window, cx),
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),
             KeyCommand::Find => {
-                self.focused_terminal_action(terminal::LocalAction::Find, window, cx)
+                if !self.find_content(window, cx) {
+                    self.focused_terminal_action(terminal::LocalAction::Find, window, cx)
+                }
             }
             KeyCommand::Copy => {
                 self.focused_terminal_action(terminal::LocalAction::Copy, window, cx)

@@ -1036,3 +1036,271 @@ fn a_running_document_follows_the_theme() {
         }
     });
 }
+
+#[test]
+fn find_and_location_follow_the_focused_file() {
+    with_viewer("/srv/a.txt", |v| {
+        v.arrive("1", "Alpha\nTwo alpha\n");
+        assert_eq!(inputs(&v.press("ctrl-f")), vec![vec![6]]);
+        v.press_modded("shift-right");
+        let primary = v.window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd"
+            } else {
+                "ctrl"
+            }
+        });
+        v.press(&format!("{primary}-f"));
+        assert!(v.is_shown("file-find"));
+        v.press("a l p h a");
+        let current = |v: &mut Viewer| v.window.update(|_, cx| v.view.read(cx).find_fixture());
+        assert_eq!(current(v), Some((0, 2)));
+        v.press("enter");
+        assert_eq!(current(v), Some((1, 2)));
+        v.read(ViewerContent::Unchanged);
+        assert_eq!(current(v), Some((1, 2)));
+        v.press("enter");
+        assert_eq!(current(v), Some((0, 2)));
+        v.press("shift-enter");
+        assert_eq!(current(v), Some((1, 2)));
+        v.press("escape");
+        assert!(!v.is_shown("file-find"));
+        v.press(&format!("{primary}-l"));
+        v.press("b");
+        assert!(!v
+            .press("escape")
+            .iter()
+            .any(|cmd| matches!(cmd.kind(), Command::OpenFile { .. })));
+        v.press(&format!("{primary}-l"));
+        v.press("b");
+        let sent = v.press("enter");
+        assert!(sent.iter().any(|cmd|matches!(cmd.kind(),Command::OpenFile{path,pane,..} if path=="/srv/b" && pane=="p1")));
+    });
+}
+
+#[test]
+fn find_returns_the_keyboard_to_a_running_document() {
+    with_viewer("/srv/page.html", |v| {
+        v.runs_html(true);
+        v.arrive("1", "<p>Text");
+        v.shown();
+        v.press_modded("shift-right");
+        let key = v.window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            }
+        });
+        v.press(key);
+        assert!(v.is_shown("file-find"));
+        assert!(!v.types_into_document());
+        v.press("escape");
+        assert!(v.types_into_document());
+    });
+}
+
+#[test]
+fn the_location_of_a_remote_file_stays_on_its_host() {
+    with_view(|window, view| {
+        use splitty_client_core::workspace::{WindowId, WindowWorkspace};
+        let mut model = WindowWorkspace::new(uuid::Uuid::new_v4());
+        let (screen, terminal) = model.ui_test_remote_viewer_fixture("vm1").unwrap();
+        model.select(model.lifecycle_token(), &screen).unwrap();
+        model
+            .source_mut(screen.source_id())
+            .unwrap()
+            .select_tab("v1");
+        let mut sent = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
+        window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |workspace, cx| {
+                workspace.notification_window_visible = true;
+                workspace.sync_viewers(cx);
+                let model = workspace.selected_model().unwrap();
+                assert_eq!(model.source_token(), terminal.source_token());
+                assert_eq!(model.focused_pane(), Some("v1"));
+            });
+            window.draw(cx).clear(cx);
+        });
+        let location = window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-l"
+            } else {
+                "ctrl-l"
+            }
+        });
+        press(window, &mut sent, location);
+        window.update(|window, cx| assert!(view.read(cx).field_focused(window, cx)));
+        window.simulate_input("sibling.txt");
+        let sent = press(window, &mut sent, "enter");
+        let opened=sent.iter().find(|cmd|matches!(cmd.kind(),Command::OpenFile{path,pane,..} if path=="/srv/sibling.txt" && pane=="v1")).expect("open the sibling");
+        assert_eq!(opened.source_token(), Some(terminal.source_token()));
+    });
+}
+
+#[test]
+fn a_player_waits_for_the_last_range_and_closes_with_its_tab() {
+    use splitty_client_core::Document as Chunk;
+    with_viewer("/srv/demo.mp4", |v| {
+        v.runs_html(false);
+        let receive = |offset, bytes: &[u8]| ViewerContent::Media {
+            offset,
+            size: 7,
+            chunk: std::sync::Arc::new(Chunk::ui_test_chunk("v1", bytes)),
+        };
+        v.read(receive(0, b"abcd"));
+        assert!(Document::all().is_empty());
+        assert!(std::iter::from_fn(||v.sent.try_recv().ok()).any(|c|matches!(c.kind(),Command::ReadViewer{media:Some(pos),..} if pos.offset==4 && pos.version.as_deref()==Some("v1"))));
+        v.read(receive(4, b"efg"));
+        let doc = Document::all().pop().expect("player");
+        assert!(doc.versions.borrow()[0].contains("data:video/mp4;base64,YWJjZGVmZw=="));
+        drop(doc);
+        v.window.update(|window, cx| {
+            v.view.update(cx, |view, cx| {
+                view.destination = crate::workspace::Destination::Settings;
+                view.sync_running(window, cx);
+                assert!(view.viewers.values().all(|e| e.running.is_none()));
+            })
+        });
+    });
+}
+
+#[test]
+fn text_clipboard_copies_dragged_rows_and_the_entire_virtual_document() {
+    use gpui_kit::{point, px, Modifiers, MouseButton};
+    with_viewer("/srv/notes.txt", |v| {
+        let source = format!("one\tα\n\nmore\n{}", "off screen\n".repeat(200));
+        v.arrive("1", &source);
+        v.draw();
+        // The drag itself should move the keyboard from the adjacent terminal.
+        let primary = v.window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd"
+            } else {
+                "ctrl"
+            }
+        });
+        let copy = format!("{primary}-c");
+        let start = v.window.debug_bounds("source-text-0").unwrap().origin + point(px(7.), px(7.));
+        let end = v.window.debug_bounds("source-text-2").unwrap().origin + point(px(62.), px(7.));
+        v.window
+            .simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        v.draw();
+        let bounds = v.window.debug_bounds("source-text-2").unwrap();
+        assert!(bounds.contains(&end), "{end:?} outside {bounds:?}");
+        v.window
+            .simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        v.window
+            .simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        v.draw();
+        v.window.update(|window, cx| {
+            let workspace = v.view.read(cx);
+            assert_eq!(
+                workspace.selected_model().unwrap().focused_pane(),
+                Some("p1"),
+                "{start:?} .. {end:?}"
+            );
+            assert!(workspace.focus.is_focused(window));
+        });
+        assert!(inputs(&v.press(&copy)).is_empty());
+        assert_eq!(
+            v.window
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .as_deref(),
+            Some("one\tα\n\nmore")
+        );
+        v.press(&format!("{primary}-a"));
+        v.press(&copy);
+        assert_eq!(
+            v.window.read_from_clipboard().unwrap().text().unwrap(),
+            source
+        );
+        v.arrive("2", "replacement");
+        v.press(&copy);
+        assert_eq!(
+            v.window.read_from_clipboard().unwrap().text().unwrap(),
+            source
+        );
+        v.press(&format!("{primary}-l"));
+        v.press(&copy);
+        assert_eq!(
+            v.window.read_from_clipboard().unwrap().text().unwrap(),
+            "/srv/notes.txt"
+        );
+    });
+}
+
+#[test]
+fn leaving_file_find_returns_typing_to_the_adjacent_terminal() {
+    with_viewer("/srv/a.txt", |v| {
+        v.arrive("1", "Alpha");
+        v.press_modded("shift-right");
+        let find = v.window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            }
+        });
+        v.press(find);
+        v.press("a");
+        v.press_modded("shift-left");
+        v.window.update(|window, cx| {
+            let view = v.view.read(cx);
+            assert_eq!(view.selected_model().unwrap().focused_pane(), Some("p0"));
+            assert!(!view.field_focused(window, cx));
+        });
+        assert_eq!(inputs(&v.press("b")), vec![b"b".to_vec()]);
+    });
+}
+
+#[test]
+fn retrying_an_unrenderable_pdf_finishes_and_reports_the_error_again() {
+    with_viewer("/srv/a.pdf", |v| {
+        v.arrive("1", "%PDF-1.4\nbroken");
+        v.window.update(|_, cx| {
+            v.view.update(cx, |workspace, cx| {
+                let key = workspace.viewers.keys().next().unwrap().clone();
+                assert!(workspace.viewers[&key].failure.is_some());
+                workspace.viewer_read_again(&key, cx);
+                assert!(workspace.viewers[&key].failure.is_none());
+            })
+        });
+        v.draw();
+        v.window.update(|_, cx| {
+            let workspace = v.view.read(cx);
+            let failure = workspace
+                .viewers
+                .values()
+                .next()
+                .unwrap()
+                .failure
+                .as_deref();
+            assert!(failure.is_some_and(|error| error.contains("PDF")));
+        });
+    });
+}
+
+#[test]
+fn a_large_recording_names_both_host_limits() {
+    with_viewer("/srv/demo.mp4", |v| {
+        v.read(ViewerContent::Failed {
+            code: "too_large".into(),
+            error: String::new(),
+        });
+        v.window.update(|_, cx| {
+            let workspace = v.view.read(cx);
+            let error = workspace
+                .viewers
+                .values()
+                .next()
+                .unwrap()
+                .failure
+                .as_deref()
+                .unwrap();
+            assert!(error.contains("96 MiB") && error.contains("8 MiB"));
+        });
+    });
+}

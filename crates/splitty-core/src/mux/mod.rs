@@ -59,7 +59,7 @@ pub use store::Store;
 pub use reducer::{reduce_screen, reduce_workspace, shown_viewer};
 pub use validate::{
     annotation_id_is_valid, is_picture, reply_id_is_valid, reply_text_is_valid, validate_screen_op,
-    viewer_path_is_valid,
+    viewer_media_type, viewer_path_is_valid, VIEWER_MEDIA_LIMIT,
 };
 
 use thiserror::Error;

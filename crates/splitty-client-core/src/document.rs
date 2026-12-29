@@ -12,6 +12,7 @@ const MAX_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Retain this object while its bytes are used by a document view. The native
 /// text engine may own its layout, but transport document storage stays charged.
+#[derive(Debug)]
 pub struct Document {
     pub connection_id: Uuid,
     bytes: Vec<u8>,
@@ -20,6 +21,19 @@ pub struct Document {
 }
 
 impl Document {
+    #[cfg(feature = "ui-test-support")]
+    #[doc(hidden)]
+    pub fn ui_test_chunk(version: &str, bytes: &[u8]) -> Self {
+        Self {
+            connection_id: Uuid::new_v4(),
+            bytes: bytes.to_vec(),
+            version: version.into(),
+            _lease: ConnectionBudget::default()
+                .reserve(bytes.len() + version.len(), false)
+                .expect("fixture chunk"),
+        }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -28,14 +42,24 @@ impl Document {
     }
 }
 
+/// A single range for a native player. Later ranges always name the
+/// version and total length seen in the first answer.
+#[derive(Clone, Debug, Default)]
+pub struct MediaPosition {
+    pub offset: usize,
+    pub version: Option<String>,
+    pub size: usize,
+}
+
 /// One pending read. A new connection needs a new read, even for the same pane.
 pub struct DocumentRead {
+    pub(crate) media: Option<MediaPosition>,
     connection_id: Uuid,
     request_id: String,
     pane_id: String,
     picture: usize,
     document: Option<Document>,
-    size: usize,
+    pub(crate) size: usize,
     finished: bool,
     /// The version the reader has; the service answers `viewer.unchanged` for it.
     if_version: Option<String>,
@@ -66,6 +90,16 @@ impl Client {
         picture: usize,
         if_version: Option<&str>,
     ) -> io::Result<DocumentRead> {
+        self.read_preview(pane_id, picture, if_version, None)
+    }
+
+    pub(crate) fn read_preview(
+        &self,
+        pane_id: &str,
+        picture: usize,
+        if_version: Option<&str>,
+        media: Option<MediaPosition>,
+    ) -> io::Result<DocumentRead> {
         identifier(pane_id)?;
         if if_version.is_some_and(|version| version.is_empty() || version.len() > 256) {
             return Err(invalid("invalid document version"));
@@ -77,6 +111,7 @@ impl Client {
             .reserve(1024, false)
             .map_err(io::Error::other)?;
         let read = DocumentRead {
+            media,
             connection_id: self.connection_id(),
             request_id: Uuid::new_v4().to_string(),
             pane_id: pane_id.into(),
@@ -184,12 +219,19 @@ impl DocumentRead {
         }
         let offset = self.document.as_ref().map_or(0, |doc| doc.bytes.len());
         let version = self.document.as_ref().map(|doc| doc.version.as_str());
+        let (offset, version) = match &self.media {
+            Some(pos) => (pos.offset, pos.version.as_deref()),
+            None => (offset, version),
+        };
         let if_version = self.if_version.as_deref().filter(|_| offset == 0);
         client.command(0, || {
             let mut message = json!({"type":"viewer.read", "requestId":self.request_id,
             "paneId":self.pane_id, "offset":offset, "version":version});
             if let Some(known) = if_version {
                 message["ifVersion"] = json!(known);
+            }
+            if self.media.is_some() {
+                message["media"] = json!(true);
             }
             if self.picture > 0 {
                 message["picture"] = json!(self.picture);
@@ -214,7 +256,13 @@ impl DocumentRead {
         let size = value["size"]
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| *n <= MAX_DOCUMENT_BYTES)
+            .filter(|n| {
+                *n <= if self.media.is_some() {
+                    splitty_core::mux::VIEWER_MEDIA_LIMIT
+                } else {
+                    MAX_DOCUMENT_BYTES
+                }
+            })
             .ok_or_else(|| invalid("document exceeds limit"))?;
         let offset = value["offset"]
             .as_u64()
@@ -231,23 +279,38 @@ impl DocumentRead {
         let eof = value["eof"]
             .as_bool()
             .ok_or_else(|| invalid("missing document end flag"))?;
+        let origin = self.media.as_ref().map_or(0, |p| p.offset);
         if self.document.is_none() {
-            if offset != 0 {
-                return Err(invalid("document starts at wrong offset"));
+            if offset != origin
+                || self.media.as_ref().is_some_and(|p| {
+                    p.offset > 0 && (p.version.as_deref() != Some(version) || p.size != size)
+                })
+            {
+                return Err(invalid("document changed during read"));
             }
+            // Media requests deliver one charged chunk to the native view.
+            // Only the window can request the next one after consuming it.
+            let capacity = if self.media.is_some() {
+                size.saturating_sub(offset).min(MAX_CHUNK_BYTES)
+            } else {
+                size
+            };
             let lease = budget
-                .reserve(size + version.len(), false)
+                .reserve(capacity + version.len(), false)
                 .map_err(io::Error::other)?;
             self.document = Some(Document {
                 connection_id: self.connection_id,
-                bytes: Vec::with_capacity(size),
+                bytes: Vec::with_capacity(capacity),
                 version: version.into(),
                 _lease: lease,
             });
             self.size = size;
         }
         let document = self.document.as_mut().expect("allocated document");
-        if size != self.size || version != document.version || offset != document.bytes.len() {
+        if size != self.size
+            || version != document.version
+            || offset != origin + document.bytes.len()
+        {
             return Err(invalid("document changed during read"));
         }
         let _scratch = budget
@@ -264,7 +327,7 @@ impl DocumentRead {
             return Err(invalid("inconsistent document chunk"));
         }
         document.bytes.extend_from_slice(&bytes);
-        if eof {
+        if eof || self.media.is_some() {
             self.finished = true;
             Ok(self.document.take())
         } else {
@@ -280,6 +343,7 @@ mod tests {
 
     fn read(budget: &ConnectionBudget) -> DocumentRead {
         DocumentRead {
+            media: None,
             connection_id: Uuid::new_v4(),
             request_id: "r".into(),
             pane_id: "p".into(),
@@ -295,6 +359,30 @@ mod tests {
     fn chunk(offset: usize, size: usize, version: &str, data: &[u8], eof: bool) -> Value {
         json!({"type":"viewer.chunk", "offset":offset, "size":size, "version":version,
             "data":base64::engine::general_purpose::STANDARD.encode(data), "eof":eof})
+    }
+
+    #[test]
+    fn media_is_opt_in_and_versioned() {
+        let budget = ConnectionBudget::default();
+        let mut pending = read(&budget);
+        let size = 56 * 1024 * 1024;
+        let first = chunk(0, size, "v1", b"header", false);
+        assert!(pending.consume(&first, &budget).is_err());
+        pending.media = Some(MediaPosition::default());
+        let one = pending.consume(&first, &budget).unwrap().unwrap();
+        assert_eq!(one.bytes(), b"header");
+        assert!(budget.used() <= MAX_CHUNK_BYTES + 2048);
+        drop(one);
+        let mut pending = read(&budget);
+        pending.media = Some(MediaPosition {
+            offset: 6,
+            version: Some("v1".into()),
+            size,
+        });
+        assert!(pending
+            .consume(&chunk(6, size, "v2", b"data", false), &budget)
+            .is_err());
+        assert!(budget.used() < 1024 * 1024);
     }
 
     #[test]

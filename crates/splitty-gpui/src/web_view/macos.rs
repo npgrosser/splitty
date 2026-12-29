@@ -266,6 +266,27 @@ impl Shown {
         }
     }
 
+    pub(super) fn find(&self, query: &str, step: Option<bool>) -> bool {
+        let Some(main) = MainThreadMarker::new() else {
+            return false;
+        };
+        // SAFETY: this view and the configuration belong to the main thread.
+        // WebKit retains the completion block for the duration of the search.
+        unsafe {
+            let options = WKFindConfiguration::new(main);
+            options.setBackwards(step == Some(true));
+            options.setCaseSensitive(false);
+            options.setWraps(true);
+            let done = RcBlock::new(|_: NonNull<WKFindResult>| {});
+            self.view.findString_withConfiguration_completionHandler(
+                &NSString::from_str(query),
+                Some(&options),
+                &done,
+            );
+        }
+        true
+    }
+
     pub(super) fn go(&self, to: Go) {
         let unanswered = match &self.delegate {
             Delegate::Page(guide) => guide.unanswered_request(),

@@ -626,6 +626,38 @@ impl Shown {
         }
     }
 
+    pub(super) fn find(&self, query: &str, step: Option<bool>) -> bool {
+        self.native_find(query, step).is_ok()
+    }
+    fn native_find(&self, query: &str, step: Option<bool>) -> WinResult<()> {
+        // SAFETY: this runs on the controller's apartment. The native find
+        // service owns the query and highlights, outside the page's scripts.
+        unsafe {
+            let engine = &self.surface.engine;
+            let find = engine.cast::<ICoreWebView2_28>()?.Find()?;
+            if query.is_empty() {
+                return find.Stop();
+            }
+            if let Some(back) = step {
+                return if back {
+                    find.FindPrevious()
+                } else {
+                    find.FindNext()
+                };
+            }
+            let environment = engine.cast::<ICoreWebView2_2>()?.Environment()?;
+            let options = environment
+                .cast::<ICoreWebView2Environment15>()?
+                .CreateFindOptions()?;
+            options.SetFindTerm(&HSTRING::from(query))?;
+            options.SetIsCaseSensitive(false)?;
+            options.SetShouldHighlightAllMatches(true)?;
+            options.SetSuppressDefaultFindDialog(true)?;
+            let done = FindStartCompletedHandler::create(Box::new(|_| Ok(())));
+            find.Start(&options, &done)
+        }
+    }
+
     pub(super) fn go(&self, to: Go) {
         let (engine, shows) = (&self.surface.engine, &self.surface.shows);
         // SAFETY: called on the engine's thread, like all of it.

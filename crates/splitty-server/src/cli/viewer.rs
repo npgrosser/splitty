@@ -24,10 +24,20 @@ pub fn resolve(path: &Path) -> Result<String, CliError> {
             "Only regular files can be shown in a viewer pane".into(),
         ));
     }
-    if metadata.len() > MAX_FILE_BYTES {
+    let limit = if resolved
+        .to_str()
+        .and_then(splitty_core::mux::viewer_media_type)
+        .is_some()
+    {
+        splitty_core::mux::VIEWER_MEDIA_LIMIT as u64
+    } else {
+        MAX_FILE_BYTES
+    };
+    if metadata.len() > limit {
         return Err(CliError::Usage(format!(
-            "{} is larger than 8 MiB, the most a viewer pane shows; open it with --editor",
-            resolved.display()
+            "{} is larger than {} MiB, the most a viewer pane shows for this type",
+            resolved.display(),
+            limit / (1024 * 1024)
         )));
     }
     resolved
@@ -342,6 +352,12 @@ mod tests {
             .and_then(|file| file.set_len(MAX_FILE_BYTES))
             .expect("sparse file");
         assert!(resolve(&at_limit).is_ok());
+        let movie = dir.path().join("demo.mp4");
+        let file = std::fs::File::create(&movie).unwrap();
+        file.set_len(56 * 1024 * 1024).unwrap();
+        assert!(resolve(&movie).is_ok());
+        file.set_len(97 * 1024 * 1024).unwrap();
+        assert!(resolve(&movie).is_err());
     }
 
     /// cli, Open In A Viewer Pane: the op for the implicit or explicit pane

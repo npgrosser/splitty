@@ -26,7 +26,7 @@ const LONG_SETTLED: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct Choice {
     /// The document for which it is decided whether it runs.
-    decided: Option<String>,
+    pub(super) decided: Option<String>,
     /// The wait for a review that has been given the rendered view.
     review: Option<String>,
 }
@@ -256,6 +256,11 @@ impl ViewerPane {
     /// The document of this name, if it may have scripts to run. What the pane
     /// has read under another name is not it.
     fn runnable(&self, name: &str) -> Option<Arc<str>> {
+        if let Some(Shown::Media(player)) = &self.shown {
+            return player
+                .clone()
+                .filter(|_| self.name.as_deref() == Some(name));
+        }
         let is_it = self.html && self.name.as_deref() == Some(name);
         self.text.clone().filter(|_| is_it)
     }
@@ -293,6 +298,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let runs_html = self.settings.read(cx).runs_html(cx);
+        let in_sight = self.viewers_in_sight();
         let keys: Vec<_> = self.viewers.keys().cloned().collect();
         for key in &keys {
             let review = self.viewer_wait(key).map(|(id, _)| id);
@@ -300,6 +306,16 @@ impl Workspace {
             let Some(entry) = self.viewers.get_mut(key) else {
                 continue;
             };
+            if matches!(entry.shown, Some(Shown::Media(_))) && !in_sight.contains(key) {
+                entry.running = None;
+                entry.choice.decided = None;
+                // Hidden tabs do not retain entire encoded recordings.
+                entry.player = None;
+                entry.shown = None;
+                entry.version = None;
+                entry.last_read = None;
+                entry.reading = false;
+            }
             let is_new = review.is_some() && entry.choice.review != review;
             if is_new {
                 entry.choice.review = review;
@@ -318,7 +334,7 @@ impl Workspace {
             let view = running.view.read(cx);
             let has_failed = view.failure().is_some();
             running.has_shown |= !has_failed && !view.is_starting();
-            let is_unwanted = runs_html == Some(false);
+            let is_unwanted = entry.html && runs_html == Some(false);
             if !running.was_asked && (is_unwanted || has_failed && !running.has_shown) {
                 entry.running = None;
                 if is_unwanted {
@@ -327,7 +343,6 @@ impl Workspace {
                 cx.notify();
             }
         }
-        let in_sight = self.viewers_in_sight();
         let now = Instant::now();
         for key in &in_sight {
             let entry = self.viewers.get_mut(key);
@@ -335,8 +350,16 @@ impl Workspace {
                 running.last_seen = now;
             }
         }
-        if runs_html == Some(true) && WebView::is_available() {
+        if WebView::is_available() {
             for key in &in_sight {
+                if runs_html != Some(true)
+                    && !self
+                        .viewers
+                        .get(key)
+                        .is_some_and(|e| matches!(e.shown, Some(Shown::Media(_))))
+                {
+                    continue;
+                }
                 self.run_by_itself(key, &in_sight, window, cx);
             }
         }
@@ -365,7 +388,11 @@ impl Workspace {
         if !is_next {
             return;
         }
-        if is_reviewed || entry.notes_open {
+        if matches!(entry.shown, Some(Shown::Media(_))) {
+            if self.has_room(in_sight, cx) {
+                self.run(key, true, window, cx);
+            }
+        } else if is_reviewed || entry.notes_open {
             entry.choice.decided = name;
         } else if self.has_room(in_sight, cx) {
             self.run(key, false, window, cx);
@@ -498,7 +525,7 @@ impl Workspace {
     }
 
     /// The running document or the page that the focused pane shows.
-    fn focused_web_view(&self, cx: &App) -> Option<Entity<WebView>> {
+    pub(super) fn focused_web_view(&self, cx: &App) -> Option<Entity<WebView>> {
         let running = self.focused_viewer().map(|entry| entry.stage(cx));
         let shown = match running {
             Some(Stage::Shown(view)) if view.read(cx).failure().is_none() => Some(view),
@@ -562,6 +589,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let entry = self.viewers.get(key)?;
+        if matches!(entry.shown, Some(Shown::Media(_))) {
+            return None;
+        }
         let runs = entry.running.is_some();
         let is_covered = entry.covers_running();
         let has_document = entry.html && entry.text.is_some();

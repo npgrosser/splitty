@@ -96,6 +96,11 @@ enum Ask {
 /// What a read of a viewer pane's document brought.
 #[derive(Clone, Debug)]
 pub enum ViewerContent {
+    Media {
+        offset: usize,
+        size: usize,
+        chunk: Arc<crate::Document>,
+    },
     Document {
         version: String,
         bytes: Arc<[u8]>,
@@ -131,7 +136,7 @@ impl Viewers {
         &mut self,
         client: &Client,
         source: SourceToken,
-        (pane, picture): (&str, usize),
+        (pane, picture, media): (&str, usize, Option<crate::document::MediaPosition>),
         if_version: Option<&str>,
         out: &mut Vec<Update>,
     ) {
@@ -142,7 +147,7 @@ impl Viewers {
                 "Too many documents are being read",
             ))
         } else {
-            client.read_document_if(pane, picture, if_version)
+            client.read_preview(pane, picture, if_version, media)
         };
         match result {
             Ok(read) => self.reads.push((pane.to_owned(), picture, read)),
@@ -319,12 +324,17 @@ impl Viewers {
         let Some(outcome) = self.reads[index].2.settle(client, event) else {
             return;
         };
-        let (pane, picture, _) = self.reads.remove(index);
+        let (pane, picture, read) = self.reads.remove(index);
         out.push(Update::Viewer(ViewerUpdate {
             source,
             pane,
             picture,
             content: match outcome {
+                ReadOutcome::Document(document) if read.media.is_some() => ViewerContent::Media {
+                    offset: read.media.map_or(0, |p| p.offset),
+                    size: read.size,
+                    chunk: Arc::new(document),
+                },
                 ReadOutcome::Document(document) => ViewerContent::Document {
                     version: document.version().to_owned(),
                     bytes: Arc::from(document.bytes()),

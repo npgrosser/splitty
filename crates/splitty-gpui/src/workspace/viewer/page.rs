@@ -584,6 +584,17 @@ impl Workspace {
             .is_some_and(|page| page.field.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    pub(super) fn select_address(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(page) = self.focused_page() else {
+            return false;
+        };
+        page.field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.select_all(window, cx);
+        });
+        true
+    }
+
     fn focused_page(&self) -> Option<&PagePane> {
         let model = self.selected_model()?;
         self.pages.get(&model.pane_key(model.focused_pane()?))
@@ -814,6 +825,7 @@ impl Workspace {
             .min_h_0()
             .bg(colors.surface_bg())
             .child(self.render_page_bar(key, page, cx))
+            .children(self.find_strip(key, cx))
             .children(page.notice.clone().map(|notice| {
                 div()
                     .debug_selector(|| "page-notice".into())

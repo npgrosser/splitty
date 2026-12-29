@@ -537,6 +537,7 @@ impl SourceRuntime {
                 return Ok(out);
             }
             CommandKind::ReadViewer {
+                media,
                 pane,
                 picture,
                 if_version,
@@ -545,7 +546,7 @@ impl SourceRuntime {
                     self.viewers.read(
                         &self.client,
                         self.owner,
-                        (pane, *picture),
+                        (pane, *picture, media.clone()),
                         if_version.as_deref(),
                         &mut out.updates,
                     );

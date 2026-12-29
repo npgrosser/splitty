@@ -39,10 +39,11 @@ use serde::Deserialize;
 use serde_json::Value;
 pub use splitty_core::mux::jobs::JobState;
 pub use splitty_core::mux::{
-    Axis, Direction, FloatBounds, FloatingEntry, LayoutNode, ScreenInfo, ScreenState,
+    viewer_media_type, viewer_path_is_valid, CloseAssessment, CloseLoss, CloseScope, SessionStatus,
+    ViewerSource, ViewerState,
 };
 pub use splitty_core::mux::{
-    CloseAssessment, CloseLoss, CloseScope, SessionStatus, ViewerSource, ViewerState,
+    Axis, Direction, FloatBounds, FloatingEntry, LayoutNode, ScreenInfo, ScreenState,
 };
 use splitty_core::protocol::message_type::MessageType;
 use splitty_core::{

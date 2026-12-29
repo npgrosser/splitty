@@ -507,9 +507,9 @@ Hardening candidates, not open holes.
   the reader. The terminals go on, and the chats keep their pages and say that the history is unavailable. No
   trial has met it. Let the connection wait for room, or keep only the newest state of each chat. Check with a
   reader that is held up while several agents write.
-- **The search in a chat leaves out an answer that is still written** (found on 2026-12-25 in the review of
-  `stream-agent-text`). The words are on the screen, and the search finds them once the message is recorded.
-  Let `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` look through `Frame::writing` too.
+- **Resolved in `find-in-pane` on 2026-12-28. Chat search missed answers in progress** (found during
+  `stream-agent-text` on 2026-12-25). Search includes visible writing alongside recorded messages.
+  The view test `find_sees_words_before_and_after_the_record` checks both phases.
 - **An answer that is still written loses its place when the chat changes its width** (found on 2026-12-28 in the
   review of `open-files-from-chat`, seen in a view test; v0.7.15 does the same). Whoever reads further up in the
   history keeps the passage, but `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` draws
@@ -759,6 +759,14 @@ that area touches them.
   `crates/splitty-gpui/src/startup/wsl.rs` only; the dialog itself has not been checked on such a machine.
 
 ## Flaky tests
+
+- During `find-in-pane` (2026-12-29), `manual_picker_and_watch_route_only_to_the_displayed_session`
+  in `splitty-agent` observed only the ready history and missed the intermediate state in one full run.
+  The same test binary passed three isolated repeats and the next workspace run passed the agent suite.
+  Check whether the watch receiver can coalesce the two updates before the witness task runs.
+- During `find-in-pane` (2026-12-29), the remote registry and daemon discovery tests failed under
+  `umask 002` because the fixtures allowed group writes. Check the fixtures with both `002` and `077`
+  and create private files and directories explicitly. Preserve the production permission checks.
 
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
   full run under load (2026-12-25): the job counted as exited, and its logs did not have its output yet. It did not

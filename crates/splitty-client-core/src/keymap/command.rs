@@ -306,7 +306,7 @@ impl Command {
             ArrangePanes => "Arrange Panes",
             ToggleScratchpad => "Toggle Scratchpad",
             ToggleAgentChat => "Toggle Agent Chat",
-            Find => "Find in Terminal",
+            Find => "Find in Pane",
             Copy => "Copy",
             Paste => "Paste",
             ClearBuffer => "Clear Buffer",

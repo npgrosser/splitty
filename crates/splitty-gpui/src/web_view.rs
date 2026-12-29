@@ -398,6 +398,13 @@ impl WebView {
     }
 
     /// Goes from the page it shows to another one.
+    pub(crate) fn find(&self, query: &str, step: Option<bool>) -> bool {
+        match &self.state {
+            State::Running { page, .. } => page.find(query, step),
+            _ => false,
+        }
+    }
+
     pub(crate) fn go(&self, to: Go) {
         if let State::Running { page, .. } = &self.state {
             page.go(to);
@@ -524,9 +531,14 @@ pub(crate) fn reserve_command_keys(cx: &mut App) {
     let keymap = crate::keys::keymap(cx);
     let taken: BTreeSet<String> = Command::all()
         .into_iter()
-        .filter(|command| command.category() != Category::Terminal)
+        .filter(|command| command.category() != Category::Terminal || *command == Command::Find)
         .flat_map(|command| keymap.bindings(command))
         .flat_map(keystrokes)
+        .chain(if cx.platform_info().is_mac() {
+            vec!["cmd-l".to_owned()]
+        } else {
+            vec!["ctrl-f".to_owned(), "ctrl-l".to_owned()]
+        })
         .collect();
     let mut known = std::mem::take(&mut cx.default_global::<CommandKeys>().0);
     known.extend(taken.iter().cloned());

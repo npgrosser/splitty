@@ -42,6 +42,10 @@ only what differs from the defaults:
 
 A key bound to a command does not reach the terminal. Every other key does.
 
+## Find and file paths
+
+Find in Pane follows the active terminal, chat or document. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path.
+
 ## Arrange mode
 
 Arrange Panes puts the focused pane into a mode for the keyboard: the arrow
@@ -118,7 +122,7 @@ receives those keys.
 
 | Command | Identifier | Linux, Windows | macOS |
 |---|---|---|---|
-| Find in Terminal | `terminal.find` | `Ctrl+Shift+F` | `⌘F` |
+| Find in Pane | `terminal.find` | `Ctrl+Shift+F` | `⌘F` |
 | Copy | `terminal.copy` | `Ctrl+Shift+C`, `Super+C` | `⌘C` |
 | Paste | `terminal.paste` | `Ctrl+Shift+V`, `Super+V` | `⌘V` |
 | Clear Buffer | `terminal.clear` | `Alt+K` | `⌘K` |

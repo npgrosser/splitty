@@ -206,6 +206,26 @@ pub fn viewer_path_is_valid(path: &str) -> bool {
             .any(|segment| segment == "." || segment == "..")
 }
 
+/// Large reads are reserved for these media containers. MIME types are
+/// constants so no part of a host path can enter the player's markup.
+pub const VIEWER_MEDIA_LIMIT: usize = 96 * 1024 * 1024;
+pub fn viewer_media_type(path: &str) -> Option<&'static str> {
+    let ext = path.rsplit('/').next()?.rsplit_once('.')?.1;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        _ => return None,
+    })
+}
+
 /// Whether a window shows the file at `path` as a picture (`viewer-panes`,
 /// Showing A Document).
 pub fn is_picture(path: &str) -> bool {

@@ -2,10 +2,13 @@
 //! in place of a terminal. The document is read while its pane is shown and
 //! read again when it changes. Nothing in it is run, loaded or followed, except
 //! in an HTML document, which runs apart from the window ([`running`]).
+pub(super) mod find;
 mod notes;
 mod page;
 mod pictures;
+mod preview;
 mod running;
+mod selection;
 mod syntax;
 use super::picture::{natural, take, take_menu, File, Shows, Take, Taken, Viewer};
 use super::*;
@@ -28,6 +31,8 @@ const SOURCE_TEXT: f32 = 12.;
 const SOURCE_LINE: f32 = 18.;
 
 enum Shown {
+    Pdf(preview::PdfPage),
+    Media(Option<Arc<str>>),
     /// Rendered Markdown, with its source lines for the other view.
     Markdown {
         view: Entity<TextViewState>,
@@ -64,6 +69,7 @@ pub(super) struct ViewerPane {
     /// The syntax colors of the source lines, once they are worked out.
     syntax: Option<Arc<Vec<syntax::LineSpans>>>,
     syntax_task: Option<gpui::Task<()>>,
+    player: Option<preview::Player>,
     /// The longest source line: it gives the source view its width.
     widest: usize,
     /// The pending read of the selection the rendered view has painted.
@@ -72,6 +78,7 @@ pub(super) struct ViewerPane {
     reply_to: Option<String>,
     /// The chosen lines of the source view, from 0, both included.
     lines: Option<(usize, usize)>,
+    selection: selection::Selection,
     /// The passage last selected in the rendered view.
     passage: Option<splitty_client_core::annotations::AnnotationTarget>,
     /// Why what is selected there is no passage.
@@ -113,6 +120,7 @@ impl ViewerPane {
     /// and changes only if the file has. The lost one answers nothing more.
     fn rejoin(&mut self, source: SourceToken) {
         self.source = source;
+        self.player = None;
         self.reading = false;
         self.last_read = None;
         self.asked = None;
@@ -141,10 +149,12 @@ impl ViewerPane {
             _view_events: None,
             syntax: None,
             syntax_task: None,
+            player: None,
             widest: 0,
             passage_task: None,
             reply_to: None,
             lines: None,
+            selection: Default::default(),
             passage: None,
             unplaced: None,
             anchors: None,
@@ -488,6 +498,13 @@ impl Workspace {
     /// Ask for the documents of the shown viewer panes that are due: never
     /// read, reopened by a newer record, or a file last asked a while ago.
     pub(super) fn sync_viewers(&mut self, cx: &mut Context<Self>) {
+        if self
+            .viewer_bar
+            .as_ref()
+            .is_some_and(|bar| self.viewer_record(&bar.key).is_none())
+        {
+            self.clear_field(cx);
+        }
         let visible = self.notification_window_visible;
         let mut due = Vec::new();
         let mut live = HashSet::new();
@@ -519,6 +536,12 @@ impl Workspace {
                             key,
                             source,
                             record.revision,
+                            record
+                                .source
+                                .files()
+                                .next()
+                                .and_then(splitty_client_core::workspace::viewer_media_type)
+                                .is_some(),
                             matches!(record.source, ViewerSource::File { .. }),
                             others,
                         ));
@@ -554,7 +577,7 @@ impl Workspace {
             self.refresh_viewer_notes(key, cx);
         }
         let now = Instant::now();
-        for (key, source, revision, file, others) in due {
+        for (key, source, revision, media, file, others) in due {
             let entry = self
                 .viewers
                 .entry(key.clone())
@@ -586,6 +609,7 @@ impl Workspace {
             }
             let picture = ahead.unwrap_or(entry.pictures.at);
             let command = Command::ReadViewer {
+                media: media.then(Default::default),
                 pane: key.pane_id().to_owned(),
                 picture,
                 // A newer record is read whatever version the file has.
@@ -651,7 +675,75 @@ impl Workspace {
             return cx.notify();
         }
         entry.name = described.as_ref().map(|it| it.name.clone());
+        if !matches!(update.content, ViewerContent::Media { .. }) {
+            entry.player = None;
+        }
         match update.content {
+            ViewerContent::Media {
+                offset,
+                size,
+                chunk,
+            } => {
+                let Some(mime) = entry
+                    .name
+                    .as_deref()
+                    .and_then(splitty_client_core::workspace::viewer_media_type)
+                else {
+                    return;
+                };
+                if offset == 0 {
+                    entry.player = None;
+                    entry.running = None;
+                    entry.show_source = false;
+                    entry.failure = None;
+                    entry.text = None;
+                    entry.html = false;
+                    entry.syntax_task = None;
+                    entry.shown = Some(Shown::Media(None));
+                    entry.version = None;
+                    if !crate::web_view::WebView::is_available() {
+                        entry.version = Some(chunk.version().to_owned());
+                        return cx.notify();
+                    }
+                    entry.player = Some(preview::Player::new(mime, size, chunk.version()));
+                }
+                let Some(player) = entry
+                    .player
+                    .as_mut()
+                    .filter(|p| p.accepts(offset, size, chunk.version()))
+                else {
+                    return;
+                };
+                player.append(chunk.bytes());
+                let next = offset + chunk.bytes().len();
+                if next < size {
+                    let position = splitty_client_core::document::MediaPosition {
+                        offset: next,
+                        size,
+                        version: Some(chunk.version().into()),
+                    };
+                    let command = Command::ReadViewer {
+                        media: Some(position),
+                        pane: key.pane_id().to_owned(),
+                        picture: 0,
+                        if_version: None,
+                    };
+                    entry.reading = self
+                        .commands
+                        .try_send(WorkerCommand::new(entry.source, command))
+                        .is_ok();
+                    entry.last_read = Some(Instant::now());
+                    if !entry.reading {
+                        entry.player = None;
+                        entry.failure = Some("The host is busy. Try again.".into());
+                    }
+                } else if let Some(player) = entry.player.take() {
+                    entry.version = Some(chunk.version().to_owned());
+                    entry.shown = Some(Shown::Media(Some(player.finish())));
+                    entry.choice.decided = None;
+                }
+                return cx.notify();
+            }
             ViewerContent::Unchanged => entry.is_unchanged(cx),
             // The service still reads what the user has leafed past. It is asked
             // again like a file that may have changed.
@@ -670,6 +762,8 @@ impl Workspace {
                 entry.version = None;
                 entry.text = None;
                 entry.failure = Some(match code.as_str() {
+                    "too_large" if entry.name.as_deref().and_then(splitty_client_core::workspace::viewer_media_type).is_some() =>
+                        "This recording exceeds the host's preview limit (96 MiB on current hosts, 8 MiB on older hosts).".into(),
                     "too_large" => "This file is larger than 8 MiB and is not shown.".into(),
                     "not_a_file" => "This is not a regular file.".into(),
                     "not_found" => "This file no longer exists.".into(),
@@ -688,10 +782,17 @@ impl Workspace {
                 // index this text.
                 let text = || splitty_client_core::annotations::viewer_source_text(&bytes);
                 entry.lines = None;
+                entry.selection = Default::default();
                 entry.passage = None;
                 entry.unplaced = None;
                 entry.text = None;
-                entry.shown = Some(
+                entry.syntax_task = None;
+                let preview = if described.file {
+                    entry.preview(&described.name, &bytes)
+                } else {
+                    None
+                };
+                entry.shown = Some(preview.unwrap_or_else(|| {
                     match classify(
                         &described.name,
                         described.file,
@@ -741,8 +842,15 @@ impl Workspace {
                             };
                             Shown::Markdown { view, lines }
                         }
-                    },
-                );
+                    }
+                }));
+                if matches!(entry.shown, Some(Shown::Pdf(_))) {
+                    entry.turn_pdf(&key, 0, cx)
+                }
+                if matches!(entry.shown, Some(Shown::Media(_))) {
+                    entry.running = None;
+                    entry.show_source = false;
+                }
                 if let Some(Shown::Image(image)) = &entry.shown {
                     entry.pictures.keep(in_view, version, image.clone(), cx);
                 }
@@ -750,7 +858,6 @@ impl Workspace {
                 entry.keep_running(&described.name, cx);
                 // Colors follow on a worker; the plain lines show meanwhile.
                 entry.syntax = None;
-                entry.syntax_task = None;
                 let lines = match &entry.shown {
                     Some(Shown::Text(lines)) | Some(Shown::Markdown { lines, .. }) => {
                         Some(lines.clone())
@@ -782,6 +889,9 @@ impl Workspace {
                         });
                     }));
                 }
+                if let Some(bar) = self.viewer_bar.as_mut() {
+                    bar.refresh(&key, entry, cx);
+                }
             }
         }
         self.refresh_viewer_notes(&key, cx);
@@ -790,6 +900,9 @@ impl Workspace {
 
     fn viewer_read_again(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
         if let Some(entry) = self.viewers.get_mut(key) {
+            if entry.retry_pdf(key, cx) {
+                return;
+            }
             entry.failure = None;
             entry.reading = false;
             entry.last_read = None;
@@ -831,6 +944,13 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         let key = key.clone();
         let area = SharedString::from(format!("reader-{key}"));
+        let up = key.clone();
+        let finish =
+            move |this: &mut Self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| {
+                if let Some(entry) = this.viewers.get_mut(&up) {
+                    entry.selection.dragging = false;
+                }
+            };
         let list = uniform_list(
             SharedString::from(format!("viewer-source-{key}")),
             lines.len(),
@@ -852,6 +972,7 @@ impl Workspace {
                             let choose = key.clone();
                             div()
                                 .id(("viewer-line", index))
+                                .w_full()
                                 .flex()
                                 .flex_none()
                                 // The list measures a row outside its own text
@@ -891,50 +1012,51 @@ impl Workspace {
                                             },
                                         )),
                                 )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .pl(chrome_rems(8.))
-                                        .pr(chrome_rems(16.))
-                                        .text_color(rgb(text))
-                                        .child(
-                                            match syntax
+                                .child({
+                                    let highlights = this
+                                        .viewer_bar
+                                        .as_ref()
+                                        .and_then(|b| b.mark_for(&key, index, cx))
+                                        .unwrap_or_else(|| {
+                                            syntax
                                                 .as_ref()
                                                 .and_then(|spans| spans.get(index))
-                                                .filter(|spans| !spans.is_empty())
-                                            {
-                                                Some(spans) => {
-                                                    StyledText::new(lines[index].clone())
-                                                        .with_highlights(spans.iter().map(
-                                                            |(range, token)| {
-                                                                (
-                                                                    range.clone(),
-                                                                    HighlightStyle {
-                                                                        color: Some(
-                                                                            rgb(token
-                                                                                .ansi()
-                                                                                .map_or(
-                                                                                    muted,
-                                                                                    |i| ansi[i],
-                                                                                ))
-                                                                            .into(),
-                                                                        ),
-                                                                        ..Default::default()
-                                                                    },
-                                                                )
-                                                            },
-                                                        ))
-                                                        .into_any_element()
-                                                }
-                                                None => lines[index].clone().into_any_element(),
-                                            },
-                                        ),
-                                )
+                                                .into_iter()
+                                                .flatten()
+                                                .map(|(range, token)| {
+                                                    (
+                                                        range.clone(),
+                                                        HighlightStyle {
+                                                            color: Some(
+                                                                rgb(token
+                                                                    .ansi()
+                                                                    .map_or(muted, |i| ansi[i]))
+                                                                .into(),
+                                                            ),
+                                                            ..Default::default()
+                                                        },
+                                                    )
+                                                })
+                                                .collect()
+                                        });
+                                    this.selectable_line(
+                                        &key,
+                                        index,
+                                        lines[index].clone(),
+                                        highlights,
+                                        cx,
+                                    )
+                                    .pl(chrome_rems(8.))
+                                    .pr(chrome_rems(16.))
+                                    .text_color(rgb(text))
+                                })
                         })
                         .collect::<Vec<_>>()
                 })
             },
         )
+        .on_mouse_up(MouseButton::Left, cx.listener(finish.clone()))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(finish))
         .track_scroll(scroll)
         // Long lines are not wrapped; the view scrolls sideways to them.
         .with_width_from_item(Some(widest))
@@ -962,6 +1084,7 @@ impl Workspace {
         }
         let entry = self.viewers.get(&key);
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
+        let file = matches!(source, Some(ViewerSource::File { .. }));
         let name = source
             .map(|source| describe(&source, in_view).name)
             .unwrap_or_default();
@@ -972,8 +1095,9 @@ impl Workspace {
         });
         let has_rendering =
             entry.is_some_and(|entry| matches!(entry.shown, Some(Shown::Markdown { .. })));
-        let rendered = runs || has_rendering;
-        let show_source = entry.is_some_and(|entry| entry.show_source);
+        let rendered = runs && entry.is_some_and(|e| e.html) || has_rendering;
+        let show_source =
+            entry.is_some_and(|entry| entry.show_source) || self.find_strip_open(&key);
         let mut header = div()
             .flex()
             .flex_none()
@@ -984,16 +1108,9 @@ impl Workspace {
             .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
             .text_size(chrome_rems(11.))
             .text_color(rgb(colors.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(super::hosts::display(&name)),
-            );
+            .child(self.path_label(&key, name, file, cx));
         header = header
+            .children(self.pdf_controls(&key, cx))
             .children(self.render_picture_place(&key, cx))
             .children(self.render_run_toggle(&key, cx));
         if rendered {
@@ -1097,6 +1214,15 @@ impl Workspace {
                         .into_any_element()
                 }
                 (None, None) => reading(),
+                (Some(Shown::Pdf(page)), None) => page.render().unwrap_or_else(reading),
+                (Some(Shown::Media(_)), None) if !crate::web_view::WebView::is_available() => {
+                    notice("Playback needs a system web view on Windows or macOS.".into())
+                        .into_any_element()
+                }
+                (Some(Shown::Media(_)), None) => match &entry.player {
+                    Some(player) => notice(player.progress().into()).into_any_element(),
+                    None => reading(),
+                },
                 (Some(Shown::Binary(size)), None) => notice(
                     format!(
                         "This document is not text and is not shown ({}).",
@@ -1230,6 +1356,7 @@ impl Workspace {
             .min_h_0()
             .bg(colors.surface_bg())
             .child(header)
+            .children(self.find_strip(&key, cx))
             .child(
                 div()
                     .flex()

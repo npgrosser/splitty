@@ -2766,7 +2766,7 @@ export type FileServerMessage =
 // the first answer. The server keeps nothing between chunks and runs reads off
 // the connection's message loop, at most 4 per connection (`busy` beyond, and
 // while the connection's output has no room for a chunk). A file is opened anew
-// for every read (links followed, regular files of at most 8 MiB, never
+// for every read (links followed, regular files of at most 8 MiB or 96 MiB with media enabled for a supported recording, never
 // waiting on a FIFO); its version is f-<size>-<mtime ns>-<inode> of the opened
 // file, so a file changed between two chunks fails with `changed`. A text
 // document is read from the pane record (at most 256 KiB, version
@@ -2774,6 +2774,8 @@ export type FileServerMessage =
 // other client.
 export type ViewerClientMessage = {
   type: "viewer.read";
+  /** Opt in on each chunk for audio/video files up to 96 MiB. Older services retain the 8 MiB limit. */
+  media?: boolean;
   /** At most 128 bytes; echoed in the answer. */
   requestId: string;
   paneId: string;

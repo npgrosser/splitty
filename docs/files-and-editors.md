@@ -36,9 +36,22 @@ splitty open report.html          # the page itself; on Linux rendered without i
 splitty open src/main.rs          # source with syntax highlighting
 splitty open --split build.log    # beside the terminal instead of in front of it
 splitty open shots/*.png          # several pictures in one pane, one at a time
+splitty open brief.pdf            # read one page at a time
+splitty open --split demo.mp4     # player on Windows and macOS
+splitty open take.wav             # audio with a live spectrum
 ```
 
-Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Nothing needs confirming, since only the file is shown. Files up to 8 MB.
+Markdown and HTML are rendered, other text files are shown as source with line numbers and highlighting, and images as images. The viewer reads the file from the terminal's server, so a file on an SSH host is shown from that host. While the pane is visible it follows changes to the file within a couple of seconds, and running `splitty open` again for the same file brings its pane to the front instead of opening another one, so an agent can show its plan or report and update it as it goes. Nothing needs confirming, since only the file is shown. The usual file limit is 8 MiB.
+
+**Copy text.** Drag across the text and press `Ctrl+C`. Use `Ctrl+A` to select the entire source, including lines outside the pane. On macOS use `⌘C` and `⌘A`. Tabs and blank lines are preserved. Line numbers stay out of the clipboard and remain available for comments.
+
+**File paths.** Click the copy icon for the full path, including the current file in an image series. Click the path or press `Ctrl+L` (`⌘L` on macOS) to select it. Enter an absolute path or a path relative to the file's directory. `Tab` completes a known path on that host. `Enter` opens the file in the same tab group and `Esc` cancels. The host resolves the path. Shell variables and commands are never expanded.
+
+**Find.** Press `Ctrl+F` (`⌘F` on macOS). Static documents show matches in their source, including Markdown links. Use `Enter` and `Shift+Enter` to move between matches and `Esc` to return. Running HTML and web pages use the system engine's own find service where available.
+
+**PDF.** Use the page arrows beside the path. The preview renders the page as an image. Forms, scripts and text search are unavailable.
+
+**Recordings.** Windows and macOS use their embedded web engine. The file loads completely from its host before playback. Use the player's controls to play, pause and seek. Changing tabs stops playback. MP4, M4V, MOV, WebM, OGV, MP3, M4A, AAC, WAV, FLAC, Ogg and Opus are recognized. Codec support depends on the system. An updated host accepts recordings up to 96 MiB. Older hosts retain the 8 MiB limit. Linux shows a notice because the desktop has no embedded web engine there.
 
 To read beside the terminal, drag the tab to one of its sides or use `--split`. Further files from this terminal then open there as tabs too. A file does not cover what you are doing: while you type, and while another terminal or a document that waits for your review is in front, it waits behind, and its tab has a dot. Closing a file brings its terminal back to the front.
 

@@ -27,6 +27,10 @@ impl Shown {
         match *self {}
     }
 
+    pub(super) fn find(&self, _: &str, _: Option<bool>) -> bool {
+        AVAILABLE
+    }
+
     pub(super) fn go(&self, _: Go) {
         match *self {}
     }

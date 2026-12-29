@@ -251,7 +251,7 @@ const TABLE: &[Row] = &[
     ),
     (
         "terminal.find",
-        "Find in Terminal",
+        "Find in Pane",
         "Terminal",
         &["ctrl+shift+f"],
         Some(&["cmd+f"]),

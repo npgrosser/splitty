@@ -764,3 +764,6 @@ Each point names what holds now, the alternative, and where it is recorded.
 - 2026-12-28, open-own-daemon-screens OWN-5 (provisional, tbd). SSH to `localhost` stays SSH, since the name can lead to another machine. The alternative is to compare the identity of the daemon behind it and to suggest the direct way.
 
 - 2026-12-28, open-own-daemon-screens OWN-6 (provisional, tbd). It is the daemon that SSH clients use. On macOS one that was started with `splitty daemon start` is another and is not offered. The alternative is to offer both.
+
+- 2026-12-28, find-in-pane FP1 (provisional, tbd). Open edited file paths in sibling tabs and complete from known files on that host.
+- 2026-12-28, find-in-pane FP2 (provisional, tbd). Limit media previews to 96 MiB with playback in isolated system engines and render PDFs as inert pages.
