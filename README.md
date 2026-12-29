@@ -2,9 +2,6 @@
 
 **A graphical multiplexer for terminals and coding agents.**
 
-Splitty groups terminals by project, locally and over SSH. You can work on
-one project and still see when an agent in another needs your input.
-
 [**Download for Linux, macOS or Windows**](https://github.com/npgrosser/splitty/releases/latest) · [Android preview](https://github.com/npgrosser/splitty/releases/tag/android-preview) · [User guide](docs/guide.md)
 
 <picture>
@@ -18,8 +15,8 @@ one project and still see when an agent in another needs your input.
 
 ### Terminal multiplexing
 
-Each screen groups terminals into splits and tabs. You can switch between
-entire projects while their shells, servers and tests keep running.
+Each screen has its own layout of terminal splits and tabs. Sessions keep
+running when you switch screens.
 [Templates](docs/guide.md#templates) save a layout and its startup commands
 for reuse.
 
@@ -71,7 +68,7 @@ over SSH. It requires Android 9 or later on ARM64.
 
 [Shortcuts](docs/keyboard.md) · [Remote development](docs/remote.md) · [Files and editors](docs/files-and-editors.md) · [CLI reference](docs/cli.md) · [Known issues](docs/known-issues.md)
 
-Splitty is written in Rust with [GPUI](https://www.gpui.rs) and
-[libghostty](https://ghostty.org). The project is in active development.
+Splitty is under active development. It is written in Rust with
+[GPUI](https://www.gpui.rs) and [libghostty](https://ghostty.org).
 
 [Architecture](docs/architecture.md) · [Networking](docs/networking.md) · [Security](SECURITY.md) · [Development](docs/development.md) · [Issues](https://github.com/npgrosser/splitty/issues) · [MIT license](LICENSE)
