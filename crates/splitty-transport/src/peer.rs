@@ -12,7 +12,10 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     task::Poll,
     time::Duration,
 };
@@ -32,6 +35,7 @@ enum Outbound {
 #[derive(Clone)]
 pub struct Sender {
     context: queue::Context,
+    api_only: Arc<AtomicBool>,
     data: queue::Sender<Outbound>,
     control: queue::Sender<Outbound>,
     receipts: queue::Sender<Delivery>,
@@ -39,6 +43,21 @@ pub struct Sender {
     limits: wire::Limits,
 }
 impl Sender {
+    /// Dedicated API clients have a separate session connection. Consume
+    /// this peer's copies of session events even between API requests.
+    pub fn consume_session_events(&self) {
+        self.api_only.store(true, Ordering::Relaxed);
+    }
+
+    /// Orderly EOF retires the writer before the consumer drains input.
+    pub fn writer_closed(&self) -> bool {
+        self.data.is_closed()
+    }
+
+    pub async fn wait_for_writer_close(&self) {
+        self.data.receiver_closed().await;
+    }
+
     pub fn context(&self) -> queue::Context {
         self.context.clone()
     }
@@ -222,6 +241,7 @@ impl Peer {
         let (cancel, cancel_rx) = context.channel(CONTROLS);
         let sender = Sender {
             context: context.clone(),
+            api_only: Arc::default(),
             data: outgoing,
             control,
             receipts,
@@ -559,11 +579,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 if delivery.generation != sender.generation {
                     continue;
                 }
-                incoming.forward(frame.map(|frame| Incoming {
+                let event = matches!(frame.kind, Kind::Text | Kind::Binary);
+                let message = frame.map(|frame| Incoming {
                     frame,
                     receipt: Some(delivery),
                     sender: sender.clone(),
-                }))?;
+                });
+                // Dropping Incoming returns the normal receipt and its lease.
+                if !event || !sender.api_only.load(Ordering::Relaxed) {
+                    incoming.forward(message)?;
+                }
             }
             Kind::Closed => {
                 let reason = frame

@@ -1,9 +1,6 @@
 //! Concrete app-owned local backends. The workspace algorithm is platform-neutral;
 //! only creation and final ownership cleanup differ.
-use crate::{
-    api_stream::ApiStream, appearance::ColorScheme, connection::Client,
-    local_service::LocalServiceClient,
-};
+use crate::{api_stream::ApiStream, connection::Client};
 use splitty_remote::owner::Owner;
 use splitty_remote::ssh::SshTarget;
 use splitty_transport::{budget::Charged, queue, wire};
@@ -431,17 +428,6 @@ impl OwnedService {
                 .map(Client::from_owned),
         }
     }
-    pub async fn local_service_client(
-        &self,
-        connection_id: Uuid,
-        scheme: ColorScheme,
-    ) -> io::Result<LocalServiceClient> {
-        Ok(LocalServiceClient::new(
-            self.api_stream().await?,
-            connection_id,
-            scheme,
-        ))
-    }
     pub(crate) async fn api_stream(&self) -> io::Result<ApiStream> {
         self.api_stream_with_context(queue::Context::default())
             .await
@@ -456,7 +442,7 @@ impl OwnedService {
             Self::Owned { owner, .. } => owner
                 .open_context(None, false, context, |_| {})
                 .await
-                .map(ApiStream::Owned),
+                .map(ApiStream::from),
         }
     }
     /// The app ends, so a service that stands still is no longer waited for.

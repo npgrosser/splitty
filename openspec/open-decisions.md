@@ -8,6 +8,8 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Local API recovery](changes/recover-local-api-streams/design.md) LAS-1** (2026-12-29, provisional, tbd). Space repeated local settings reconnections by at least one second. Waiting for the next settings change could leave a stale error indefinitely.
+
 - **[HTML files run by default](changes/html-runs-by-default/design.md) HRD-1 to HRD-4 and HRD-7** (2026-12-25, provisional, tbd):
   - **HRD-1:** an HTML file runs its scripts in the isolated engine as soon as it is in sight, also one of a host, with a setting that is on. It takes the place of VSH-1, the click for each document in each pane. Alternatives: the setting off by default, or only files of this computer.
   - **HRD-2:** eight documents run by themselves in a window, and the one out of sight for longest makes room and loses its state. Alternatives: another number, or ending each one that leaves the sight.

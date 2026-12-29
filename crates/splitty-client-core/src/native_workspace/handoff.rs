@@ -210,12 +210,23 @@ impl<'a> Runtime<'a> {
                 };
                 self.writing = body.is_some();
                 let client = self.client.take();
-                if client.is_none() {
+                // An idle writer may have ended since the menu opened. It
+                // is safe to reconnect before submitting, never after sending.
+                let reopen =
+                    self.writing && client.as_ref().is_some_and(|c| c.sender().writer_closed());
+                if client.is_none() || reopen {
                     self.context = queue::Context::default();
                 }
                 let context = self.context.clone();
                 let service = self.service;
                 self.running = Some(Box::pin(async move {
+                    let client = match client {
+                        Some(client) if reopen => {
+                            let _ = client.finish().await;
+                            None
+                        }
+                        other => other,
+                    };
                     let mut client = match client {
                         Some(client) => client,
                         None => match service.api_stream_with_context(context).await {
@@ -224,7 +235,7 @@ impl<'a> Runtime<'a> {
                         },
                     };
                     let reply = request(&mut client, body).await;
-                    if reply.is_err() && client.sender().context().is_closed() {
+                    if reply.is_err() && client.sender().writer_closed() {
                         let _ = client.finish().await;
                         return (None, reply);
                     }
@@ -347,6 +358,124 @@ async fn request(client: &mut ApiStream, body: Option<serde_json::Value>) -> Rep
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
+    use splitty_server::service::{DesktopHandoff, HandoffUpdate};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Desktop {
+        updates: Arc<AtomicUsize>,
+        applied: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl DesktopHandoff for Desktop {
+        fn retained(&self) -> Vec<String> {
+            if self.updates.load(Ordering::SeqCst) == 0 {
+                Vec::new()
+            } else {
+                vec!["work".into()]
+            }
+        }
+
+        async fn update(&self, action: HandoffUpdate) -> io::Result<()> {
+            assert!(action.keep);
+            self.updates.fetch_add(1, Ordering::SeqCst);
+            self.applied.notify_one();
+            self.release.notified().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_reopens_after_idle_eof_and_reads_back_a_lost_confirmation() {
+        handoff_with_closed_writer(false).await
+    }
+
+    #[tokio::test]
+    async fn handoff_reopens_before_a_write_when_the_writer_already_ended() {
+        handoff_with_closed_writer(true).await
+    }
+
+    async fn handoff_with_closed_writer(before_write: bool) {
+        let (backend, _) = crate::appearance::local::tests::fixture();
+        let updates = Arc::new(AtomicUsize::new(0));
+        let applied = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        assert!(backend
+            .state
+            .desktop_handoff
+            .set(Box::new(Desktop {
+                updates: updates.clone(),
+                applied: applied.clone(),
+                release: release.clone(),
+            }))
+            .is_ok());
+        let clients = backend.state.client_state.clone();
+        let service = OwnedService::from(crate::EmbeddedService::from_runtime(backend));
+        let mut model = WindowWorkspace::new(uuid::Uuid::new_v4());
+        let key = model
+            .ui_test_local_screens_fixture(&["work"])
+            .unwrap()
+            .remove(0);
+        let mut runtime = Runtime::new(&service, model.lifecycle_token());
+        let initial = runtime.next(&model).await.state;
+        assert_eq!(initial.kept(&key), Some(false));
+        let sender = runtime.client.as_ref().unwrap().sender();
+        clients
+            .clients
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .sender
+            .close();
+        tokio::time::timeout(Duration::from_secs(5), sender.wait_for_writer_close())
+            .await
+            .unwrap();
+        assert!(
+            !sender.context().is_closed(),
+            "orderly EOF leaves input drainable"
+        );
+        runtime.due = Instant::now();
+        let lost = runtime.next(&model).await;
+        assert_eq!(lost.state.kept(&key), None);
+        runtime.due = Instant::now();
+        let recovered = tokio::time::timeout(Duration::from_secs(5), runtime.next(&model))
+            .await
+            .expect("a new stream reads confirmed state")
+            .state;
+        assert_eq!(recovered.kept(&key), Some(false));
+        runtime
+            .submit(&model, recovered.action(&model, &key).unwrap())
+            .unwrap();
+        let sender = runtime.client.as_ref().unwrap().sender();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if before_write {
+                sender.close();
+                sender.wait_for_writer_close().await;
+            }
+            let (report, ()) = tokio::join!(runtime.next(&model), async {
+                applied.notified().await;
+                if !before_write {
+                    sender.close();
+                }
+                release.notify_one();
+            });
+            if before_write {
+                assert!(report.notice.unwrap().1.starts_with("Screen kept."));
+                assert_eq!(report.state.kept(&key), Some(true));
+            } else {
+                assert!(report.notice.unwrap().1.contains("unconfirmed"));
+                assert_eq!(runtime.next(&model).await.state.kept(&key), Some(true));
+            }
+        })
+        .await
+        .expect("lost confirmation triggers a fresh read");
+        assert_eq!(updates.load(Ordering::SeqCst), 1);
+        runtime.finish().await.unwrap();
+        service.close().await.unwrap();
+    }
 
     fn held(screens: &[&str]) -> Reply {
         Ok(splitty_transport::budget::ConnectionBudget::default()

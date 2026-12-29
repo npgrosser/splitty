@@ -365,16 +365,28 @@ impl LocalServiceClient {
         Ok(())
     }
     pub async fn next_update(&mut self) -> LocalServiceUpdate {
+        self.next_on_stream(false)
+            .await
+            .expect("standalone reader keeps its stream")
+    }
+
+    /// Only retire a stream between jobs. A reply received before EOF can
+    /// still settle a pending write, and its outcome must be delivered once.
+    pub(crate) async fn next_on_stream(&mut self, recover: bool) -> Option<LocalServiceUpdate> {
         if let Some(result) = self.zoom_ready.pop_front() {
-            return LocalServiceUpdate::Zoom(result);
+            return Some(LocalServiceUpdate::Zoom(result));
         }
         while let Some((domain, generation, update)) = self.ready.pop_front() {
             if generation == self.generations[Feature::settings(domain).index()] {
-                return update;
+                return Some(update);
             }
         }
         loop {
             if self.pending.is_none() {
+                let stream = self.client.as_ref().expect("settings stream");
+                if recover && stream.sender().writer_closed() {
+                    return None;
+                }
                 let feature = (0..3)
                     .map(|step| {
                         let mut candidate = self.next;
@@ -404,14 +416,14 @@ impl LocalServiceClient {
                     let generation = match increment(self.generations[index]) {
                         Ok(generation) => generation,
                         Err(error) => {
-                            return LocalServiceUpdate::SettingsWrite(
+                            return Some(LocalServiceUpdate::SettingsWrite(
                                 SettingsWriteResult::rejected(
                                     self.connection_id,
                                     id,
                                     edit.field(),
                                     error.to_string(),
                                 ),
-                            )
+                            ))
                         }
                     };
                     self.generations[index] = generation;
@@ -431,13 +443,13 @@ impl LocalServiceClient {
                                 .drawer_visibility
                                 .take()
                                 .expect("queued drawer visibility");
-                            return LocalServiceUpdate::DrawerVisibility(
+                            return Some(LocalServiceUpdate::DrawerVisibility(
                                 DrawerVisibilityResult::rejected(
                                     self.connection_id,
                                     id,
                                     error.to_string(),
                                 ),
-                            );
+                            ));
                         }
                     };
                     self.generations[0] = generation;
@@ -462,7 +474,7 @@ impl LocalServiceClient {
                                 ZoomResult::rejected(self.connection_id, *id, error.to_string())
                             }));
                             let first = self.zoom_ready.pop_front().expect("queued zoom");
-                            return LocalServiceUpdate::Zoom(first);
+                            return Some(LocalServiceUpdate::Zoom(first));
                         }
                     };
                     self.generations[0] = generation;
@@ -472,6 +484,10 @@ impl LocalServiceClient {
                     self.dirty[feature.index()] = false;
                     Job::Read(feature, self.generations[feature.index()])
                 } else {
+                    if recover {
+                        stream.sender().wait_for_writer_close().await;
+                        return None;
+                    }
                     std::future::pending::<Job>().await
                 };
                 let mut client = self
@@ -672,11 +688,23 @@ impl LocalServiceClient {
                         requests,
                     };
                     self.ready.push_back((domain, generation, result));
-                    return LocalServiceUpdate::SettingsReconciled(reconciled);
+                    return Some(LocalServiceUpdate::SettingsReconciled(reconciled));
                 }
             }
-            return result;
+            return Some(result);
         }
+    }
+
+    pub(crate) fn take_ended_stream(&mut self) -> Client {
+        self.client
+            .take()
+            .expect("settings stream ended between jobs")
+    }
+
+    pub(crate) fn reconnect(&mut self, client: Client) -> io::Result<()> {
+        self.client = Some(client);
+        self.refresh_settings(self.connection_id)?;
+        self.refresh_backend_version(self.connection_id)
     }
     pub async fn finish(self) -> io::Result<()> {
         self.finish_with_outcomes().await.map(|_| ())

@@ -7734,6 +7734,7 @@ name = "splitty-client-core"
 version = "0.7.16"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "dirs 6.0.0",
  "percent-encoding",

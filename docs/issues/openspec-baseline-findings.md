@@ -480,6 +480,14 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **API write failures and queued replies** (2026-12-29, `recover-local-api-streams`). Orderly EOF
+  permits draining received replies. A hard writer failure can instead cancel a queued reply and leave
+  a write unconfirmed until the next read. Exercise both close orders with a pending settings write
+  and a queued confirmation in the runtime. Check that the mutation is never repeated.
+- **Repeated settings failures during a prolonged outage** (2026-12-29, `recover-local-api-streams`).
+  Hold the settings endpoint unavailable for several retries and check whether duplicate notices
+  reach the window while edits wait for reconnection. Coalesce notices if they accumulate.
+
 - **A second move can go out before the first one is confirmed** (2026-12-27, `maximize-and-minimize-groups`, read
   in the code). Choosing a tab clears `pending_move` (`select_tab` in `crates/splitty-client-core/src/workspace.rs`),
   which also holds back the next move. Until the answer the window shows a new group under an ID of its own, so a move

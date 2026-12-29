@@ -254,6 +254,9 @@ impl<T> Sender<T> {
     pub fn is_closed(&self) -> bool {
         self.context.is_closed() || self.tx.is_closed()
     }
+    pub(crate) async fn receiver_closed(&self) {
+        self.tx.closed().await;
+    }
     /// Transfer an already counted reassembly buffer without releasing its
     /// lease or charging it twice. Cross-connection charges are never accepted.
     pub fn forward(&self, mut value: Charged<T>) -> io::Result<()> {

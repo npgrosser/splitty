@@ -934,23 +934,19 @@ fn supports_host_directory(welcome: &serde_json::Value) -> bool {
 }
 // Setup and reads stay owned across cancelled select branches. Both streams
 // share the embedded service's admission domain, but never consume each other's events.
-type LocalServiceSetup<'a> = std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = std::io::Result<crate::local_service::LocalServiceClient>>
-            + Send
-            + 'a,
-    >,
->;
 struct RuntimeLocalService<'a> {
     service: &'a crate::owned_service::OwnedService,
     connection: uuid::Uuid,
     scheme: ColorScheme,
-    setup: Option<LocalServiceSetup<'a>>,
+    setup: Option<HubSetup<'a>>,
+    closing: Option<HubClosing>,
+    retry_at: Option<tokio::time::Instant>,
     reader: Option<crate::local_service::LocalServiceClient>,
-    dirty: bool,
     settings_dirty: bool,
 }
 impl<'a> RuntimeLocalService<'a> {
+    const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
     fn new(
         service: &'a crate::owned_service::OwnedService,
         connection: uuid::Uuid,
@@ -962,7 +958,8 @@ impl<'a> RuntimeLocalService<'a> {
             scheme,
             setup: None,
             reader: None,
-            dirty: true,
+            closing: None,
+            retry_at: None,
             settings_dirty: false,
         }
     }
@@ -1059,10 +1056,7 @@ impl<'a> RuntimeLocalService<'a> {
         self.scheme = scheme;
         match &mut self.reader {
             Some(reader) => reader.set_scheme(connection, scheme),
-            None => {
-                self.dirty = true;
-                Ok(())
-            }
+            None => Ok(()),
         }
     }
 
@@ -1072,10 +1066,7 @@ impl<'a> RuntimeLocalService<'a> {
         }
         match &mut self.reader {
             Some(reader) => reader.refresh_backend_version(connection),
-            None => {
-                self.dirty = true;
-                Ok(())
-            }
+            None => Ok(()),
         }
     }
     fn settings_changed(&mut self, connection: uuid::Uuid) -> std::io::Result<()> {
@@ -1085,7 +1076,6 @@ impl<'a> RuntimeLocalService<'a> {
         match &mut self.reader {
             Some(reader) => reader.refresh_settings(connection),
             None => {
-                self.dirty = true;
                 self.settings_dirty = true;
                 Ok(())
             }
@@ -1094,38 +1084,50 @@ impl<'a> RuntimeLocalService<'a> {
 
     async fn next_update(&mut self) -> std::io::Result<crate::local_service::LocalServiceUpdate> {
         loop {
-            if let Some(reader) = &mut self.reader {
-                return Ok(reader.next_update().await);
+            if let Some(closing) = &mut self.closing {
+                let result = closing.await;
+                self.closing = None;
+                result?;
             }
             if self.setup.is_none() {
-                if !self.dirty {
-                    std::future::pending::<()>().await;
-                }
-                self.dirty = false;
-                self.setup = Some(Box::pin(
-                    self.service
-                        .local_service_client(self.connection, self.scheme),
-                ));
-            }
-            let result = self
-                .setup
-                .as_mut()
-                .expect("local settings setup started")
-                .await;
-            self.setup = None;
-            match result {
-                Ok(mut reader) => {
-                    reader.set_scheme(self.connection, self.scheme)?;
-                    reader.refresh_backend_version(self.connection)?;
-                    if self.settings_dirty {
-                        reader.refresh_settings(self.connection)?;
-                        self.settings_dirty = false;
+                if let Some(at) = self.retry_at {
+                    tokio::time::sleep_until(at).await;
+                } else if let Some(reader) = &mut self.reader {
+                    if let Some(update) = reader.next_on_stream(true).await {
+                        return Ok(update);
                     }
-                    self.dirty = false;
-                    self.reader = Some(reader);
+                    // Retain the scheduler across reconnects. Only its stream
+                    // changes, and shutdown still owns any cleanup in flight.
+                    self.closing = Some(Box::pin(reader.take_ended_stream().finish()));
+                    self.retry_at = Some(tokio::time::Instant::now() + Self::RETRY_INTERVAL);
+                    continue;
                 }
-                Err(_) if self.dirty => continue,
-                Err(error) => return Err(error),
+                self.setup = Some(Box::pin(self.service.api_stream()));
+            }
+            let result = self.setup.as_mut().expect("settings setup started").await;
+            self.setup = None;
+            let stream = match result {
+                Ok(stream) => stream,
+                Err(error) => {
+                    self.retry_at = Some(tokio::time::Instant::now() + Self::RETRY_INTERVAL);
+                    return Err(error);
+                }
+            };
+            self.retry_at = None;
+            if let Some(reader) = &mut self.reader {
+                reader.reconnect(stream)?;
+            } else {
+                let mut reader = crate::local_service::LocalServiceClient::new(
+                    stream,
+                    self.connection,
+                    self.scheme,
+                );
+                reader.refresh_backend_version(self.connection)?;
+                if self.settings_dirty {
+                    reader.refresh_settings(self.connection)?;
+                    self.settings_dirty = false;
+                }
+                self.reader = Some(reader);
             }
         }
     }
@@ -1137,13 +1139,18 @@ impl<'a> RuntimeLocalService<'a> {
     async fn finish_with_outcomes(
         mut self,
     ) -> std::io::Result<Vec<crate::local_service::SettingsWriteResult>> {
+        if let Some(closing) = self.closing.take() {
+            closing.await?;
+        }
         // Completing a started, time-bounded handshake lets us await its service
         // cleanup explicitly. Dropping setup would only schedule Drop cleanup.
         if let Some(setup) = self.setup.take() {
             // The connector awaits failed setup cleanup before returning an
             // initialization error. Local settings initialization remains optional
             // when it happens to finish during close, just as during operation.
-            self.reader = setup.await.ok();
+            if let Ok(stream) = setup.await {
+                stream.finish().await?;
+            }
         }
         match self.reader {
             Some(reader) => reader.finish_with_outcomes().await,
@@ -2845,6 +2852,42 @@ mod close_tests {
             .unwrap();
         service.close().await.unwrap();
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn settings_recover_on_the_same_service_after_idle_eof() {
+        let (runtime, _) = crate::appearance::local::tests::fixture();
+        let state = runtime.state.clone();
+        let service = crate::owned_service::OwnedService::from(
+            crate::embedded::EmbeddedService::from_runtime(runtime),
+        );
+        let owner = uuid::Uuid::new_v4();
+        let mut settings = RuntimeLocalService::new(&service, owner, ColorScheme::Dark);
+        let first = next_appearance(&mut settings).await.unwrap();
+        // Drain the two other initial reads, then end only the server side.
+        settings.next_update().await.unwrap();
+        settings.next_update().await.unwrap();
+        state.config.write().unwrap().appearance.font_family = "restored".into();
+        let clients = &state.client_state.clients;
+        clients
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .sender
+            .close();
+        let current = tokio::time::timeout(Duration::from_secs(5), next_appearance(&mut settings))
+            .await
+            .expect("recovery needs no new settings event")
+            .unwrap();
+        assert_eq!(current.connection_id(), owner);
+        assert_eq!(current.os_scheme(), ColorScheme::Dark);
+        assert!(current.generation() > first.generation());
+        assert_eq!(current.settings().font_family, "restored");
+        settings.finish().await.unwrap();
+        assert!(clients.lock().unwrap().is_empty());
+        service.close().await.unwrap();
     }
 
     #[tokio::test]

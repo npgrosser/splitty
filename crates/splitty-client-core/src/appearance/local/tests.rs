@@ -208,6 +208,34 @@ async fn reads_keep_allocations_charged_and_session_events_separate() {
     .unwrap();
     assert_eq!(event.connection_id, session.connection_id());
     drop(event);
+    // Pace the broadcasts by consuming each one on the session connection.
+    // The settings connection receives its own copy even between requests.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for sequence in 0..splitty_transport::queue::QUEUE_ITEMS + 16 {
+            let reason = sequence.to_string();
+            let event = ServerEvent::mux_nudge(reason.clone(), None);
+            assert_eq!(
+                service.state.client_state.broadcast_events(&[event], None),
+                2
+            );
+            loop {
+                let event = session.next_event().await.unwrap().unwrap();
+                if let Some(nudge) = event.json().filter(|e| e["type"] == "mux.nudge") {
+                    assert_eq!(nudge["reason"], reason);
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("session events continue while the API is idle");
+    reader
+        .set_scheme(session.connection_id(), ColorScheme::Dark)
+        .unwrap();
+    assert_eq!(
+        next_appearance(&mut reader).await.unwrap().os_scheme(),
+        ColorScheme::Dark
+    );
     reader.finish().await.unwrap();
     assert!(
         budget.used() > 0,

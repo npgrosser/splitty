@@ -364,7 +364,10 @@ monotonic IDs, cancellation-on-drop, old-reply rejection, charged matching repli
 and explicit uncertain mutation failures. Embedded and owned clients delegate to
 that implementation; the transport never imports domain operations. The native
 `ApiStream` adapter and `LocalServiceClient` reuse it for settings, profiles, zoom
-and templates without consuming terminal events or duplicating scheduling.
+and templates. On each dedicated API stream the transport reader consumes
+its own copies of session broadcasts and returns their delivery receipts
+even while no request is pending. The separate session stream delivers
+events to the workspace in order. Only API streams enable this behavior.
 The shared catalog also owns `native_api::directory`, the unchanged merged-host
 response shape, and the hub's other replies: remembered remote Screens
 (`native_api::remembered`), forwards and their rules (`forwards`), shared local
@@ -769,6 +772,13 @@ keeps the charged settings projection with the theme and terminal palette names,
 the OS preference it was read for and its terminal presentation preferences; it does not own the shared edit vocabulary.
 Each feature has its own generation, dirty flag and result. Same-service settings
 events refresh all three; owner-checked OS preference changes refresh appearance only.
+Orderly EOF ends the writer while already accepted replies can still be read.
+Between jobs the settings worker watches for writer loss. It joins the old
+stream, waits until the one-second retry interval has passed and opens a new
+stream to the same service. The scheduler retains its generations and write
+outcomes and refreshes the settings and backend version. The Screen retention
+worker also checks the writer after a failed request and uses a fresh stream
+to query the helper again. Neither worker repeats a submitted mutation.
 The settings metadata is read once per client: the first appearance or
 notification read that gets it keeps it, and later reads take it without asking
 again, since a service's limits and defaults stay fixed while it runs (only its

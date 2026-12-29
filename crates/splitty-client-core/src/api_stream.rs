@@ -44,7 +44,14 @@ pub(crate) fn decode_with_budget<T: DeserializeOwned>(
 #[cfg(not(target_os = "windows"))]
 impl From<splitty_server::native::client::Client> for ApiStream {
     fn from(client: splitty_server::native::client::Client) -> Self {
+        client.sender().consume_session_events();
         Self::Embedded(client)
+    }
+}
+impl From<splitty_remote::owner::Connection> for ApiStream {
+    fn from(client: splitty_remote::owner::Connection) -> Self {
+        client.sender().consume_session_events();
+        Self::Owned(client)
     }
 }
 impl ApiStream {
