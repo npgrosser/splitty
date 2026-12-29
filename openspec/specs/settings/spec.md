@@ -486,7 +486,7 @@ While a native change of the UI theme mode, a UI theme, a terminal palette, the 
 - **THEN** the window does not show the value before the change is confirmed, apart from the handling zoom and Drawer visibility have of their own
 
 ### Requirement: HTML Files That Run By Themselves
-The service SHALL keep the setting `viewer.runHtml` of the desktop app, on by default: whether HTML files run by themselves (see `viewer-panes`, Running A Document). The Settings editor SHALL offer to change it, except on a system without a web engine. With a service that does not know the setting, the client SHALL go by its default and SHALL offer no change.
+The service SHALL keep the setting `viewer.runHtml` of the desktop app, on by default: whether trusted HTML files run by themselves (see `viewer-panes`, Running A Document). The Settings editor SHALL offer to change it, except on a system without a web engine. With a service that does not know the setting, the client SHALL go by its default and SHALL offer no change.
 
 A change that the service has confirmed, of this and of every other setting, SHALL count in the window from then on, although the settings that the window has read last are from before it.
 
@@ -510,7 +510,7 @@ When the user turns `viewer.runHtml` off, no HTML file SHALL run by itself in an
 
 #### Scenario: On again
 - **WHEN** `viewer.runHtml` is off, the user turns it on in one of two windows, and the settings have been read again
-- **THEN** the files in sight run in both windows
+- **THEN** only files trusted in each window run there when in sight
 
 #### Scenario: A system without an engine
 - **WHEN** the Settings editor opens on Linux

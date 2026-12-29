@@ -792,3 +792,11 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **MC-9:** a client without a server for the host uses the newest version installed there when the `PATH` has none. Alternative: only a version a daemon runs from.
   - **MC-10** (2026-12-28): the device key signs for 15 minutes after a fingerprint or the device's PIN, and the app locks at its start and after 5 minutes in the background. Alternatives: other times, a question per login, or a one-time code on each host.
   - **MC-11** (2026-12-28): a workflow of its own puts the APK of each release tag into the prerelease `android-preview`. Alternative: a file of the release itself.
+
+- 2026-12-29, review-diffs RD-1 (provisional, tbd). Default to unstaged, offer staged or a base commit and list untracked names. Review all files in one pane. An alternative is all changes against HEAD by default.
+- 2026-12-29, review-diffs RD-2 (provisional, tbd). Refresh Git explicitly to avoid polling large repositories. Limit output to 8 MiB overall and 2 MiB per file. Ordinary patch files follow edits. An alternative is periodic Git refresh.
+
+- HI-1 (2026-12-29, provisional, tbd, trusted-html-images). Window and connection scoped file or directory grants for report images, optionally including a chosen parent directory.
+- HI-2 (2026-12-29, provisional, tbd, trusted-html-images). Static relative img sources on Unix hosts, PNG, JPEG, GIF and WebP. 32 references, 2 MiB each, 4 MiB total.
+- HT-1 (2026-12-29, provisional, tbd, trust-html-documents). Require document verification on the owning service before running scripts, including inline-only pages.
+- HT-2 (2026-12-29, provisional, tbd, trust-html-documents). Extend HI-2 to literal scripts, stylesheets and CSS references to fonts and images within bounded data URLs.

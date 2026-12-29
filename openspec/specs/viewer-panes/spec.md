@@ -166,7 +166,7 @@ While a viewer pane of a `file` document is shown in a visible window, the clien
 - **THEN** the pane says that the file is gone, and within a few seconds of its return shows it again
 
 ### Requirement: Showing A Document
-A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show unified and Git patches in .diff and .patch files as diffs with their source available, falling back to source for unrecognized text; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, an HTML file runs with its scripts instead ("Running A Document").
+A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show unified and Git patches in .diff and .patch files as diffs with their source available, falling back to source for unrecognized text; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, a trusted HTML file runs with its scripts instead ("Running A Document").
 
 #### Scenario: A Markdown plan
 - **WHEN** a viewer pane shows `PLAN.md`
@@ -226,9 +226,9 @@ The text of a `text` document SHALL appear in no `mux.screen_snapshot` and no co
 - **THEN** the snapshot carries the pane's `viewer` record with the source's `kind` and `title` but without its `text`
 
 ### Requirement: Running A Document
-Where the system has a web engine that the client can hold to "Running Documents Are Isolated" of `access-control`, a file named `.html` or `.htm` SHALL run in its pane with its scripts, also one that is too large to be rendered and one of a host. Elsewhere the client SHALL offer nothing of this.
+On a connection supporting HTML trust, where the system has a web engine that the client can hold to "Running Documents Are Isolated" of `access-control`, a trusted file named `.html` or `.htm` SHALL run in its pane with its scripts, also one that is too large to be rendered and one of a host. Elsewhere the client SHALL offer nothing of this.
 
-With the setting `viewer.runHtml` (see `settings`), a document SHALL run by itself when its pane is first in sight: shown in a visible window, not behind another tab and not on another screen. It SHALL start in the rendered view instead while a process waits for its review (see `viewer-annotations`, Waiting For A Review) or while it has open annotations. The rendered view, or the source of a file that is too large for it, SHALL stay in place until the engine has something to show, and SHALL stay for good when the engine cannot start a document that nobody has asked for. Without the setting a document SHALL start in the rendered view. In each of these cases the pane SHALL offer to run it. Turning the setting off SHALL end the documents that run by themselves.
+The following rules apply only to trusted files with a verified document version. With the setting `viewer.runHtml` (see `settings`), a document SHALL run by itself when its pane is first in sight: shown in a visible window, not behind another tab and not on another screen. It SHALL start in the rendered view instead while a process waits for its review (see `viewer-annotations`, Waiting For A Review) or while it has open annotations. The rendered view, or the source of a file that is too large for it, SHALL stay in place until the engine has something to show, and SHALL stay for good when the engine cannot start a document that nobody has asked for. Without the setting a document SHALL start in the rendered view. In each of these cases the pane SHALL offer to run it. Turning the setting off SHALL end the documents that run by themselves.
 
 A document that starts by itself SHALL NOT take the keyboard from where the user has it. It gets it only as what its pane shows, if that pane has it.
 
@@ -241,7 +241,7 @@ Only what the pane has read from the file that it names SHALL run in it. The use
 A new version of the document SHALL run in place of the old one, at the same reading position while the document still has it. The client SHALL hand it over only once a read that began half a second or more after its arrival has found the file unchanged. Where the old version ended with `</html>` and the new one does not, that read SHALL have begun 5 seconds after the arrival. A file that does not come to rest SHALL be shown all the same: the first version that arrives 5 seconds after the first one of those that were held back is handed over, unless it lacks that end. A read that a write has interrupted SHALL leave the running document in place, and so SHALL content that is no text until it has come to rest in the same way; then the document SHALL end, and the next one that can be shown SHALL start by itself as the first one does. A document that has ended by itself SHALL take each version at once. While the document cannot be read for another reason, the pane SHALL say so as for any other, and the next version that can be read SHALL run there again without being asked. When a document ends by itself, its pane SHALL say so and offer to run it again.
 
 #### Scenario: A report of an agent
-- **WHEN** an agent runs `splitty open report.html` and the pane comes to the front
+- **WHEN** an agent runs `splitty open report.html` in a trusted directory and the pane comes to the front
 - **THEN** the pane shows the rendered report until the engine has loaded it, and then the running report, without a click
 
 #### Scenario: Out of sight
@@ -415,13 +415,17 @@ A comparison SHALL use versioned viewer reads on its own connection. It SHALL sh
 - **WHEN** the working tree changes after the first chunk
 - **THEN** the next chunk fails with changed and a fresh read can show the new diff
 
-### Requirement: HTML image supplement
-When the service advertises `viewer-html-images-v1`, the window MAY request images for an authorized HTML document with `viewer.read.htmlImages` giving the exact document path, directory root and static relative image sources. The service SHALL return a versioned chunked JSON map of those references to base64 bytes. Only permitted images SHALL appear. The document source, version used for annotations and review SHALL stay unchanged.
+### Requirement: HTML resource supplement
+With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file version by a separate `viewer.read.htmlAssets` read giving the exact document path, documentVersion, directory root and static relative sources, even when empty. The service SHALL return a versioned chunked JSON map of permitted sources to base64 bytes. The pane MAY embed relative script sources and stylesheets, raster images and fonts referenced in CSS. The source and its annotation and review versions SHALL remain unchanged. Without this capability HTML SHALL stay inert.
 
 #### Scenario: An older host
-- **WHEN** a host does not advertise support
-- **THEN** the window reads only the document
+- **WHEN** the host lacks support for HTML resources
+- **THEN** the window reads only the document and shows it without running scripts
 
-#### Scenario: Partial report
-- **WHEN** a report includes one readable image and one missing image
-- **THEN** the permitted image can appear and the source still contains the original references
+#### Scenario: A local report
+- **WHEN** a trusted report links a script and a stylesheet containing a relative font reference, and also a missing image
+- **THEN** the running view receives the script, stylesheet and font as embedded data and the source still contains the original references
+
+#### Scenario: A replaced file
+- **WHEN** the HTML version changes before its supplement is read
+- **THEN** the service rejects the read and the pane does not start that version
