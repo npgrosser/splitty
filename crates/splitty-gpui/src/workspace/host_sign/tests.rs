@@ -432,14 +432,15 @@ fn a_host_that_does_not_answer_has_a_sign_and_gets_what_is_typed() {
     });
 }
 
-/// A document keeps what it shows, and with it the state of a running page. It
-/// is read again only to learn whether the file has changed.
+/// Keep the inert text while the host is away. Scripts need a new grant
+/// even if the same version comes back.
 #[test]
 fn a_document_outlasts_the_loss_of_its_host() {
     with_view(|window, view| {
         let mut model = WindowWorkspace::new(Uuid::new_v4());
         let (screen, terminal) = model.ui_test_remote_viewer_fixture("vm1").unwrap();
         let id = terminal.source_token().source_id();
+        model.ui_test_reviews(id);
         model.select(model.lifecycle_token(), &screen).unwrap();
         model.source_mut(id).unwrap().select_tab("v1");
         let mut commands = setup(window, &view, model.projection(WindowId::FIRST).unwrap());
@@ -485,27 +486,26 @@ fn a_document_outlasts_the_loss_of_its_host() {
             })
         };
         assert_eq!(text(window).as_deref(), Some("<p>Plan"));
-        // Its scripts run on as well, with what the user has done in it.
+        assert!(Document::all().is_empty());
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| {
+                workspace.verify_test_document("v1", cx);
+                workspace.sync_running(window, cx);
+            });
+        });
         window.run_until_parked();
-        let [document] = Document::all().try_into().ok().expect("one document");
-        document.show();
-        let runs_on = || {
-            let is_same =
-                matches!(&Document::all()[..], [it] if std::rc::Rc::ptr_eq(it, &document));
-            assert!(is_same);
-            assert_eq!(*document.versions.borrow(), ["<p>Plan"]);
-        };
+        assert_eq!(Document::all().len(), 1);
 
         model.ui_test_reconnecting(id).unwrap();
         model.ui_test_reached(id).unwrap();
         show(window, &view, &model);
         assert_eq!(text(window).as_deref(), Some("<p>Plan"));
-        runs_on();
+        assert!(Document::all().is_empty());
         model.ui_test_viewer_returned(id).unwrap();
         show(window, &view, &model);
         poll(window, &view, Update::Status(String::new()));
         assert_eq!(text(window).as_deref(), Some("<p>Plan"));
-        runs_on();
+        assert!(Document::all().is_empty());
         assert_eq!(read(&mut commands), Some(Some("v".into())));
     });
 }

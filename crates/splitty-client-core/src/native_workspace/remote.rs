@@ -769,6 +769,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }
                 | CommandKind::OpenPage { .. }
+                | CommandKind::OpenDiff { .. }
                 | CommandKind::OpenFile { .. }
                 | CommandKind::Annotate { .. }
                 | CommandKind::AnswerReview { .. }

@@ -8,6 +8,12 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
+- **HTML resource spelling and repeats** (2026-12-29, `trusted-html-images`, `trust-html-documents`).
+  An HTML entity in a filename such as `a&amp;b.png` is requested literally. Repeated
+  uses share one read, but many copies of one image can exhaust the running view's
+  8 MiB embedding budget. Compare both views with that filename and five occurrences
+  of a 1.5 MiB image. Keep the memory bound when handling repeated references.
+
 - **A start on an overloaded Windows machine can end at "native handshake timed out"** (2026-12-24, seen
   once). The window then shows "Splitty could not start" and "Starting the backend in 'Ubuntu'". Memory and
   swap were full and the load was 47 on 16 cores; WSL's own bridge had timed out shortly before. 50 watched

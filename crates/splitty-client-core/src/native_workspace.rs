@@ -230,6 +230,12 @@ pub enum CommandKind {
         pane: String,
         address: crate::external_links::WebUrl,
     },
+    /// Review the working tree of this terminal on its own service.
+    OpenDiff {
+        screen: String,
+        pane: String,
+        directory: String,
+    },
     /// Show a file of the pane's machine, by its absolute path, in a pane in
     /// front of this one or beside its other documents.
     OpenFile {
@@ -254,6 +260,7 @@ pub enum CommandKind {
     /// Read the document of a viewer pane, of several pictures the one at this
     /// place, unless it still is `if_version`.
     ReadViewer {
+        html_assets: Option<crate::document::HtmlAssets>,
         media: Option<crate::document::MediaPosition>,
         pane: String,
         picture: usize,

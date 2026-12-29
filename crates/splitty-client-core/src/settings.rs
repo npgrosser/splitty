@@ -50,7 +50,7 @@ pub enum SettingsField {
     AgentsEnabled,
     AgentsOpenInChat,
     AgentsShowLimits,
-    /// HTML files run in viewer panes without a click (`viewer.runHtml`).
+    /// Trusted HTML files run in viewer panes without a click (`viewer.runHtml`).
     RunHtml,
     /// The editor a pane's request opens a file or a folder in.
     EditorFile,

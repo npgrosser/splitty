@@ -649,6 +649,8 @@ impl WindowWorkspace {
     #[doc(hidden)]
     pub fn ui_test_reviews(&mut self, id: SourceId) {
         self.source_mut(id).unwrap().set_reviews_supported(true);
+        self.source_mut(id).unwrap().set_diffs_supported(true);
+        self.source_mut(id).unwrap().set_html_assets_supported(true);
     }
 
     /// Give the documents that have arrived their places, as the worker does

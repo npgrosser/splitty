@@ -257,6 +257,9 @@ pub enum ViewerSource {
         /// (`page-panes`). A version that does not know this shows the text.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         page: bool,
+        /// Older clients show the unified patch as text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<super::diff::Comparison>,
     },
 }
 
@@ -345,7 +348,10 @@ impl ViewerAnnotation {
     /// context, remark, replacement, and the text and title of each reply.
     pub fn text_bytes(&self) -> usize {
         let target = self.target.as_ref().map_or(0, |target| {
-            target.quote.len() + target.prefix.len() + target.suffix.len()
+            target.quote.len()
+                + target.prefix.len()
+                + target.suffix.len()
+                + target.diff.as_ref().map_or(0, |d| d.path.len())
         });
         let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
         let replies = self
@@ -489,6 +495,8 @@ pub struct ReplyFrom {
 pub struct AnnotationTarget {
     /// The text the quote was taken from.
     pub view: AnnotationView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<super::diff::Location>,
     pub quote: String,
     /// Context before and after the quote in that text.
     pub prefix: String,

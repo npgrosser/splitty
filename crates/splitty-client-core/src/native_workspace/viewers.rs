@@ -83,6 +83,7 @@ pub struct ViewerReviewed {
     pub source: SourceToken,
     pub pane: String,
     pub token: u64,
+    pub version: Option<String>,
     pub review: Result<crate::annotations::Review, String>,
 }
 
@@ -96,6 +97,11 @@ enum Ask {
 /// What a read of a viewer pane's document brought.
 #[derive(Clone, Debug)]
 pub enum ViewerContent {
+    HtmlAssets {
+        request: crate::document::HtmlAssets,
+        /// Preserve the failure code so a rewritten report is read afresh.
+        bytes: Result<Arc<[u8]>, String>,
+    },
     Media {
         offset: usize,
         size: usize,
@@ -136,7 +142,12 @@ impl Viewers {
         &mut self,
         client: &Client,
         source: SourceToken,
-        (pane, picture, media): (&str, usize, Option<crate::document::MediaPosition>),
+        (pane, picture, media, html_assets): (
+            &str,
+            usize,
+            Option<crate::document::MediaPosition>,
+            Option<crate::document::HtmlAssets>,
+        ),
         if_version: Option<&str>,
         out: &mut Vec<Update>,
     ) {
@@ -147,7 +158,7 @@ impl Viewers {
                 "Too many documents are being read",
             ))
         } else {
-            client.read_preview(pane, picture, if_version, media)
+            client.read_preview(pane, picture, if_version, media, html_assets.clone())
         };
         match result {
             Ok(read) => self.reads.push((pane.to_owned(), picture, read)),
@@ -155,9 +166,15 @@ impl Viewers {
                 source,
                 pane: pane.to_owned(),
                 picture,
-                content: ViewerContent::Failed {
-                    code: "not_sent".into(),
-                    error: error.to_string(),
+                content: match html_assets {
+                    Some(request) => ViewerContent::HtmlAssets {
+                        request,
+                        bytes: Err("not_sent".into()),
+                    },
+                    None => ViewerContent::Failed {
+                        code: "not_sent".into(),
+                        error: error.to_string(),
+                    },
                 },
             })),
         }
@@ -271,6 +288,10 @@ impl Viewers {
                     source,
                     pane,
                     token,
+                    version: value["version"]
+                        .as_str()
+                        .filter(|v| v.len() <= 256)
+                        .map(str::to_owned),
                     review,
                 }));
             }
@@ -329,18 +350,31 @@ impl Viewers {
             source,
             pane,
             picture,
-            content: match outcome {
-                ReadOutcome::Document(document) if read.media.is_some() => ViewerContent::Media {
-                    offset: read.media.map_or(0, |p| p.offset),
-                    size: read.size,
-                    chunk: Arc::new(document),
-                },
-                ReadOutcome::Document(document) => ViewerContent::Document {
-                    version: document.version().to_owned(),
-                    bytes: Arc::from(document.bytes()),
-                },
-                ReadOutcome::Unchanged => ViewerContent::Unchanged,
-                ReadOutcome::Failed { code, error } => ViewerContent::Failed { code, error },
+            content: if let Some(request) = read.html_assets {
+                let bytes = match outcome {
+                    ReadOutcome::Document(document) if document.version().starts_with("a-") => {
+                        Ok(Arc::from(document.bytes()))
+                    }
+                    ReadOutcome::Failed { code, .. } => Err(code),
+                    _ => Err("invalid".into()),
+                };
+                ViewerContent::HtmlAssets { request, bytes }
+            } else {
+                match outcome {
+                    ReadOutcome::Document(document) if read.media.is_some() => {
+                        ViewerContent::Media {
+                            offset: read.media.map_or(0, |p| p.offset),
+                            size: read.size,
+                            chunk: Arc::new(document),
+                        }
+                    }
+                    ReadOutcome::Document(document) => ViewerContent::Document {
+                        version: document.version().to_owned(),
+                        bytes: Arc::from(document.bytes()),
+                    },
+                    ReadOutcome::Unchanged => ViewerContent::Unchanged,
+                    ReadOutcome::Failed { code, error } => ViewerContent::Failed { code, error },
+                }
             },
         }));
     }

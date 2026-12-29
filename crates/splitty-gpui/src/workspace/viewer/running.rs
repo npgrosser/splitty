@@ -1,6 +1,6 @@
 //! An HTML document with its scripts running, in place of its inert rendering.
 //!
-//! A document runs by itself when its pane is first in sight, unless somebody
+//! A trusted document runs by itself when its pane is first in sight, unless somebody
 //! is to comment on it or the user has turned that off (`viewer.runHtml`). The
 //! rendering stays in place until the engine has something to show, and comes
 //! back for comments, with the document waiting behind it.
@@ -182,15 +182,25 @@ impl ViewerPane {
         running.is_some_and(|running| running.covered.is_some())
     }
 
+    fn awaiting_verification(&self) -> bool {
+        self.html && self.text.is_some() && !self.assets.verified()
+    }
+
     /// Hands the running document its new version, and ends it when the pane
     /// shows something else. It waits for a file that cannot be read, and for
     /// one that cannot be shown until that has come to rest.
     pub(super) fn keep_running(&mut self, name: &str, cx: &mut App) {
         let (text, now) = (self.runnable(name), Instant::now());
+        let waiting = self.awaiting_verification();
         let Some(running) = self.running.as_mut().filter(|it| it.name == name) else {
             self.running = None;
             return;
         };
+        // The supplement belongs to this read. Keep the first arrival time
+        // across successive writes until the verified replacement is ready.
+        if waiting {
+            return;
+        }
         running.unshown = None;
         match text {
             // Nobody sees one that has ended, and it runs again as it is.
@@ -209,6 +219,9 @@ impl ViewerPane {
 
     /// The file is as it was read last.
     pub(super) fn is_unchanged(&mut self, cx: &mut App) {
+        if self.awaiting_verification() {
+            return;
+        }
         let Some(running) = &mut self.running else {
             return;
         };
@@ -228,6 +241,9 @@ impl ViewerPane {
     /// When the file is to be read again, once it has been read.
     pub(super) fn rereads_at(&self) -> Option<Instant> {
         let usual = self.last_read? + REREAD;
+        if self.awaiting_verification() {
+            return Some(usual);
+        }
         let running = self.running.as_ref();
         let since = running.and_then(|running| match &running.next {
             Some(next) => running.is_whole(next).then_some(next.since),
@@ -261,12 +277,35 @@ impl ViewerPane {
                 .clone()
                 .filter(|_| self.name.as_deref() == Some(name));
         }
-        let is_it = self.html && self.name.as_deref() == Some(name);
-        self.text.clone().filter(|_| is_it)
+        let is_it = self.html && self.assets.verified() && self.name.as_deref() == Some(name);
+        self.assets
+            .embedded
+            .clone()
+            .or_else(|| self.text.clone())
+            .filter(|_| is_it)
     }
 }
 
 impl Workspace {
+    /// Check the live record again even for a delayed click or engine retry.
+    fn html_allowed(&self, key: &PaneKey) -> bool {
+        let Some(entry) = self.viewers.get(key) else {
+            return false;
+        };
+        let Some((_, source, record)) = self.viewer_record(key) else {
+            return false;
+        };
+        let ViewerSource::File { path, more } = record.source else {
+            return false;
+        };
+        more.is_empty()
+            && entry.html
+            && source == entry.source
+            && self.execution_token(key.source_id()) == Some(source)
+            && entry.name.as_deref() == Some(&path)
+            && self.html_trust.root(source, &path).is_some()
+    }
+
     /// How documents and pages look where they say nothing about it.
     pub(super) fn web_look(&self) -> Look {
         Look {
@@ -303,9 +342,18 @@ impl Workspace {
         for key in &keys {
             let review = self.viewer_wait(key).map(|(id, _)| id);
             let name = self.document_name(key);
+            let stop_html = self
+                .viewers
+                .get(key)
+                .is_some_and(|e| e.html && e.running.is_some())
+                && !self.html_allowed(key);
             let Some(entry) = self.viewers.get_mut(key) else {
                 continue;
             };
+            if stop_html {
+                entry.revoke_html();
+                cx.notify();
+            }
             if matches!(entry.shown, Some(Shown::Media(_))) && !in_sight.contains(key) {
                 entry.running = None;
                 entry.choice.decided = None;
@@ -427,7 +475,7 @@ impl Workspace {
         true
     }
 
-    fn document_name(&self, key: &PaneKey) -> Option<String> {
+    pub(super) fn document_name(&self, key: &PaneKey) -> Option<String> {
         let (_, _, record) = self.viewer_record(key)?;
         Some(describe(&record.source, 0).name)
     }
@@ -441,6 +489,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self
+            .viewers
+            .get(key)
+            .is_some_and(|e| matches!(e.shown, Some(Shown::Media(_))))
+            && !self.html_allowed(key)
+        {
+            return false;
+        }
         let look = self.web_look();
         let name = self.document_name(key);
         let entry = self.viewers.get_mut(key);
@@ -594,7 +650,8 @@ impl Workspace {
         }
         let runs = entry.running.is_some();
         let is_covered = entry.covers_running();
-        let has_document = entry.html && entry.text.is_some();
+        let has_document =
+            entry.html && entry.assets.verified() && entry.text.is_some() && self.html_allowed(key);
         if !runs && !(has_document && WebView::is_available()) {
             return None;
         }

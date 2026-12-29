@@ -32,7 +32,7 @@ From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, 
 
 ```sh
 splitty open PLAN.md              # rendered Markdown, switchable to its source
-splitty open report.html          # the page itself; on Linux rendered without its scripts
+splitty open report.html          # inert preview until you trust the file or folder
 splitty open src/main.rs          # source with syntax highlighting
 splitty open --split build.log    # beside the terminal instead of in front of it
 splitty open shots/*.png          # several pictures in one pane, one at a time
@@ -57,11 +57,19 @@ To read beside the terminal, drag the tab to one of its sides or use `--split`. 
 
 **An image** is fitted into its pane. Click it to open it over the window: the wheel zooms at the pointer, dragging moves the image, a click switches between the whole image and its details, and `Esc` closes it. `+`, `-` and `0` work as well. The large image follows changes to its file too.
 
-Rendered documents run no scripts and load nothing. Their links open nothing.
+**HTML trust.** HTML opens without JavaScript or local resources. Choose **Trust…** and check the host and path. Only trust files and folders whose contents you control. A trusted document can run JavaScript from the file and its local libraries and see its embedded resources. Network access stays blocked.
 
-**HTML files**, for example a report with interactive charts, run in their pane on Windows and macOS, in the system's web engine. A document starts when its pane is first in sight, does not take the keyboard from you, and follows changes to its file once they are complete, keeping its scroll position. It reaches nothing outside itself: no network, no windows, nothing of Splitty and no files except those that you pick for it. Its links do nothing. So it has to bring everything along, with scripts and styles inline and images as `data:` URLs. What it stores is gone when it stops.
+- **Trust file** covers just this HTML file. It can load resources from its own directory and subdirectories.
+- **Trust folder** covers all HTML files and resources under the selected folder. For `reports/page.html` referencing `../images/chart.png`, use **Parent folder** to choose their common directory. The filesystem root is unavailable.
+- The choice covers future edits and new files in scope in this window until disconnection or window close. Choose **Trusted** and **Revoke** to stop affected scripts and clear the resources across the window. An older service without support for file verification provides only the inert preview.
 
-**Stop scripts** in the pane's bar shows the rendered text instead, **Run scripts** starts the document again, and **Source** shows its text. At most eight documents run by themselves in a window; the one that you have not looked at for longest stops for the next one and starts from its beginning when you come back. To run a document only when you ask for it, turn off **Run HTML files** in the Workspace section of the Settings. Any program that can open a file in Splitty can show such a document, also one on a connected host. On Windows this needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), version 144 or later, which Windows 11 and current versions of Windows 10 include and keep up to date. On Linux HTML files are always rendered without scripts.
+**Local resources.** Splitty uses static relative paths on the document's host. It supports PNG, JPEG, GIF and WebP in `<img src>`. On Windows and macOS the running page can also use local JS and MJS files in `<script src>`, CSS in `<link rel="stylesheet">`, and raster images and WOFF, WOFF2, TTF and OTF fonts in CSS `url()`. A linked stylesheet resolves those paths from its own directory. Inline code and data URLs work in the running page. Dynamic file requests, nested imports and network URLs do not load. On Linux the rendered preview can display trusted local images and runs no scripts.
+
+Splitty skips symbolic links, absolute paths and paths leaving the granted tree. A linked HTML file stays inert. The limits are 32 distinct resources, 2 MiB per file and 4 MiB total. Revoke and grant again to refresh resources that changed without an edit to the HTML.
+
+**Running HTML.** A verified trusted document starts when its pane is in sight, keeps the keyboard where you left it and follows changes to its file while keeping its scroll position. Its links do nothing. What it stores is gone when it stops.
+
+**Stop scripts** in the pane's bar shows the rendered text instead, **Run scripts** starts the document again, and **Source** shows its text. At most eight documents run by themselves in a window; the one that you have not looked at for longest stops for the next one and starts from its beginning when you come back. To run a document only when you ask for it, turn off **Auto-run trusted HTML files** in the Workspace section of the Settings. On Windows this needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), version 144 or later, which Windows 11 and current versions of Windows 10 include and keep up to date.
 
 **A file that an agent names in its chat** opens with a click, in the same place and also from an SSH host. File names in code font, such as `docs/plan.md`, have the color of a link; a name without a leading `/` counts from the folder in which the agent works. The file opens at its beginning, also when the name has a line, as in `docs/plan.md:12`.
 
@@ -94,6 +102,32 @@ It is the page itself, loaded from its server, so its hot reload works as in a b
 The page gets nothing of Splitty: no files except those that you pick for it, no terminals, no camera, microphone, location or notifications. Links that ask for a window open in your browser, and files are not saved. Logins last, in a store of its own for each host, and are not those of your browser. On Windows the browser's developer tools are in the page's context menu; on macOS use those of Safari. A page's `alert`, `confirm` and `prompt` do not appear on macOS, and a file input opens no dialog there.
 
 On Linux the pane shows the address and opens it in your browser.
+
+## Review changes
+
+Open a unified diff or a Git patch like any other file with `splitty open fix.diff` or
+`splitty open fix.patch`. Use `splitty review fix.patch` to wait for a verdict.
+The paths in the patch are labels. Splitty never applies the patch or reads the files it names.
+
+In a Git working tree choose **Review Changes** in the terminal menu, or run one of these commands.
+
+| Command | Comparison |
+| --- | --- |
+| `splitty diff` | Unstaged changes |
+| `splitty diff --staged` | Staged changes against HEAD |
+| `splitty diff HEAD~1` | Working tree against a commit |
+
+Add `--split` to place the viewer beside the terminal. **Refresh** reads Git again.
+Working tree comparisons include untracked names. The viewer reads up to 8 MiB of
+patch output, with a 2 MiB limit per file. Git must be installed on the terminal's machine.
+The viewer compares a private copy of the index (up to 64 MiB). It shows changes to
+submodule commits and skips edits inside submodules. Repository ignore files and
+`.git/info/exclude` apply. Global excludes, configured filters and config includes are skipped.
+
+Select a file, switch between **Side by side** and **Unified**, or use **Source** to
+see the full patch including mail headers. Click an old or new line number to comment.
+Shift-click extends the selection along consecutive lines on that side. The review
+covers all files and names the file, side and line for each such comment.
 
 ## Review a document
 

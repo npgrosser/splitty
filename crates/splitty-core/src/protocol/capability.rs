@@ -77,6 +77,10 @@ pub const SCRATCHPAD_VERSIONS: &str = "scratchpad-versions-v1";
 pub const VIEWER_REVIEWS: &str = "viewer-reviews-v1";
 /// Viewer panes name web pages (`page-panes`, Page Panes).
 pub const VIEWER_PAGES: &str = "viewer-pages-v1";
+/// Verify a trusted HTML file version and read its bounded local resources.
+pub const VIEWER_HTML_ASSETS: &str = "viewer-html-assets-v1";
+/// Repository comparisons and side-aware annotations on unified patches.
+pub const VIEWER_DIFFS: &str = "viewer-diffs-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -103,7 +107,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 16] = [
+const SESSION: [&str; 18] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -117,6 +121,8 @@ const SESSION: [&str; 16] = [
     SCRATCHPAD_VERSIONS,
     VIEWER_REVIEWS,
     VIEWER_PAGES,
+    VIEWER_DIFFS,
+    VIEWER_HTML_ASSETS,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

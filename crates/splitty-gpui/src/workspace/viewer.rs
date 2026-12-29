@@ -1,8 +1,11 @@
 //! Viewer panes: a file of the pane's host or a text the service keeps, shown
 //! in place of a terminal. The document is read while its pane is shown and
 //! read again when it changes. Nothing in it is run, loaded or followed, except
-//! in an HTML document, which runs apart from the window ([`running`]).
+//! in a trusted HTML document, which runs apart from the window ([`running`]).
+mod diff;
 pub(super) mod find;
+mod trust;
+pub(super) use trust::HtmlTrust;
 mod notes;
 mod page;
 mod pictures;
@@ -50,6 +53,9 @@ pub(super) struct ViewerPane {
     revision: u64,
     version: Option<String>,
     shown: Option<Shown>,
+    diff: Option<diff::View>,
+    assets: trust::Assets,
+    trust_folder: Option<String>,
     failure: Option<String>,
     reading: bool,
     last_read: Option<Instant>,
@@ -119,6 +125,7 @@ impl ViewerPane {
     /// The same document on another connection of its host. It is read again
     /// and changes only if the file has. The lost one answers nothing more.
     fn rejoin(&mut self, source: SourceToken) {
+        self.revoke_html();
         self.source = source;
         self.player = None;
         self.reading = false;
@@ -134,6 +141,9 @@ impl ViewerPane {
             revision: 0,
             version: None,
             shown: None,
+            diff: None,
+            assets: Default::default(),
+            trust_folder: None,
             failure: None,
             reading: false,
             last_read: None,
@@ -601,7 +611,19 @@ impl Workspace {
             let is_settled = entry.shown.is_some() || entry.failure.is_some();
             let ahead = entry.pictures.ahead();
             let ahead = ahead.filter(|_| !wanted && !entry.reading && is_settled);
-            if !visible || (!wanted && ahead.is_none()) {
+            // A slow host may already be due for the next poll by the time
+            // the file arrives. Fetch its assets before polling it again.
+            let assets = if visible
+                && file
+                && revision == entry.revision
+                && !entry.reading
+                && ahead.is_none()
+            {
+                entry.asset_request(&self.html_trust)
+            } else {
+                None
+            };
+            if !visible || (!wanted && ahead.is_none() && assets.is_none()) {
                 continue;
             }
             if entry.reading {
@@ -609,12 +631,16 @@ impl Workspace {
             }
             let picture = ahead.unwrap_or(entry.pictures.at);
             let command = Command::ReadViewer {
+                html_assets: assets.clone(),
                 media: media.then(Default::default),
                 pane: key.pane_id().to_owned(),
                 picture,
                 // A newer record is read whatever version the file has.
                 if_version: entry.version.clone().filter(|_| {
-                    ahead.is_none() && revision == entry.revision && entry.shown.is_some()
+                    assets.is_none()
+                        && ahead.is_none()
+                        && revision == entry.revision
+                        && entry.shown.is_some()
                 }),
             };
             if self
@@ -624,6 +650,7 @@ impl Workspace {
             {
                 let entry = self.viewers.get_mut(&key).expect("entry inserted");
                 entry.reading = true;
+                entry.assets.pending = assets;
                 entry.pictures.asked = picture;
                 if ahead.is_none() {
                     entry.revision = revision;
@@ -653,8 +680,11 @@ impl Workspace {
                     .find(|entry| entry.id.as_str() == update.pane)
             })
             .and_then(|entry| entry.viewer.as_ref());
+        let can_load_assets = self.execution_token(key.source_id()) == Some(update.source)
+            && model.html_assets_supported();
         let revision = viewer.map(|viewer| viewer.revision);
         let in_view = self.viewers.get(&key).map_or(0, |entry| entry.pictures.at);
+        let is_diff = viewer.is_some_and(|viewer| viewer.source.is_diff());
         let described = viewer.map(|viewer| describe(&viewer.source, in_view));
         let wait = self.viewer_wait(&key).map(|(id, _)| id);
         let Some(entry) = self
@@ -664,6 +694,34 @@ impl Workspace {
         else {
             return;
         };
+        if let ViewerContent::HtmlAssets { request, bytes } = update.content {
+            if entry.assets.pending.as_ref() != Some(&request) {
+                return;
+            }
+            entry.reading = false;
+            entry.assets.pending = None;
+            if can_load_assets
+                && revision == Some(entry.revision)
+                && entry.version.as_deref() == Some(request.document_version.as_str())
+                && entry.name.as_deref() == Some(request.document.as_str())
+                && described
+                    .as_ref()
+                    .is_some_and(|d| d.file && d.name == request.document)
+                && self.html_trust.root(entry.source, &request.document)
+                    == Some(request.root.as_str())
+            {
+                if bytes.as_deref().is_err_and(|code| code == "changed") {
+                    // A concurrent write is not a failed grant. Request the
+                    // latest HTML even when only a stylesheet has changed.
+                    entry.assets = Default::default();
+                    entry.version = None;
+                    entry.last_read = None;
+                } else {
+                    entry.accept_assets(&request, bytes.as_deref().ok(), cx);
+                }
+            }
+            return cx.notify();
+        }
         entry.reading &= entry.pictures.asked != update.picture;
         if update.picture != in_view {
             entry.pictures.arrives(update.picture, update.content, cx);
@@ -674,11 +732,16 @@ impl Workspace {
             // file. It is read next.
             return cx.notify();
         }
-        entry.name = described.as_ref().map(|it| it.name.clone());
+        let name = described.as_ref().map(|it| it.name.clone());
+        if entry.name != name {
+            entry.trust_folder = None;
+        }
+        entry.name = name;
         if !matches!(update.content, ViewerContent::Media { .. }) {
             entry.player = None;
         }
         match update.content {
+            ViewerContent::HtmlAssets { .. } => unreachable!(),
             ViewerContent::Media {
                 offset,
                 size,
@@ -723,6 +786,7 @@ impl Workspace {
                         version: Some(chunk.version().into()),
                     };
                     let command = Command::ReadViewer {
+                        html_assets: None,
                         media: Some(position),
                         pane: key.pane_id().to_owned(),
                         picture: 0,
@@ -758,6 +822,8 @@ impl Workspace {
                     }
                 }
                 entry.pictures.release(in_view, cx);
+                entry.assets = Default::default();
+                entry.diff = None;
                 entry.shown = None;
                 entry.version = None;
                 entry.text = None;
@@ -776,6 +842,7 @@ impl Workspace {
                 let Some(described) = described else {
                     return;
                 };
+                entry.assets = Default::default();
                 entry.version = Some(version.clone());
                 entry.failure = None;
                 // The text the service anchors annotations in: its ranges
@@ -787,6 +854,7 @@ impl Workspace {
                 entry.unplaced = None;
                 entry.text = None;
                 entry.syntax_task = None;
+                let previous_diff = entry.diff.take();
                 let preview = if described.file {
                     entry.preview(&described.name, &bytes)
                 } else {
@@ -806,6 +874,9 @@ impl Workspace {
                         Kind::Text => {
                             let text = text();
                             let lines = source_lines(&text);
+                            if is_diff {
+                                entry.diff = diff::View::parse(&text, previous_diff.as_ref());
+                            }
                             entry.text = Some(Arc::from(text));
                             Shown::Text(lines)
                         }
@@ -1085,6 +1156,7 @@ impl Workspace {
         let entry = self.viewers.get(&key);
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
         let file = matches!(source, Some(ViewerSource::File { .. }));
+        let comparison = source.as_ref().is_some_and(|s| !file && s.is_diff());
         let name = source
             .map(|source| describe(&source, in_view).name)
             .unwrap_or_default();
@@ -1095,7 +1167,8 @@ impl Workspace {
         });
         let has_rendering =
             entry.is_some_and(|entry| matches!(entry.shown, Some(Shown::Markdown { .. })));
-        let rendered = runs && entry.is_some_and(|e| e.html) || has_rendering;
+        let has_diff = entry.is_some_and(|e| e.diff.is_some());
+        let rendered = runs && entry.is_some_and(|e| e.html) || has_rendering || has_diff;
         let show_source =
             entry.is_some_and(|entry| entry.show_source) || self.find_strip_open(&key);
         let mut header = div()
@@ -1110,8 +1183,22 @@ impl Workspace {
             .text_color(rgb(colors.muted))
             .child(self.path_label(&key, name, file, cx));
         header = header
+            .when(comparison, |bar| {
+                let key = key.clone();
+                bar.child(
+                    Button::new(SharedString::from(format!("refresh-{key}")))
+                        .xsmall()
+                        .ghost()
+                        .label("Refresh")
+                        .disabled(entry.is_some_and(|e| e.reading))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.viewer_read_again(&key, cx)),
+                        ),
+                )
+            })
             .children(self.pdf_controls(&key, cx))
             .children(self.render_picture_place(&key, cx))
+            .children(self.trust_button(&key, cx))
             .children(self.render_run_toggle(&key, cx));
         if rendered {
             let toggle_key = key.clone();
@@ -1129,6 +1216,7 @@ impl Workspace {
                     .child(match (show_source, runs) {
                         (false, _) => "Source",
                         (true, true) => "Page",
+                        (true, false) if has_diff => "Diff",
                         (true, false) => "Rendered",
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1284,6 +1372,9 @@ impl Workspace {
                         }
                     })
                     .into_any_element(),
+                (Some(Shown::Text(lines)), None) if has_diff && !show_source => {
+                    self.render_diff(&key, entry, lines, cx)
+                }
                 (Some(Shown::Text(lines)), None) => self.render_source_lines(
                     &key,
                     lines,
@@ -1336,10 +1427,20 @@ impl Workspace {
                             )
                             .selectable(true)
                             .scrollable(true)
-                            // Rendered documents are inert: a link opens nothing
-                            // and an image loads nothing.
+                            // Resolve only in-memory raster bytes, never a URL.
                             .on_link_click(|_, _, _, _| {})
-                            .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                            .image_source({
+                                let images = entry.assets.images.clone();
+                                move |uri| {
+                                    images
+                                        .get(uri.as_ref() as &str)
+                                        .cloned()
+                                        .map(ImageSource::from)
+                                        .unwrap_or_else(|| {
+                                            ImageSource::Custom(Arc::new(|_, _| None))
+                                        })
+                                }
+                            })
                             .size_full(),
                     ))
                     .into_any_element(),
@@ -1356,6 +1457,7 @@ impl Workspace {
             .min_h_0()
             .bg(colors.surface_bg())
             .child(header)
+            .children(self.trust_panel(&key, cx))
             .children(self.find_strip(&key, cx))
             .child(
                 div()

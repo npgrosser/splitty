@@ -17,6 +17,11 @@ use splitty_core::protocol::capability;
 /// The `mux.welcome` capability `kind` needs, if any.
 pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
     match kind {
+        CommandKind::ReadViewer {
+            html_assets: Some(_),
+            ..
+        } => Some(capability::VIEWER_HTML_ASSETS),
+        CommandKind::OpenDiff { .. } => Some(capability::VIEWER_DIFFS),
         CommandKind::ManagePortCatalog { .. } => Some(capability::PORT_CATALOG),
         CommandKind::MoveGroup { .. } => Some(capability::LAYOUT_ARRANGE),
         CommandKind::TransferGroup { .. } => Some(capability::TAB_GROUP_TRANSFER),

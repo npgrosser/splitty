@@ -10,6 +10,8 @@
 //! pane's review (`mux-protocol`, Review Texts And Anchors). They take the
 //! pane's record when the message arrives, so that the connection's earlier
 //! operations are in it, and share the reads in flight.
+mod assets;
+mod git;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,9 +23,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use splitty_core::ids::PaneId;
 use splitty_core::mux::{
-    anchor_annotations, anchors_in_list_order, build_review, viewer_path_is_valid,
-    viewer_source_text, AnnotationAnchor, RenderedPassage, ReviewRequest, SentEntry, Store,
-    Verdict, ViewerSource, ViewerState, RENDERED_PASSAGE_LIMIT, VIEWER_TEXT_LIMIT,
+    anchors_in_list_order, build_review, viewer_path_is_valid, viewer_source_text,
+    AnnotationAnchor, RenderedPassage, ReviewRequest, SentEntry, Store, Verdict, ViewerSource,
+    ViewerState, RENDERED_PASSAGE_LIMIT, VIEWER_TEXT_LIMIT,
 };
 use splitty_transport::budget::{ConnectionBudget, Lease};
 use tokio::sync::Semaphore;
@@ -53,6 +55,10 @@ pub enum Code {
     UnknownPane,
     NotFound,
     NotAFile,
+    Git,
+    Revision,
+    GitTimeout,
+    DiffTooLarge,
     TooLarge,
     Unreadable,
     Changed,
@@ -65,6 +71,10 @@ impl Code {
         match self {
             Code::UnknownPane => "No viewer pane has this ID",
             Code::NotFound => "The file does not exist",
+            Code::Git => "Could not read Git changes. Check that Git is installed and this is a working tree.",
+            Code::Revision => "Git could not resolve the requested commit.",
+            Code::GitTimeout => "The comparison took longer than ten seconds.",
+            Code::DiffTooLarge => "The comparison exceeds 8 MiB total or 2 MiB for one file.",
             Code::NotAFile => "Only regular files can be shown",
             Code::TooLarge => "The document is too large to show",
             Code::Unreadable => "The file cannot be read",
@@ -92,6 +102,7 @@ struct ReadRequest {
     pane_id: String,
     /// The place of the file among a pane's pictures.
     picture: usize,
+    html_assets: Option<splitty_core::protocol::html_assets::Request>,
     at: Position,
 }
 
@@ -107,6 +118,7 @@ impl ReadRequest {
             picture: usize,
             #[serde(default)]
             media: bool,
+            html_assets: Option<splitty_core::protocol::html_assets::Request>,
             offset: u64,
             #[serde(default)]
             version: Option<String>,
@@ -127,6 +139,7 @@ impl ReadRequest {
                     request_id: read.request_id,
                     pane_id: read.pane_id,
                     picture: read.picture,
+                    html_assets: read.html_assets,
                     at: Position {
                         media: read.media,
                         offset: read.offset,
@@ -248,11 +261,40 @@ impl Reads {
                 request_id,
                 pane_id,
                 picture,
+                html_assets,
                 at,
             } = request;
             let budget = sender.context().budget;
             let answer = match store.viewer_source(&PaneId::from(pane_id)) {
                 None => Answer::Failed(Code::UnknownPane),
+                Some(source) if html_assets.is_some() => {
+                    let request = html_assets.expect("HTML resource read");
+                    if picture != 0
+                        || at.media
+                        || !matches!(source,ViewerSource::File { ref path, ref more } if path==&request.document && more.is_empty())
+                    {
+                        Answer::Failed(Code::Invalid)
+                    } else {
+                        tokio::task::spawn_blocking(move || assets::read(&at, &request, &budget))
+                            .await
+                            .unwrap_or(Answer::Failed(Code::Unreadable))
+                    }
+                }
+                Some(source @ ViewerSource::Text { diff: Some(_), .. }) if picture == 0 => {
+                    tokio::task::spawn_blocking(move || {
+                        let (version, bytes, _lease) = match whole_document(&source, &budget) {
+                            Ok(doc) => doc,
+                            Err(code) => return Answer::Failed(code),
+                        };
+                        chunk(&at, bytes.len() as u64, version, &budget, |offset, len| {
+                            let start = usize::try_from(offset).map_err(|_| Code::Invalid)?;
+                            let len = usize::try_from(len).map_err(|_| Code::Invalid)?;
+                            Ok(bytes[start..start + len].to_vec())
+                        })
+                    })
+                    .await
+                    .unwrap_or(Answer::Failed(Code::Unreadable))
+                }
                 Some(ViewerSource::Text { text, .. }) if picture == 0 => {
                     read_text(&at, &text, &budget)
                 }
@@ -396,7 +438,8 @@ fn answer_whole(request: &WholeRequest, record: &ViewerState, budget: &Connectio
     };
     let text = viewer_source_text(&bytes);
     drop(bytes);
-    let passages = anchor_annotations(&text, &record.annotations);
+    let patch = splitty_core::mux::diff::Patch::for_annotations(&text, &record.annotations);
+    let passages = splitty_core::mux::diff::passages(&text, &record.annotations, patch.as_ref());
     match &request.review {
         None => Answer::Anchored {
             pane_id: request.pane_id.clone(),
@@ -410,6 +453,7 @@ fn answer_whole(request: &WholeRequest, record: &ViewerState, budget: &Connectio
                 &record.annotations,
                 &passages,
                 ReviewRequest {
+                    patch: patch.as_ref(),
                     verdict: asked.verdict,
                     changed_during_wait: asked.changed_during_wait,
                     passages: &asked.passages,
@@ -439,6 +483,14 @@ fn whole_document(
             .ok_or(Code::Busy)
     };
     match source {
+        ViewerSource::Text {
+            diff: Some(diff), ..
+        } => {
+            let lease = reserve(MAX_FILE_BYTES)?;
+            let bytes = git::read(diff)?;
+            let version = format!("d-{}", hex::encode(Sha256::digest(&bytes)));
+            Ok((version, bytes, lease))
+        }
         ViewerSource::Text { text, .. } => {
             if text.len() > VIEWER_TEXT_LIMIT {
                 return Err(Code::TooLarge);
@@ -688,6 +740,215 @@ mod tests {
                 .expect("viewer");
         }
         Arc::new(store)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn diff_reads_are_versioned_private_and_ignore_git_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(root)
+                .env_clear()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        let file = root.join("example");
+        std::fs::write(&file, "base\n").unwrap();
+        git(&["add", "example"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        std::fs::write(&file, "index\n").unwrap();
+        git(&["add", "example"]);
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        // Pure timestamp changes must not refresh the original index. A
+        // checkout ignoring executable bits (e.g. a Windows volume under
+        // WSL) must not report mode-only changes either.
+        let (clean, mut replies) = reads(store_showing(&[(
+            "work",
+            json!({"kind":"diff","directory":root}),
+        )]));
+        let poll = || clean.read(&json!({"requestId":"c","paneId":"work","offset":0}));
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+        poll();
+        assert_eq!(decoded(&answer(&mut replies).await), b"");
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+        use std::os::unix::fs::PermissionsExt;
+        git(&["config", "core.filemode", "false"]);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "private-file\n").unwrap();
+        std::fs::write(root.join("private-file"), "excluded").unwrap();
+        poll();
+        assert_eq!(decoded(&answer(&mut replies).await), b"");
+        git(&["config", "core.filemode", "true"]);
+        poll();
+        assert!(String::from_utf8(decoded(&answer(&mut replies).await))
+            .unwrap()
+            .contains("new mode 100755"));
+        git(&["config", "core.filemode", "false"]);
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+        std::fs::write(&file, "working\n").unwrap();
+        std::fs::write(
+            root.join(".gitattributes"),
+            "example filter=custom diff=custom\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("another"), "private content").unwrap();
+        for setting in [
+            "filter.custom.clean",
+            "diff.custom.command",
+            "diff.custom.textconv",
+            "core.fsmonitor",
+            "diff.external",
+        ] {
+            git(&["config", setting, "touch unexpected"]);
+        }
+        let store = store_showing(&[
+            ("work", json!({"kind":"diff","directory":root})),
+            (
+                "index",
+                json!({"kind":"diff","directory":root,"staged":true}),
+            ),
+            (
+                "base",
+                json!({"kind":"diff","directory":root,"base":"HEAD"}),
+            ),
+            (
+                "bad",
+                json!({"kind":"diff","directory":root,"base":"no-such-ref"}),
+            ),
+        ]);
+        let (reads, mut rx) = reads(store);
+        let ask = |pane: &str| reads.read(&json!({"requestId":"r","paneId":pane,"offset":0}));
+        for (pane, old, new) in [
+            ("index", "base", "index"),
+            ("work", "index", "working"),
+            ("base", "base", "working"),
+        ] {
+            ask(pane);
+            let result = answer(&mut rx).await;
+            assert_eq!(result["type"], "viewer.chunk", "{result}");
+            let text = String::from_utf8(decoded(&result)).unwrap();
+            assert!(text.contains(&format!("-{old}\n+{new}")), "{text}");
+            assert_eq!(text.contains("Untracked: another"), pane != "index");
+            assert!(!text.contains("private content"));
+        }
+        ask("bad");
+        assert_eq!(answer(&mut rx).await["code"], "revision");
+        assert!(!root.join("unexpected").exists());
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+        std::fs::write(&file, "x".repeat(1_100_000)).unwrap();
+        ask("work");
+        let first = answer(&mut rx).await;
+        assert_eq!(first["eof"], false);
+        std::fs::write(&file, "new\n").unwrap();
+        reads.read(&json!({"requestId":"r","paneId":"work","offset":CHUNK_BYTES,"version":first["version"]}));
+        assert_eq!(answer(&mut rx).await["code"], "changed");
+        // Both sides below the big-file threshold can still produce a large patch.
+        std::fs::write(&file, "y".repeat(1_100_000)).unwrap();
+        git(&[
+            "-c",
+            "filter.custom.clean=",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "example",
+        ]);
+        std::fs::write(&file, "z".repeat(1_100_000)).unwrap();
+        ask("work");
+        assert_eq!(answer(&mut rx).await["code"], "diff_too_large");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn html_assets_are_separate_and_confined_to_the_record_and_grant() {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path().canonicalize().unwrap();
+        let root = top.join("report");
+        let folder = root.join("pages");
+        fs::create_dir_all(&folder).unwrap();
+        let document = folder.join("a.html");
+        fs::write(&document, "<img src='../a.png'>").unwrap();
+        let png = b"\x89PNG\r\n\x1a\n";
+        fs::write(root.join("a.png"), png).unwrap();
+        fs::write(root.join("b.png"), "<svg>").unwrap();
+        fs::write(top.join("secret.png"), png).unwrap();
+        symlink(&top, folder.join("escape")).unwrap();
+        symlink(top.join("secret.png"), folder.join("link.png")).unwrap();
+        fs::File::create(folder.join("large.png"))
+            .unwrap()
+            .set_len(3 * 1024 * 1024)
+            .unwrap();
+        let (reads, mut rx) = reads(store_showing(&[("report", file(&document))]));
+        fs::write(root.join("lib.js"), "run()").unwrap();
+        fs::write(root.join("main.css"), "p{}").unwrap();
+        fs::write(root.join("face.woff2"), b"wOF2face").unwrap();
+        fs::write(root.join("invalid.ttf"), b"plain").unwrap();
+        fs::write(root.join("invalid.js"), [0xff]).unwrap();
+        fs::write(top.join("secret.js"), "secret").unwrap();
+        symlink(top.join("secret.js"), root.join("link.js")).unwrap();
+        let version = file_version(&fs::metadata(&document).unwrap());
+        let mut read = json!({"requestId":"r","paneId":"report","offset":0,"htmlAssets":{
+            "document":document, "documentVersion":version, "root":root, "sources":[
+            "../a.png","../b.png","../../secret.png","link.png","escape/secret.png","large.png",
+            "../lib.js","../main.css","../face.woff2","../invalid.ttf","../invalid.js","../link.js","escape/secret.js","../../secret.js"]}});
+        reads.read(&read);
+        let chunk = answer(&mut rx).await;
+        let assets: Value = serde_json::from_slice(&decoded(&chunk)).unwrap();
+        let base64 = base64::engine::general_purpose::STANDARD;
+        assert_eq!(
+            assets,
+            json!({
+                "../a.png":base64.encode(png), "../lib.js":base64.encode("run()"),
+                "../main.css":base64.encode("p{}"), "../face.woff2":base64.encode(b"wOF2face")
+            })
+        );
+        read["htmlAssets"]["sources"] = json!(vec!["../lib.js"; 33]);
+        reads.read(&read);
+        assert_eq!(answer(&mut rx).await["code"], "invalid");
+        read["htmlAssets"]["sources"] = json!(["../lib.js"]);
+        read["htmlAssets"]["root"] = json!(folder);
+        reads.read(&read);
+        assert_eq!(decoded(&answer(&mut rx).await), b"{}");
+        read["htmlAssets"]["root"] = json!("/");
+        reads.read(&read);
+        assert_eq!(answer(&mut rx).await["code"], "invalid");
+        read["htmlAssets"]["document"] = json!(root.join("other.html"));
+        read["htmlAssets"]["root"] = json!(root);
+        reads.read(&read);
+        assert_eq!(answer(&mut rx).await["code"], "invalid");
+        read["htmlAssets"]["document"] = json!(document);
+        read["htmlAssets"]["sources"] = json!([]);
+        fs::write(&document, "<script>changed()</script>").unwrap();
+        reads.read(&read);
+        assert_eq!(answer(&mut rx).await["code"], "changed");
+        let target = top.join("outside.html");
+        fs::rename(&document, &target).unwrap();
+        symlink(&target, &document).unwrap();
+        read["htmlAssets"]["documentVersion"] =
+            json!(file_version(&fs::metadata(&target).unwrap()));
+        reads.read(&read);
+        assert_eq!(answer(&mut rx).await["code"], "unreadable");
+        read.as_object_mut().unwrap().remove("htmlAssets");
+        reads.read(&read);
+        assert_eq!(decoded(&answer(&mut rx).await), fs::read(document).unwrap());
     }
 
     fn file(path: &Path) -> Value {

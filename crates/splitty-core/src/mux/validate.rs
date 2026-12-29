@@ -98,7 +98,14 @@ pub fn validate_screen_op(state: &ScreenState, op: &ScreenOp) -> Result<(), MuxE
         } => {
             // Only the CLI replaces a text, by title and origin; a window's
             // viewer is always a new pane.
-            let is_text = matches!(source, ViewerSource::Text { page: false, .. });
+            let is_text = matches!(
+                source,
+                ViewerSource::Text {
+                    page: false,
+                    diff: None,
+                    ..
+                }
+            );
             if *replace && (new_pane_id.is_some() || !is_text) {
                 return Err(MuxError::ViewerReplaceInvalid);
             }
@@ -149,6 +156,13 @@ fn validate_open_viewer(
                 .all(|path| is_picture(path) && seen.insert(path));
             if !more.is_empty() && (!are_pictures || more.len() >= VIEWER_PICTURE_LIMIT) {
                 return Err(MuxError::ViewerPicturesInvalid);
+            }
+        }
+        ViewerSource::Text {
+            diff: Some(diff), ..
+        } => {
+            if !diff.is_valid() {
+                return Err(MuxError::InvalidDiff);
             }
         }
         ViewerSource::Text {
@@ -313,6 +327,10 @@ fn validate_put_annotations(
                 reason,
             })
         };
+        if annotation.target.as_ref().is_some_and(|t| t.diff.is_some()) && !viewer.source.is_diff()
+        {
+            return invalid("a patch location needs a diff document");
+        }
         if annotation.number != 0 {
             return invalid("the server numbers annotations; a put carries no number");
         }
@@ -444,6 +462,11 @@ fn validate_annotation(annotation: &ViewerAnnotation) -> Result<(), MuxError> {
         _ => {}
     }
     if let Some(target) = target {
+        if let Some(location) = &target.diff {
+            if target.view != super::AnnotationView::Source || !location.is_valid() {
+                return invalid("invalid patch location");
+            }
+        }
         if target.quote.is_empty() {
             return invalid("a passage needs a quote");
         }

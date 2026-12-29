@@ -175,6 +175,18 @@ impl SourceWorkspace {
     pub(crate) fn set_pages_supported(&mut self, value: bool) {
         self.pages_supported = value;
     }
+    pub fn html_assets_supported(&self) -> bool {
+        self.html_assets_supported
+    }
+    pub(crate) fn set_html_assets_supported(&mut self, value: bool) {
+        self.html_assets_supported = value;
+    }
+    pub fn diffs_supported(&self) -> bool {
+        self.diffs_supported
+    }
+    pub(crate) fn set_diffs_supported(&mut self, value: bool) {
+        self.diffs_supported = value;
+    }
     /// Whether this connection's service keeps annotations and anchors and
     /// reviews them (`viewer-annotations-v1` and `viewer-reviews-v1`).
     pub fn reviews_supported(&self) -> bool {

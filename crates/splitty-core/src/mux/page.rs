@@ -86,6 +86,7 @@ impl ViewerSource {
             title: title.chars().take(VIEWER_TITLE_LIMIT).collect(),
             text,
             format: None,
+            diff: None,
             page: true,
         }
     }
@@ -118,6 +119,7 @@ enum Opened {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<TextFormat>,
     },
+    Diff(super::diff::Comparison),
     Page {
         address: String,
     },
@@ -134,6 +136,9 @@ pub(super) fn serialize<S: Serializer>(
             Opened::Pictures { paths: more }
         }
         ViewerSource::Text {
+            diff: Some(diff), ..
+        } => Opened::Diff(diff),
+        ViewerSource::Text {
             text: address,
             page: true,
             ..
@@ -142,6 +147,7 @@ pub(super) fn serialize<S: Serializer>(
             title,
             text,
             format,
+            diff: None,
             page: false,
         } => Opened::Text {
             title,
@@ -172,8 +178,10 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
             title,
             text,
             format,
+            diff: None,
             page: false,
         },
+        Opened::Diff(diff) => diff.source(),
         Opened::Page { address } => ViewerSource::page(address),
     })
 }

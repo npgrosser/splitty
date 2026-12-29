@@ -920,6 +920,20 @@ impl Client {
         })
     }
 
+    pub(crate) fn open_diff(&self, screen: &str, pane: &str, directory: &str) -> io::Result<()> {
+        identifier(screen)?;
+        identifier(pane)?;
+        if !splitty_core::mux::viewer_path_is_valid(directory) {
+            return Err(invalid("Invalid working directory"));
+        }
+        self.command(directory.len(), || {
+            json!({"type":"mux.op","screenId":screen,"op":{
+                "type":"open_viewer","paneId":pane,"placement":"tab",
+                "source":{"kind":"diff","directory":directory}
+            }})
+        })
+    }
+
     /// A file of the service's machine in a viewer pane, placed as a document
     /// that a program shows from `anchor_pane_id`.
     pub fn open_file(&self, screen_id: &str, anchor_pane_id: &str, path: &str) -> io::Result<()> {

@@ -372,7 +372,11 @@ impl Workspace {
 
     /// The passage the user has selected in the pane, if any: the selection of
     /// the rendered view, or the chosen lines of the source view.
-    fn viewer_selection(&self, key: &PaneKey, cx: &App) -> Option<annotations::AnnotationTarget> {
+    pub(super) fn viewer_selection(
+        &self,
+        key: &PaneKey,
+        cx: &App,
+    ) -> Option<annotations::AnnotationTarget> {
         let entry = self.viewers.get(key)?;
         let text = entry.text.as_ref()?;
         let range = match (&entry.shown, entry.show_source, entry.lines) {
@@ -407,7 +411,24 @@ impl Workspace {
             }
             _ => return None,
         };
-        annotations::target_for(text, range).ok()
+        let mut target = annotations::target_for(text, range).ok()?;
+        if let Some(diff) = entry
+            .diff
+            .as_ref()
+            .filter(|_| !entry.show_source && !self.find_strip_open(key))
+        {
+            if self
+                .model_for_source(key.source_id())
+                .is_some_and(|m| m.diffs_supported())
+            {
+                target.diff = Some(diff.patch.location(
+                    target.start_line,
+                    target.end_line,
+                    diff.side,
+                )?);
+            }
+        }
+        Some(target)
     }
 
     /// Send the field's text: a reply to the chosen thread, a comment on the
@@ -587,7 +608,9 @@ impl Workspace {
         });
         let lines_shown = matches!(entry.shown, Some(Shown::Text(_)))
             || (entry.show_source && matches!(entry.shown, Some(Shown::Markdown { .. })));
-        if let (true, Some(line)) = (lines_shown, line) {
+        if let (Some(diff), Some(line), false) = (&mut entry.diff, line, entry.show_source) {
+            diff.reveal((line as usize).saturating_sub(1));
+        } else if let (true, Some(line)) = (lines_shown, line) {
             entry.scroll.scroll_to_item_strict(
                 (line as usize).saturating_sub(2),
                 gpui_kit::ScrollStrategy::Top,
@@ -937,6 +960,14 @@ impl Workspace {
         let Some((_, purpose)) = entry.reviewing.take() else {
             return;
         };
+        if entry.diff.is_some() && reviewed.review.is_ok() && reviewed.version != entry.version {
+            entry.answering = None;
+            entry.last_read = None;
+            self.status =
+                "The diff changed. Check the refreshed version before sending the review.".into();
+            cx.notify();
+            return;
+        }
         let review = match reviewed.review {
             Ok(review) => review,
             Err(error) => {
@@ -1321,6 +1352,18 @@ impl Workspace {
         let selection = self.viewer_selection(key, cx);
         let purpose = match (&replying, &selection) {
             (Some(number), _) => format!("Reply to #{number}"),
+            (
+                None,
+                Some(annotations::AnnotationTarget {
+                    diff: Some(location),
+                    start_line,
+                    end_line,
+                    ..
+                }),
+            ) => format!(
+                "Comment on {}",
+                location.label(end_line.saturating_sub(*start_line))
+            ),
             (None, Some(target)) if target.start_line == target.end_line => {
                 format!("Comment on line {}", target.start_line)
             }
@@ -1476,6 +1519,33 @@ impl Workspace {
                             }
                             None => "General".to_owned(),
                         },
+                    };
+                    let place = if let Some(target) =
+                        annotation.target.as_ref().filter(|t| t.diff.is_some())
+                    {
+                        let location = target.diff.as_ref().expect("patch target");
+                        let current = match (&entry.diff, &cache.anchors[index]) {
+                            (
+                                Some(diff),
+                                Anchor::Found {
+                                    start_line,
+                                    end_line,
+                                    ..
+                                },
+                            ) => diff.patch.location(*start_line, *end_line, location.side),
+                            _ => None,
+                        };
+                        let label = current
+                            .as_ref()
+                            .unwrap_or(location)
+                            .label(target.end_line.saturating_sub(target.start_line));
+                        if matches!(cache.anchors[index], Anchor::NotFound) {
+                            format!("{label} · {place}")
+                        } else {
+                            label
+                        }
+                    } else {
+                        place
                     };
                     let mut meta = format!("#{} · {place}", annotation.number);
                     if !open {

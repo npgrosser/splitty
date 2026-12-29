@@ -2,6 +2,7 @@
 use crate::connection::{identifier, invalid, Client, Event};
 use base64::Engine as _;
 use serde_json::{json, Value};
+pub use splitty_core::protocol::html_assets::{self, Request as HtmlAssets};
 use splitty_core::protocol::message_type::MessageType;
 use splitty_transport::budget::{ConnectionBudget, Lease};
 use std::io;
@@ -53,6 +54,7 @@ pub struct MediaPosition {
 
 /// One pending read. A new connection needs a new read, even for the same pane.
 pub struct DocumentRead {
+    pub(crate) html_assets: Option<HtmlAssets>,
     pub(crate) media: Option<MediaPosition>,
     connection_id: Uuid,
     request_id: String,
@@ -90,7 +92,7 @@ impl Client {
         picture: usize,
         if_version: Option<&str>,
     ) -> io::Result<DocumentRead> {
-        self.read_preview(pane_id, picture, if_version, None)
+        self.read_preview(pane_id, picture, if_version, None, None)
     }
 
     pub(crate) fn read_preview(
@@ -99,6 +101,7 @@ impl Client {
         picture: usize,
         if_version: Option<&str>,
         media: Option<MediaPosition>,
+        html_assets: Option<HtmlAssets>,
     ) -> io::Result<DocumentRead> {
         identifier(pane_id)?;
         if if_version.is_some_and(|version| version.is_empty() || version.len() > 256) {
@@ -111,6 +114,7 @@ impl Client {
             .reserve(1024, false)
             .map_err(io::Error::other)?;
         let read = DocumentRead {
+            html_assets,
             media,
             connection_id: self.connection_id(),
             request_id: Uuid::new_v4().to_string(),
@@ -224,11 +228,20 @@ impl DocumentRead {
             None => (offset, version),
         };
         let if_version = self.if_version.as_deref().filter(|_| offset == 0);
-        client.command(0, || {
+        let request_size = self.html_assets.as_ref().map_or(0, |request| {
+            request.document.len()
+                + request.document_version.len()
+                + request.root.len()
+                + request.sources.iter().map(String::len).sum::<usize>()
+        });
+        client.command(request_size, || {
             let mut message = json!({"type":"viewer.read", "requestId":self.request_id,
             "paneId":self.pane_id, "offset":offset, "version":version});
             if let Some(known) = if_version {
                 message["ifVersion"] = json!(known);
+            }
+            if let Some(request) = &self.html_assets {
+                message["htmlAssets"] = json!(request);
             }
             if self.media.is_some() {
                 message["media"] = json!(true);
@@ -343,6 +356,7 @@ mod tests {
 
     fn read(budget: &ConnectionBudget) -> DocumentRead {
         DocumentRead {
+            html_assets: None,
             media: None,
             connection_id: Uuid::new_v4(),
             request_id: "r".into(),

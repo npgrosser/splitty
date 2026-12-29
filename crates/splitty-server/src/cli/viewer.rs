@@ -138,6 +138,35 @@ pub fn prepare_page(
     request(address, source, screen, pane, split)
 }
 
+/// As for files, the service reads only when a window asks.
+pub fn prepare_diff(
+    directory: &Path,
+    base: Option<String>,
+    staged: bool,
+    screen: &str,
+    pane: &str,
+    split: bool,
+) -> Result<Request, CliError> {
+    let directory = directory
+        .to_str()
+        .ok_or_else(|| CliError::Usage("The folder must be valid UTF-8".into()))?
+        .to_owned();
+    let diff = splitty_core::mux::diff::Comparison {
+        directory,
+        base,
+        staged,
+    };
+    if !diff.is_valid() {
+        return Err(CliError::Usage(
+            "Expected a working directory and either --staged or a Git commit such as HEAD~1"
+                .into(),
+        ));
+    }
+    let source =
+        json!({"kind":"diff","directory":diff.directory,"base":diff.base,"staged":diff.staged});
+    request(diff.title(), source, screen, pane, split)
+}
+
 fn request(
     path: String,
     source: Value,
@@ -187,6 +216,9 @@ pub async fn submit(server: &ServerInfo, request: &Request) -> Result<(), CliErr
                         .into(),
                 )
             }
+            CliError::Api(400, message) if message.contains("unknown variant `diff`") => {
+                CliError::Failed("Update this Splitty server to show Git changes".into())
+            }
             CliError::Api(400, message) if message.contains("unknown variant `page`") => {
                 CliError::Failed(
                     "This Splitty server cannot show web pages in panes. Update it, or open the page in the browser."
@@ -215,6 +247,33 @@ fn outcome(path: &str, answer: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_uses_file_placement_and_a_validated_comparison() {
+        let staged = prepare_diff(Path::new("/work"), None, true, "s", "p", true).unwrap();
+        assert_eq!(staged.op["placement"], "right");
+        assert_eq!(staged.op["source"]["staged"], true);
+        let base = prepare_diff(
+            Path::new("/work"),
+            Some("HEAD~1".into()),
+            false,
+            "s",
+            "p",
+            false,
+        )
+        .unwrap();
+        assert_eq!(base.op["source"]["base"], "HEAD~1");
+        assert_eq!(base.op["placement"], "tab");
+        assert!(prepare_diff(
+            Path::new("/work"),
+            Some("--help".into()),
+            false,
+            "s",
+            "p",
+            false
+        )
+        .is_err());
+    }
 
     /// cli, Open A Page In A Pane: every name of this machine becomes one, and
     /// an address elsewhere stays as it is.

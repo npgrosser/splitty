@@ -14,6 +14,7 @@ pub(super) enum TerminalMenuAction {
     OpenLink,
     Copy,
     OpenSelection,
+    ReviewChanges,
     Paste,
     Find,
     ClearBuffer,
@@ -34,6 +35,7 @@ impl TerminalMenuAction {
             Self::OpenLink => "open-link",
             Self::Copy => "copy",
             Self::OpenSelection => "open-selection",
+            Self::ReviewChanges => "review-changes",
             Self::Paste => "paste",
             Self::Find => "find",
             Self::ClearBuffer => "clear-buffer",
@@ -427,6 +429,16 @@ impl Workspace {
         ]);
 
         if let Some(cwd_path) = cwd.as_deref() {
+            rows.push(TerminalMenuRow {
+                action: TerminalMenuAction::ReviewChanges,
+                label: "Review Changes",
+                detail: None,
+                shortcut: None,
+                enabled: live,
+                danger: false,
+                separator_before: true,
+                has_submenu: false,
+            });
             rows.push(TerminalMenuRow {
                 action: TerminalMenuAction::CopyDirectory,
                 label: "Copy Working Directory",
@@ -868,6 +880,28 @@ impl Workspace {
                 target.terminal.update(cx, |terminal, cx| {
                     terminal.local_action(LocalAction::Copy, window, cx)
                 });
+            }
+            TerminalMenuAction::ReviewChanges => {
+                self.focus_current(window, cx);
+                let pane = target.route.pane_id();
+                let Some(source) = target.authority else {
+                    return;
+                };
+                if let Some(directory) = self
+                    .selected_model()
+                    .and_then(|m| transfer::pane_cwd(m, pane))
+                {
+                    self.presence.wrote();
+                    self.send_captured(
+                        source,
+                        Command::OpenDiff {
+                            screen: target.screen.screen_id().into(),
+                            pane: pane.into(),
+                            directory,
+                        },
+                        cx,
+                    );
+                }
             }
             TerminalMenuAction::OpenSelection => {
                 self.focus_current(window, cx);

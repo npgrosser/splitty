@@ -128,6 +128,7 @@ pub struct Review {
 /// What a review is asked for with.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReviewRequest<'a> {
+    pub patch: Option<&'a super::diff::Patch>,
     pub verdict: Option<Verdict>,
     /// The window saw the document change while the process waited.
     pub changed_during_wait: bool,
@@ -549,7 +550,16 @@ pub fn build_review(
             AnchorState::Changed => (target.start_line, target.end_line, CHANGED_NOTE),
             _ => (target.start_line, target.end_line, LOST_NOTE),
         };
-        let lines = if place.unlined {
+        let lines = if let Some(location) = &target.diff {
+            let current = request
+                .patch
+                .and_then(|patch| patch.location(start, end, location.side));
+            let location = current
+                .as_ref()
+                .filter(|l| note.is_empty() && l.path == location.path)
+                .unwrap_or(location);
+            location.label(end.saturating_sub(start))
+        } else if place.unlined {
             "Passage".to_owned()
         } else if start == end {
             format!("Line {start}")
@@ -616,6 +626,7 @@ mod tests {
             title: title.into(),
             text: String::new(),
             format: None,
+            diff: None,
             page: false,
         }
     }
@@ -1101,6 +1112,7 @@ mod tests {
         let request = |verdict, changed_during_wait| ReviewRequest {
             verdict,
             changed_during_wait,
+            patch: None,
             passages: &[],
         };
         let review = build_review(

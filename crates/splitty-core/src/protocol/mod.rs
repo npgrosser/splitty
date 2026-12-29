@@ -16,6 +16,7 @@
 
 pub mod capability;
 pub mod dispatcher;
+pub mod html_assets;
 pub mod message_type;
 mod messages;
 pub mod notice;

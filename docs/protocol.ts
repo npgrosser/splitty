@@ -260,6 +260,8 @@ interface ReviewWait {
 
 /** A passage, found again by its quote; the lines only order and label it. */
 interface AnnotationTarget {
+  /** viewer-diffs-v1. startLine and endLine still index the patch source. */
+  diff?: { path: string; side: "old" | "new"; line: number };
   /** Which text the quote was taken from. */
   view: "source" | "rendered";
   /** The selected text: not empty, at most 16,384 bytes. */
@@ -270,6 +272,14 @@ interface AnnotationTarget {
   /** 1-based source lines when annotated: 1 <= startLine <= endLine <= 10,000,000. */
   startLine: number;
   endLine: number;
+}
+
+/** viewer-diffs-v1. With neither staged nor base, compare worktree to index.
+ * A base is a commit name or ID, mutually exclusive with staged. */
+interface GitComparison {
+  directory: string;
+  staged?: boolean;
+  base?: string | null;
 }
 
 type ViewerSource =
@@ -290,7 +300,7 @@ type ViewerSource =
    * the web page at the address `text`; then `text` stays in snapshots, and
    * `format` is absent. A client that does not know `page` shows the address.
    */
-  | { kind: "text"; title: string; text?: string; format?: "markdown"; page?: true };
+  | { kind: "text"; title: string; text?: string; format?: "markdown"; page?: true; diff?: GitComparison };
 
 /**
  * A document as `open_viewer` names it: as in the record, but a page is a kind
@@ -302,6 +312,7 @@ type ViewerSource =
  * spaces, backslashes and the characters that a file path must not have.
  */
 type OpenedDocument =
+  | ({ kind: "diff" } & GitComparison)
   | { kind: "file"; path: string }
   | { kind: "pictures"; paths: string[] }
   | { kind: "text"; title: string; text?: string; format?: "markdown" }
@@ -2782,9 +2793,18 @@ export type FileServerMessage =
 // file, so a file changed between two chunks fails with `changed`. A text
 // document is read from the pane record (at most 256 KiB, version
 // t-<size>-<16 hex of its SHA-256>). Reading changes no state and reaches no
-// other client.
+// other client. For a comparison the patch is computed on demand and the
+// version is d- followed by the full SHA-256 digest of the result in hex.
 export type ViewerClientMessage = {
   type: "viewer.read";
+  /** viewer-html-assets-v1. Repeat on each chunk of a separate read.
+   * Check the single HTML file record and its ordinary file version without
+   * following symlinks. root is its explicitly permitted containing directory
+   * or ancestor, excluding /. An empty list still verifies an inline document.
+   * Up to 32 static relative sources, 2 MiB each and 4 MiB total. Raster images,
+   * JS/MJS, CSS and fonts. The result is a JSON object mapping allowed sources
+   * to standard base64 bytes. Version a- followed by the hex SHA-256 of that JSON. */
+  htmlAssets?: { document: string; documentVersion: string; root: string; sources: string[] };
   /** Opt in on each chunk for audio/video files up to 96 MiB. Older services retain the 8 MiB limit. */
   media?: boolean;
   /** At most 128 bytes; echoed in the answer. */
@@ -2805,7 +2825,7 @@ export type ViewerServerMessage =
   | {
       type: "viewer.failed";
       requestId: string;
-      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid";
+      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "git_timeout" | "revision" | "diff_too_large";
       error: string;
     };
 // Transient, connection-bound, no generic event ID. A malformed read is

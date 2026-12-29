@@ -1417,6 +1417,7 @@ pub struct Workspace {
     /// The documents of the viewer panes that were shown, by pane.
     viewer_bar: Option<viewer::find::Bar>,
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
+    html_trust: viewer::HtmlTrust,
     pages: HashMap<PaneKey, viewer::PagePane>,
     /// The picture of a viewer pane over the whole window.
     picture: Option<viewer::OpenPicture>,
@@ -2094,6 +2095,7 @@ impl Workspace {
             activity_serial: 0,
             viewer_bar: None,
             viewers: HashMap::new(),
+            html_trust: Default::default(),
             pages: HashMap::new(),
             picture: None,
             shares: None,
@@ -4472,6 +4474,7 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
+        self.reconcile_html_trust();
         if ends {
             self.service_ended(window, cx);
         }

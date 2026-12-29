@@ -110,6 +110,7 @@ pub fn target_for(text: &str, range: Range<usize>) -> io::Result<AnnotationTarge
         .next_back()
         .map_or(range.start, |(at, _)| range.start + at);
     Ok(AnnotationTarget {
+        diff: None,
         view: AnnotationView::Source,
         quote: quote.to_owned(),
         prefix: prefix.into_iter().rev().collect(),

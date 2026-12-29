@@ -715,7 +715,7 @@ impl SettingsView {
         )
     }
 
-    /// Whether HTML files run by themselves, once the service has said so. Any
+    /// Whether trusted HTML files run by themselves, once the service has said so. Any
     /// window may have turned that off since.
     pub(super) fn runs_html(&self, cx: &App) -> Option<bool> {
         match self.effective_value(SettingsField::RunHtml)? {
@@ -1829,7 +1829,7 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::AgentsEnabled => "Agent integration",
         SettingsField::AgentsOpenInChat => "Open agents in chat",
         SettingsField::AgentsShowLimits => "Usage limits",
-        SettingsField::RunHtml => "Run HTML files",
+        SettingsField::RunHtml => "Auto-run trusted HTML files",
 
         SettingsField::EditorFile => "Editor for files",
         SettingsField::EditorFolder => "Editor for folders",

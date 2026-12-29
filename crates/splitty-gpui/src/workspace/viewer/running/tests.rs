@@ -23,6 +23,7 @@ struct Viewer<'a> {
     sent: mpsc::Receiver<WorkerCommand>,
     /// The settings that the service has told of.
     settings: u64,
+    verify_inline: bool,
 }
 
 fn screen(revision: u64, path: &str) -> serde_json::Value {
@@ -42,6 +43,16 @@ fn screen(revision: u64, path: &str) -> serde_json::Value {
 /// Runs `run` with the file at `path` in the viewer pane, and the keyboard in
 /// the terminal.
 fn with_viewer(path: &str, run: impl FnOnce(&mut Viewer)) {
+    fixture(path, false, run);
+}
+
+/// The running-document tests have an existing folder grant and a server
+/// that verifies the file. Trust tests exercise those steps explicitly.
+fn with_trusted_viewer(path: &str, run: impl FnOnce(&mut Viewer)) {
+    fixture(path, true, run);
+}
+
+fn fixture(path: &str, verify_inline: bool, run: impl FnOnce(&mut Viewer)) {
     with_view(|window, view| {
         let mut model = model(side_by_side(), no_floats(), &["p0", "p1"], "p0");
         let source = model.lifecycle_token();
@@ -50,12 +61,24 @@ fn with_viewer(path: &str, run: impl FnOnce(&mut Viewer)) {
             .unwrap()
             .apply_snapshot(source.connection_id(), &screen(3, path))
             .unwrap();
+        if verify_inline {
+            model.ui_test_reviews(source.source_id());
+        }
         let sent = setup(window, &view, model);
+        if verify_inline {
+            window.update(|_, cx| {
+                view.update(cx, |v, _| {
+                    let source = v.selected_model().unwrap().source_token();
+                    v.html_trust.trust_test_folder(source, "/srv");
+                })
+            });
+        }
         let mut viewer = Viewer {
             window,
             view,
             sent,
             settings: 0,
+            verify_inline,
         };
         run(&mut viewer);
         // The next pane of the same test finds no engine of this one.
@@ -155,6 +178,8 @@ impl Viewer<'_> {
             self.view.update(cx, |view, cx| {
                 view.sync_viewers(cx);
                 let source = view.selected_model().unwrap().source_token();
+                let verify =
+                    self.verify_inline && matches!(content, ViewerContent::Document { .. });
                 view.viewer_update(
                     ViewerUpdate {
                         source,
@@ -164,6 +189,13 @@ impl Viewer<'_> {
                     },
                     cx,
                 );
+                if verify {
+                    let key = view.selected_model().unwrap().pane_key(pane);
+                    let entry = view.viewers.get_mut(&key).unwrap();
+                    if let Some(request) = entry.asset_request(&view.html_trust) {
+                        entry.accept_assets(&request, Some(b"{}"), cx);
+                    }
+                }
             });
         });
         self.draw();
@@ -295,7 +327,7 @@ fn review(id: &str) -> serde_json::Value {
 /// settings, Before a window knows the setting.
 #[test]
 fn a_document_runs_by_itself_behind_its_rendering() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         assert!(Document::all().is_empty(), "the setting is not known yet");
         viewer.runs_html(true);
@@ -338,7 +370,7 @@ fn a_document_runs_by_itself_behind_its_rendering() {
 
 #[test]
 fn a_document_without_anything_to_see_is_shown_in_the_end() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<script></script>");
         Document::all()[0].load();
@@ -354,7 +386,7 @@ fn a_document_without_anything_to_see_is_shown_in_the_end() {
 /// it.
 #[test]
 fn a_document_that_starts_by_itself_gets_the_keyboard_of_its_pane_only() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.press_modded("shift-right");
         let start = hold_next();
         viewer.runs_html(true);
@@ -372,7 +404,7 @@ fn a_document_that_starts_by_itself_gets_the_keyboard_of_its_pane_only() {
 /// unseen, and one that has been shown says that it has ended.
 #[test]
 fn a_document_that_cannot_start_by_itself_stays_rendered() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         Document::all()[0].stop("There is no engine.");
@@ -385,7 +417,7 @@ fn a_document_that_cannot_start_by_itself_stays_rendered() {
         viewer.draw();
         assert!(viewer.is_shown("viewer-run-again"));
     });
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         viewer.shown().stop("It has ended.");
@@ -397,7 +429,7 @@ fn a_document_that_cannot_start_by_itself_stays_rendered() {
 /// viewer-panes, Running A Document (Comments and back).
 #[test]
 fn comments_show_the_rendering_and_the_document_waits_behind_it() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         viewer.shown();
@@ -442,7 +474,7 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
         (note("open"), false),
         (note("resolved"), true),
     ] {
-        with_viewer("/srv/page.html", |viewer| {
+        with_trusted_viewer("/srv/page.html", |viewer| {
             viewer.runs_html(true);
             viewer.change_screen(screen_with(4, "/srv/page.html", more));
             viewer.arrive("1", "<p>one");
@@ -459,7 +491,7 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
     // Nor does it start under somebody who writes a comment or reads its
     // source, and only the source gives way to it later.
     for (reads, runs) in [("viewer-notes-toggle", false), ("viewer-mode", true)] {
-        with_viewer("/srv/page.html", |viewer| {
+        with_trusted_viewer("/srv/page.html", |viewer| {
             viewer.runs_html(false);
             viewer.arrive("1", "<p>one");
             viewer.click(reads);
@@ -470,7 +502,7 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
         });
     }
     // A review that begins while the comments are open keeps its cover.
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         viewer.shown();
@@ -482,7 +514,7 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
         assert!(!viewer.is_rendered());
     });
     // One that runs already makes room for each review once.
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         viewer.shown();
@@ -505,7 +537,7 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
 #[test]
 fn a_document_shows_whole_versions_only() {
     let whole = |text: &str| format!("<html>{text}</html>\n");
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", &whole("one"));
         let document = viewer.run();
         let versions = || document.versions.borrow().len();
@@ -566,7 +598,7 @@ fn a_document_shows_whole_versions_only() {
 /// can show is neither shown nor the end of the document.
 #[test]
 fn a_file_that_is_filled_later_runs_by_itself() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         let document = viewer.shown();
@@ -587,7 +619,7 @@ fn a_file_that_is_filled_later_runs_by_itself() {
 /// under the name that they were read for.
 #[test]
 fn a_document_never_runs_under_the_name_of_another_file() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.runs_html(true);
         viewer.arrive("1", "<p>one");
         viewer.shown();
@@ -633,7 +665,7 @@ fn a_document_never_runs_under_the_name_of_another_file() {
 /// confirmation is lost).
 #[test]
 fn a_document_stays_off_from_the_click_on() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         for is_saved in [true, false] {
             viewer.runs_html(true);
             viewer.arrive("1", "<p>one");
@@ -677,7 +709,7 @@ fn only_documents_in_sight_start_and_the_longest_hidden_makes_room() {
             viewers.any(|(key, entry)| key.pane_id() == pane && entry.running.is_some())
         })
     };
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         let mut records = serde_json::json!({"p0":{"id":"p0","sessionId":"s0"}});
         for pane in &panes {
             records[pane] = serde_json::json!({"id":pane,"role":"viewer","viewer":{
@@ -766,7 +798,7 @@ fn only_documents_in_sight_start_and_the_longest_hidden_makes_room() {
 fn the_title_of_an_html_document_is_no_text_of_it() {
     let shown = |text: &str| {
         let mut shown = String::new();
-        with_viewer("/srv/page.html", |viewer| {
+        with_trusted_viewer("/srv/page.html", |viewer| {
             viewer.arrive("1", text);
             viewer.window.update(|_, cx| {
                 let entry = viewer.view.read(cx).viewers.values().next().unwrap();
@@ -793,7 +825,7 @@ fn the_title_of_an_html_document_is_no_text_of_it() {
 
 #[test]
 fn an_html_document_runs_when_asked_and_follows_its_file() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         assert!(Document::all().is_empty(), "a document starts inert");
 
@@ -814,7 +846,7 @@ fn an_html_document_runs_when_asked_and_follows_its_file() {
 
 #[test]
 fn a_document_too_large_to_render_still_runs() {
-    with_viewer("/srv/chart.html", |viewer| {
+    with_trusted_viewer("/srv/chart.html", |viewer| {
         let text = "<!-- a library -->\n".repeat(RENDER_LIMIT / 16);
         viewer.arrive("1", &text);
         assert!(
@@ -832,7 +864,7 @@ fn a_document_too_large_to_render_still_runs() {
 
 #[test]
 fn another_document_in_the_pane_starts_inert() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         viewer.run();
         viewer.change_source(4, "/srv/other.html");
@@ -852,7 +884,7 @@ fn another_document_in_the_pane_starts_inert() {
 
 #[test]
 fn a_running_document_has_the_keyboard_while_its_pane_is_focused() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         assert!(viewer.types_into_terminal());
 
@@ -905,7 +937,7 @@ fn a_running_document_has_the_keyboard_while_its_pane_is_focused() {
 
 #[test]
 fn the_keyboard_comes_back_with_the_document() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         let document = viewer.run();
         // Its source, or a file that is gone, in its place.
@@ -939,7 +971,7 @@ fn the_keyboard_comes_back_with_the_document() {
 
 #[test]
 fn a_document_gets_no_key_that_the_window_uses_itself() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         viewer.run();
         viewer.press_modded("r");
@@ -969,7 +1001,7 @@ fn a_document_gets_no_key_that_the_window_uses_itself() {
 
 #[test]
 fn a_file_that_is_built_again_runs_again_by_itself() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         let document = viewer.run();
         viewer.read_missing();
@@ -1002,7 +1034,7 @@ fn a_file_that_is_built_again_runs_again_by_itself() {
 
 #[test]
 fn a_document_that_ended_runs_again_when_asked() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<html>one</html>");
         viewer.run().stop("It has ended.");
         viewer.draw();
@@ -1022,7 +1054,7 @@ fn a_document_that_ended_runs_again_when_asked() {
 
 #[test]
 fn a_running_document_follows_the_theme() {
-    with_viewer("/srv/page.html", |viewer| {
+    with_trusted_viewer("/srv/page.html", |viewer| {
         viewer.arrive("1", "<p>one");
         let document = viewer.run();
         for (scheme, dark) in [(ColorScheme::Light, false), (ColorScheme::Dark, true)] {
@@ -1080,7 +1112,7 @@ fn find_and_location_follow_the_focused_file() {
 
 #[test]
 fn find_returns_the_keyboard_to_a_running_document() {
-    with_viewer("/srv/page.html", |v| {
+    with_trusted_viewer("/srv/page.html", |v| {
         v.runs_html(true);
         v.arrive("1", "<p>Text");
         v.shown();
@@ -1303,4 +1335,294 @@ fn a_large_recording_names_both_host_limits() {
             assert!(error.contains("96 MiB") && error.contains("8 MiB"));
         });
     });
+}
+
+#[test]
+fn images_require_permission_and_revocation_drops_late_answers() {
+    with_viewer("/reports/pages/view.html", |viewer| {
+        let html = "<p>Report</p><img src='../photo.png'>";
+        viewer.window.update(|_, cx| {
+            viewer.view.update(cx, |v, _| {
+                let id = v.local_model().unwrap().source_token().source_id();
+                v.model.as_mut().unwrap().ui_test_reviews(id);
+            })
+        });
+        viewer.runs_html(false);
+        viewer.arrive("1", html);
+        let asked = |viewer: &mut Viewer<'_>| {
+            std::iter::from_fn(|| viewer.sent.try_recv().ok()).find_map(|command| {
+                match command.kind() {
+                    Command::ReadViewer { html_assets, .. } => html_assets.clone(),
+                    _ => None,
+                }
+            })
+        };
+        assert!(asked(viewer).is_none());
+        viewer.click("html-trust");
+        viewer.click("html-parent");
+        viewer.rests(SETTLED);
+        viewer.click("html-folder");
+        let request = asked(viewer).expect("a supplemental read");
+        assert_eq!(request.root, "/reports");
+        assert_eq!(request.sources, ["../photo.png"]);
+        let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let answer = ViewerContent::HtmlAssets {
+            request,
+            bytes: Ok(serde_json::to_vec(&serde_json::json!({"../photo.png":png}))
+                .unwrap()
+                .into()),
+        };
+        viewer.read(answer.clone());
+        viewer.window.update(|_, cx| {
+            let pane = viewer.view.read(cx).viewers.values().next().unwrap();
+            assert_eq!(pane.text.as_deref(), Some(html));
+            assert_eq!(pane.assets.images.len(), 1);
+            assert!(pane
+                .assets
+                .embedded
+                .as_ref()
+                .unwrap()
+                .contains("data:image/png;base64,"));
+        });
+        let document = viewer.run();
+        assert!(document.versions.borrow()[0].contains("data:image/png;base64,"));
+        viewer.click("html-trust");
+        viewer.click("html-revoke");
+        viewer.read(answer);
+        viewer.window.update(|_, cx| {
+            let pane = viewer.view.read(cx).viewers.values().next().unwrap();
+            assert!(pane.assets.images.is_empty());
+            assert!(pane.assets.embedded.is_none());
+            assert!(pane.running.is_none());
+        });
+        viewer.click("html-trust");
+        // Answer any normal file poll that was sent during the first round.
+        viewer.rests(SETTLED);
+        viewer.click("html-file");
+        let late = asked(viewer).expect("file read");
+        assert_eq!(late.root, "/reports/pages");
+        viewer.click("html-trust");
+        viewer.click("html-revoke");
+        viewer.read(ViewerContent::HtmlAssets {
+            request: late,
+            bytes: Ok(br#"{"../photo.png":"iVBORw0KGgo="}"#.to_vec().into()),
+        });
+        viewer.window.update(|_, cx| {
+            assert!(viewer
+                .view
+                .read(cx)
+                .viewers
+                .values()
+                .next()
+                .unwrap()
+                .assets
+                .images
+                .is_empty())
+        });
+    });
+}
+
+impl Viewer<'_> {
+    fn enable_html_verification(&mut self) {
+        self.window.update(|_, cx| {
+            self.view.update(cx, |v, _| {
+                let id = v.selected_model().unwrap().source_token().source_id();
+                v.model.as_mut().unwrap().ui_test_reviews(id);
+            })
+        });
+    }
+
+    fn supplement(&mut self) -> Option<splitty_client_core::document::HtmlAssets> {
+        self.window
+            .update(|_, cx| self.view.update(cx, |v, cx| v.sync_viewers(cx)));
+        std::iter::from_fn(|| self.sent.try_recv().ok()).find_map(|command| match command.kind() {
+            Command::ReadViewer { html_assets, .. } => html_assets.clone(),
+            _ => None,
+        })
+    }
+
+    fn verified(
+        &mut self,
+        request: splitty_client_core::document::HtmlAssets,
+        data: serde_json::Value,
+    ) {
+        self.read(ViewerContent::HtmlAssets {
+            request,
+            bytes: Ok(serde_json::to_vec(&data).unwrap().into()),
+        });
+    }
+}
+
+#[test]
+fn automatic_start_needs_current_trust_even_for_inline_scripts() {
+    with_viewer("/reports/view.html", |v| {
+        v.runs_html(true);
+        v.arrive("1", "<script>alert(1)</script>");
+        // An older host has no way to verify a document.
+        assert!(!v.is_shown("html-trust") && !v.is_shown("viewer-run"));
+        assert!(Document::all().is_empty());
+        v.enable_html_verification();
+        v.draw();
+        assert!(v.is_shown("html-trust") && !v.is_shown("viewer-run"));
+        assert!(v.supplement().is_none());
+        v.click("html-trust");
+        v.click("html-file");
+        let request = v.supplement().expect("verify inline document");
+        assert!(request.sources.is_empty());
+        assert_eq!(request.document_version, "1");
+        assert!(!v.is_shown("viewer-run") && Document::all().is_empty());
+        v.verified(request.clone(), serde_json::json!({}));
+        assert_eq!(Document::all().len(), 1);
+        v.click("html-trust");
+        v.click("html-revoke");
+        v.verified(request, serde_json::json!({}));
+        assert!(Document::all().is_empty() && !v.is_shown("viewer-run"));
+        v.click("html-trust");
+        v.click("html-file");
+        let old = v.supplement().unwrap();
+        v.change_source(4, "/reports/other.html");
+        v.arrive("2", "<script>two()</script>");
+        v.verified(old, serde_json::json!({}));
+        assert!(v.supplement().is_none() && Document::all().is_empty());
+    });
+}
+
+#[test]
+fn trusted_scripts_wait_for_stylesheet_resources_and_keep_the_original_source() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    with_viewer("/reports/view.htm", |v| {
+        v.enable_html_verification();
+        v.runs_html(true);
+        let html = "<link rel='stylesheet' href='styles/main.css'><script src='lib.js'></script><img src='gone.png'>";
+        v.arrive("1", html);
+        assert!(v.supplement().is_none());
+        v.click("html-trust");
+        v.click("html-folder");
+        let first = v.supplement().unwrap();
+        assert_eq!(first.sources, ["styles/main.css", "lib.js", "gone.png"]);
+        let css = "@font-face{src:url(../fonts/main.woff2)}";
+        let mut data = serde_json::json!({"styles/main.css":STANDARD.encode(css),"lib.js":STANDARD.encode("run()")});
+        v.verified(first, data.clone());
+        assert!(Document::all().is_empty());
+        let next = v.supplement().unwrap();
+        assert_eq!(next.sources[3], "styles/../fonts/main.woff2");
+        data["styles/../fonts/main.woff2"] = serde_json::json!(STANDARD.encode("wOF2face"));
+        v.verified(next, data);
+        let document = v.shown();
+        let versions = document.versions.borrow();
+        assert_eq!(versions.len(), 1);
+        let sheet = css.replace(
+            "../fonts/main.woff2",
+            &format!("data:font/woff2;base64,{}", STANDARD.encode("wOF2face")),
+        );
+        let expected = html
+            .replace(
+                "lib.js",
+                &format!("data:text/javascript;base64,{}", STANDARD.encode("run()")),
+            )
+            .replace(
+                "styles/main.css",
+                &format!("data:text/css;base64,{}", STANDARD.encode(sheet)),
+            );
+        assert_eq!(versions[0], expected);
+        v.window.update(|_, cx| {
+            let pane = v.view.read(cx).viewers.values().next().unwrap();
+            assert_eq!(pane.text.as_deref(), Some(html));
+        });
+        v.change_source(4, "/reports/sub/other.html");
+        v.arrive("2", "<script>two()</script>");
+        let sub = v.supplement().unwrap();
+        assert_eq!(sub.root, "/reports");
+        v.verified(sub, serde_json::json!({}));
+        v.click("html-trust");
+        v.click("html-revoke");
+        assert!(Document::all().is_empty());
+        v.change_source(5, "/reports/view.htm");
+        v.arrive("3", html);
+        assert!(v.supplement().is_none() && Document::all().is_empty());
+    });
+}
+
+#[test]
+fn failed_verification_never_enables_manual_start() {
+    with_viewer("/reports/view.html", |v| {
+        v.enable_html_verification();
+        v.runs_html(false);
+        v.arrive("1", "<script>run()</script>");
+        v.click("html-trust");
+        v.click("html-file");
+        let request = v.supplement().unwrap();
+        v.read(ViewerContent::HtmlAssets {
+            request,
+            bytes: Err("unreadable".into()),
+        });
+        assert!(!v.is_shown("viewer-run") && Document::all().is_empty());
+        v.window.update(|window, cx| {
+            v.view.update(cx, |view, cx| {
+                let key = view.viewers.keys().next().unwrap().clone();
+                assert!(!view.run(&key, true, window, cx));
+            })
+        });
+    });
+}
+
+#[test]
+fn a_rewrite_during_verification_requests_new_html_and_keeps_manual_start() {
+    with_viewer("/reports/view.html", |v| {
+        v.enable_html_verification();
+        v.runs_html(false);
+        v.arrive("1", "<p>one");
+        v.click("html-trust");
+        v.click("html-file");
+        let first = v.supplement().unwrap();
+        v.verified(first, serde_json::json!({}));
+        let running = v.run();
+        v.arrive("2", "<p>two");
+        let second = v.supplement().unwrap();
+        assert_eq!(second.document_version, "2");
+        v.read(ViewerContent::HtmlAssets {
+            request: second,
+            bytes: Err("changed".into()),
+        });
+        v.window
+            .update(|_, cx| v.view.update(cx, |v, cx| v.sync_viewers(cx)));
+        assert!(
+            std::iter::from_fn(|| v.sent.try_recv().ok()).any(|command| matches!(
+                command.kind(),
+                Command::ReadViewer {
+                    html_assets: None,
+                    if_version: None,
+                    ..
+                }
+            ))
+        );
+        v.arrive("3", "<p>three");
+        let third = v.supplement().unwrap();
+        assert_eq!(third.document_version, "3");
+        v.verified(third, serde_json::json!({}));
+        v.rests(SETTLED);
+        assert_eq!(*running.versions.borrow(), ["<p>one", "<p>three"]);
+    });
+}
+
+#[test]
+fn revoke_stays_available_during_a_rewrite_or_read_error() {
+    for missing in [true, false] {
+        with_trusted_viewer("/srv/page.html", |v| {
+            v.arrive("1", "<script>run()</script>");
+            v.run();
+            v.click("html-trust");
+            if missing {
+                v.read_missing();
+            } else {
+                v.arrive("2", "\0\0");
+            }
+            assert_eq!(Document::all().len(), 1);
+            assert!(v.is_shown("html-trust") && v.is_shown("html-revoke"));
+            v.click("html-revoke");
+            assert!(Document::all().is_empty());
+            v.arrive("3", "<script>late()</script>");
+            assert!(!v.is_shown("viewer-run") && Document::all().is_empty());
+        });
+    }
 }

@@ -370,8 +370,7 @@ impl Default for AgentSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ViewerSettings {
-    /// HTML files run with their scripts, apart from everything else. Off:
-    /// each is rendered first and runs when the user asks.
+    /// Auto-run verified, trusted HTML. When off, ask before running scripts.
     pub run_html: bool,
 }
 impl Default for ViewerSettings {
@@ -1658,7 +1657,7 @@ mod tests {
     fn test_viewer_settings_roundtrip() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
-        // A configuration from before the section runs HTML files.
+        // A configuration from before this section enables automatic start for trusted files.
         fs::write(&path, "[terminal]\ntheme = \"dark\"\n").unwrap();
         assert!(load_from(&path).viewer.run_html);
         assert_eq!(settings_metadata()["defaults"]["viewer"]["runHtml"], true);

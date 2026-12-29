@@ -99,7 +99,7 @@ impl<'a> Anchorer<'a> {
     }
 
     /// The first byte of the line `line`, or the text's end beyond its last.
-    fn line_start(&self, line: u32) -> usize {
+    pub(super) fn line_start(&self, line: u32) -> usize {
         let index = usize::try_from(line.max(1) - 1).unwrap_or(usize::MAX);
         self.line_starts
             .get(index)
@@ -551,6 +551,7 @@ mod tests {
         };
         let prefix: Vec<char> = text[..start].chars().rev().take(32).collect();
         AnnotationTarget {
+            diff: None,
             view: AnnotationView::Source,
             quote: quote.to_owned(),
             prefix: prefix.into_iter().rev().collect(),
@@ -562,6 +563,7 @@ mod tests {
 
     fn target(quote: &str, start_line: u32) -> AnnotationTarget {
         AnnotationTarget {
+            diff: None,
             view: AnnotationView::Source,
             quote: quote.to_owned(),
             prefix: String::new(),

@@ -429,6 +429,7 @@ impl SourceRuntime {
                 | CommandKind::ProfileTab { .. }
                 | CommandKind::OpenTextViewer { .. }
                 | CommandKind::OpenPage { .. }
+                | CommandKind::OpenDiff { .. }
                 | CommandKind::OpenFile { .. }
                 | CommandKind::NewTerminal { .. }
         );
@@ -539,12 +540,14 @@ impl SourceRuntime {
                         source: self.owner,
                         pane: pane.clone(),
                         token: *token,
+                        version: None,
                         review: Err(error.to_string()),
                     }));
                 }
                 return Ok(out);
             }
             CommandKind::ReadViewer {
+                html_assets,
                 media,
                 pane,
                 picture,
@@ -554,7 +557,7 @@ impl SourceRuntime {
                     self.viewers.read(
                         &self.client,
                         self.owner,
-                        (pane, *picture, media.clone()),
+                        (pane, *picture, media.clone(), html_assets.clone()),
                         if_version.as_deref(),
                         &mut out.updates,
                     );
@@ -1302,6 +1305,25 @@ impl SourceRuntime {
                     result
                 }
             }
+            CommandKind::OpenDiff {
+                screen,
+                pane,
+                directory,
+            } => {
+                if model.shown_screen_id() != Some(screen.as_str())
+                    || model.screen_for(&pane) != Some(screen.as_str())
+                {
+                    Err(crate::connection::invalid(
+                        "The terminal is no longer on the shown Screen",
+                    ))
+                } else {
+                    let result = self.client.open_diff(&screen, &pane, &directory);
+                    if result.is_ok() {
+                        model.mark_screen_dirty(&screen);
+                    }
+                    result
+                }
+            }
             CommandKind::OpenFile { screen, pane, path } => {
                 if !model.viewers_supported() {
                     Err(std::io::Error::new(
@@ -1421,6 +1443,8 @@ impl SourceRuntime {
                     workspace.set_templates_supported(offered(capability::SERVER_TEMPLATES));
                     workspace.set_viewers_supported(offered(capability::VIEWER));
                     workspace.set_pages_supported(offered(capability::VIEWER_PAGES));
+                    workspace.set_diffs_supported(offered(capability::VIEWER_DIFFS));
+                    workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
                             && offered(capability::VIEWER_ANNOTATIONS),
@@ -4020,6 +4044,47 @@ mod tests {
             .pump("the file", |shown| !files(shown).is_empty())
             .await;
         assert_eq!(files(&shown), ["/w/docs/plan.md"]);
+        let diff = |shown: &mut ShownWindow| {
+            shown
+                .source
+                .command(
+                    &mut shown.window,
+                    Command::new(
+                        token,
+                        CommandKind::OpenDiff {
+                            screen: screen.clone(),
+                            pane: terminal.clone(),
+                            directory: "/w".into(),
+                        },
+                    ),
+                )
+                .unwrap()
+                .updates
+        };
+        let offered = shown.source.capabilities.clone();
+        shown
+            .source
+            .capabilities
+            .retain(|name| name != capability::VIEWER_DIFFS);
+        assert!(diff(&mut shown)
+            .iter()
+            .any(|u| matches!(u, Update::ServerOutdated(_))));
+        shown.source.capabilities = offered;
+        for revision in 1..=2 {
+            diff(&mut shown);
+            shown
+                .pump("reused comparison", |v| {
+                    let snapshot = v.window.source(id).unwrap().snapshot().unwrap();
+                    let mut records = snapshot
+                        .panes
+                        .values()
+                        .filter_map(|p| p.viewer.as_ref())
+                        .filter(|v| v.source.is_diff());
+                    records.next().is_some_and(|r| r.revision == revision)
+                        && records.next().is_none()
+                })
+                .await;
+        }
         shown.source.client.finish().await.unwrap();
         service.close().await.unwrap();
         let _ = std::fs::remove_dir_all(path);

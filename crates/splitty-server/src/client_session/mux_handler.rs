@@ -729,6 +729,8 @@ mod tests {
             "scratchpad-versions-v1",
             "viewer-reviews-v1",
             "viewer-pages-v1",
+            "viewer-diffs-v1",
+            "viewer-html-assets-v1",
             "tab-group-transfer-v1",
             "port-catalog-v1",
             "terminal-state-v1",

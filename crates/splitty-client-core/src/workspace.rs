@@ -37,6 +37,7 @@ pub use catalog::{SourceKind, SourceWorkspace};
 pub use identity::{LayoutKey, PaneKey, ScreenKey, SourceId, SourceToken, TerminalToken};
 use serde::Deserialize;
 use serde_json::Value;
+pub use splitty_core::mux::diff;
 pub use splitty_core::mux::jobs::JobState;
 pub use splitty_core::mux::{
     viewer_media_type, viewer_path_is_valid, CloseAssessment, CloseLoss, CloseScope, SessionStatus,

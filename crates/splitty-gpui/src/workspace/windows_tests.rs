@@ -1317,6 +1317,7 @@ fn html_file(app: &mut TestAppContext, model: &mut WindowWorkspace, id: WindowId
     use super::command_tests::{no_floats, side_by_side};
     use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
     let source = model.lifecycle_token();
+    model.ui_test_reviews(source.source_id());
     let (terminal, viewer) = (format!("p-{screen}"), format!("v-{screen}"));
     let mut root = side_by_side().to_string();
     for (from, to) in [("p0", &terminal), ("p1", &viewer)] {
@@ -1351,12 +1352,13 @@ fn html_file(app: &mut TestAppContext, model: &mut WindowWorkspace, id: WindowId
             view.viewer_update(
                 ViewerUpdate {
                     source,
-                    pane: viewer,
+                    pane: viewer.clone(),
                     picture: 0,
                     content,
                 },
                 cx,
             );
+            view.verify_test_document(&viewer, cx);
         })
     });
 }

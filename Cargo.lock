@@ -8533,6 +8533,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "nix 0.29.0",
+ "percent-encoding",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "semver",

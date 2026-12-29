@@ -152,6 +152,23 @@ enum Commands {
     #[command(hide = true, disable_help_flag = true)]
     Connect(RemovedArgs),
 
+    /// Review Git changes in this folder (unstaged by default)
+    Diff {
+        /// Compare the working tree with this commit
+        #[arg(conflicts_with = "staged")]
+        base: Option<String>,
+        /// Show staged changes against HEAD
+        #[arg(long)]
+        staged: bool,
+        /// Open beside this pane
+        #[arg(long)]
+        split: bool,
+        #[arg(long)]
+        pane: Option<String>,
+        #[arg(long)]
+        screen: Option<String>,
+    },
+
     /// Show a file or a web page in a viewer pane, as a tab of this
     /// terminal's pane; request a folder, or a file with --with or
     /// --editor, in the local client's editor (requires confirmation)
@@ -796,6 +813,28 @@ async fn async_main() {
         }
 
         // ── CLI control commands ───────────────────────────────────────
+        Commands::Diff {
+            base,
+            staged,
+            split,
+            pane,
+            screen,
+        } => {
+            handle_ctl(async {
+                let cwd =
+                    std::env::current_dir().map_err(|e| cli::CliError::Usage(e.to_string()))?;
+                let request = cli::viewer::prepare_diff(
+                    &cwd,
+                    base,
+                    staged,
+                    &resolve_screen(&screen),
+                    &resolve_pane(&pane),
+                    split,
+                )?;
+                cli::viewer::submit(&cli::discover()?, &request).await
+            })
+            .await;
+        }
         Commands::Open {
             path,
             mut more,
@@ -2148,6 +2187,20 @@ mod editor_cli_tests {
 
     #[test]
     fn open_defaults_and_explicit_editor_and_path() {
+        let staged = Cli::try_parse_from(["splitty", "diff", "--staged", "--split"]).unwrap();
+        assert!(!grant_command_allowed(&staged.command));
+        assert!(matches!(
+            staged.command,
+            Commands::Diff {
+                staged: true,
+                split: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["splitty", "diff", "--staged", "HEAD"]).is_err());
+        assert!(
+            matches!(Cli::try_parse_from(["splitty","diff","HEAD~1"]).unwrap().command,Commands::Diff{base:Some(base),..} if base=="HEAD~1")
+        );
         let cli = Cli::try_parse_from(["splitty", "open", "--session", "s1"]).expect("parse");
         assert!(
             matches!(cli.command, Commands::Open { path, editor: None, session: Some(id), .. } if path == std::path::Path::new(".") && id == "s1")

@@ -118,18 +118,23 @@ operations use their assigned connection role.
 
 ## Desktop app
 
-The app draws its own interface without a browser engine: nothing a host or a
-program in a pane sends is run as UI code. Scripts run only in HTML files and
-web pages that a pane shows, apart from the interface (see below).
+The desktop draws its own interface. Code from a host or pane never runs as
+part of that interface. Web pages and trusted HTML files use separate engines.
 
-- **Viewer panes** render Markdown and HTML as text and layout only: no
-  scripts, nothing loaded, and their links open nothing
-  (`crates/splitty-gpui/src/workspace/viewer.rs`).
-- **Running documents**: on Windows and macOS an HTML file runs with its scripts
-  as soon as its viewer pane is in sight. No click stands before that, so any
-  program that can write an HTML file and call `splitty open`, on this computer
-  or on a connected host, can run scripts there. The setting **Run HTML files**
-  brings the click back. The document runs in the system's web engine, in processes of its
+- **Viewer panes** open HTML and Markdown without scripts or local file loads.
+  A file or folder grant in the window allows static local resources for HTML.
+  A file grant uses its parent tree. A directory grant covers all HTML files
+  and resources under it, including future writes. The owning service checks
+  the file version and walks the directory tree without following symlinks.
+  It can supply bounded raster images, stylesheets, fonts and scripts. The
+  engine receives embedded data. It has no direct access to the directory.
+  On Linux only local raster images are shown.
+- **Running documents** require an explicit grant in this window and on this
+  connection. A program writing a trusted file or a library it loads can run
+  JavaScript on Windows and macOS. **Auto-run trusted HTML files** starts
+  verified files in sight by default. When off, use **Run scripts** after
+  trusting the document. Revocation and disconnect stop affected documents.
+  The document runs in the system's web engine, in processes of its
   own, without network, windows, devices or any way to the app, whatever its
   content asks for. One policy (`crates/splitty-gpui/src/web_view/policy.rs`)
   is sent as the document's headers, and each engine (`windows.rs`, `macos.rs`

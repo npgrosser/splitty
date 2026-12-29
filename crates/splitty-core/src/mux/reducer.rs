@@ -1198,6 +1198,11 @@ fn reduce_open_viewer(
             };
             (title, Some(parent_dir(path)))
         }
+        ViewerSource::Text {
+            title,
+            diff: Some(diff),
+            ..
+        } => (title.clone(), Some(diff.directory.clone())),
         // A page has no folder. What is opened from it starts where the
         // terminal is.
         ViewerSource::Text { title, page, .. } => {
@@ -1265,7 +1270,12 @@ fn text_viewer_of(
             .and_then(|pane| pane.viewer.as_ref())
             .is_some_and(|viewer| {
                 let shown = match &viewer.source {
-                    ViewerSource::Text { title, page, .. } if !page => Some(title),
+                    ViewerSource::Text {
+                        title,
+                        page,
+                        diff: None,
+                        ..
+                    } if !page => Some(title),
                     _ => None,
                 };
                 shown == Some(title) && viewer.origin_pane_id.as_ref() == origin
@@ -1276,7 +1286,10 @@ fn text_viewer_of(
 /// The viewer pane of the screen that already shows a file or a page, first
 /// in layout order: the root layout depth first, then the floating entries.
 fn viewer_showing(state: &ScreenState, source: &ViewerSource) -> Option<PaneId> {
-    let (ViewerSource::File { .. } | ViewerSource::Text { page: true, .. }) = source else {
+    let (ViewerSource::File { .. }
+    | ViewerSource::Text { page: true, .. }
+    | ViewerSource::Text { diff: Some(_), .. }) = source
+    else {
         return None;
     };
     state.panes_in_layout_order().find(|id| {
@@ -5130,6 +5143,7 @@ mod tests {
                 title: "Selection from claude".into(),
                 text: "## Plan\n1. tests".into(),
                 format: None,
+                diff: None,
                 page: false,
             }
         );
@@ -6508,6 +6522,7 @@ mod tests {
                 body: Some("Why not five times?".into()),
                 replacement: None,
                 target: Some(AnnotationTarget {
+                    diff: None,
                     view: AnnotationView::Source,
                     quote: "retry three times".into(),
                     prefix: "On failure, ".into(),
@@ -7794,6 +7809,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "# Plan".into(),
                 format: Some(TextFormat::Markdown),
+                diff: None,
                 page: false,
             }
         );
@@ -7814,6 +7830,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "plain words".into(),
                 format: None,
+                diff: None,
                 page: false,
             }
         );
@@ -7906,6 +7923,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "1. Compute the list on demand.".into(),
                 format: None,
+                diff: None,
                 page: false,
             }
         );
@@ -7962,6 +7980,7 @@ mod tests {
                 title: "Plan".into(),
                 text: "1. Compute the list on demand.".into(),
                 format: None,
+                diff: None,
                 page: false,
             }
         );

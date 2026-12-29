@@ -75,8 +75,10 @@ displayed commands** only after reading the exact command list.
 - **Viewer panes.** `splitty open PLAN.md` shows a file as a tab of the
   terminal, Markdown and HTML rendered, and follows its changes, so an agent
   can show you its plan or report. Several pictures open as one gallery. Drag the tab to a side to read it beside
-  the terminal. On Windows and macOS an HTML report runs with its scripts,
-  cut off from the network and your files.
+  the terminal. Use **Trust…** for local images and, on Windows and macOS,
+  scripts, stylesheets and fonts. Network access stays blocked.
+- **Diffs.** Open a `.diff` or `.patch` file the same way. Choose **Review Changes**
+  in a terminal or run `splitty diff` to see its Git changes.
 - **Files in a chat.** Click the name of a file in an agent's answer to see the
   file in a pane, as with `splitty open`.
 - **Web pages.** `splitty open http://localhost:5173` shows a development server's

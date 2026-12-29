@@ -15,6 +15,7 @@
 
 mod anchoring;
 mod close_assessment;
+pub mod diff;
 pub mod effect_runner;
 mod effects;
 mod grid;
@@ -192,6 +193,9 @@ pub enum MuxError {
         state::VIEWER_PATH_LIMIT
     )]
     ViewerPathInvalid,
+
+    #[error("invalid comparison directory or Git revision")]
+    InvalidDiff,
 
     #[error(
         "several files in one viewer are at most {} different pictures (png, jpg, jpeg, gif, webp, svg)",

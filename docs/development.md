@@ -41,7 +41,7 @@ native multi-source input/window check before this patch can be removed.
 
 `vendor/gpui_platform_windows` and `vendor/gpui_renderer_d3d11` are patched the
 same way. They let a window on Windows show a view of the system, which GPUI does
-on macOS only; the viewer runs HTML documents with it. Their
+on macOS only. The viewer runs trusted HTML documents with it. Their
 [patch notes](../vendor/gpui_platform_windows/SPLITTY-PATCH.md) name the checks
 that a dependency upgrade must pass.
 
