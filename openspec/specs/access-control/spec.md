@@ -462,7 +462,7 @@ A reverse-share reservation SHALL be durable before exposure and cover actual lo
 - **AND** a changed effective UID without a birth-identity change does not authorize release
 
 ### Requirement: Viewer Documents Stay With Their Connection
-A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
+A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file, the permitted HTML image supplement or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
 
 #### Scenario: A host names a local path
 - **WHEN** a host's snapshot holds a viewer pane naming `/home/me/.ssh/id_ed25519` and the window shows that host's screen next to local screens
@@ -485,7 +485,7 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 - **THEN** the viewer reads only the patch
 
 ### Requirement: Rendered Documents Are Inert
-A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs. Only an HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
+A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs or in-memory bytes of a permitted HTML image supplement. Only an HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
 
 #### Scenario: A script in an HTML report
 - **WHEN** a viewer pane renders an HTML file holding `<script>`, an `onerror` attribute and a `javascript:` link
@@ -571,7 +571,7 @@ A terminal of the desktop app SHALL copy the text of a program's OSC 52 clipboar
 A client MAY run the scripts of an HTML file without being asked, as the setting `viewer.runHtml` says (see `viewer-panes`, Running A Document). Any program that can write an HTML file and have it shown, on the client's computer or on a connected host, can therefore run scripts in the engine, so the isolation SHALL NOT rely on a decision of the user. The scripts of any other document SHALL NOT run. A running document SHALL reach nothing but itself:
 
 - It SHALL reach no address, on the network, on the client's machine or of Splitty's service, by any means: a load, a request, a socket, a peer connection, a form, a navigation, a connection or name lookup made ahead of time. What it is made of SHALL come from the document itself, inline or as `data:` and `blob:` URLs.
-- The client SHALL hand it nothing besides the document, the preferred color scheme and the zoom, and SHALL act on nothing that it says.
+- The client SHALL hand it nothing besides the document (which may include permitted images embedded as data URLs), the preferred color scheme and the zoom, and SHALL act on nothing that it says.
 - It SHALL open no window, program, download, print or script dialog, and SHALL show nothing outside its pane except the menus, lists and tips of its own controls.
 - It SHALL read no file except what the user picks for it in the system's dialog, and write none. Nothing outside of it SHALL take what the user drags in it.
 - It SHALL get no device, location, notification or screen content, and nothing of the clipboard except what the user pastes into it. It MAY put text on the clipboard at the user's click or key press in it.
@@ -650,3 +650,14 @@ The service SHALL bound time, concurrency and output and use fixed Git operation
 #### Scenario: Repository with a filter
 - **WHEN** a changed file has a configured clean filter and an external diff driver
 - **THEN** neither command runs during comparison
+
+### Requirement: HTML image permissions
+Only an explicit user decision in the window SHALL allow the named HTML file or HTML files under a chosen directory on that connection to include static local images. A file grant SHALL bound reads to its parent tree. A directory grant SHALL bound them to that tree. Neither may grant the filesystem root. The server SHALL reject absolute and network paths, escapes and symlinks, and limit reads to regular PNG, JPEG, GIF and WebP files, at most 32 references, 2 MiB per file and 4 MiB total. The client SHALL discard grants at connection or window end. Revocation SHALL remove images and end affected running documents, including on other panes in that window. The engine SHALL receive no filesystem or network access.
+
+#### Scenario: A sibling asset
+- **WHEN** a reader permits the project directory containing reports and screenshots
+- **THEN** a report can show a relative image in screenshots while a symlink to a file outside the project supplies nothing
+
+#### Scenario: A late answer
+- **WHEN** the user revokes permission before an image arrives
+- **THEN** the pane does not display it and a different connection to the same host inherits no permission

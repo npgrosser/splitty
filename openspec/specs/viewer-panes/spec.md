@@ -414,3 +414,14 @@ A comparison SHALL use versioned viewer reads on its own connection. It SHALL sh
 #### Scenario: A changed comparison
 - **WHEN** the working tree changes after the first chunk
 - **THEN** the next chunk fails with changed and a fresh read can show the new diff
+
+### Requirement: HTML image supplement
+When the service advertises `viewer-html-images-v1`, the window MAY request images for an authorized HTML document with `viewer.read.htmlImages` giving the exact document path, directory root and static relative image sources. The service SHALL return a versioned chunked JSON map of those references to base64 bytes. Only permitted images SHALL appear. The document source, version used for annotations and review SHALL stay unchanged.
+
+#### Scenario: An older host
+- **WHEN** a host does not advertise support
+- **THEN** the window reads only the document
+
+#### Scenario: Partial report
+- **WHEN** a report includes one readable image and one missing image
+- **THEN** the permitted image can appear and the source still contains the original references
