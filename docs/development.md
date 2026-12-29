@@ -246,9 +246,9 @@ goes with `make uninstall-no-gui`).
 
 ## The README's clips
 
-The current README follows one change through Terminal, Chat and a live
+The README shows a continuous recording of two screens, including a Markdown
 preview. The [media branch](https://github.com/npgrosser/splitty/tree/media)
-describes the recordings and holds both the animation and its still frame.
+describes the recording and holds both the animation and its still frame.
 
 To record the earlier standalone demos, run
 
