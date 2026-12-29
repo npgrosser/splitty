@@ -72,13 +72,25 @@ message, so a wrong or missing history cannot misdirect one.
 
 **Input.** The desktop reads the active screen of its own emulator
 (`terminal_engine/screen.rs`) and looks for the CLI's input line
-(`workspace/agent/prompt.rs`). `workspace/agent/typing.rs` puts an unsent text
+(`workspace/agent/prompt.rs`). Reads share a copy until the engine gets
+output, a resize or a reset. During synchronized output the last view stays
+in place. A partial redraw cannot confirm a prompt or take a key for a
+question. `workspace/agent/typing.rs` puts an unsent text
 aside, writes the message in parts, each after the line shows the one before,
 and presses Enter only while the line holds this message and nothing else.
+If moving the cursor to the end of an old draft could look like the first
+echo, the move has to finish before the first write. An ambiguous timeout
+leaves the draft in place. A matching suggestion marked faint at the cursor
+can stay in front of it. The chat still checks the cursor, waits for the
+new echo and verifies that the line holds the message exactly once.
+That key is sent once even for a command. Its echo can outlast the opening
+of a picker.
 Without an input line nothing is typed. A refusal returns the message to the
 composer in front of newer words, and nothing is typed twice. While the line is
 missing, the program status is `blocked` or the title names Claude's session
 list, the chat embeds the live terminal of the pane (`workspace/agent/live.rs`).
+If just the input line is missing, the user can return to reading and
+drafting. Sending still needs a recognized line.
 The emulator and the PTY keep the size of the whole pane, so neither the chat
 nor a dialog resizes the program. A chat also lays out the terminal that it
 covers, so the program has the new size of a pane before somebody looks at it.
@@ -129,6 +141,9 @@ Claude's records, and names from `claude agents --json` follow when it answers,
 because that command sometimes waits for seconds. The recent part of a long
 Codex thread is paged from its end. Panels refresh on status changes and at
 one-second intervals, and a stable revision allows reuse of a successful read.
+When tools dominate the recent page, Codex and OpenCode keep a text tail
+from the same snapshot. A separate read of the text is needed only for
+adapters that cannot get both at once.
 The status of a conversation does not wait for a long history: a first frame can
 come without its messages, and `history_read` says so. An older host leaves the
 field out. There an empty history counts as read two seconds after its
@@ -138,6 +153,19 @@ The frame also carries bounded observations: processes of a verified worker,
 subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
 message parsing.
+
+An `earlier` frame offers a separate, read-only `Earlier` request for text
+before a given message in that conversation. The host checks the displayed
+address, permits one such read per panel and answers with at most 50 records
+and 1 MiB of entries. A record too large for a page keeps its ID with a
+marked preview so it cannot block the next read. The reader keeps three
+pages and the IDs needed to recover intervening pages. When a live page
+loses all overlap, the passage stays on screen until the reader returns
+to the newer messages. A recorded ID can replace live text in the view.
+These pages cannot confirm delivery. Claude's reader walks backward across verified
+compaction origins with their time limits. Codex pages from the end without
+keeping the tools in between. OpenCode uses a single bounded snapshot.
+Forward-only adapters use their native cursors.
 
 **Text of an answer.** The history has a block of text when it is complete. Until
 then `host/writing.rs` keeps the text in memory, and a frame carries in `writing`
@@ -154,7 +182,16 @@ A message is over as soon as the history has something of a later one or goes on
 another turn. Hooks arrive in any order, so each sends the start time
 of its process along. The history names a message by the ID of its text or, for Claude Code, contains
 the text in the same turn, and then the text leaves the frame that brings the record. The daemon keeps text too, so that the host of the
-next SSH connection has the beginning of an answer. While only text grows, the bridge
+next SSH connection has the beginning of an answer. For each conversation the
+host remembers up to eight live message IDs that a record or a later turn
+has superseded. A Claude text match can retire a message only once the final
+hook and every earlier piece have arrived. A shorter page cannot bring those
+messages back. If a chat missed the entire lifetime of a Codex record,
+a later reply of the same turn can hide stale live text for that read.
+A timestamp alone never retires the ID. Codex
+keeps early text events during resume until the thread identity is confirmed
+and counts an item only once across overlapping pages of a turn history.
+While only text grows, the bridge
 sends `Writing` with what is new, at most ten times a second. Every connection starts
 with a whole frame.
 
@@ -180,14 +217,17 @@ All other settings are commands in the terminal. The bar above a chat and above
 its terminal has several forms (`workspace/agent/fitting.rs`). The one with the
 most words that fits is drawn.
 
-A new width wraps every text of the history anew. While a divider is held, the
-Drawer moves or the width has just changed, only the messages near the viewport
-are laid out and the others keep the room they had. The rest follows once the
-width has been the same for a moment (`Panel::catch_up`). Heights above the reader
+A new width wraps every text of the history anew. Moving the window can
+also bypass GPUI's cache even at the same width. During window movement,
+resizing, dragging or following the end of a growing answer, only the messages
+near the viewport are laid out and the others keep the room they had.
+`Panel::catch_up` finishes the layout after 150 ms of quiet. Heights above the reader
 change with that, so `workspace/agent/chat/reading.rs` sets the scroll position in
 the same frame, between layout and placement: the line in the middle of the view
 stays where it was. Where a line is within its message is known only from the
-frame before, so the frame after the last change is the exact one.
+frame before, so the frame after the last change is the exact one. A growing
+answer has a row too. At the same width its distance from the start of the row
+stays fixed even as the end moves.
 
 `workspace/agent/chat/files.rs` finds the names of files that an answer sets in
 code font. The text itself is not changed: the names are colored as ranges, and
@@ -231,6 +271,13 @@ message back to the composer with a notice, also when that is over a moment
 later. If the composer holds a draft of another conversation, the message goes
 to the draft of its own. A message that the terminal has received stays in the
 chat until the history shows it, up to 32 of them.
+
+The terminal can also appear briefly to let the user check a refusal. This
+is separate from a terminal the user keeps open. After an uncertain attempt
+the composer requires a click to retry. For one minute a fresh matching
+user record for the same conversation and process can end the inspection.
+Only after Enter can it remove an unchanged text returned on its own. It
+leaves photos, later edits and other drafts alone.
 
 **A lost host.** A chat outlasts the connection to its host
 (`workspace/agent/link.rs`). At the end of the connection it gives up its
@@ -446,6 +493,12 @@ published external source, license and patch provenance live under
 other patched GPUI packages beside it; the application still
 depends on GPUI Kit through its existing seam. Dependency updates must preserve
 the platform regressions and actual multi-source input/observation acceptance.
+
+On Windows the platform tracks the origin on every `WM_MOVE` and native views
+hear each move. During a system move loop, the GPUI callback that requests a
+fresh layout runs on a change of display and on exit if the window moved
+further. Rendering due to content changes, size and DPI callbacks and moving
+a window outside this loop are independent of this optimization.
 
 `SourceWorkspace` is the common connection collection: it holds ordered opened
 Screens, source-local tab/focus choices, pending lifecycle intents and canonical

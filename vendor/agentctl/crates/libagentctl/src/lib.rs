@@ -416,6 +416,7 @@ impl AgentCtl {
             include_images: false,
             include_context: false,
             recent: false,
+            text_tail: None,
             since: input.since,
             last,
             limit: input.limit.unwrap_or(100),

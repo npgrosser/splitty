@@ -649,7 +649,7 @@ fn settle(
             let here = e.session == p.entry.session;
             let clocks = if here { CLOCKS * 24 } else { CLOCKS };
             let at = timestamp(e.at.as_deref());
-            e.is_user_input()
+            chat::prompt(e)
                 && at.zip(sent).map_or(here, |(at, sent)| at + clocks >= sent)
                 && !p.earlier.contains(&e.id)
                 && !used.contains(&e.id)
@@ -692,6 +692,8 @@ pub(super) struct Panel {
     room: Rc<Cell<Pixels>>,
     /// The width in the last frame and when it changed.
     width: Rc<Cell<(Pixels, Option<Instant>)>>,
+    /// Live text can arrive more often than a long history can be laid out.
+    last_text_change: Option<Instant>,
     /// The last frame has left out messages far from sight.
     partial: Cell<bool>,
     /// Waits for the pane to keep its size, to lay all of them out again.
@@ -724,6 +726,8 @@ pub(super) struct Panel {
     press: Option<chat::Press>,
     /// The messages in the order of the last frame.
     rows: std::cell::RefCell<Vec<String>>,
+    /// Text loaded by the reader. Never part of the evidence for a send.
+    earlier: reading::Pages,
     texts: std::cell::RefCell<HashMap<String, chat::Text>>,
     /// The message in which the pointer is over the name of a file.
     over_name: Option<String>,
@@ -756,6 +760,8 @@ pub(super) struct Panel {
     /// that may have arrived needs a click until it is sent or empty, even if a
     /// held Enter repeats the submit event.
     doubtful: HashSet<Address>,
+    /// A temporary look at the terminal after a refusal.
+    inspection: Option<outgoing::Inspection>,
     compact: bool,
     problem: Option<SharedString>,
     details: bool,
@@ -841,15 +847,11 @@ impl Panel {
                         let text = this.draft.read(cx).value();
                         this.media.marked(place, &text, true);
                     }
-                    if this.draft.read(cx).value().trim().is_empty()
-                        && this.draft_images().is_empty()
-                    {
-                        if let Some(place) = &this.draft_for {
-                            this.doubtful.remove(place);
-                        }
-                    }
+                    this.draft_changed(cx);
                 }
-                InputEvent::PressEnter { shift: false, .. } if !this.requires_click() => {
+                InputEvent::PressEnter { shift: false, .. }
+                    if !this.requires_click() && !this.reading_instead() =>
+                {
                     this.send(window, cx)
                 }
                 _ => {}
@@ -882,6 +884,7 @@ impl Panel {
             refocus: true,
             room: Rc::default(),
             width: Rc::default(),
+            last_text_change: None,
             partial: Cell::default(),
             settles: None,
             running: Default::default(),
@@ -901,6 +904,7 @@ impl Panel {
             opened_from: HashMap::new(),
             press: None,
             rows: Default::default(),
+            earlier: Default::default(),
             texts: Default::default(),
             over_name: None,
             position: Rc::default(),
@@ -923,6 +927,7 @@ impl Panel {
             picture_files: Default::default(),
             settled: HashSet::new(),
             doubtful: HashSet::new(),
+            inspection: None,
             compact: false,
             problem: None,
             details: false,
@@ -1045,15 +1050,32 @@ impl Panel {
     /// A new picture of the session from its agent host.
     fn receive(&mut self, mut next: Arc<Frame>, window: &mut Window, cx: &mut Context<Self>) {
         let reads_end = at_chat_end(&self.scroll) && self.flash.is_none();
-        if !reads_end && place(&self.frame).is_some() && place(&self.frame) == place(&next) {
-            reading::keep(&self.frame, &mut next);
+        let left = place(&self.frame);
+        let place = place(&next);
+        if place != left {
+            self.earlier = Default::default();
+        } else if place.is_some() {
+            if !reads_end {
+                reading::keep(&self.frame, &mut next);
+                if self.frame.entries.first().map(|e| &e.id) != next.entries.first().map(|e| &e.id)
+                {
+                    self.rests.set(true);
+                }
+            }
+            self.earlier.follow(&mut next);
         }
         // Process samples change every second and concern the activity only.
-        let old = Arc::make_mut(&mut self.frame);
-        old.processes.clone_from(&next.processes);
-        let quiet = *old == *next;
+        if self.frame.processes != next.processes {
+            Arc::make_mut(&mut self.frame)
+                .processes
+                .clone_from(&next.processes);
+        }
+        let text_changed = self.frame.writing != next.writing;
+        if text_changed && !next.writing.is_empty() {
+            self.last_text_change = Some(cx.background_executor().now());
+        }
+        let quiet = !text_changed && self.frame == next;
         let before = self.stage();
-        let place = place(&next);
         if place.is_some() {
             let new = !self.seen && self.live.no_line();
             if let Some(launch) = self.launch.filter(|_| new) {
@@ -1063,6 +1085,7 @@ impl Panel {
         }
         let notice = self.settle_in(&next, window, cx);
         self.confirm(&next);
+        self.confirm_returned(&next, window, cx);
         if self.frame.target != next.target {
             self.live.unclear = None;
             self.settings = Default::default();
@@ -1070,8 +1093,10 @@ impl Panel {
             self.completion = 0;
             self.dismissed = false;
         }
-        let left = crate::workspace::agent::place(&self.frame);
         if place != left {
+            if next.address().is_none() || !self.follows_returned() {
+                self.end_inspection(cx);
+            }
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.details = false;
             self.finished = false;
@@ -1086,7 +1111,8 @@ impl Panel {
             self.anchor = None;
             self.flash = None;
             // The first conversation of a panel can come with a notice.
-            self.problem.take_if(|_| left.is_some());
+            self.problem
+                .take_if(|_| left.is_some() && self.inspection.is_none());
             self.expanded.clear();
         }
         if notice.is_some() {
@@ -1099,8 +1125,8 @@ impl Panel {
             && !self.searching
             && !self.prompts
             && reads_end
-            && (self.frame.entries != next.entries
-                || self.frame.writing != next.writing
+            && (text_changed
+                || self.frame.entries != next.entries
                 || self.frame.tools != next.tools
                 || self.frame.thumbnails.len() != next.thumbnails.len())
         {
@@ -1687,7 +1713,7 @@ impl Panel {
     fn locked(&self) -> bool {
         let typing = self.sending || self.waiting() || self.settings.applying;
         let away = !self.is_live() && !self.is_quiet();
-        away || self.checking() || typing || self.media.busy()
+        away || self.checking() || typing || self.live.opening.is_some() || self.media.busy()
     }
 
     /// The CLI's own list of sessions, inside the chat like any dialog.
@@ -1764,17 +1790,18 @@ impl Panel {
                             this.give_back(Some(place), text, p.photos, false, window, cx);
                         }
                         if returned == typing::Returned::Partly(first) {
-                            this.live.pinned = true;
                             this.problem = Some("Check the input line of the terminal.".into());
+                            this.inspect_line();
                         }
                     }
                     Ok(typing::Returned::Nothing) => {
                         this.problem = Some("The agent has already taken this up.".into());
                     }
-                    Ok(typing::Returned::Other) | Err(typing::Refusal::Unsent) => {
-                        this.live.pinned = true;
+                    Ok(typing::Returned::Other)
+                    | Err(typing::Refusal::Unsent | typing::Refusal::Unconfirmed) => {
                         this.problem =
                             Some("The messages are in the input line of the terminal.".into());
+                        this.inspect_line();
                     }
                     Err(refusal) => {
                         this.problem = Some(match refusal {
@@ -1957,10 +1984,21 @@ mod tests {
         };
         let old = entry("old", "Continue", AuthorKind::Unknown);
         let echo = entry("echo", "Continue", AuthorKind::Assistant);
+        let peer = entry("peer", "Continue", AuthorKind::Peer);
+        let mut relayed = entry("relayed", "Continue", AuthorKind::Unknown);
+        relayed.envelope = Some(agentctl_protocol::Envelope::new("msg", "other"));
         let mut pending = vec![message("Continue", &["old"]), message("continue", &["old"])];
         let mut used = HashSet::new();
-        settle(&mut pending, &mut used, &[old.clone(), echo.clone()]);
-        assert_eq!(pending.len(), 2, "an older record and a reply do not count");
+        settle(
+            &mut pending,
+            &mut used,
+            &[old.clone(), echo.clone(), peer, relayed],
+        );
+        assert_eq!(
+            pending.len(),
+            2,
+            "an older record, a reply and peers do not count"
+        );
         let new = entry("new", "Continue ", AuthorKind::Unknown);
         let records = [old, echo, new];
         for _ in 0..2 {

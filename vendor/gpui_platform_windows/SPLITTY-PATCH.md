@@ -30,8 +30,15 @@ is split from the handler of a press, the touchpad's direct manipulation is left
 alone over a view, `parse_normal_key` is visible to the module, and `Cargo.toml`
 enables the system interfaces used.
 
-Remove the path override when upstream shows native views on Windows and the
-checks below pass with it.
+During an interactive move, `src/events.rs` updates the origin and informs
+native views on every `WM_MOVE`. GPUI's moved callback forces a fresh layout
+of the entire window, so the per-window `WindowMoves` in `src/window.rs`
+reports the latest origin on each change of display and at the end of the move.
+Resizes, menu loops, ordinary frame requests and moves outside this loop keep
+their normal timing.
+
+Remove the path override when upstream shows native views on Windows, moves
+windows without relaying out an unchanged scene and passes the checks below.
 
 ## Targeted checks
 

@@ -2119,6 +2119,11 @@ interface RemoteSilent {
  * start) or "earlier". It is absent while the history is read, where it cannot
  * be reached and where the host cannot tell. `fresh` on an Index row tells whether
  * that process started a few seconds ago. Older hosts omit all of these.
+ * `earlier: true` on a Frame offers Earlier on that panel only. Read before
+ * the first displayed record of the same address. An empty ID asks for text
+ * when there was only activity. An older host that omits the field must
+ * never receive this input. Replies are matched by number and discarded
+ * when the reader has left the conversation. They do not update a Frame.
  * `writing` in HostAgentFacts announces that the desktop shows the text of an
  * answer that the history lacks. The host then sends it in `writing` of a Frame
  * (HostAgentWriting) and, while only this text changes, in Writing.
@@ -2169,6 +2174,8 @@ interface HostAgentControl {
        | { Picture: [number, string, string] }
        /** Number and ID of a background command. */
        | { Shell: [number, string] }
+       /** Number, displayed address and exclusive message ID. */
+       | { Earlier: [number, string, string] }
        /** The user sees the limits (false) or wants new numbers (true). */
        | { Limits: boolean }
        | { SetModel: [number, unknown, { model: string; effort: string }] }
@@ -2184,6 +2191,10 @@ interface HostAgentEvent {
         | { Picture: [number, { data: string } | null] }
         /** `cut`: there is more in front of the text. */
         | { Shell: [number, { text: string; cut: boolean } | null] }
+        /** Up to 50 Frame entries in conversation order, without media.
+         * `more` asks the reader to continue before the new first ID.
+         * null means unavailable, including an anchor that is gone. */
+        | { Earlier: [number, { entries: unknown[]; more: boolean } | null] }
         /** All messages in work, in place of those before. The number is the
          * length in bytes of the text that the desktop has, and `text` follows
          * it; zero replaces the text. The first output of a connection is a

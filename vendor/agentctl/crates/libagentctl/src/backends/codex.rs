@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fmt,
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -27,6 +27,8 @@ const RECENT_PAGE: usize = 100;
 const RECENT_ITEMS: usize = 600;
 const LIMIT: usize = 100 * 1024;
 const LIVE_TEXT_CHANNEL_CAPACITY: usize = 256;
+/// Bound the notifications that can precede the reply to thread/resume.
+const JOIN_BYTES: usize = 256 * 1024;
 const MAX_CACHED_ROLLOUTS: usize = 1024;
 const WATCH_TRIGGER_CHANNEL_CAPACITY: usize = 64;
 const WATCH_RECONNECT_MIN_BACKOFF: Duration = Duration::from_millis(100);
@@ -275,12 +277,29 @@ impl CodexBackend {
 
     /// The end of a thread. A thread that ran for days has hundreds of
     /// megabytes, too much for one `thread/read`.
-    async fn recent_thread(&self, id: &str, messages: usize) -> Result<Value> {
+    async fn recent_thread(
+        &self,
+        id: &str,
+        messages: usize,
+        before: Option<&str>,
+    ) -> Result<(Value, bool)> {
         let mut thread = self.read_thread(id, false).await?;
         let mut rows = vec![];
         let mut found = 0;
+        let mut scanned = 0;
+        let mut seen = HashSet::new();
         let mut cursor = Value::Null;
-        while found < messages && rows.len() < RECENT_ITEMS {
+        // An empty anchor asks for the most recent text when a page
+        // contained only tool activity.
+        let mut reached = before.is_none_or(str::is_empty);
+        // A deliberate read may have to cross a long run of tools to
+        // reach its anchor. Keep only the messages of the requested page.
+        let budget = if before.is_some() {
+            30_000
+        } else {
+            RECENT_ITEMS
+        };
+        while found < messages && scanned < budget {
             let page = self
                 .rpc(
                     "thread/items/list",
@@ -290,12 +309,39 @@ impl CodexBackend {
             let data = page["data"]
                 .as_array()
                 .ok_or_else(|| Error::incompatible("codex", "thread/items/list"))?;
-            found += data.iter().filter(|r| is_message(&r["item"])).count();
-            rows.extend(data.iter().cloned());
-            cursor = page["nextCursor"].clone();
+            // A moving boundary can repeat items. Keep the newest copy.
+            // Repeated rows still count towards the read limit.
+            for row in data.iter().take(budget - scanned) {
+                scanned += 1;
+                if let Some(before) = before {
+                    if row["item"]["id"] == before {
+                        reached = true;
+                        continue;
+                    }
+                    if !reached || !is_message(&row["item"]) {
+                        continue;
+                    }
+                }
+                let key = row["turnId"].as_str().zip(row["item"]["id"].as_str());
+                if let Some((turn, item)) = key
+                    && !seen.insert((turn.to_owned(), item.to_owned()))
+                {
+                    continue;
+                }
+                found += usize::from(is_message(&row["item"]));
+                rows.push(row.clone());
+            }
+            let next = page["nextCursor"].clone();
+            if !next.is_null() && (next == cursor || data.is_empty()) {
+                return Err(Error::cursor());
+            }
+            cursor = next;
             if cursor.is_null() || data.is_empty() {
                 break;
             }
+        }
+        if !reached || (before.is_some() && found < messages && !cursor.is_null()) {
+            return Err(Error::cursor());
         }
         let headers = self
             .rpc(
@@ -304,7 +350,7 @@ impl CodexBackend {
             )
             .await?;
         thread["turns"] = assemble(rows, &headers["data"])?;
-        Ok(thread)
+        Ok((thread, !cursor.is_null()))
     }
 }
 
@@ -415,7 +461,7 @@ impl WsClient {
     /// on. Codex sends them only to the clients of a thread, and rejoining a
     /// thread that its service has loaded changes nothing in it. Resuming any
     /// other thread would load it.
-    async fn follow(mut self, id: &str) -> Result<Self> {
+    async fn follow(&mut self, id: &str, early: impl FnMut(&str, &Value, usize)) -> Result<()> {
         let response = self
             .call("thread/read", json!({"threadId":id,"includeTurns":false}))
             .await
@@ -426,11 +472,11 @@ impl WsClient {
             return Err(CodexBackend::unavailable());
         }
         let params = json!({"threadId":id,"excludeTurns":true});
-        let response = self.exchange("thread/resume", params).await;
+        let response = self.exchange_with("thread/resume", params, early).await;
         if response.map_err(RpcError::into_error)?["thread"]["id"] != id {
             return Err(Error::incompatible("codex", "thread/resume identity"));
         }
-        Ok(self)
+        Ok(())
     }
 
     /// The next notification. None at the end of the connection. Requests of
@@ -464,6 +510,15 @@ impl WsClient {
         method: &str,
         params: Value,
     ) -> std::result::Result<Value, RpcError> {
+        self.exchange_with(method, params, |_, _, _| {}).await
+    }
+
+    async fn exchange_with(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut notify: impl FnMut(&str, &Value, usize),
+    ) -> std::result::Result<Value, RpcError> {
         self.id += 1;
         let id = self.id;
         tokio::time::timeout(self.timeout, async {
@@ -484,6 +539,11 @@ impl WsClient {
                                 drop_connection: true,
                             })?;
                         if value.get("method").is_some() {
+                            if value.get("id").is_none()
+                                && let Some(name) = value["method"].as_str()
+                            {
+                                notify(name, &value["params"], text.len());
+                            }
                             continue;
                         }
                         if value.get("id") != Some(&json!(id)) {
@@ -781,14 +841,15 @@ impl Backend for CodexBackend {
         let recent = query.last.filter(|_| query.recent && query.since.is_none());
         let paged = match recent {
             // Older services and threads without paged history decline this.
-            Some(messages) => self.recent_thread(&session.id, messages).await.ok(),
+            Some(messages) => self.recent_thread(&session.id, messages, None).await.ok(),
             None => None,
         };
-        let thread = match paged {
+        let (thread, earlier) = match paged {
             Some(thread) => thread,
-            None => self.read_thread(&session.id, true).await?,
+            None => (self.read_thread(&session.id, true).await?, false),
         };
         let mut page = read_history(&thread, session, query)?;
+        page.earlier = page.earlier.map(|more| more || earlier);
         if query.include_context {
             if let Some(raw) = thread["path"].as_str()
                 && let Some(path) = self.validate_rollout_path(raw).await
@@ -805,6 +866,26 @@ impl Backend for CodexBackend {
             page.context.effort = label(&thread["reasoningEffort"]).or(page.context.effort);
         }
         Ok(page)
+    }
+    async fn earlier(&self, session: &Session, before: &str, limit: usize) -> Result<Vec<Entry>> {
+        let thread = match self.recent_thread(&session.id, limit, Some(before)).await {
+            Ok((thread, _)) => thread,
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ErrorCode::Unsupported | ErrorCode::Incompatible
+                ) =>
+            {
+                return crate::backend::earlier_pages(self, session, before, limit).await;
+            }
+            Err(error) => return Err(error),
+        };
+        let query = ReadQuery {
+            last: Some(limit),
+            limit,
+            ..ReadQuery::default()
+        };
+        Ok(read_history(&thread, session, &query)?.entries)
     }
     async fn models(&self, session: &Session) -> Result<crate::NativeModels> {
         check_model_target(session)?;
@@ -849,10 +930,32 @@ impl Backend for CodexBackend {
     async fn live_text(&self, session: &Session) -> Result<tokio::sync::mpsc::Receiver<LiveText>> {
         check_identity(session)?;
         let id = session.id.clone();
-        let mut client = self.client().await?.follow(&id).await?;
+        let mut client = self.client().await?;
+        // The first item may arrive before the reply. Only release its text
+        // once the service has confirmed the identity of the joined thread.
+        let (mut early, mut bytes, mut last) = (Vec::new(), 0, None);
+        client
+            .follow(&id, |method, params, size| {
+                if let Some(step) = live_text(method, params, &id, &mut last) {
+                    if early.len() >= LIVE_TEXT_CHANNEL_CAPACITY || bytes + size > JOIN_BYTES {
+                        // Dropping a prefix makes the next delta a partial answer.
+                        early.clear();
+                        bytes = 0;
+                    }
+                    if size <= JOIN_BYTES {
+                        bytes += size;
+                        early.push(step);
+                    }
+                }
+            })
+            .await?;
         let (tx, rx) = tokio::sync::mpsc::channel(LIVE_TEXT_CHANNEL_CAPACITY);
         tokio::spawn(async move {
-            let mut last = None;
+            for step in early {
+                if tx.send(step).await.is_err() {
+                    return;
+                }
+            }
             loop {
                 let notification = tokio::select! {
                     biased;
@@ -1668,6 +1771,7 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
         selected.has_more,
     );
     page.activities = selected.activities;
+    page.earlier = selected.earlier;
     if query.include_images {
         for native in &items {
             let item = native.item;
@@ -1977,6 +2081,12 @@ mod context_tests {
                         // No setting of the thread may be part of it.
                         let params = json!({"threadId":ID,"excludeTurns":true});
                         assert_eq!(request["params"], params);
+                        // The service can already report text while joining.
+                        for early in &notifications[..6] {
+                            ws.send(Message::Text(early.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
                     }
                     methods.push(method);
                     if request["id"].is_null() {
@@ -1987,7 +2097,7 @@ mod context_tests {
                         .await
                         .unwrap();
                     if methods.last().unwrap() == "thread/resume" {
-                        for notification in &notifications {
+                        for notification in &notifications[6..] {
                             let text = notification.to_string();
                             ws.send(Message::Text(text.into())).await.unwrap();
                         }
@@ -2019,6 +2129,39 @@ mod context_tests {
         server.await.unwrap();
     }
 
+    #[test]
+    fn a_long_run_of_tools_leaves_a_text_tail_in_the_same_read_only_on_request() {
+        let session = Session::new(
+            Address::new("codex", "019a5f00-1111-7222-8333-444455556666").unwrap(),
+            SessionState::new(Status::Busy),
+        );
+        let mut items = (0..95).map(|i| json!({
+            "id":format!("m{i}"),"type":"agentMessage","text":"Progress","completedAtMs":1000
+        })).collect::<Vec<_>>();
+        items.extend((0..110).map(|i| {
+            json!({
+                "id":format!("c{i}"),"type":"commandExecution","command":"ls","status":"completed"
+            })
+        }));
+        let thread = json!({"turns":[{"id":"turn","status":"inProgress","items":items}]});
+        let mut query = ReadQuery {
+            last: Some(100),
+            include_activity: true,
+            recent: true,
+            ..Default::default()
+        };
+        let tools = read_history(&thread, &session, &query).unwrap();
+        assert!(tools.entries.is_empty() && tools.earlier.is_none());
+        assert_eq!(tools.activities.len(), 100);
+        query.text_tail = Some((40, 80));
+        let page = read_history(&thread, &session, &query).unwrap();
+        assert_eq!(page.activities, tools.activities);
+        assert_eq!(page.entries.len(), 80);
+        assert_eq!(page.entries[0].id, "m15");
+        assert_eq!(page.earlier, Some(true));
+        assert_eq!(page.cursor, tools.cursor);
+    }
+
     #[tokio::test]
     async fn recent_history_pages_from_the_end_and_older_services_send_everything() {
         const ID: &str = "019a5f00-1111-7222-8333-444455556666";
@@ -2035,8 +2178,11 @@ mod context_tests {
         let pages = [
             json!({"data":[running, row("t3", message("u3", "userMessage", "third")),
                 row("t2", command.clone())],"nextCursor":"more"}),
-            json!({"data":[row("t2", message("a2", "agentMessage", "second reply")),
-                row("t2", message("u2", "userMessage", "second"))],"nextCursor":"older"}),
+            // A page boundary can move while more items arrive.
+            json!({"data":[row("t3", message("u3", "userMessage", "third")),
+                row("t2", command), row("t2", message("a2", "agentMessage", "second reply")),
+                row("t2", message("u2", "userMessage", "second")),
+                row("t1", message("u1", "userMessage", "first"))],"nextCursor":"older"}),
         ];
         let full = json!({"id":ID,"turns":[{"id":"t1","status":"completed","items":[
             message("u1", "userMessage", "first")]}]});
@@ -2052,7 +2198,8 @@ mod context_tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let mut paged = true;
+            let mut reads = 0;
+            let mut declined = [-32601, -32601, -32600, -32602].into_iter();
             while let Some(Ok(Message::Text(text))) = ws.next().await {
                 let request: Value = serde_json::from_str(&text).unwrap();
                 let params = &request["params"];
@@ -2060,24 +2207,46 @@ mod context_tests {
                     "initialize" => json!({}),
                     "initialized" => continue,
                     "thread/read" if params["includeTurns"] == true => {
-                        assert!(!paged, "a paged thread is never loaded whole");
+                        assert!(reads >= 3, "a paged thread is never loaded whole");
                         json!({"thread":full})
                     }
                     "thread/read" => json!({"thread":{"id":ID}}),
-                    "thread/items/list" if paged => {
+                    "thread/items/list" if (1..3).contains(&reads) => {
+                        // One ongoing turn spans more than the automatic
+                        // read budget. A deliberate read may cross it.
+                        let page = params["cursor"].as_u64().unwrap_or_default();
+                        if page < 6 {
+                            let items = (0..100)
+                                .map(|i| {
+                                    let id = format!("c-{page}-{i}");
+                                    row("t3", json!({"id":id,"type":"reasoning"}))
+                                })
+                                .collect::<Vec<_>>();
+                            json!({"data":items,"nextCursor":page + 1})
+                        } else {
+                            json!({"data":[
+                                row("t3", message("u3", "userMessage", "third")),
+                                row("t3", message("b", "agentMessage", "same")),
+                                row("t3", message("b", "agentMessage", "same")),
+                                row("t3", message("a", "agentMessage", "same"))
+                            ]})
+                        }
+                    }
+                    "thread/items/list" if reads == 0 => {
                         assert_eq!(params["sortDirection"], "desc");
                         let second = params["cursor"] == "more";
                         pages[usize::from(second)].clone()
                     }
                     "thread/turns/list" => {
-                        paged = false;
+                        reads += 1;
                         json!({"data":[{"id":"t3","status":"inProgress"},{"id":"t2","status":"completed"}]})
                     }
                     _ => Value::Null,
                 };
                 let mut answer = json!({"id":request["id"]});
                 if reply.is_null() {
-                    answer["error"] = json!({"code":-32601,"message":"unknown method"});
+                    answer["error"] =
+                        json!({"code":declined.next().unwrap(),"message":"paging unavailable"});
                 } else {
                     answer["result"] = reply;
                 }
@@ -2094,21 +2263,31 @@ mod context_tests {
             last: Some(4),
             include_activity: true,
             recent: true,
+            text_tail: Some((4, 4)),
             ..Default::default()
         };
         let page = backend.read(&session, &query).await.unwrap();
         let texts = page.entries.iter().map(|e| e.text.as_str());
-        // The unfinished reply appears once it is complete.
+        // The unfinished reply appears once it is complete. The extra
+        // prompt comes from the same read as the four most recent records.
         assert_eq!(
             texts.collect::<Vec<_>>(),
-            ["second", "second reply", "third"]
+            ["first", "second", "second reply", "third"]
         );
-        assert_eq!(page.entries[2].turn_id.as_deref(), Some("t3"));
+        assert_eq!(page.entries[3].turn_id.as_deref(), Some("t3"));
         assert_eq!(page.activities.len(), 1);
         assert_eq!(page.activities[0].turn_id.as_deref(), Some("t2"));
+        let sparse = backend.read(&session, &query).await.unwrap();
+        assert!(sparse.earlier == Some(true) && sparse.entries.is_empty());
+        let earlier = backend.earlier(&session, "u3", 3).await.unwrap();
+        let ids = earlier.iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids, ["a", "b"]);
         let page = backend.read(&session, &query).await.unwrap();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].text, "first");
+        for _ in 0..3 {
+            assert!(backend.earlier(&session, "u1", 3).await.unwrap().is_empty());
+        }
         drop(backend);
         server.await.unwrap();
     }

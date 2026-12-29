@@ -10,6 +10,7 @@ pub(super) struct Selection {
     pub activities: Vec<agentctl_protocol::Activity>,
     pub end: usize,
     pub has_more: bool,
+    pub earlier: Option<bool>,
 }
 /// Page whole native records so text and tool details share an exclusive cursor.
 #[cfg(any(feature = "codex", feature = "opencode"))]
@@ -29,20 +30,43 @@ pub(super) fn select_records(
         }
     }
     let mut records: Vec<_> = records.into_iter().collect();
+    let mut prefix = Vec::new();
+    let mut earlier = None;
     if query.since.is_none()
         && let Some(last) = query.last
     {
-        records.drain(..records.len().saturating_sub(last));
+        let split = records.len().saturating_sub(last);
+        if query.recent
+            && last <= query.limit
+            && let Some((minimum, count)) = query.text_tail
+        {
+            // Both the tools and the text belong to this exact snapshot.
+            // Additional messages carry no additional activity.
+            let shown = records[split..]
+                .iter()
+                .filter(|(_, (e, _))| e.is_some())
+                .count();
+            let mut older = records.drain(..split).rev().filter_map(|(_, (e, _))| e);
+            if shown < minimum {
+                let extra = count.min(query.limit).saturating_sub(shown);
+                prefix.extend(older.by_ref().take(extra));
+                prefix.reverse();
+            }
+            earlier = Some(older.next().is_some());
+        } else {
+            records.drain(..split);
+        }
     }
     let has_more = records.len() > query.limit;
     // The next matching record's position also consumes intervening filtered rows.
     let end = records.get(query.limit).map_or(end, |(index, _)| *index);
     records.truncate(query.limit);
     let mut output = Selection {
-        entries: vec![],
+        entries: prefix,
         activities: vec![],
         end,
         has_more,
+        earlier,
     };
     for (_, (entry, activity)) in records {
         if let Some(entry) = entry {

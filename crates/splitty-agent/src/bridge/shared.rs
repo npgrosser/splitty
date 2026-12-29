@@ -72,24 +72,27 @@ pub(super) fn fill_in(frame: &mut Arc<Frame>, last: &Frame) {
 /// What of `writing` is new, if nothing else in the frame is. Each text comes
 /// with the number of bytes that it continues, or whole with 0.
 #[cfg(target_os = "linux")]
-pub(super) fn written(last: &Frame, frame: &Frame) -> Option<Vec<(usize, Writing)>> {
+pub(super) fn written(last: Arc<Frame>, frame: &Frame) -> Option<Vec<(usize, Writing)>> {
     if last.writing == frame.writing {
         return None;
     }
-    let mut before = last.clone();
-    before.writing.clone_from(&frame.writing);
+    // The bridge is usually the last owner of the previous frame. Reuse
+    // its history for comparison on each text update.
+    let mut before = Arc::unwrap_or_clone(last);
+    let previous = std::mem::replace(&mut before.writing, frame.writing.clone());
     if before != *frame {
         return None;
     }
     let news = frame.writing.iter().map(|new| {
-        let old = last.writing.iter().find(|old| old.id == new.id);
+        let old = previous.iter().find(|old| old.id == new.id);
         let more = old.and_then(|old| new.text.strip_prefix(&old.text));
         let text = more.unwrap_or(&new.text).to_owned();
         (
             new.text.len() - text.len(),
             Writing {
                 text,
-                ..new.clone()
+                id: new.id.clone(),
+                cut: new.cut,
             },
         )
     });

@@ -627,6 +627,22 @@ impl Backend for OpenCodeBackend {
         let messages = c.messages(&session.id).await?;
         read_history(&c.instance(), session, &messages, query)
     }
+    async fn earlier(&self, session: &Session, before: &str, limit: usize) -> Result<Vec<Entry>> {
+        // The service supplies the whole snapshot. Use it once, even if
+        // the anchor is thousands of messages from the beginning.
+        let c = self.connection().await?;
+        let messages = c.messages(&session.id).await?;
+        let at = stable_messages(&messages)
+            .iter()
+            .position(|message| message["id"] == before)
+            .ok_or_else(Error::cursor)?;
+        let query = ReadQuery {
+            last: Some(limit),
+            limit,
+            ..ReadQuery::default()
+        };
+        Ok(read_history(&c.instance(), session, &messages[..at], &query)?.entries)
+    }
     async fn is_queued(&self, session: &Session, backend_message_id: &str) -> Result<Option<bool>> {
         if session.backend != "opencode" || native_id(&session.id).is_err() {
             return Ok(None);
@@ -1257,6 +1273,7 @@ fn read_history(
         selected.has_more,
     );
     page.activities = selected.activities;
+    page.earlier = selected.earlier;
     if query.include_context {
         let label = crate::NativeContext::label;
         if let Some(msg) = messages.iter().rev().find(|m| m["type"] == "assistant") {

@@ -17,6 +17,27 @@ fn screen(engine: &mut Engine) -> Result<Vec<String>> {
 }
 
 #[test]
+fn repeated_screen_reads_share_only_the_current_grid() -> Result<()> {
+    let mut engine = Engine::new(32, 4)?;
+    engine.feed(b"first", false)?;
+    let first = engine.active_text()?;
+    assert!(Rc::ptr_eq(&first, &engine.active_text()?));
+    engine.feed(b"\x1b[H\x1b[?25l", false)?;
+    let moved = engine.active_text()?;
+    assert_eq!(moved.rows, first.rows);
+    assert_ne!(moved.cursor, first.cursor);
+    assert!(!moved.cursor_visible);
+    engine.feed(b"other", true)?;
+    assert_eq!(engine.active_text()?.rows[0], "other");
+    engine.resize(32, 6, 8, 16)?;
+    assert_eq!(engine.active_text()?.rows.len(), 6);
+    engine.reset()?;
+    assert!(engine.active_text()?.rows[0].is_empty());
+    assert_eq!(first.rows[0], "first");
+    Ok(())
+}
+
+#[test]
 fn split_utf8_replay_replies_and_reset_are_isolated() -> Result<()> {
     let mut engine = Engine::new(20, 3)?;
     engine.feed(&[0xc3], true)?;
@@ -1004,23 +1025,26 @@ fn a_released_frame_stays_released_until_the_mode_is_set_again() -> Result<()> {
     screen(&mut engine)?;
     engine.feed(b"\x1b[?2026hone", false)?;
     assert_eq!(screen(&mut engine)?[0], "");
-    engine.release_frame();
+    engine.expire_update();
+    assert_eq!(engine.pending_update(), None);
     assert_eq!(screen(&mut engine)?[0], "one");
     engine.feed(b" two", false)?;
     assert!(!engine.frame_held());
     assert_eq!(screen(&mut engine)?[0], "one two");
     // The next update is held again, and known as another one.
     engine.feed(b"\x1b[?2026l\x1b[?2026h three", false)?;
-    let first = engine.held_frame();
+    let first = engine.pending_update();
     assert!(first.is_some());
     assert_eq!(screen(&mut engine)?[0], "one two");
     engine.feed(b" four", false)?;
-    assert_eq!(engine.held_frame(), first);
+    assert_eq!(engine.pending_update(), first);
     engine.feed(b"\x1b[?2026l\x1b[?2026h five", false)?;
-    assert!(engine.held_frame().is_some_and(|next| Some(next) != first));
+    assert!(engine
+        .pending_update()
+        .is_some_and(|next| Some(next) != first));
     assert_eq!(screen(&mut engine)?[0], "one two three four");
     engine.feed(b"\x1b[?2026l", false)?;
-    assert_eq!(engine.held_frame(), None);
+    assert_eq!(engine.pending_update(), None);
     Ok(())
 }
 
@@ -1103,6 +1127,7 @@ fn local_changes_release_a_held_frame() -> Result<()> {
     assert_eq!(engine.scrollback()?.total, 5);
     engine.scroll(1)?;
     assert!(!engine.frame_held());
+    assert!(engine.pending_update().is_some());
     assert_eq!(screen(&mut engine)?, ["2", "3", "4"]);
     assert_eq!(engine.shown_scrollback()?.map(|shown| shown.total), Some(5));
     engine.scroll_bottom()?;
@@ -1148,11 +1173,16 @@ fn the_active_screen_keeps_row_positions_whatever_the_view_shows() -> Result<()>
             .to_vec(),
         cursor: (3, 4),
         cursor_visible: true,
+        cursor_faint: false,
     };
     assert_eq!(engine.screen()?, expected);
     engine.scroll(-4)?;
     assert_eq!(engine.screen()?, expected);
     assert!(engine.selection_text()?.is_none());
+    engine.feed(b"\x1b[5;1H", false)?;
+    assert!(engine.active_text()?.cursor_faint);
+    engine.feed(b"\x1b[22mabc\x1b[5;1H", false)?;
+    assert!(!engine.active_text()?.cursor_faint);
     engine.feed(b"\x1b[?25l\x1b[2J\x1b[H", false)?;
     let cleared = engine.screen()?;
     assert!(cleared.rows.len() == 5 && cleared.rows.iter().all(String::is_empty));

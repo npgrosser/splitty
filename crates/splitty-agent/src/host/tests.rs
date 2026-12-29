@@ -1027,6 +1027,57 @@ async fn a_history_ends_where_the_session_left_its_origin() {
     write(B, &[from(A), boundary(5105), said(B, 9000)]);
     assert_eq!(read(B).await, ("m1000 m5100 m5101 m9000".into(), 0));
 
+    // The start of the displayed page is already in the new transcript.
+    // Walking back past it must not admit later work of the origin,
+    // present retained messages twice or stop at a second compaction.
+    let before = async |id: &str, first: &str, limit| {
+        let session = session("claude", id);
+        let page = backend.earlier(&session, first, limit).await.unwrap();
+        assert!(page.iter().all(|e| e.session == session.address));
+        page.into_iter().map(|e| e.id).collect::<Vec<_>>().join(" ")
+    };
+    let mut rows = vec![from(A), boundary(5105), said(A, 5100), said(A, 5101)];
+    rows.extend((0..180).map(|i| said(B, 9000 + i)));
+    write(B, &rows);
+    write(C, &[from(B), boundary(9500), said(C, 10000)]);
+    assert_eq!(before(C, "m10000", 2).await, "m9178 m9179");
+    assert_eq!(before(C, "m9001", 6).await, "m1000 m5100 m5101 m9000");
+    assert_eq!(before(C, "m5101", 6).await, "m1000 m5100");
+    assert_eq!(before(B, "m5100", 6).await, "m1000");
+    assert_eq!(before(B, "m1000", 6).await, "");
+    let s = session("claude", C);
+    assert!(backend.earlier(&s, "m70000", 6).await.is_err());
+    // Not all retained records are adjacent. The origin fills a gap
+    // even if the new transcript already contains a whole page of text.
+    write(
+        B,
+        &[
+            from(A),
+            boundary(5105),
+            said(A, 1000),
+            said(A, 5101),
+            said(B, 9000),
+        ],
+    );
+    assert_eq!(before(B, "m9000", 2).await, "m5100 m5101");
+    // Equal timestamps do not erase the order of the records. The row
+    // following the anchor in both files belongs to the page already shown.
+    let mut later = said(A, 5101);
+    later["uuid"] = json!("later");
+    origin.insert(3, later.clone());
+    write(A, &origin);
+    write(B, &[from(A), boundary(5105), said(A, 5101), later]);
+    assert_eq!(before(B, "m5101", 1).await, "m5100");
+    origin.remove(3);
+    write(A, &origin);
+    // A row can span several chunks of the reverse reader.
+    let mut large = said(B, 8000);
+    large["message"]["content"] = json!("é".repeat(155_000));
+    write(B, &[from(A), boundary(5105), large, said(B, 9000)]);
+    assert_eq!(before(B, "m9000", 3).await, "m5100 m5101 m8000");
+    assert_eq!(read(B).await.0, "m1000 m5100 m5101 m8000 m9000");
+    write(B, &[from(A), boundary(5105), said(B, 9000)]);
+
     // Moved, without a message of its own.
     job(
         C,
@@ -1579,6 +1630,33 @@ async fn agy_presence_before_history_follows_first_and_later_entries_without_sen
             let earlier = cfg!(target_os = "linux").then_some(Age::Earlier);
             assert_eq!(frame.age, earlier);
         }
+        for i in 2..PAGE + 2 {
+            let entry = json!({"step_index": i, "type":"PLANNER_RESPONSE",
+                "source":"MODEL", "status":"DONE", "content":"Continued",
+                "created_at":"2026-01-01T00:00:00Z"});
+            writeln!(file, "{entry}").unwrap();
+        }
+        rx.wait_for(|f| f.earlier && f.entries.len() == PAGE && f.entries[0].text == "Continued")
+            .await
+            .unwrap();
+        let before = rx.borrow().entries[0].id.clone();
+        let (answer, page) = oneshot::channel();
+        tx.send(Request::Earlier(
+            Address::new("agy", id).unwrap(),
+            before,
+            answer,
+        ))
+        .await
+        .unwrap();
+        let page = page.await.unwrap().unwrap();
+        assert!(!page.more);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
         // A history that could not be read is not an empty one, nor is it
         // before the next attempt.
         writeln!(file, "{{}}").unwrap();

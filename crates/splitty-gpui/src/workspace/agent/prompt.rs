@@ -23,6 +23,8 @@ pub(super) struct Prompt {
     /// The cursor is at the start, in front of this text. That is a hint or a
     /// draft, and looks the same.
     behind: String,
+    /// A faint suggestion still needs the cursor check and a fresh echo.
+    faint: bool,
     /// Characters before the cursor while it is in the first row.
     before: Option<usize>,
 }
@@ -50,6 +52,18 @@ impl Prompt {
     /// The cursor is in front of a hint or a draft.
     pub fn is_open(&self) -> bool {
         !self.behind.is_empty()
+    }
+
+    /// A delayed move to the end of a draft can look like the first
+    /// echo. In particular any folded paste can look like another one.
+    pub fn could_echo(&self, first: &Typed) -> bool {
+        if self.faint && !self.more && first.images == 0 && self.behind == first.text {
+            return false;
+        }
+        self.is_open()
+            && (self.more
+                || self.behind.lines().count() >= TALL
+                || holds(&Self::new(self.shell, self.behind.clone()), first))
     }
 
     fn more(mut self, more: bool) -> Self {
@@ -125,6 +139,40 @@ pub(super) enum Offer {
 /// conversation, which can quote the same words.
 pub(super) fn offer(screen: &Screen) -> Option<Offer> {
     find("claude", screen)?;
+    offer_above_line(screen)
+}
+
+/// Codex can leave the ordinary editor active while it has a question.
+/// Check the complete footer immediately above the recognized prompt.
+pub(super) fn queued_questions(screen: &Screen) -> Option<u16> {
+    let rows = screen.rows.get(..=usize::from(screen.cursor.1))?;
+    let line = rows.iter().rposition(|r| r.starts_with('›'))?;
+    let mut above = rows[..line]
+        .iter()
+        .rev()
+        .map(|r| r.trim_matches(|c: char| c.is_whitespace() || sparkle(c)))
+        .skip_while(|r| r.is_empty());
+    let key = above.next()?;
+    if ![
+        "shift+← to answer",
+        "shift+left to answer",
+        "shift← to answer",
+    ]
+    .iter()
+    .any(|label| key.eq_ignore_ascii_case(label))
+    {
+        return None;
+    }
+    let (n, kind) = above.next()?.strip_prefix('?')?.trim().split_once(' ')?;
+    let n: u16 = n.parse().ok()?;
+    if n == 0 || kind != if n == 1 { "question" } else { "questions" } {
+        return None;
+    }
+    let title = above.next()?.strip_prefix(['•', '●', '·'])?.trim();
+    (title == "Queued follow-up inputs").then_some(n)
+}
+
+pub(super) fn offer_above_line(screen: &Screen) -> Option<Offer> {
     let (col, line) = (screen.cursor.0, usize::from(screen.cursor.1));
     let above = screen.rows.get(..line)?;
     let offers = |row: &String| {
@@ -162,23 +210,32 @@ pub(super) struct Setup {
     pub hinted: bool,
 }
 
-pub(super) fn setup(screen: &Screen) -> Option<Setup> {
+#[cfg(test)]
+fn setup(screen: &Screen) -> Option<Setup> {
+    find("claude", screen)?;
+    setup_above_line(screen)
+}
+
+pub(super) fn setup_above_line(screen: &Screen) -> Option<Setup> {
     const NAME: &str = "Claude Code v";
     /// Cells that the picture beside the name takes. Text of a conversation
     /// is indented, so a quoted start screen has its name further to the right.
     const PICTURE: usize = 11;
-    find("claude", screen)?;
-    let split = |row: &str| -> (String, String) {
-        let mut chars = row.chars();
-        (chars.by_ref().take(PICTURE).collect(), chars.collect())
+    let split = |row: &str| {
+        let at = row.char_indices().nth(PICTURE).map(|(i, _)| i);
+        at.unwrap_or(row.len())
     };
     let is_picture = |text: &str| text.chars().all(|c| c == ' ' || is_block(c));
     // Further up can be the screen of one that has ended.
     let row = screen.rows.windows(2).rev().find_map(|rows| {
-        let ((picture, name), (more, row)) = (split(&rows[0]), split(&rows[1]));
+        if !rows[0].contains(NAME) {
+            return None;
+        }
+        let (picture, name) = rows[0].split_at(split(&rows[0]));
+        let (more, row) = rows[1].split_at(split(&rows[1]));
         let is_start = name.starts_with(NAME)
-            && is_picture(&picture)
-            && is_picture(&more)
+            && is_picture(picture)
+            && is_picture(more)
             && more.contains(is_block);
         is_start.then_some(row)
     })?;
@@ -220,13 +277,68 @@ fn is_block(c: char) -> bool {
 }
 
 pub(super) fn find(cli: &str, screen: &Screen) -> Option<Prompt> {
-    match cli {
-        "claude" => boxed(screen, '❯').filter(|line| !is_subagents(line, screen)),
+    let mut prompt = match cli {
+        "claude" => boxed(screen, '❯')
+            .or_else(|| claude_without_rules(screen))
+            .filter(|line| !is_subagents(line, screen)),
         "agy" => boxed(screen, '>'),
         "codex" => indented(screen, '›'),
         "opencode" => barred(screen),
         _ => None,
+    }?;
+    prompt.faint = prompt.is_open() && screen.cursor_faint;
+    Some(prompt)
+}
+
+/// Some redraws leave both rules blank. Accept only the main single-line
+/// editor with Claude's hidden cursor, its own marker and the mode footer
+/// immediately below it. A bare chevron could be the shell or a picker.
+fn claude_without_rules(screen: &Screen) -> Option<Prompt> {
+    let (col, row) = (usize::from(screen.cursor.0), usize::from(screen.cursor.1));
+    let rows = &screen.rows;
+    if screen.cursor_visible
+        || col < 2
+        || !rows.get(row.checked_sub(1)?)?.trim().is_empty()
+        || !rows.get(row + 1)?.trim().is_empty()
+    {
+        return None;
     }
+    let rest = rows[row].strip_prefix('❯')?;
+    let text = if rest.is_empty() {
+        ""
+    } else {
+        rest.strip_prefix('\u{a0}')?
+    };
+    let footer = rows.get(row + 2..)?;
+    let end = footer.iter().rposition(|r| !r.trim().is_empty())?;
+    if end > 4
+        || !footer[end].contains("(shift+tab to cycle)")
+        || footer[..=end]
+            .iter()
+            .any(|row| row.contains("◯ main") || row.trim_start().starts_with('❯'))
+    {
+        return None;
+    }
+    let first = footer[0].trim_start();
+    let model = first.strip_prefix('[').and_then(|s| s.split_once(']'));
+    let status = model.is_some_and(|(model, _)| {
+        matches!(
+            model.split_whitespace().next(),
+            Some("Opus" | "Sonnet" | "Haiku")
+        )
+    });
+    if !(status || end == 0 && first.starts_with("⏵⏵ ")) {
+        return None;
+    }
+    if col == 2 {
+        return Some(Prompt::start(false, [text]));
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let mut prompt = Prompt::new(false, text.to_owned());
+    prompt.before = Some(col - 2);
+    Some(prompt)
 }
 
 /// The view of a subagent has the same line, for messages to that one. The list
@@ -622,6 +734,7 @@ mod tests {
             rows: rows.iter().map(|r| (*r).to_owned()).collect(),
             cursor,
             cursor_visible,
+            cursor_faint: false,
         }
     }
 
@@ -995,6 +1108,44 @@ mod tests {
     }
 
     #[test]
+    fn claude_can_leave_the_rules_blank_around_its_line() {
+        let line = "❯\u{a0}continue";
+        let mode = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+        let rows = [
+            "  Done",
+            "",
+            line,
+            "",
+            "  [Opus 5] | task",
+            "  1",
+            "  (shift+tab to cycle)",
+        ];
+        let idle = screen(&rows, (2, 2), false);
+        assert!(find("claude", &idle).unwrap().is_open());
+        assert_eq!(
+            draft("claude", &screen(&rows, (10, 2), false)).as_deref(),
+            Some("continue")
+        );
+        assert_eq!(
+            draft("claude", &screen(&["", "❯", "", mode], (2, 1), false)).as_deref(),
+            Some("")
+        );
+        for invalid in [
+            screen(&rows, (2, 2), true),
+            screen(&rows, (1, 2), false),
+            screen(&rows, (2, 4), false),
+            screen(&["", line, ""], (2, 1), false),
+            screen(&["", "❯ 1. Yes", "", mode], (2, 1), false),
+            screen(&["", line, "", mode, "  ◯ main"], (2, 1), false),
+            screen(&["", "❯\u{a0}Message @worker…", "", mode], (2, 1), false),
+            screen(&["", line, "  2. No", mode], (2, 1), false),
+            screen(&["", line, "", "  press enter to confirm"], (2, 1), false),
+        ] {
+            assert!(find("claude", &invalid).is_none());
+        }
+    }
+
+    #[test]
     fn dialogs_pickers_and_shells_take_no_message() {
         let picker = screen(
             &[
@@ -1042,6 +1193,43 @@ mod tests {
             false,
         );
         assert_eq!(draft("codex", &codex), None);
+    }
+
+    #[test]
+    fn a_queued_question_needs_the_codex_offer_next_to_the_prompt() {
+        let rows = [
+            "• Queued follow-up inputs",
+            "  ? 1 question",
+            "    shift+← to answer",
+            "",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  ready",
+        ];
+        let count = |rows: &[&str]| super::queued_questions(&screen(rows, (2, 5), true));
+        assert_eq!(count(&rows), Some(1));
+        assert_eq!(
+            draft("codex", &screen(&rows, (2, 5), true)).as_deref(),
+            Some("")
+        );
+        let mut more = rows;
+        more[1] = "  ? 3 questions";
+        assert_eq!(count(&more), Some(3));
+        more[4] = "  ⠄      ⠂";
+        assert_eq!(count(&more), Some(3));
+        for (i, label) in [
+            (0, "an example"),
+            (1, "? 0 questions"),
+            (1, "? 1 command"),
+            (2, "enter to accept"),
+            (3, "more output"),
+            (5, "! command"),
+        ] {
+            let mut other = rows;
+            other[i] = label;
+            assert_eq!(count(&other), None);
+        }
     }
 
     #[test]
@@ -1183,6 +1371,13 @@ mod tests {
 
     #[test]
     fn an_echo_is_recognized_wrapped_folded_and_scrolled() {
+        let open = |behind| Prompt::start(false, [behind]);
+        assert!(open("go").could_echo(&text("go")));
+        assert!(!open("Ask anything").could_echo(&text("go")));
+        assert!(open("[Pasted text #1 +4 lines]").could_echo(&Typed {
+            pasted: true,
+            ..text("another paste")
+        }));
         let line = |draft: &str| Prompt::new(false, draft.into());
         let whole = |draft: &str, typed: &str| holds(&line(draft), &text(typed));
         let end = |draft: &str, typed: &str| holds(&line(draft).cut(true), &text(typed));

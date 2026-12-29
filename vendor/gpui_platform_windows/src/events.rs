@@ -33,6 +33,60 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_DISPLAYS_CHANGED 
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+/// GPUI refreshes the whole scene on a moved callback. While Windows
+/// moves a window on one display the compositor already moves that scene.
+/// The origin itself, native views and resize events stay up to date.
+#[derive(Default)]
+pub(crate) struct WindowMoves {
+    /// Outside a move loop, or inside it with a final callback due or not.
+    pending: Cell<Option<bool>>,
+}
+
+impl WindowMoves {
+    fn begin(&self) {
+        self.pending.set(Some(false));
+    }
+
+    fn report_now(&self, changed_display: bool) -> bool {
+        if self.pending.get().is_none() {
+            return true;
+        }
+        self.pending.set(Some(!changed_display));
+        changed_display
+    }
+
+    fn end(&self) -> bool {
+        self.pending.take() == Some(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowMoves;
+
+    #[test]
+    fn a_move_reports_the_last_position_and_each_change_of_display() {
+        let moves = WindowMoves::default();
+        assert!(moves.report_now(false));
+        moves.begin();
+        assert!(!moves.end());
+        moves.begin();
+        for _ in 0..120 {
+            assert!(!moves.report_now(false));
+        }
+        assert!(moves.end());
+        assert!(moves.report_now(false));
+        moves.begin();
+        assert!(!moves.report_now(false));
+        assert!(moves.report_now(true));
+        assert!(!moves.end());
+        moves.begin();
+        assert!(moves.report_now(true));
+        assert!(!moves.report_now(false));
+        assert!(moves.end());
+    }
+}
+
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
 /// because the coordination is inherently cross-window: while window A is
@@ -103,8 +157,19 @@ impl WindowsWindowInner {
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
-            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
-            WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
+            WM_ENTERSIZEMOVE => {
+                self.state.moves.begin();
+                self.handle_size_move_loop(handle)
+            }
+            WM_EXITSIZEMOVE => {
+                let result = self.handle_size_move_loop_exit(handle);
+                if self.state.moves.end() {
+                    self.report_move();
+                }
+                result
+            }
+            WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
+            WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
             WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
@@ -184,6 +249,7 @@ impl WindowsWindowInner {
             self.state.scale_factor.get(),
         );
         self.state.origin.set(origin);
+        let previous_display = self.state.display.get().handle;
         let size = self.state.logical_size.get();
         let center_x = origin.x.as_f32() + size.width.as_f32() / 2.;
         let center_y = origin.y.as_f32() + size.height.as_f32() / 2.;
@@ -204,11 +270,18 @@ impl WindowsWindowInner {
                 )?);
             }
         }
+        let changed_display = previous_display != self.state.display.get().handle;
+        if self.state.moves.report_now(changed_display) {
+            self.report_move();
+        }
+        Some(0)
+    }
+
+    fn report_move(&self) {
         if let Some(mut callback) = self.state.callbacks.moved.take() {
             callback();
             self.state.callbacks.moved.set(Some(callback));
         }
-        Some(0)
     }
 
     fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {

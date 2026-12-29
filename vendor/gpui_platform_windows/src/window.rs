@@ -47,6 +47,7 @@ impl std::ops::Deref for WindowsWindow {
 
 pub struct WindowsWindowState {
     pub origin: Cell<Point<Pixels>>,
+    pub(crate) moves: WindowMoves,
     pub logical_size: Cell<Size<Pixels>>,
     pub min_size: Option<Size<Pixels>>,
     pub fullscreen_restore_bounds: Cell<Bounds<Pixels>>,
@@ -165,6 +166,7 @@ impl WindowsWindowState {
 
         Ok(Self {
             origin: Cell::new(origin),
+            moves: WindowMoves::default(),
             logical_size: Cell::new(logical_size),
             fullscreen_restore_bounds: Cell::new(fullscreen_restore_bounds),
             border_offset,

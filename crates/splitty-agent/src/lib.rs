@@ -246,6 +246,10 @@ pub struct Frame {
     /// Absent for hosts that do not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_read: Option<bool>,
+    /// There can be messages before this page. Only then may a desktop
+    /// request an earlier page on this connection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
     /// The CLI in the terminal. Absent for hosts that do not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<Identity>,
@@ -465,6 +469,32 @@ impl ModelCatalog {
     }
 }
 
+/// Check the encoded size of a page, command or event without allocating
+/// another copy. The producer and the transport each set their own limit.
+struct Remaining(usize);
+
+impl std::io::Write for Remaining {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Recorded messages before an anchor, oldest first. Read independently of
+/// the live frame so they cannot affect delivery or the observed session.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Earlier {
+    pub entries: Vec<Entry>,
+    pub more: bool,
+}
+
 pub enum Request {
     SetModel(
         Target,
@@ -481,6 +511,9 @@ pub enum Request {
     /// A shell of the current frame. Only for hosts that announce
     /// `Frame::shell_output`.
     Shell(String, oneshot::Sender<Option<ShellOutput>>),
+    /// Displayed conversation and exclusive first record. An empty ID
+    /// requests the latest text when the entire page is tools.
+    Earlier(Address, String, oneshot::Sender<Option<Earlier>>),
     /// The user sees the limits, or wants new ones (true). The host decides
     /// whether it queries. Only for hosts that announce `Frame::limits`.
     Limits(bool),

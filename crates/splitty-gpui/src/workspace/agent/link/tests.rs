@@ -1076,7 +1076,14 @@ fn a_message_that_a_busy_terminal_gets_twice_does_not_go_out() {
             let mut late = lab.typed();
             if draft {
                 assert_eq!(late, [b"\x05"]);
-                pass(window, 100);
+                // The old draft itself could pass for an echo. Never
+                // append a second copy while the cursor has not moved.
+                pass(window, 1_500);
+                assert!(lab.typed().is_empty());
+                assert_eq!(lab.cli.draft, text);
+                assert_eq!(words(window, &chat).0, text);
+                assert!(lab.cli.sent.is_empty());
+                return;
             } else {
                 assert_eq!(late, [text.as_bytes()]);
                 lab.lose(window, &view);
@@ -1191,13 +1198,15 @@ fn a_message_that_the_terminal_suggests_goes_out_after_a_loss() {
         assert_eq!(lab.typed(), [b"fix it"]);
         lab.lose(window, &view);
         lab.comes_back(window, &view);
-        lab.cli.draft = "fix it".into();
+        // A suggestion has the same letters as a draft, rendered faint.
+        lab.cli.draft = "\x1b[2mfix it\x1b[22m".into();
         lab.cli.home = true;
         lab.cli.paint(window, &terminal);
         lab.answers(window, |_| {});
         // No key moves the cursor behind a hint.
         pass(window, 1200);
         assert_eq!(lab.typed(), [&b"\x05"[..], b"fix it"]);
+        lab.cli.draft = "fix it".into();
         lab.cli.home = false;
         lab.cli.paint(window, &terminal);
         lab.run(window, &view);

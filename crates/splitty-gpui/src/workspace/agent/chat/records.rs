@@ -58,6 +58,9 @@ fn output(parts: &[Option<&str>]) -> Record<'static> {
 }
 
 pub(super) fn record(entry: &Entry) -> Record<'_> {
+    if let Some(envelope) = &entry.envelope {
+        return Record::From(&envelope.from, &entry.text);
+    }
     let text = entry.text.trim();
     if entry.session.backend() != "claude" || !entry.is_user_input() || !text.starts_with('<') {
         return Record::Message;
@@ -162,6 +165,12 @@ mod tests {
 
     #[test]
     fn messages_stay_what_their_author_wrote() {
+        for backend in ["claude", "codex", "agy", "opencode"] {
+            let text = "<local-command-caveat>example</local-command-caveat>";
+            let mut relayed = entry(backend, AuthorKind::Peer, text);
+            relayed.envelope = Some(agentctl_protocol::Envelope::new("msg", "sender"));
+            assert_eq!(record(&relayed), Record::From("sender", text));
+        }
         for text in [
             "hello",
             "<b>bold</b>",

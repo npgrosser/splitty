@@ -34,16 +34,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   mouse wheel. Adding the fractions up to a whole line would tell them apart.
 
 - **A message can go out twice in one over a slow connection** (2026-12-23,
-  `agent-chat-follows-terminal`; rarer since 2026-12-25, `calm-remote-reconnect`). The CLI's line holds an
-  unsent text that equals the message, the cursor stands in front of it, and the terminal answers later than
-  120 ms. The chat then takes the old text for its own, and `go` becomes `gogo`. Now the line has to stay the
-  same for 300 ms before Enter where the text behind the cursor can be the message (`settles` in
-  `crates/splitty-gpui/src/workspace/agent/typing.rs`). So the terminal has to stall twice, for more than
-  120 ms before the first echo and for more than 300 ms before the second. A text of a lost connection that
-  arrives just before the one of the second attempt does the same. Without a loss, two other drafts with the
-  cursor in front of them can go along: one above a message whose first 128 bytes have more rows than the line
-  shows, and a folded paste, whose mark counts as the echo of any pasted message. A hint of the CLI could be
-  told from a draft by its dim color, which `Screen` does not carry.
+  `agent-chat-follows-terminal`, reduced by `calm-remote-reconnect` and `smooth-agent-chat` on 2026-12-29).
+  A late cursor move in front of an identical draft passed for the first echo, turning `go` into `gogo`.
+  The desktop now waits before writing if the old draft can supply the first echo, including a folded paste.
+  `a_slow_cursor_does_not_confirm_a_second_copy_of_the_draft` exercises two delays on one connection.
+  Across a connection loss, old input can still arrive after the check of an empty line. Hold back the bytes
+  of the first attempt until just after the second one begins and check what reaches the PTY. See also
+  “What was typed over a lost connection can still arrive” below.
 - **A window that loses its stream to the service of its own machine ends that service** (2026-12-24,
   `calm-remote-reconnect`, read in the code). The stream can end while the service is alive, for example over a
   full queue or a frame that cannot be read. `crates/splitty-client-core/src/native_workspace.rs` then stops with
@@ -53,12 +50,19 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 - **Fixed (2026-12-26, `restart-after-service-loss`): a window offered no way on after the end of the service of
   its own machine.** It now says so over its content and starts the application again after a click. What ran in
   terminals that were not kept is gone, which `workspace-restore` is about.
-- **A second Enter can meet what a command has opened** (2026-12-25, `calm-remote-reconnect`, with a simulated
-  CLI). After a command such as `/model` the chat presses Enter up to three times, 900 ms apart, while the line
-  still shows the command, since a completion menu can take the first one (`enter` in
-  `crates/splitty-gpui/src/workspace/agent/typing.rs`). A CLI that needs longer than that gets the second one in
-  its picker, where it chooses the first entry. Press again only while a completion menu is in sight. Check with
-  a CLI that is stopped for a second after the first Enter.
+- **Resolved in `smooth-agent-chat` on 2026-12-29. A second Enter could accept a choice in a slow picker.** The
+  desktop sends one Enter for commands too. The view test
+  `a_command_does_not_send_another_enter_to_a_slow_terminal` holds the CLI after it receives the first one.
+- **Deep reads can reach the history limit** (2026-12-29, `smooth-agent-chat`). Codex and Claude
+  read from the end to find a page. An anchor more than 30,000 Codex items back or a read taking
+  over 20 seconds can leave older text out of reach. Measure repeated requests near that boundary
+  against a long turn and a compacted transcript. Check any reusable cursor against changes of file,
+  session, retained records and service connection.
+- **Unframed Claude editors with custom status lines can still need manual recovery** (2026-12-29,
+  `smooth-agent-chat`). A redraw with blank rules, a custom model label and no recognizable mode footer
+  can leave the line unrecognized. Reading and drafting remain available. Record a clean terminal trace
+  with that setup and compare it with a picker and a shell before widening the fallback in
+  `workspace/agent/prompt.rs`.
 - **What was typed over a lost connection can still arrive** (2026-12-25, `calm-remote-reconnect`, read in
   the code). When the network is back, the system can deliver what an `ssh` that has ended had not sent yet,
   after the next connection is there. The service takes it as any input. In a chat it leaves a text in the
@@ -222,10 +226,9 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   (OpenSpec change `host-pages-without-question` there, with its design and three reviews). Its last review
   failed: after "Stop" the same page could open its forward again by itself. It also conflicts with
   `open-any-page` by now (`viewer/page.rs`, `ports.rs`, `settings.rs`). Begin with a simpler version.
-- **Open (2026-12-27). An `agentctl` message can look like a record of Claude Code.** `record` in
-  `crates/splitty-gpui/src/workspace/agent/chat/records.rs` looks at the author, not at the envelope. A message
-  sent with `agentctl` whose text begins with `<local-command-caveat>` is not shown, and each such message is
-  named "Peer" although its envelope names a sender. Look at `entry.envelope` first.
+- **Resolved in `smooth-agent-chat` on 2026-12-29. An `agentctl` message could look like a record of Claude Code.**
+  `workspace/agent/chat/records.rs` checks the envelope before interpreting the text, preserves the sender
+  and excludes peer messages from delivery confirmation.
 - **Open (2026-12-27). Tests with ports of their own fail now and then on a loaded machine.** `free_port` in the
   tests of `splitty-server` names a port that something else can take before the test uses it, for example
   `a_failed_forward_is_answered_with_its_code_and_hint`. Keep the port bound until its use where possible.
@@ -518,17 +521,12 @@ Hardening candidates, not open holes.
 - **Resolved in `find-in-pane` on 2026-12-28. Chat search missed answers in progress** (found during
   `stream-agent-text` on 2026-12-25). Search includes visible writing alongside recorded messages.
   The view test `find_sees_words_before_and_after_the_record` checks both phases.
-- **An answer that is still written loses its place when the chat changes its width** (found on 2026-12-28 in the
-  review of `open-files-from-chat`, seen in a view test; v0.7.15 does the same). Whoever reads further up in the
-  history keeps the passage, but `history` in `crates/splitty-gpui/src/workspace/agent/chat.rs` draws
-  `Frame::writing` without a row of its own, so `chat/reading.rs` cannot find it again. Give it a row, and check
-  that a drag still leaves out only what is far from sight.
-- **Text of a Codex answer can miss its first step** (found on 2026-12-25 in the review of
-  `stream-agent-text`, with a stand-in for the service). `WsClient::exchange` in
-  `vendor/agentctl/crates/libagentctl/src/backends/codex.rs` drops notifications that arrive before the answer
-  to `thread/resume`. A missed `item/started` makes the chat show "…" before the answer until it is recorded.
-  No trial with 0.179.0 showed this. Keep such notifications for the reader, and check with a
-  service that sends them early.
+- **Resolved in `smooth-agent-chat` on 2026-12-29. A growing answer could lose the passage in sight when the chat
+  changed width.** Live text has a measured row too. The view test
+  `a_passage_in_a_live_answer_stays_in_view_across_a_resize` follows a passage through growth and resizing.
+- **Resolved in `smooth-agent-chat` on 2026-12-29. A Codex answer could miss its first step.** The adapter keeps
+  early text events until the response to `thread/resume` confirms the thread. A test service sends events
+  before the response, including one for another thread.
 - **An update of growing text names what it continues by its length only** (found on 2026-12-25 in the review of
   `stream-agent-text`). If the replacement of a text by another one of the same length were lost, the next piece
   would continue the wrong text. The pipes deliver in order and end on a loss, so this is not known to happen.
@@ -899,6 +897,9 @@ that area touches them.
   (`tunnel/exposure/registry.rs`) looks up the process that it has just started, and one that has ended
   by then counts as not found. So a shared port whose `ssh` fails at once can say that `ssh` could not be
   started, without the reason that `ssh` gave. Read its output in that case as well.
+  Seen again on 2026-12-29 during `smooth-agent-chat`, including two of three isolated checks.
+  Exercise a child that exits between spawn and identity publication and verify that the reservation
+  still lasts until an observed exit.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`
@@ -1017,6 +1018,9 @@ that area touches them.
 - Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
   `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
   66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,
-  and the snapshot waits for three of the values only. Print both versions of the file when it happens again.
+  and the snapshot waits for three of the values only. Seen again on 2026-12-29 during `smooth-agent-chat`.
+  The two snapshots differed only in one screen revision, which advanced from 3 to 5. All other fields
+  were equal. Compare revision changes from the daemon's shell observations with the sampling points
+  before and after the embedded helpers.
   `remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions` failed at `status.success()` with
   and without the change, as noted above.

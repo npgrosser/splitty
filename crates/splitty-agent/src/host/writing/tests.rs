@@ -33,7 +33,7 @@ fn message(id: &str, pieces: &[(u64, &str)]) -> Message {
 
 /// The text on display, with a mark where the beginning is missing.
 fn shown(message: &Message, entries: &[Entry]) -> String {
-    let writing = message.unrecorded(entries);
+    let writing = unrecorded(slice::from_ref(message), entries, &mut VecDeque::new()).pop();
     let mark = |w: Writing| format!("{}{}", if w.cut { "…" } else { "" }, w.text);
     writing.map(mark).unwrap_or_default()
 }
@@ -117,6 +117,24 @@ fn the_record_takes_the_place_of_the_text() {
     assert_eq!(shown(&late, &[]), "…Two.Three.\nFour.");
     assert_eq!(shown(&late, &records[..1]), "Three.\nFour.");
     assert_eq!(shown(&late, &records), "");
+
+    // The record can leave the page in the same turn. Only a final,
+    // uninterrupted set of hooks is evidence that no block can follow.
+    let mut retired = VecDeque::new();
+    let mut visible = |m: &Message, page: &[Entry]| {
+        !unrecorded(slice::from_ref(m), page, &mut retired).is_empty()
+    };
+    assert!(!visible(&blocks, &records));
+    assert!(visible(&blocks, &[]));
+    let mut complete = blocks;
+    complete.ended = true;
+    assert!(!visible(&complete, &records));
+    assert!(!visible(&complete, &[]));
+    let mut gap = message("gap", &[(0, "One."), (2, "Three.")]);
+    gap.ended = true;
+    assert!(!visible(&gap, &records));
+    gap.piece(1, "Two.".into());
+    assert!(visible(&gap, &[]));
 }
 
 #[test]
@@ -140,7 +158,7 @@ fn a_text_without_a_record_leaves_with_the_next_turn_or_message() {
     // As soon as the history has a part of the next message, too.
     let both = [broken.clone(), message("b", &[(0, "Fresh\n"), (1, "air")])];
     let texts = |entries: &[Entry]| {
-        let writing = unrecorded(&both, entries).into_iter();
+        let writing = unrecorded(&both, entries, &mut VecDeque::new()).into_iter();
         writing.map(|writing| writing.text).collect::<Vec<_>>()
     };
     assert_eq!(texts(&history), ["Partial reply", "Fresh\nair"]);
@@ -149,6 +167,34 @@ fn a_text_without_a_record_leaves_with_the_next_turn_or_message() {
     let entry = |id: &str| codex(recorded(id, t, "Partial reply"));
     assert_eq!(shown(&broken, &[entry("a")]), "");
     assert_eq!(shown(&broken, &[entry("other")]), "Partial reply");
+    // The source was interrupted and its record is already off the page.
+    // The reply after it is in the very same turn. A later question from
+    // the user while the answer is streaming does not count.
+    let mut after = entry("next");
+    after.at = Some("2099-01-01T00:00:00Z".into());
+    assert_eq!(shown(&broken, slice::from_ref(&after)), "");
+    after.role = Some(ConversationRole::User);
+    assert_eq!(shown(&broken, &[after]), "Partial reply");
+
+    let mut retired = VecDeque::new();
+    let mut shown = |messages: &[Message], entries: &[Entry]| {
+        unrecorded(messages, entries, &mut retired)
+            .into_iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+    later.at = Some("2099-01-01T00:00:00Z".into());
+    assert!(shown(&both, &[later]).is_empty());
+    assert_eq!(shown(&both, &[]), ["a", "b"], "a clock is not an ID");
+    assert_eq!(shown(&both, &[entry("a")]), ["b"]);
+    assert_eq!(shown(&both, &[]), ["b"]);
+    assert!(shown(&both, &[entry("b")]).is_empty());
+    assert!(shown(slice::from_ref(&broken), &[]).is_empty());
+    let repeated = message("c", &[(0, "Partial reply")]);
+    assert_eq!(shown(slice::from_ref(&repeated), &[]), ["c"]);
+    // The source has rejoined with a different message, then replayed
+    // a final step of the old one.
+    assert_eq!(shown(&[repeated, broken], &[]), ["c"]);
 }
 
 #[test]
@@ -252,7 +298,7 @@ fn an_answer_stays_until_its_record_although_the_next_one_has_begun() {
         empty,
     ];
     let texts = |entries: &[Entry]| {
-        let writing = unrecorded(&messages, entries).into_iter();
+        let writing = unrecorded(&messages, entries, &mut VecDeque::new()).into_iter();
         writing.map(|writing| writing.text).collect::<Vec<_>>()
     };
     let t = Some("t");
@@ -270,7 +316,7 @@ fn a_message_keeps_its_place_whenever_it_arrives() {
     let history = [prompt(Some("t")), recorded("r", Some("t"), "First")];
     let writes = |store: &Store| {
         let messages = store.follow(&session).borrow().clone();
-        let writing = unrecorded(&messages, &history).into_iter();
+        let writing = unrecorded(&messages, &history, &mut VecDeque::new()).into_iter();
         writing.map(|writing| writing.text).collect::<String>()
     };
     // The only hook of the first message is slower than one of the second.
@@ -431,10 +477,28 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
         "One two three four five",
     );
     entry.role = Some(ConversationRole::Assistant);
-    fake.push(entry);
+    fake.push(entry.clone());
     for chat in [&mut one, &mut two] {
         let frame = chat.until(|frame| frame.entries.len() == 1).await;
         assert!(frame.writing.is_empty());
+    }
+    // Its record leaves the page. A late step must not put the same
+    // answer at the end again, even for a backend without turn IDs.
+    for n in 0..PAGE {
+        entry.id = format!("more-{n}");
+        fake.push(entry.clone());
+    }
+    for chat in [&mut one, &mut two] {
+        let frame = chat.until(|frame| frame.entries.len() == PAGE).await;
+        assert!(frame.entries.iter().all(|e| e.id != "m"));
+        assert!(frame.writing.is_empty());
+    }
+    step(&again, LiveStep::Text(" late".into())).await;
+    let repeated = LiveText::new("other", LiveStep::Began(entry.text.clone()));
+    again.send(repeated).await.unwrap();
+    for chat in [&mut one, &mut two] {
+        let frame = chat.writes(&entry.text).await;
+        assert_eq!(frame.writing[0].id, "other");
     }
     // Nobody looks any more: one is closed, the other out of sight.
     drop(two);
@@ -450,6 +514,102 @@ async fn an_adapter_follows_the_text_of_the_session_in_sight() {
         .await
         .unwrap();
     one.writes("More").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn earlier_messages_belong_only_to_the_chosen_history_and_never_change_the_live_page() {
+    let fake = FakeBackend::new("fake");
+    let session = session("fake", CLAUDE);
+    fake.upsert(session.clone());
+    let host = host(&fake);
+    let address = session.address.clone();
+    for i in 0..PAGE + 70 {
+        let mut entry = recorded(&format!("m{i}"), None, "A reply");
+        entry.session = address.clone();
+        fake.push(entry);
+    }
+    let mut chat = Chat::open(&host, &session, false).await;
+    let latest = chat.until(|f| f.entries.len() == PAGE).await;
+    assert!(latest.earlier);
+    let ask = async |address: &Address, before: &str| {
+        let (answer, page) = oneshot::channel();
+        let request = Request::Earlier(address.clone(), before.to_owned(), answer);
+        chat.requests.send(request).await.unwrap();
+        page.await.unwrap()
+    };
+    assert!(ask(&Address::new("fake", "other").unwrap(), "m70")
+        .await
+        .is_none());
+    assert!(ask(&address, "absent").await.is_none());
+    let page = ask(&address, &latest.entries[0].id).await.unwrap();
+    assert!(page.more);
+    assert_eq!(page.entries[0].id, "m20");
+    assert_eq!(page.entries.last().unwrap().id, "m69");
+    let page = ask(&address, &page.entries[0].id).await.unwrap();
+    assert!(!page.more);
+    assert_eq!(page.entries.len(), 20);
+    assert_eq!(chat.frames.borrow().entries, latest.entries);
+    // One large record must not put every earlier message out of reach.
+    for (id, text) in [("large", "👋".repeat(300_000)), ("after", "Done".into())] {
+        let mut entry = recorded(id, None, &text);
+        entry.session = address.clone();
+        fake.push(entry);
+    }
+    let page = earlier(&host, &session, "after").await.unwrap();
+    let preview = page.entries.last().unwrap();
+    assert_eq!(preview.id, "large");
+    assert!(preview.text.starts_with('👋'));
+    assert!(preview.text.contains("shortened"));
+    assert!(serde_json::to_vec(&page).unwrap().len() < 1024 * 1024);
+    let page = earlier(&host, &session, "large").await.unwrap();
+    assert_eq!(
+        page.entries.last().unwrap().id,
+        latest.entries.last().unwrap().id
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_can_miss_the_record_of_a_live_codex_answer_while_at_rest() {
+    let fake = FakeBackend::new("codex");
+    let session = session("codex", CLAUDE);
+    fake.upsert(session.clone());
+    let host = host(&fake);
+    let text = fake.write_live();
+    let mut chat = Chat::open(&host, &session, true).await;
+    let reply = |id| LiveText::new(id, LiveStep::Began("Progress".into())).in_turn(Some("t"));
+    text.send(reply("first")).await.unwrap();
+    chat.writes("Progress").await;
+    let (wake, rest) = oneshot::channel();
+    chat.requests.send(Request::Suspend(rest)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), text.closed())
+        .await
+        .unwrap();
+    host.writing.change(&session.address, |messages| {
+        messages[0].last -= 6 * 3_600_000;
+    });
+    // Even the extra read for text has moved past the first reply.
+    let at = (OffsetDateTime::now_utc() - Duration::from_secs(30))
+        .format(&Rfc3339)
+        .unwrap();
+    for i in 0..=PAGE {
+        let id = if i == 0 {
+            "first".into()
+        } else {
+            format!("m{i}")
+        };
+        let mut entry = recorded(&id, Some("t"), "Progress");
+        entry.session = session.address.clone();
+        entry.at = Some(at.clone());
+        fake.push(entry);
+    }
+    let again = fake.write_live();
+    wake.send(()).unwrap();
+    let frame = chat.until(|f| f.entries.len() == PAGE).await;
+    assert!(frame.entries.iter().all(|e| e.id != "first"));
+    assert!(frame.writing.is_empty());
+    // The next actual message can repeat the words. It follows the records.
+    again.send(reply("next")).await.unwrap();
+    assert_eq!(chat.writes("Progress").await.writing[0].id, "next");
 }
 
 #[tokio::test(start_paused = true)]
@@ -637,7 +797,14 @@ async fn opencode_streams_the_texts_of_its_messages() {
     ]
     .concat();
     let service = tokio::spawn(async move {
-        for stream in ["/api/info", "/api/event"] {
+        let path = format!("/api/session/{SESSION}/message?limit=100&order=asc");
+        let records = json!({"data":[
+            {"id":"msg_old","type":"user","text":"Earlier"},
+            {"id":"msg_1","type":"assistant","time":{"completed":1000},
+              "content":[{"type":"text","text":"One\ntwo\nthree"}]}
+        ]})
+        .to_string();
+        for stream in ["/api/info", "/api/event", "/api/info", &path] {
             let (mut client, _) = listener.accept().await.unwrap();
             let mut request = vec![0; 4096];
             let read = client.read(&mut request).await.unwrap();
@@ -645,6 +812,7 @@ async fn opencode_streams_the_texts_of_its_messages() {
             assert!(request.starts_with(&format!("GET {stream} ")), "{request}");
             let (kind, body) = match stream {
                 "/api/info" => ("application/json", r#"{"pid":1,"version":"2.0.29"}"#),
+                _ if stream == path => ("application/json", &*records),
                 _ => ("text/event-stream", &*events),
             };
             let head =
@@ -676,5 +844,8 @@ async fn opencode_streams_the_texts_of_its_messages() {
         assert!(steps.recv().await.unwrap() == LiveText::new("msg_1", step));
     }
     assert!(steps.recv().await.is_none(), "the service has ended");
+    let page = backend.earlier(&session, "msg_1", 10).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].text, "Earlier");
     service.await.unwrap();
 }

@@ -14,6 +14,9 @@ struct Reading {
     /// The share of the message above the line, as it was laid out last. Text
     /// and code take a new width differently, so this changes with it.
     share: f32,
+    /// At the same width more lines can arrive below the passage in a
+    /// growing answer. Keep its distance from the top of the row then.
+    within: Pixels,
     /// From the upper edge of the view to the line.
     top: Pixels,
     /// The scroll position that it was at.
@@ -82,14 +85,20 @@ impl Panel {
             // same, or is it.
             let line = kept.place.as_ref();
             let line = line.and_then(|place| line_at(&kept.row, place));
-            let share = line.map(|line| (line - row.top()) / row.size.height);
-            let share = share.unwrap_or(kept.share);
-            Some(Reading { share, ..kept })
+            let within = line.map_or(kept.within, |line| line - row.top());
+            Some(Reading {
+                share: within / row.size.height,
+                within,
+                ..kept
+            })
         });
         let middle = view.center().y;
         let reading = kept.or_else(|| {
             let mut rows = rows.iter().enumerate();
             let (row, bounds) = rows.find_map(|(at, row)| {
+                if row.is_empty() {
+                    return None;
+                }
                 let bounds = bounds(at)?;
                 (bounds.bottom() > middle).then_some((row, bounds))
             })?;
@@ -101,6 +110,7 @@ impl Panel {
                 row: row.clone(),
                 place,
                 share: (line - bounds.top()) / bounds.size.height,
+                within: line - bounds.top(),
                 top: line - view.top(),
                 offset,
             })
@@ -130,16 +140,21 @@ pub(super) struct Kept {
 
 impl Kept {
     /// The scroll position at which the line is where it was.
-    fn wanted(&self, view: Bounds<Pixels>, window: &mut Window) -> Option<Point<Pixels>> {
+    fn wanted(&mut self, view: Bounds<Pixels>, window: &mut Window) -> Option<Point<Pixels>> {
         let same_width = self.scroll.bounds().size.width == view.size.width;
-        let keeps = self.keeps.as_ref();
+        let keeps = self.keeps.as_mut();
         let keeps = keeps.filter(|keeps| keeps.partial || !same_width)?;
         if keeps.reading.offset != self.scroll.offset() {
             // Scrolled since, by the pointer or by the autoscroll.
             return None;
         }
         let row = window.layout_bounds(keeps.layout.get()?);
-        let line = row.top() + row.size.height * keeps.reading.share;
+        if !same_width {
+            // Even without a source hit (for instance over a tool), the
+            // next frame at this width must use the new distance.
+            keeps.reading.within = row.size.height * keeps.reading.share;
+        }
+        let line = row.top() + keeps.reading.within;
         let y = view.top() + keeps.reading.top - line;
         Some(point(self.scroll.offset().x, y.round()))
     }

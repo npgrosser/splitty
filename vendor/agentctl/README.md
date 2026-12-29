@@ -33,7 +33,18 @@ refreshing:
 
 - `ReadQuery.recent`: the Codex adapter pages the end of a thread
   (`thread/items/list`, `thread/turns/list`, up to 600 items) and falls back to
-  `thread/read`. Reading a long thread as a whole exceeds the request limit.
+  `thread/read`. Overlapping pages keep the newest copy per turn and item.
+  Reading a long thread as a whole exceeds the request limit.
+- The Codex listener keeps up to 256 notifications and 256 KiB of early
+  answer text while joining a loaded thread. It checks the thread identity
+  before passing on any of them and never replies to a service request.
+- `Backend::earlier` reads a bounded text page before a record ID on demand.
+  Keep the backward Claude scan with origin cutoffs and the Codex item
+  pagination across tool bursts. With `ReadQuery.text_tail`, Codex and
+  OpenCode keep recent messages and activity from the same read. They set
+  `ReadPage.earlier` to say whether there may be earlier messages even on a
+  short page. Other adapters can keep separate reads and use the forward
+  cursor. These additions leave public v1 outputs unchanged.
 - Claude sessions come from Claude's records on Linux and never wait for
   `claude agents --json`, which can take seconds. The registry asks for the
   printed names in the background, for at most 400 ms per listing, and shows

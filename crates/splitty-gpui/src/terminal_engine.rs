@@ -213,6 +213,8 @@ const SYNCHRONIZED_SET: &[u8] = b"\x1b[?2026h";
 /// Rc's marker makes thread confinement explicit even if handle types change.
 pub struct Engine {
     terminal: ffi::Handle,
+    /// Active rows for repeated agent polls between two writes.
+    active_text: Option<Rc<Screen>>,
     search: search::SearchState,
     render: ffi::Handle,
     rows: ffi::Handle,
@@ -237,6 +239,9 @@ pub struct Engine {
     /// Synchronized output (DEC private mode 2026) as the last feed or
     /// resize left it.
     synchronized: bool,
+    /// The program has not yet finished this update. A local scroll,
+    /// including the one before a key, can release the picture earlier.
+    pending_update: bool,
     /// A program's update is in progress and `frame` shows the state from
     /// before it. Set when a feed turns the mode on; see `frame_held`.
     held: bool,
@@ -253,6 +258,7 @@ impl Engine {
         ensure!(cols > 0 && rows > 0, "Terminal dimensions must be nonzero");
         let mut engine = Self {
             terminal: ptr::null_mut(),
+            active_text: None,
             search: search::SearchState::default(),
             render: ptr::null_mut(),
             rows: ptr::null_mut(),
@@ -277,6 +283,7 @@ impl Engine {
             text: vec![0; 64],
             colors: ColorConfig::default(),
             synchronized: false,
+            pending_update: false,
             held: false,
             holds: 0,
             shown_history: None,
@@ -432,12 +439,13 @@ impl Engine {
     /// it is.
     fn follow_synchronized_output(&mut self) -> Result<()> {
         let on = self.synchronized_output()?;
-        let begins =
-            on && !self.synchronized && self.shown_history.is_some() && !self.search.active();
+        let begins = on && !self.synchronized;
         if begins {
             self.holds = self.holds.wrapping_add(1);
         }
-        self.held = on && (self.held || begins);
+        self.pending_update = on && (self.pending_update || begins);
+        let capture = begins && self.shown_history.is_some() && !self.search.active();
+        self.held = on && (self.held || capture);
         self.synchronized = on;
         Ok(())
     }
@@ -454,10 +462,15 @@ impl Engine {
         self.held
     }
 
-    /// A number for the hold in place, another one for each update that
-    /// begins: the view counts an update's time from when this changes.
-    pub fn held_frame(&self) -> Option<u64> {
-        self.held.then_some(self.holds)
+    /// The view times each synchronized update once. Reading the input
+    /// line must wait for the end even if the picture is already visible.
+    pub fn pending_update(&self) -> Option<u64> {
+        self.pending_update.then_some(self.holds)
+    }
+
+    pub fn expire_update(&mut self) {
+        self.pending_update = false;
+        self.release_frame();
     }
 
     /// End the hold: the next frame shows the terminal as it is, also in the
@@ -533,6 +546,7 @@ impl Engine {
     }
 
     fn write(&mut self, bytes: &[u8]) {
+        self.active_text = None;
         // SAFETY: exclusive terminal access, live input slice for this synchronous
         // call, and no RefCell borrow held while the callback accesses its box.
         unsafe {
@@ -602,6 +616,7 @@ impl Engine {
         cell_height: u32,
     ) -> Result<Vec<u8>> {
         ensure!(cols > 0 && rows > 0, "Terminal dimensions must be nonzero");
+        self.active_text = None;
         self.begin_effects(false);
         // SAFETY: exclusive terminal access and checked nonzero dimensions.
         let result = check(unsafe {

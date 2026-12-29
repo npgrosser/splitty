@@ -206,6 +206,7 @@ impl Agents {
             | Input::Observe(_)
             | Input::Picture(..)
             | Input::Shell(..)
+            | Input::Earlier(..)
             | Input::Limits(_)
             | Input::Send(..)
                 if panel && self.has_shell(self.panels[&route]) => {}

@@ -1564,6 +1564,19 @@ fn a_message_goes_past_the_subagents_of_the_terminal() {
         cli.keys.clear();
         cli.list = true;
         assert!(in_chat(window, &mut cli));
+        window.update(|_, cx| {
+            terminal.update(cx, |t, cx| t.feed(b"\x1b[?2026h", false, cx));
+        });
+        click(window, "agent-send");
+        pass(window, 50);
+        window.update(|_, cx| {
+            terminal.update(cx, |t, cx| t.feed(b"\x1b[?2026l", false, cx));
+        });
+        assert!(in_chat(window, &mut cli));
+        assert!(
+            cli.keys.is_empty(),
+            "a partial redraw cannot decide where Escape goes"
+        );
         click(window, "agent-send");
         assert!(in_chat(window, &mut cli));
         assert_eq!(cli.keys, [b"\x1b", b"\x1b"]);
@@ -1673,6 +1686,52 @@ fn agent_chat_leaves_unsent_text_that_the_agent_cannot_keep() {
         cli.run(window, &mut receiver, &terminal);
         assert_eq!(cli.sent, ["hi"]);
         assert!(window.debug_bounds("agent-terminal").is_none());
+    });
+}
+
+#[test]
+fn an_unrecognized_screen_allows_reading_but_no_input_to_the_program() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        let mut chat = Chat::open(window, &view);
+        let feed = |window: &mut VisualTestContext, text: &str| {
+            window.update(|_, cx| {
+                chat.terminal
+                    .update(cx, |t, cx| t.feed(text.as_bytes(), false, cx))
+            });
+            pass(window, 600);
+        };
+        feed(window, "\x1b[2J\x1b[H\x1b[?25l\r\n❯\u{a0}");
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        click(window, "agent-read-instead");
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        assert!(window.debug_bounds("agent-viewport").is_some());
+        window.simulate_keystrokes("n o enter");
+        pass(window, 500);
+        assert_eq!(chat.text(window), "no");
+        let commands: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+        assert!(inputs(&commands).is_empty());
+        // A redraw split across two reads must not reopen what was hidden.
+        feed(window, "\x1b[?2026h\x1b[2J\x1b[Hworking");
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        feed(window, "\x1b[?2026l");
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        click(window, "agent-read-instead");
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        // A redraw with the editor and status line, without either rule.
+        feed(window, "\x1b[2J\x1b[H\r\n❯\u{a0}continue\r\n\r\n  [Sonnet 5] | task\r\n  (shift+tab to cycle)\x1b[2;3H");
+        assert!(window.debug_bounds("agent-terminal").is_none());
+        assert!(window.debug_bounds("agent-call").is_none());
+        assert_eq!(chat.text(window), "no");
+        chat.cli.dialog = Some("Do you want to proceed?");
+        chat.cli.paint(window, &chat.terminal);
+        chat.run(window);
+        assert!(window.debug_bounds("agent-terminal").is_some());
+        assert!(window.debug_bounds("agent-read-instead").is_none());
+        assert!(chat.cli.keys.is_empty());
     });
 }
 
@@ -3995,6 +4054,173 @@ fn a_message_that_may_have_arrived_needs_a_click() {
     });
 }
 
+/// The program received Enter but the terminal is still showing its echo.
+fn delayed_enter(chat: &mut Chat, window: &mut VisualTestContext, text: &str) {
+    let keys = text
+        .chars()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let dismiss = if text.starts_with('/') { "escape " } else { "" };
+    window.simulate_keystrokes(&format!("{keys} {dismiss}enter"));
+    pass(window, 30);
+    chat.cli.draft = text.into();
+    chat.cli.paint(window, &chat.terminal);
+    pass(window, 40);
+    pass(window, 12_000);
+    let typed: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+    assert_eq!(inputs(&typed), [text.as_bytes(), b"\r"]);
+    assert_eq!(chat.text(window), text);
+    assert!(!chat.unsent(window), "delivery is unknown");
+    assert!(window.debug_bounds("agent-terminal").is_some());
+}
+
+fn history_prompt(frame: &mut Frame, id: &str, text: &str) {
+    let mut entry = agentctl_protocol::Entry::new(
+        id,
+        frame.sessions[0].address.clone(),
+        agentctl_protocol::Author::new(agentctl_protocol::AuthorKind::Human, true),
+        text,
+    );
+    entry.role = Some(agentctl_protocol::ConversationRole::User);
+    frame.entries.push(entry);
+}
+
+#[test]
+fn a_late_record_ends_only_the_inspection_it_confirms() {
+    use super::chrome::view_tests::click;
+    for action in ["wait", "edit", "hide", "pin", "clear"] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, |f| history_prompt(f, "old", "hi"));
+            if action == "pin" {
+                click(window, "agent-peek");
+            }
+            delayed_enter(&mut chat, window, "hi");
+            chat.answer(window, |f| {
+                history_prompt(f, "peer", "hi");
+                f.entries.last_mut().unwrap().author.kind = agentctl_protocol::AuthorKind::Peer;
+                history_prompt(f, "punctuation", "hi!");
+            });
+            assert_eq!(chat.text(window), "hi");
+            assert!(window.debug_bounds("agent-terminal").is_some());
+            match action {
+                "edit" => window.simulate_keystrokes("x enter"),
+                "hide" => click(window, "agent-hide-inspection"),
+                "clear" => window.simulate_keystrokes("backspace backspace"),
+                _ => {}
+            }
+            pass(window, 30);
+            if matches!(action, "hide" | "clear") {
+                assert!(window.debug_bounds("agent-terminal").is_none());
+            }
+            chat.answer(window, |f| history_prompt(f, "new", "hi"));
+            assert_eq!(chat.text(window), if action == "edit" { "hix" } else { "" });
+            assert_eq!(
+                window.debug_bounds("agent-terminal").is_some(),
+                action == "pin"
+            );
+            assert!(chat.notice(window).is_empty());
+            let commands: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+            assert!(inputs(&commands).is_empty(), "nothing is replayed");
+        });
+    }
+}
+
+#[test]
+fn a_slow_cursor_does_not_confirm_a_second_copy_of_the_draft() {
+    for late in [false, true] {
+        with_view(|window, view| {
+            window.update(|_, cx| cx.set_reduce_motion(true));
+            let mut chat = Chat::open(window, &view);
+            chat.cli.draft = "go".into();
+            chat.cli.home = true;
+            chat.cli.paint(window, &chat.terminal);
+            pass(window, 100);
+            window.simulate_keystrokes("g o enter");
+            pass(window, if late { 1500 } else { 500 });
+            let commands: Vec<_> = std::iter::from_fn(|| chat.receiver.try_recv().ok()).collect();
+            let keys = inputs(&commands);
+            assert_eq!(keys.first().map(Vec::as_slice), Some(&b"\x05"[..]));
+            chat.cli.take(&keys[0]);
+            chat.cli.paint(window, &chat.terminal);
+            // Only the cursor move has reached the terminal. The old text
+            // now looks exactly like the echo of a new message.
+            pass(window, 500);
+            for key in &keys[1..] {
+                chat.cli.take(key);
+            }
+            chat.run(window);
+            if late {
+                assert!(chat.cli.sent.is_empty());
+                assert_eq!(chat.text(window), "go");
+            } else {
+                assert_eq!(chat.cli.sent, ["go"]);
+            }
+            assert_eq!(chat.cli.draft, "go");
+        });
+    }
+}
+
+#[test]
+fn a_command_does_not_send_another_enter_to_a_slow_terminal() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        delayed_enter(&mut chat, window, "/help");
+    });
+}
+
+#[test]
+fn an_unconfirmed_send_keeps_the_notice_for_its_own_draft() {
+    with_view(|window, view| {
+        let mut chat = Chat::open(window, &view);
+        window.simulate_keystrokes("h i enter");
+        pass(window, 30);
+        chat.cli.draft = "hi".into();
+        chat.cli.paint(window, &chat.terminal);
+        pass(window, 40);
+        chat.answer(window, another);
+        window.simulate_keystrokes("n e w");
+        pass(window, 12_000);
+        assert_eq!(chat.text(window), "new");
+        assert!(chat
+            .notice(window)
+            .contains("draft in its own conversation"));
+        assert!(window.debug_bounds("agent-terminal").is_none());
+    });
+}
+
+#[test]
+fn a_returned_first_message_follows_only_its_own_conversation() {
+    for (own, late) in [(true, false), (true, true), (false, false), (false, true)] {
+        with_view(|window, view| {
+            let mut chat = Chat::open(window, &view);
+            chat.answer(window, nameless);
+            delayed_enter(&mut chat, window, "hi");
+            if late {
+                chat.answer(window, |f| {
+                    named(f);
+                    f.history_read = Some(false);
+                });
+            }
+            chat.answer(window, |f| {
+                named(f);
+                f.history_read = Some(true);
+                f.age = Some(if own { Age::Own } else { Age::Earlier });
+                if !late {
+                    history_prompt(f, "first", "hi");
+                }
+            });
+            if late {
+                chat.answer(window, |f| history_prompt(f, "first", "hi"));
+            }
+            assert_eq!(chat.text(window), if own { "" } else { "hi" });
+            assert!(window.debug_bounds("agent-terminal").is_none());
+        });
+    }
+}
+
 /// The input line is gone for a moment when the CLI draws its screen again.
 /// That is no question.
 #[test]
@@ -4075,7 +4301,12 @@ fn a_message_outlasts_the_output_that_its_terminal_lacks() {
             chat.run(window);
             let sent = usize::from(goes || when.starts_with("after its Enter"));
             assert_eq!(chat.cli.sent.len(), sent, "{when}");
-            assert_eq!(chat.unsent(window), !goes, "{when}");
+            assert_eq!(chat.unsent(window), sent == 0, "{when}");
+            assert_eq!(
+                chat.notice(window).starts_with("Delivery uncertain."),
+                !goes && sent == 1,
+                "{when}"
+            );
             assert_eq!(chat.text(window), if goes { "" } else { "hi" }, "{when}");
         });
     }
@@ -4788,6 +5019,7 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
         "in a chat that stayed awake",
         "asked and answered out of sight",
         "in sight",
+        "during a redraw",
         "still reported",
         "in output on its way",
         "on a return, in output on its way",
@@ -4838,6 +5070,19 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
             }
             // Somebody has answered it elsewhere.
             chat.cli.dialog = None;
+            if way == "during a redraw" {
+                window.update(|_, cx| {
+                    chat.terminal
+                        .update(cx, |t, cx| t.feed(b"\x1b[?2026h", false, cx))
+                });
+                pass(window, 100);
+                assert!(window.debug_bounds("agent-terminal").is_some());
+                window.simulate_keystrokes("n");
+                window.update(|_, cx| {
+                    chat.terminal
+                        .update(cx, |t, cx| t.feed(b"\x1b[2J\x1b[?2026l", false, cx))
+                });
+            }
             if lacks {
                 chat.lacks_output(window);
             } else {
@@ -4849,7 +5094,7 @@ fn a_question_that_has_just_been_answered_gets_no_key() {
                 _ if lacks => {}
                 _ => chat.look(window, &view),
             }
-            window.simulate_keystrokes("n o");
+            window.simulate_keystrokes(if way == "during a redraw" { "o" } else { "n o" });
             assert_eq!(chat.text(window), "no", "{way}");
             if way == "still reported" {
                 reports(window, &chat, Status::Idle);
@@ -5402,6 +5647,130 @@ fn messages_that_wait_come_back_into_the_composer() {
 }
 
 #[test]
+fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        cli.codex = true;
+        cli.paint(window, &terminal);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        let address = agentctl_protocol::Address::new("codex", "thread").unwrap();
+                        frame.foreground = Some("codex".into());
+                        frame.target =
+                            Some(splitty_client_core::agent::Target::manual(address.clone()));
+                        let s = &mut frame.sessions[0];
+                        s.address = address.clone();
+                        s.backend = "codex".into();
+                        s.id = "thread".into();
+                        s.state.status = agentctl_protocol::Status::Busy;
+                        for entry in &mut frame.entries {
+                            entry.session = address.clone();
+                        }
+                    },
+                    window,
+                    cx,
+                );
+                p.focus_draft(window, cx);
+            });
+        });
+        let feed = |window: &mut VisualTestContext, text: &str| {
+            window.update(|_, cx| terminal.update(cx, |t, cx| t.feed(text.as_bytes(), false, cx)));
+        };
+        let shown = "\x1b[2J\x1b[H• Queued follow-up inputs\r\n  ? 1 question\r\n    shift+← to answer\r\n\r\n\r\n› \x1b7Ask Codex to do anything\r\n\r\n  ready\x1b8";
+        let button = "agent-open-question";
+        let keys = |rx: &mut mpsc::Receiver<WorkerCommand>| {
+            inputs(&std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>())
+        };
+        window.simulate_keystrokes("n o");
+        feed(window, shown);
+        pass(window, 200);
+        assert!(window.debug_bounds(button).is_some());
+        assert!(window.debug_bounds("agent-call").is_none());
+        window.simulate_keystrokes("t e shift-left right");
+        assert!(keys(&mut receiver).is_empty());
+        // The last drawing can still be on screen while the offer goes away.
+        feed(window, "\x1b[?2026h\x1b[2J");
+        click(window, button);
+        assert!(keys(&mut receiver).is_empty());
+        feed(window, "\x1b[?2026l");
+        cli.paint(window, &terminal);
+        pass(window, 200);
+        assert!(window.debug_bounds(button).is_none());
+        // A complete screen with the same prompt but no offer also
+        // invalidates a click before the next scheduled scan.
+        feed(window, shown);
+        pass(window, 200);
+        cli.paint(window, &terminal);
+        click(window, button);
+        assert!(keys(&mut receiver).is_empty());
+        feed(window, shown);
+        pass(window, 200);
+        click(window, button);
+        click(window, button);
+        assert_eq!(keys(&mut receiver), [b"\x1b[1;2D"]);
+        window.simulate_keystrokes("enter");
+        pass(window, 250);
+        assert!(keys(&mut receiver).is_empty());
+        assert_eq!(
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string()),
+            "note"
+        );
+        feed(window, &shown.replace("1 question", "2 questions"));
+        pass(window, 1500);
+        click(window, button);
+        assert!(keys(&mut receiver).is_empty());
+        pass(window, 2000);
+        assert!(window.debug_bounds("agent-stop-waiting").is_some());
+        click(window, button);
+        window.simulate_keystrokes("enter");
+        pass(window, 250);
+        assert!(keys(&mut receiver).is_empty());
+        cli.dialog = Some("Which option?");
+        cli.paint(window, &terminal);
+        pass(window, 100);
+        pass(window, 500);
+        assert!(window.debug_bounds("agent-call").is_some());
+        assert!(window.debug_bounds(button).is_none());
+        assert!(keys(&mut receiver).is_empty());
+        cli.dialog = None;
+        cli.paint(window, &terminal);
+        pass(window, 200);
+        assert!(window.debug_bounds("agent-call").is_none());
+        assert_eq!(
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string()),
+            "note"
+        );
+        feed(window, shown);
+        pass(window, 200);
+        window.update(|_, cx| terminal.update(cx, |t, _| t.set_silent(true)));
+        click(window, button);
+        assert!(keys(&mut receiver).is_empty());
+        window.update(|_, cx| terminal.update(cx, |t, _| t.set_silent(false)));
+        window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        pass(window, 100);
+        click(window, button);
+        assert_eq!(keys(&mut receiver), [b"\x1b[1;2D"]);
+        pass(window, 3100);
+        click(window, "agent-stop-waiting");
+        pass(window, 100);
+        assert!(window.debug_bounds("agent-stop-waiting").is_none());
+        assert_eq!(
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string()),
+            "note"
+        );
+        assert!(keys(&mut receiver).is_empty());
+        window.update(|_, cx| terminal.update(cx, |t, cx| t.lose(cx)));
+        click(window, button);
+        assert!(keys(&mut receiver).is_empty());
+    });
+}
+
+#[test]
 fn a_message_that_waits_can_go_out_now() {
     use super::chrome::view_tests::click;
     with_view(|window, view| {
@@ -5585,6 +5954,20 @@ fn a_drag_lays_out_only_the_messages_in_sight() {
         assert!(window.debug_bounds("agent-body-m0").is_some());
         let whole = draw(window);
 
+        // A platform window move calls bounds_changed even at the same
+        // size. It bypasses cached views without starting an in-app drag.
+        for _ in 0..3 {
+            window.update(|window, cx| window.bounds_changed(cx));
+            let moved = draw(window);
+            eprintln!("whole {whole:?}, moving the window {moved:?}");
+            assert!(window.debug_bounds("agent-body-m0").is_none());
+            assert_eq!(place(window), before);
+        }
+        pass(window, 350);
+        draw(window);
+        assert!(window.debug_bounds("agent-body-m0").is_some());
+        assert_eq!(place(window), before);
+
         let tab = window.debug_bounds("tab-title-p0-Demo").unwrap().center();
         window.simulate_mouse_down(tab, MouseButton::Left, Modifiers::default());
         for x in [10., 20., 30.] {
@@ -5602,6 +5985,23 @@ fn a_drag_lays_out_only_the_messages_in_sight() {
         window.update(|window, cx| window.draw(cx).clear(cx));
         assert!(window.debug_bounds("agent-body-m0").is_some());
         assert_eq!(place(window), before, "nothing jumps");
+
+        // Keep following a growing answer without rebuilding the other
+        // end of the page on each delta. At rest it is all there again.
+        for line in ["One", "One more", "One more line"] {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.frame_fixture(|f| f.writing = vec![writing("live", line)], window, cx);
+                });
+            });
+            pass(window, 80);
+            assert!(window.debug_bounds("agent-body-m0").is_none());
+            assert!(window.debug_bounds("agent-body-live").is_some());
+            assert!(window.update(|_, cx| panel.read(cx).at_end()));
+        }
+        pass(window, 350);
+        assert!(window.debug_bounds("agent-body-m0").is_some());
+        assert!(window.update(|_, cx| panel.read(cx).at_end()));
     });
 }
 

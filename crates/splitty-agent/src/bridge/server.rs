@@ -66,7 +66,7 @@ async fn frames(
         }
         let mut frame = updates.borrow_and_update().clone();
         let last = sent.replace(frame.clone());
-        let written = last.and_then(|last| shared::written(&last, &frame));
+        let written = last.and_then(|last| shared::written(last, &frame));
         let output = if let Some(news) = written {
             Output::Writing(news)
         } else {
@@ -250,6 +250,21 @@ async fn serve_routes(
                         });
                         if requests.capacity() > ESSENTIAL {
                             let _ = requests.try_send(Request::Shell(shell, answer));
+                        }
+                        continue;
+                    }
+                    Input::Earlier(seq, address, before) => {
+                        let (answer, result) = oneshot::channel();
+                        let tx = tx.clone();
+                        tasks.spawn(async move {
+                            let page = result.await.ok().flatten();
+                            tx.send((id, Output::Earlier(seq, page)))
+                                .await
+                                .map_err(|_| invalid())?;
+                            Ok(0)
+                        });
+                        if requests.capacity() > ESSENTIAL {
+                            let _ = requests.try_send(Request::Earlier(address, before, answer));
                         }
                         continue;
                     }
@@ -457,8 +472,10 @@ mod tests {
                 })
             };
             let [one, two, three] = [&one, &two, &three].map(ready);
-            let second = || shared::written(&one, &two).unwrap();
-            let third = shared::written(&two, &three).unwrap();
+            let second = || shared::written(one.clone(), &two).unwrap();
+            let third = shared::written(two.clone(), &three).unwrap();
+            let unique = Arc::new((*one).clone());
+            assert!(shared::written(unique, &two).unwrap() == second());
             assert!(shared::write_on(&one, second()).unwrap() == two);
             assert!(shared::write_on(&two, second()).unwrap() == two);
             assert!(shared::write_on(&one, third).is_none());
@@ -557,6 +574,37 @@ mod tests {
             frames.changed().await.unwrap();
             assert_eq!(frames.borrow().target, Some(target()));
             assert_eq!(frames.borrow().limits, Some(limits(6)));
+            // An unadvertised input could end a whole legacy stream.
+            let ask = || {
+                let (answer, page) = oneshot::channel();
+                tx.try_send(Request::Earlier(target().address, "first".into(), answer))
+                    .unwrap();
+                page
+            };
+            assert!(ask().await.unwrap().is_none());
+            client
+                .frames
+                .send_modify(|f| Arc::make_mut(f).earlier = true);
+            frames.wait_for(|f| f.earlier).await.unwrap();
+            let page = ask();
+            let Some(Request::Earlier(address, before, answer)) = client.requests.recv().await
+            else {
+                panic!()
+            };
+            assert_eq!(address, target().address);
+            assert_eq!(before, "first");
+            let earlier = Earlier {
+                entries: vec![Entry::new(
+                    "older",
+                    address,
+                    Author::new(AuthorKind::Assistant, true),
+                    "Previous answer",
+                )],
+                more: true,
+            };
+            answer.send(Some(earlier.clone())).unwrap();
+            assert_eq!(page.await.unwrap().unwrap(), earlier);
+            assert!(frames.borrow().entries.is_empty());
             for refresh in [false, true] {
                 tx.send(Request::Limits(refresh)).await.unwrap();
                 let request = client.requests.recv().await;

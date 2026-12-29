@@ -5,7 +5,7 @@ use super::*;
 use crate::recorded::settle;
 use libagentctl::{LiveStep, LiveText};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Mutex, PoisonError, Weak},
 };
 use tokio::time::Instant;
@@ -98,18 +98,14 @@ impl Message {
         (known.map(|(_, (_, text))| &**text).collect(), start > 0)
     }
 
-    fn is_empty(&self) -> bool {
-        self.text().0.trim().is_empty()
-    }
-
-    /// What `entries` lack of it.
-    fn unrecorded(&self, entries: &[Entry]) -> Option<Writing> {
+    /// What `entries` lack of it. None means a record or a later turn
+    /// superseded the message. An empty suffix can still grow another block.
+    fn remaining<'a>(&self, entries: &[Entry], text: &'a str, cut: bool) -> Option<&'a str> {
         // Most CLIs give the entry the same ID.
         if entries.iter().any(|entry| entry.id == self.id) {
             return None;
         }
-        let (text, cut) = self.text();
-        let mut left = &*text;
+        let mut left = text;
         if let Some(turn) = self.turn.as_deref() {
             let of = |entry: &Entry| entry.turn_id.as_deref().map(|of| of == turn);
             // An entry without a turn belongs to the one before it.
@@ -119,40 +115,99 @@ impl Message {
             let recorded = recorded.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
             // The history has gone on to another turn. It has what is left of
             // this message, or will never have it.
-            if others.iter().any(|entry| of(entry) == Some(true))
-                || recorded.is_some_and(|at| milliseconds(at) > self.last)
-            {
+            if others.iter().any(|entry| of(entry) == Some(true)) {
                 return None;
+            }
+            // A single Codex turn can outgrow the service's recent page
+            // during a break in observation. Its later replies have a
+            // completion time on this host. A prompt sent while the agent
+            // writes, or an earlier reply with the same words, proves nothing.
+            let reply = own.iter().rev().find(|entry| {
+                entry.session.backend() == "codex"
+                    && of(entry) == Some(true)
+                    && entry.role == Some(ConversationRole::Assistant)
+            });
+            let reply = reply.and_then(|entry| entry.at.as_deref());
+            let reply = reply.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+            if recorded.is_some_and(|at| milliseconds(at) > self.last)
+                || reply
+                    .is_some_and(|at| milliseconds(at) > self.last.saturating_add(ROUNDING * 1000))
+            {
+                // A timestamp alone can be ahead of the live source. It can
+                // hide the text for this read, never retire the identity.
+                return Some("");
             }
             // Claude Code records each block of text under an ID of its own.
             let own = own.iter().filter(|entry| !entry.is_user_input());
             let own = own.filter(|entry| entry.session.backend() == "claude");
             let own = own.map(|entry| &*entry.text).collect::<Vec<_>>();
             left = settle(left, &own, cut).0;
+            // An empty suffix can grow until the final hook and every
+            // earlier piece have arrived. Once complete, do not resurrect
+            // the text on a shorter page in the same turn.
+            if self.ended
+                && !self.full
+                && left.trim().is_empty()
+                && self
+                    .pieces
+                    .keys()
+                    .copied()
+                    .zip(0..)
+                    .all(|(index, expected)| index == expected)
+            {
+                return None;
+            }
         }
-        (!left.trim().is_empty()).then(|| Writing {
-            id: self.id.clone(),
-            text: left.to_owned(),
-            cut: cut && left.len() == text.len(),
-        })
+        Some(left)
     }
 }
 
 /// The records come in the order of the messages, but Claude Code writes those
 /// around a tool only after it, when the next message can have begun. As soon as
 /// the history has something of a message, every earlier one is over.
-fn unrecorded(messages: &[Message], entries: &[Entry]) -> Vec<Writing> {
+fn unrecorded(
+    messages: &[Message],
+    entries: &[Entry],
+    retired: &mut VecDeque<String>,
+) -> Vec<Writing> {
     let mut missing = Vec::new();
-    for message in messages.iter().rev().filter(|m| !m.is_empty()) {
-        let Some(writing) = message.unrecorded(entries) else {
+    for (at, message) in messages.iter().enumerate().rev() {
+        if retired.contains(&message.id) {
+            // After a source restart, this old step can follow a newer
+            // message that was absent when the old one was retired.
+            continue;
+        }
+        let (text, cut) = message.text();
+        if text.trim().is_empty() {
+            continue;
+        }
+        let Some(left) = message.remaining(entries, &text, cut) else {
+            // The page can roll past this record before the adapter starts
+            // another message. Remember the IDs, also across a source restart.
+            for old in &messages[..=at] {
+                if !retired.contains(&old.id) {
+                    if retired.len() == MAX_MESSAGES {
+                        retired.pop_front();
+                    }
+                    retired.push_back(old.id.clone());
+                }
+            }
             break;
         };
-        let whole = writing.text.len() == message.text().0.len();
-        missing.insert(0, writing);
+        if left.trim().is_empty() {
+            break;
+        }
+        let whole = left.len() == text.len();
+        missing.push(Writing {
+            id: message.id.clone(),
+            text: if whole { text } else { left.to_owned() },
+            cut: cut && whole,
+        });
         if !whole {
             break;
         }
     }
+    missing.reverse();
     missing
 }
 
@@ -291,6 +346,8 @@ impl Store {
 pub(super) struct Feed {
     session: Address,
     messages: watch::Receiver<Vec<Message>>,
+    /// Per view. Another chat may still be waiting for its own history read.
+    retired: VecDeque<String>,
     source: Option<Arc<Source>>,
     asked: Option<Instant>,
     /// When the view may change again.
@@ -308,6 +365,7 @@ impl Feed {
             *feed = Some(Self {
                 session: session.address.clone(),
                 messages: host.writing.follow(&session.address),
+                retired: VecDeque::new(),
                 source: None,
                 asked: None,
                 due: Instant::now(),
@@ -333,11 +391,11 @@ impl Feed {
     }
 
     /// What the history in `frame` lacks.
-    pub(super) fn unrecorded(feed: &Option<Self>, frame: &Frame) -> Vec<Writing> {
-        let Some(feed) = feed.as_ref().filter(|_| frame.problem.is_none()) else {
+    pub(super) fn unrecorded(feed: &mut Option<Self>, frame: &Frame) -> Vec<Writing> {
+        let Some(feed) = feed.as_mut().filter(|_| frame.problem.is_none()) else {
             return Vec::new();
         };
-        unrecorded(&feed.messages.borrow(), &frame.entries)
+        unrecorded(&feed.messages.borrow(), &frame.entries, &mut feed.retired)
     }
 
     /// Pass on what is written, until a message begins or ends. Then the

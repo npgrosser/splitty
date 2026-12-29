@@ -1594,6 +1594,8 @@ pub struct Workspace {
     /// The latest PTY size of each session a route shows, by its connection.
     pty_sizes: HashMap<(SourceToken, String), PtySize>,
     _drawer_bounds_subscription: Subscription,
+    /// GPUI refreshes even on a move that leaves the content size alone.
+    last_bounds_change: Option<Instant>,
     ui_family: String,
     mono_family: String,
     rename: Option<RenameEditor>,
@@ -2022,6 +2024,7 @@ impl Workspace {
                 this.refresh_notification_watch(cx);
             });
         let drawer_bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.last_bounds_change = Some(cx.background_executor().now());
             this.user_acted();
             if this.cancel_screen_drag() {
                 cx.stop_active_drag(window);
@@ -2218,6 +2221,7 @@ impl Workspace {
             presence,
             pty_sizes: HashMap::new(),
             _drawer_bounds_subscription: drawer_bounds_subscription,
+            last_bounds_change: None,
             ui_family,
             mono_family,
             rename: None,

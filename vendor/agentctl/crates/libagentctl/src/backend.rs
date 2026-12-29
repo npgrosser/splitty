@@ -51,6 +51,10 @@ pub struct ReadQuery {
     /// Load only the newest records where the native service can page them.
     /// The returned cursor then belongs to this page and cannot continue it.
     pub recent: bool,
+    /// For a recent page of mixed records, keep a separate tail of text if
+    /// it has fewer than this many messages (threshold, requested tail).
+    /// Adapters that can do this in the same read report `ReadPage.earlier`.
+    pub text_tail: Option<(usize, usize)>,
 }
 impl Default for ReadQuery {
     fn default() -> Self {
@@ -64,6 +68,7 @@ impl Default for ReadQuery {
             include_images: false,
             include_context: false,
             recent: false,
+            text_tail: None,
         }
     }
 }
@@ -429,6 +434,9 @@ pub struct ReadPage {
     pub cursor: Cursor,
     /// More matching records remain (text or requested activity).
     pub has_more: bool,
+    /// For a combined read, whether earlier text may exist. None means
+    /// the adapter leaves a separate text read to the caller.
+    pub earlier: Option<bool>,
     /// Latest native completion known in this page's history.
     pub completion: Option<TurnCompletion>,
     /// All native turn completions observed within this page's scanned range,
@@ -455,6 +463,7 @@ impl ReadPage {
             entries,
             cursor,
             has_more,
+            earlier: None,
             completion: None,
             completions: vec![],
             activities: vec![],
@@ -463,6 +472,38 @@ impl ReadPage {
             waiting_for_background: false,
             foreground_finished: false,
         }
+    }
+}
+
+/// For adapters with forward cursors only. Do not retain an entire transcript
+/// to look up a page. An adapter with a native reverse read can do less work.
+pub(crate) async fn earlier_pages<B: Backend + ?Sized>(
+    backend: &B,
+    session: &Session,
+    before: &str,
+    limit: usize,
+) -> Result<Vec<Entry>> {
+    let mut query = ReadQuery {
+        limit: 1000,
+        include_images: true,
+        ..ReadQuery::default()
+    };
+    let mut previous = std::collections::VecDeque::new();
+    loop {
+        let page = backend.read(session, &query).await?;
+        for entry in page.entries {
+            if entry.id == before {
+                return Ok(previous.into());
+            }
+            previous.push_back(entry);
+            if previous.len() > limit {
+                previous.pop_front();
+            }
+        }
+        if !page.has_more || query.since.as_ref() == Some(&page.cursor) {
+            return Err(crate::Error::cursor());
+        }
+        query.since = Some(page.cursor);
     }
 }
 
@@ -511,6 +552,11 @@ pub trait Backend: Send + Sync {
     /// tells by [`Error::is_unrecorded`](crate::Error::is_unrecorded) whether
     /// there surely is no history yet.
     async fn read(&self, session: &Session, query: &ReadQuery) -> Result<ReadPage>;
+    /// Up to `limit` messages before a known record, in conversation order.
+    /// An absent anchor is an error. A page is text only and never polled.
+    async fn earlier(&self, session: &Session, before: &str, limit: usize) -> Result<Vec<Entry>> {
+        earlier_pages(self, session, before, limit).await
+    }
     /// Experimental, read-only selection and catalog for one loaded session.
     async fn models(&self, _session: &Session) -> Result<NativeModels> {
         Err(crate::Error::new(

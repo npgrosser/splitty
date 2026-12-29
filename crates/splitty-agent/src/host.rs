@@ -384,6 +384,8 @@ fn paired_tools(records: Vec<Activity>, inputs: &mut BTreeMap<String, Activity>)
 
 /// Records in one page of a history.
 const PAGE: usize = 100;
+/// Keep the prompts in view when tools take most of the page.
+const TEXT_TAIL: (usize, usize) = (40, 80);
 /// Seconds by which times of one second can differ here.
 const ROUNDING: i64 = 2;
 
@@ -423,6 +425,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
     let mut query = ReadQuery::default();
     query.recent = true;
     query.last = Some(PAGE);
+    query.text_tail = Some(TEXT_TAIL);
     query.include_activity = true;
     query.include_images = true;
     query.include_context = true;
@@ -461,14 +464,17 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
         }
     }
     let records = page.entries.len() + page.activities.len();
+    frame.earlier = page.earlier.unwrap_or(records >= PAGE || page.has_more);
     frame.tools = paired_tools(page.activities, &mut frame.tool_inputs);
     frame.entries = page.entries;
     let mut media = page.images;
-    if records >= PAGE && frame.entries.len() < 40 {
-        query.last = Some(80);
+    if page.earlier.is_none() && records >= PAGE && frame.entries.len() < TEXT_TAIL.0 {
+        query.last = Some(TEXT_TAIL.1);
+        query.text_tail = None;
         query.include_activity = false;
         query.include_context = false;
         if let Ok(text) = backend.read(&s, &query).await {
+            frame.earlier = text.entries.len() >= TEXT_TAIL.1 || text.has_more;
             frame.entries = text.entries;
             media = text.images;
         }
@@ -498,6 +504,37 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
             }
         }
     }
+}
+
+/// Text only. Leave room for the rest of the event on the 2 MiB carrier.
+/// Cut at record boundaries so the new first ID always continues the read.
+async fn earlier(host: &Host, session: &Session, before: &str) -> Option<Earlier> {
+    const COUNT: usize = 50;
+    const BYTES: usize = 1024 * 1024;
+    let adapter = host.adapter(&session.backend)?;
+    let mut entries = adapter.earlier(session, before, COUNT + 1).await.ok()?;
+    let mut budget = Remaining(BYTES);
+    let mut kept = 0;
+    for entry in entries.iter_mut().rev().take(COUNT) {
+        if entry.session != session.address || entry.id == before || entry.id.is_empty() {
+            return None;
+        }
+        if serde_json::to_writer(&mut budget, entry).is_err() {
+            if kept > 0 {
+                break;
+            }
+            // This record would block every subsequent request. Keep
+            // its ID and a marked preview, even for heavily escaped text.
+            let end = entry.text.floor_char_boundary(BYTES / 8);
+            entry.text = format!("{}\n\n[Message shortened for history]", &entry.text[..end]);
+            budget = Remaining(BYTES);
+            serde_json::to_writer(&mut budget, entry).ok()?;
+        }
+        kept += 1;
+    }
+    let more = entries.len() > kept;
+    entries.drain(..entries.len() - kept);
+    Some(Earlier { entries, more })
 }
 
 /// Read the picture behind a thumbnail from the history again. The panel
@@ -543,6 +580,7 @@ async fn refresh_history(
         && last.problem.is_none()
     {
         frame.entries.clone_from(&last.entries);
+        frame.earlier = last.earlier;
         frame.tools.clone_from(&last.tools);
         frame.tool_inputs.clone_from(&last.tool_inputs);
         frame.usage.clone_from(&last.usage);
@@ -689,6 +727,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
     let mut sampler = activity::Sampler::default();
     let mut hints = None;
     let mut feed = None;
+    let reading = Arc::new(tokio::sync::Semaphore::new(1));
     let mut resume_sequence = 0u64;
     let mut force_inspect = true;
     loop {
@@ -824,6 +863,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                             early.problem.clone_from(&last.problem);
                         }
                         early.history_read = last.history_read;
+                        early.earlier = last.earlier;
                         early.age = last.age;
                         early.context.clone_from(&last.context);
                         early.entries.clone_from(&last.entries);
@@ -870,7 +910,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     .await;
                     frame.delivery.clone_from(&last.delivery);
                 }
-                frame.writing = writing::Feed::unrecorded(&feed, &frame);
+                frame.writing = writing::Feed::unrecorded(&mut feed, &frame);
             }
             frame.history_read = Some(frame.ready);
         }
@@ -908,6 +948,26 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     let offered = last.selected().filter(|_| last.limits.is_some());
                     if let Some(s) = offered {
                         limits::ask(&host, &s.backend, refresh);
+                    }
+                }
+                Some(Request::Earlier(address, before, answer))=>{
+                    let allowed = last.earlier && last.problem.is_none()
+                        && last.address() == Some(&address)
+                        && (last.entries.is_empty() || !before.is_empty())
+                        && before.len() <= 4096;
+                    if let (Some(session), Ok(permit)) = (
+                        last.selected().filter(|_| allowed).cloned(),
+                        reading.clone().try_acquire_owned(),
+                    ) {
+                        let host = host.clone();
+                        tokio::spawn(async move {
+                            let page = earlier(&host, &session, &before);
+                            let result = tokio::time::timeout(Duration::from_secs(20), page).await;
+                            drop(permit);
+                            let _ = answer.send(result.ok().flatten());
+                        });
+                    } else {
+                        let _ = answer.send(None);
                     }
                 }
                 Some(Request::Picture(entry, key, answer))=>{

@@ -12,6 +12,7 @@ use crate::terminal::Terminal;
 use crate::terminal_engine::Screen;
 use gpui_kit::{App, AsyncApp, WeakEntity};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Claude Code treats a large single write as a paste, and marks pasted text
@@ -35,8 +36,6 @@ const MOVE: Duration = Duration::from_millis(120);
 const REST: Duration = Duration::from_millis(300);
 /// More rows than any message has that was typed here.
 const MAX_ROWS: usize = 1000;
-/// A completion menu can take the first Enter for itself.
-const MENU: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Write {
@@ -67,6 +66,8 @@ pub(super) enum Refusal {
     Draft,
     /// The text may be in the line.
     Unsent,
+    /// Enter went out, but the line did not confirm delivery.
+    Unconfirmed,
     /// The terminal is gone, or its connection.
     Lost(Left),
 }
@@ -81,6 +82,7 @@ impl Refusal {
             Self::Unsent | Self::Lost(Left::Keys) => {
                 "Not sent. Check the input line in the terminal."
             }
+            Self::Unconfirmed => "Delivery uncertain. Check the history before sending again.",
             Self::Lost(Left::Enter) => {
                 "The connection to the terminal was lost. Check the history before sending again."
             }
@@ -103,10 +105,6 @@ pub(super) fn clean(text: &str) -> String {
 fn ends_in_name(text: &str) -> bool {
     let last = text.split_whitespace().next_back();
     last.is_some_and(|word| word.starts_with(['@', '$']))
-}
-
-fn opens_menu(text: &str) -> bool {
-    text.trim_start().starts_with('/') || ends_in_name(text)
 }
 
 /// Keep the first `kept` marks of each picture and turn the others into words.
@@ -232,6 +230,32 @@ fn chunks(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Could the old text behind the cursor pass for the first part we
+/// would write? An image can appear as either its path or its marker.
+fn ambiguous(line: &Prompt, writes: &[Write]) -> bool {
+    if !line.is_open() {
+        return false;
+    }
+    let mut first = Typed::default();
+    match writes.first() {
+        Some(Write::Text(text)) => first.text = chunks(text).next().unwrap_or_default().into(),
+        Some(Write::Paste(text)) => {
+            first.text.clone_from(text);
+            first.pasted = true;
+        }
+        Some(Write::Image(path)) => {
+            first.images = 1;
+            if line.could_echo(&first) {
+                return true;
+            }
+            first.images = 0;
+            first.text.clone_from(path);
+        }
+        None => return false,
+    }
+    line.could_echo(&first)
+}
+
 /// Whether a key may go out. True says that a text begins with it.
 type May<'a> = &'a dyn Fn(bool, &mut App) -> bool;
 
@@ -290,9 +314,10 @@ impl<'a> Line<'a> {
     /// terminal lacks output.
     fn read(&self, cx: &mut AsyncApp) -> Result<Option<Prompt>, Refusal> {
         let Some(screen) = self.screen(cx)? else {
-            return Err(match self.begun.get() {
-                true => Refusal::Unsent,
-                false => Refusal::Early,
+            return Err(match self.left.get() {
+                Left::Enter => Refusal::Unconfirmed,
+                Left::Keys => Refusal::Unsent,
+                Left::Nothing => Refusal::Early,
             });
         };
         Ok(prompt::find(self.cli, &screen))
@@ -307,6 +332,7 @@ impl<'a> Line<'a> {
         let mut waited = Duration::ZERO;
         let mut lost = Duration::ZERO;
         let mut blind = Duration::ZERO;
+        let mut previous = None;
         loop {
             let step = self.step(cx);
             let Some(screen) = self.screen(cx)? else {
@@ -318,15 +344,20 @@ impl<'a> Line<'a> {
                 blind += step;
                 continue;
             };
-            let line = prompt::find(self.cli, &screen);
-            if done(line.as_ref()) {
-                return Ok(Some(line));
-            }
-            lost = if line.is_none() {
-                lost + step
-            } else {
-                Duration::ZERO
+            // Still check the connection and completeness on every poll.
+            // The same screen cannot change the answer to this test.
+            let missing = match &previous {
+                Some((old, missing)) if Rc::ptr_eq(old, &screen) => *missing,
+                _ => {
+                    let line = prompt::find(self.cli, &screen);
+                    if done(line.as_ref()) {
+                        return Ok(Some(line));
+                    }
+                    previous = Some((screen, line.is_none()));
+                    line.is_none()
+                }
             };
+            lost = if missing { lost + step } else { Duration::ZERO };
             if waited >= limit || lost >= LOST {
                 return Ok(None);
             }
@@ -367,7 +398,7 @@ impl<'a> Line<'a> {
         line.ok_or(Refusal::Unsent)
     }
 
-    fn screen(&self, cx: &mut AsyncApp) -> Result<Option<Screen>, Refusal> {
+    fn screen(&self, cx: &mut AsyncApp) -> Result<Option<Rc<Screen>>, Refusal> {
         let screen = self.terminal.update(cx, |terminal, _| {
             self.check(terminal).map(|()| terminal.screen())
         });
@@ -525,23 +556,15 @@ impl<'a> Line<'a> {
         }
         // The CLI may have put back the same words. They were not sent before
         // and must not follow this message.
-        if ours(Some(aside)) || (stashed && !self.stashed(cx)?) {
+        if holds(aside, typed) || (stashed && !self.stashed(cx)?) {
             return Ok(());
         }
-        // With a picture in it, a line is no command, and a name in it is
-        // followed by something.
-        if opens_menu(&typed.text) && typed.images == 0 && !stashed {
-            for _ in 1..MENU {
-                self.press("enter", false, cx)?;
-                if self.taken(typed, ACCEPT, cx).await? {
-                    return Ok(());
-                }
-            }
-        } else if self.taken(typed, ECHO, cx).await? {
-            // A second Enter could confirm what the agent asks by then.
+        // Even a command still in the line can be a stale echo. A second
+        // Enter could select an item in the picker that is opening.
+        if self.taken(typed, ECHO, cx).await? {
             return Ok(());
         }
-        Err(Refusal::Unsent)
+        Err(Refusal::Unconfirmed)
     }
 
     /// The line shows something else, or gave way to a dialog. A redraw that
@@ -575,7 +598,17 @@ pub(super) async fn deliver(
         Left::Keys => (true, ACCEPT, Refusal::Early),
         Left::Enter => return line.gave_way(cx).await,
     };
-    let found = line.look(limit, cx).await?.ok_or(hidden)?;
+    let mut found = line.look(limit, cx).await?.ok_or(hidden)?;
+    if ambiguous(&found, writes) {
+        // Wait for the cursor that look() already asked to move. Waiting
+        // after the write cannot tell the two echoes apart on a slow link.
+        let moved = |p: Option<&Prompt>| p.is_some_and(|p| !p.is_open());
+        found = line
+            .until(ACCEPT, cx, moved)
+            .await?
+            .flatten()
+            .ok_or(Refusal::Draft)?;
+    }
     if again && !found.is_empty() {
         // It can be a part of the message, and as well anything else.
         return Err(Refusal::Unsent);

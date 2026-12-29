@@ -1364,7 +1364,13 @@ impl Terminal {
     /// update, or a session that ends inside one, shows its output when the
     /// timer runs out; an update that ended takes its timer along.
     fn watch_held_frame(&mut self, cx: &mut Context<Self>) {
-        let Some(hold) = self.engine.as_ref().and_then(Engine::held_frame) else {
+        // A replacement may be ahead of the visible screen while the
+        // user is reading scrollback. Both follow the same live stream.
+        let hold = self
+            .current()
+            .and_then(Engine::pending_update)
+            .or_else(|| self.engine.as_ref().and_then(Engine::pending_update));
+        let Some(hold) = hold else {
             self.held_frame_release = None;
             return;
         };
@@ -1378,7 +1384,12 @@ impl Terminal {
             let _ = this.update(cx, |this, cx| {
                 this.held_frame_release = None;
                 if let Some(engine) = this.engine.as_mut() {
-                    engine.release_frame();
+                    engine.expire_update();
+                }
+                if this.replacement.is_some() {
+                    if let Some(current) = this.current_mut() {
+                        current.expire_update();
+                    }
                 }
                 this.content_revision = this.content_revision.wrapping_add(1);
                 cx.notify();
@@ -1989,18 +2000,22 @@ impl Terminal {
 
     /// The active screen as text, wherever the view is scrolled to. None while
     /// it lacks output, since nobody can tell then what the program shows.
-    pub(crate) fn screen(&mut self) -> Option<crate::terminal_engine::Screen> {
+    pub(crate) fn screen(&mut self) -> Option<std::rc::Rc<crate::terminal_engine::Screen>> {
         if !self.up_to_date() {
             return None;
         }
-        self.current_mut()?.screen().ok()
+        self.current_mut()?.active_text().ok()
     }
 
     /// Type a key as the program in the terminal expects it.
     pub(crate) fn press(&mut self, key: &str, control: bool) -> bool {
+        self.press_key(key, control, false)
+    }
+
+    pub(crate) fn press_key(&mut self, key: &str, control: bool, shift: bool) -> bool {
         let bytes = self
             .current_mut()
-            .map(|engine| engine.key(key, control, false, false))
+            .map(|engine| engine.key(key, control, false, shift))
             .and_then(|result| result.ok().flatten());
         bytes.is_some_and(|bytes| self.send_bytes(bytes))
     }
@@ -4203,6 +4218,7 @@ mod presentation_tests {
             rows: vec!["x".into(); 30],
             cursor: (0, 7),
             cursor_visible: false,
+            cursor_faint: false,
         };
         screen.rows.extend(vec![String::new(); 2]);
         assert_eq!(inset_shift(&screen, 14, false), 16);
@@ -4456,6 +4472,36 @@ mod presentation_tests {
         });
     }
 
+    #[test]
+    fn a_replacement_waiting_for_a_reader_releases_an_unfinished_update() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            window.update(|window, cx| {
+                terminal.update(cx, |t, cx| {
+                    t.feed(&b"history\r\n".repeat(200), false, cx);
+                    t.engine.as_mut().unwrap().scroll(5).unwrap();
+                    t.lose(cx);
+                    t.rejoin(|_| Ok(()), cx);
+                    t.begin_snapshot(80, 24, true, false);
+                    t.snapshot_chunk(b"new\x1b[?2026h");
+                    t.finish_snapshot(window, cx);
+                    assert!(t.replacement.is_some() && t.screen().is_none());
+                });
+            });
+            window.run_until_parked();
+            window
+                .executor()
+                .advance_clock(super::SYNCHRONIZED_UPDATE_TIMEOUT);
+            window.run_until_parked();
+            window.update(|_, cx| {
+                terminal.update(cx, |t, _| {
+                    assert_eq!(t.scrollback().unwrap().behind(), 5);
+                    assert_eq!(t.screen().unwrap().rows[0], "new");
+                });
+            });
+        });
+    }
+
     /// An older host repeats its history as output, which must not follow the
     /// last picture.
     #[test]
@@ -4546,7 +4592,12 @@ mod presentation_tests {
 
             feed(window, b"\x1b[?2026h\x1b[2J\x1b[Hhalf");
             assert_eq!(paint(window), (before, true), "nothing new is drawn");
+            let active = |window: &mut VisualTestContext| {
+                window.update(|_, cx| terminal.update(cx, |t, _| t.screen()))
+            };
+            assert!(active(window).is_none(), "a partial redraw is not a prompt");
             feed(window, b" and whole\x1b[?2026l");
+            assert_eq!(active(window).unwrap().rows[0], "half and whole");
             let (ended, held) = paint(window);
             assert!(ended > before && !held, "the update is drawn at its end");
             window.update(|_, cx| assert!(terminal.read(cx).held_frame_release.is_none()));
@@ -4560,6 +4611,7 @@ mod presentation_tests {
             wait(window, Duration::from_millis(2));
             window.update(|_, cx| assert!(terminal.read(cx).held_frame_release.is_none()));
             let (released, held) = paint(window);
+            assert!(active(window).is_some());
             assert!(released > ended && !held, "the timeout shows the output");
 
             feed(window, b"\x1b[?2026l");

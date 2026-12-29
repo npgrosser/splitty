@@ -62,8 +62,12 @@ impl Press {
 
 impl Panel {
     /// The height of a message that was well out of sight in the last frame.
-    pub(super) fn hidden(&self, id: &str) -> Option<Pixels> {
-        let at = self.rows.borrow().iter().position(|row| row == id)?;
+    pub(super) fn hidden(&self, at: usize, id: &str) -> Option<Pixels> {
+        // A rolling page may have changed the rows. Measure the affected
+        // messages again instead of searching the whole page for each one.
+        if self.rows.borrow().get(at)? != id {
+            return None;
+        }
         let row = self.scroll.bounds_for_item(at)?;
         let view = self.scroll.bounds();
         let (margin, offset) = (view.size.height, self.scroll.offset().y);

@@ -102,7 +102,7 @@ fn clock(time: OffsetDateTime) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
-fn prompt(entry: &Entry) -> bool {
+pub(super) fn prompt(entry: &Entry) -> bool {
     entry.is_user_input()
         && entry.author.kind != AuthorKind::Peer
         && entry.envelope.is_none()
@@ -128,12 +128,15 @@ struct PromptSteps {
     count: usize,
 }
 
-fn prompt_steps(frame: &Frame, anchor: Option<&str>) -> PromptSteps {
+fn prompt_steps<'a>(
+    entries: impl Iterator<Item = &'a Entry> + Clone,
+    anchor: Option<&str>,
+) -> PromptSteps {
     let current = anchor
-        .and_then(|id| frame.entries.iter().position(|e| e.id == id))
-        .unwrap_or(frame.entries.len());
+        .and_then(|id| entries.clone().position(|e| e.id == id))
+        .unwrap_or(usize::MAX);
     let mut steps = PromptSteps::default();
-    for (i, _) in frame.entries.iter().enumerate().filter(|(_, e)| prompt(e)) {
+    for (i, _) in entries.enumerate().filter(|(_, e)| prompt(e)) {
         steps.count += 1;
         if i < current {
             steps.previous = Some(i);
@@ -194,10 +197,6 @@ fn viewed_image(e: &Entry) -> bool {
 /// Without a row of its own in the history.
 fn aside(e: &Entry) -> bool {
     viewed_image(e) || record(e) == Record::Hidden
-}
-
-fn list_row(entries: &[Entry], index: usize) -> usize {
-    entries[..index].iter().filter(|e| !aside(e)).count()
 }
 
 pub(super) const QUEUED: Duration = Duration::from_millis(1500);
@@ -940,7 +939,12 @@ impl Panel {
             return;
         };
         // Where the reader is by now is another matter: it does not scroll.
-        if next.entries.iter().all(|e| &e.id != id) {
+        if self
+            .earlier
+            .entries()
+            .chain(&next.entries)
+            .all(|e| &e.id != id)
+        {
             self.anchor = None;
             self.flash = None;
         }
@@ -949,11 +953,16 @@ impl Panel {
     fn jump(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.flash = None;
         self.anchor = index
-            .and_then(|i| self.frame.entries.get(i))
+            .and_then(|i| self.saved().nth(i))
             .map(|e| e.id.clone());
         if let Some(i) = index {
+            let rows = self.saved().take(i).filter(|e| !aside(e)).count();
+            let header = usize::from(self.frame.earlier);
+            let gap = self.frame.earlier
+                && self.earlier.can_read(true)
+                && i >= self.earlier.entries().count();
             self.scroll
-                .scroll_to_top_of_item(list_row(&self.frame.entries, i));
+                .scroll_to_top_of_item(rows + header + usize::from(gap));
             self.flash = Some(cx.spawn(async move |panel, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(1100))
@@ -964,13 +973,16 @@ impl Panel {
                 });
             }));
         } else {
+            self.earlier.latest();
+            self.hit_cache.take();
+            self.retain_texts(&self.frame);
             self.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
 
     fn step_prompt(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let steps = prompt_steps(&self.frame, self.anchor.as_deref());
+        let steps = prompt_steps(self.saved(), self.anchor.as_deref());
         if let Some(i) = if forward { steps.next } else { steps.previous } {
             self.jump(Some(i), cx);
         }
@@ -1064,7 +1076,7 @@ impl Panel {
             || !matches!(key.key.as_str(), "up" | "down")
             || self.prompts
             || self.searching
-            || self.frame.entries.is_empty()
+            || self.saved().next().is_none()
             || GlobalState::is_in_deferred_context(cx)
             || self.owner.upgrade().is_none_or(|owner| {
                 let owner = owner.read(cx);
@@ -1078,7 +1090,7 @@ impl Panel {
     }
 
     fn prompt_navigation(&self, cx: &mut Context<Self>) -> Div {
-        let steps = prompt_steps(&self.frame, self.anchor.as_deref());
+        let steps = prompt_steps(self.saved(), self.anchor.as_deref());
         let mut nav = row().justify_end().gap_2();
         if steps.count > 0 {
             let label = match steps.position {
@@ -1164,9 +1176,7 @@ impl Panel {
             .rev()
             .map(|w| (&w.id, w.text.as_str()));
         let saved = self
-            .frame
-            .entries
-            .iter()
+            .saved()
             .rev()
             .filter(|e| !aside(e))
             .map(|e| (&e.id, e.text.as_str()));
@@ -1215,9 +1225,44 @@ impl Panel {
         self.searching = false;
         self.prompts = false;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        let index = entry.and_then(|id| self.frame.entries.iter().position(|e| e.id == id));
+        let index = entry.and_then(|id| self.saved().position(|e| e.id == id));
         self.jump(index, cx);
         self.focus.focus(window, cx);
+    }
+
+    fn page_button(&self, newer: bool, cx: &mut Context<Self>) -> Div {
+        let line = row().justify_center();
+        if !self.earlier.can_read(newer) {
+            return line.child(caption(cx).child("Beginning of available history"));
+        }
+        let (id, icon, title) = if newer {
+            ("agent-newer", IconName::ChevronDown, "Load newer messages")
+        } else {
+            (
+                "agent-earlier",
+                IconName::ChevronUp,
+                "Load earlier messages",
+            )
+        };
+        let busy = self
+            .earlier
+            .loading
+            .as_ref()
+            .map(|(direction, _)| *direction);
+        let label = if busy == Some(newer) {
+            "Loading messages…"
+        } else if self.earlier.failed == Some(newer) {
+            "Could not load messages · Retry"
+        } else {
+            title
+        };
+        line.child(
+            icon_button(id, icon, title)
+                .label(label)
+                .debug_selector(move || id.into())
+                .disabled(busy.is_some())
+                .on_click(cx.listener(move |panel, _, _, cx| panel.load_page(newer, cx))),
+        )
     }
 
     fn history(&self, s: &Session, cx: &mut Context<Self>) -> AnyElement {
@@ -1251,13 +1296,12 @@ impl Panel {
             .overflow_y_scroll()
             .py_5()
             .gap_5();
+        let earlier = self.earlier.entries().collect::<Vec<_>>();
         let times = self
-            .frame
-            .entries
-            .iter()
+            .saved()
             .map(|e| timestamp(e.at.as_deref()))
             .collect::<Vec<_>>();
-        let slots = tool_slots(&self.frame, &times);
+        let slots = tool_slots(&self.frame, &times[earlier.len()..]);
         let mut previous = None;
         // A drag redraws the window with every move of the mouse and passes
         // over all caches, and a pane that changes its width wraps all text
@@ -1271,7 +1315,11 @@ impl Panel {
         let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
         let mut empty = true;
-        let n = self.frame.entries.len();
+        let n = times.len();
+        if !filtered && self.frame.earlier {
+            shown.push(String::new());
+            list = list.child(self.page_button(false, cx));
+        }
         let (mut steps, mut viewed) = (Vec::new(), Vec::new());
         if self.searching {
             for w in self.frame.writing.iter().rev().filter(|w| show(&w.id)) {
@@ -1280,13 +1328,29 @@ impl Panel {
                 empty = false;
             }
         }
-        for row in 0..n {
+        // The break between pages can also precede tools alone.
+        for row in 0..=n {
+            if !filtered
+                && row == earlier.len()
+                && self.frame.earlier
+                && self.earlier.can_read(true)
+            {
+                shown.push(String::new());
+                list = list.child(self.page_button(true, cx));
+            }
+            if row == n {
+                break;
+            }
             let i = if filtered { n - row - 1 } else { row };
-            let e = &self.frame.entries[i];
+            let recent = i.checked_sub(earlier.len());
+            let e = match recent {
+                Some(i) => &self.frame.entries[i],
+                None => earlier[i],
+            };
             if (self.prompts && !prompt(e)) || !show(&e.id) {
                 continue;
             }
-            if !filtered {
+            if let Some(i) = recent.filter(|_| !filtered) {
                 steps.extend(slots[i].iter().copied());
             }
             if aside(e) {
@@ -1297,8 +1361,9 @@ impl Panel {
                 continue;
             }
             empty = false;
+            let at = shown.len();
             shown.push(e.id.clone());
-            if let Some(height) = still.then(|| self.hidden(&e.id)).flatten() {
+            if let Some(height) = still.then(|| self.hidden(at, &e.id)).flatten() {
                 previous = times[i].map(|t| t.date()).or(previous);
                 steps.clear();
                 viewed.clear();
@@ -1334,7 +1399,7 @@ impl Panel {
                 Some("No matching messages")
             } else if self.unclear() {
                 Some("Splitty cannot tell which conversation this is. Messages reach it anyway.")
-            } else if !self.loaded() || self.frame.problem.is_some() {
+            } else if !self.loaded() || self.frame.problem.is_some() || self.frame.earlier {
                 // What it waits for, or what is wrong, stands elsewhere.
                 None
             } else if self.frame.selected().is_none() {
@@ -1351,7 +1416,7 @@ impl Panel {
             }
         }
         if !filtered {
-            steps.extend(slots[n].iter().copied());
+            steps.extend(slots[self.frame.entries.len()].iter().copied());
             let mut item = column();
             if !steps.is_empty() || !viewed.is_empty() {
                 item = item.child(self.tools(&steps, &viewed, cx));
@@ -1360,9 +1425,20 @@ impl Panel {
                 }
             }
             for writing in &self.frame.writing {
+                let at = shown.len();
+                shown.push(writing.id.clone());
+                if let Some(height) = still.then(|| self.hidden(at, &writing.id)).flatten() {
+                    item = column();
+                    list = list.child(div().flex_none().h(height));
+                    self.partial.set(true);
+                    continue;
+                }
                 let entry = writing::entry(writing, s);
-                let message = item.child(self.message(&entry, s, None, cx));
-                list = list.child(centered(message));
+                let row = centered(item.child(self.message(&entry, s, None, cx)));
+                list = list.child(match &keeps {
+                    Some(keeps) => keeps.mark(&entry.id, row),
+                    None => row.into_any_element(),
+                });
                 item = column();
             }
         }
@@ -1666,6 +1742,7 @@ impl Panel {
         let (heading, text) = match self.stage() {
             Stage::List => ("Open a session. Its conversation appears here.", None),
             _ if self.blocked() => (heading, text),
+            _ if self.unrecognized() => ("Waiting for the agent’s input line.", None),
             _ => ("The chat returns when this dialog closes.", None),
         };
         centered(
@@ -1691,23 +1768,45 @@ impl Panel {
                         .truncate()
                         .child(excerpt(text, 240).to_owned())
                 }))
-                .when(self.stage() == Stage::Dialog, |bar| {
-                    let (icon, tip) = if fills {
-                        (IconName::ChevronDown, "Show less of the terminal")
-                    } else {
-                        (IconName::ChevronUp, "Show the whole terminal")
-                    };
-                    bar.child(div().flex_1()).child(
-                        icon_button("agent-tall", icon, tip)
+                .when(self.unrecognized(), |bar| {
+                    bar.child(
+                        Button::new("agent-read-instead")
+                            .debug_selector(|| "agent-read-instead".into())
                             .xsmall()
-                            .debug_selector(|| "agent-tall".into())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.live.tall = Some(!fills);
-                                this.place_focus(window, cx);
-                                cx.notify();
+                            .label(if self.reading_instead() {
+                                "Show terminal"
+                            } else {
+                                "Back to chat"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.unrecognized() {
+                                    this.live.reading = !this.live.reading;
+                                    this.place_focus(window, cx);
+                                    cx.notify();
+                                }
                             })),
                     )
-                }),
+                })
+                .when(
+                    self.stage() == Stage::Dialog && !self.reading_instead(),
+                    |bar| {
+                        let (icon, tip) = if fills {
+                            (IconName::ChevronDown, "Show less of the terminal")
+                        } else {
+                            (IconName::ChevronUp, "Show the whole terminal")
+                        };
+                        bar.child(div().flex_1()).child(
+                            icon_button("agent-tall", icon, tip)
+                                .xsmall()
+                                .debug_selector(|| "agent-tall".into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.live.tall = Some(!fills);
+                                    this.place_focus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                ),
         )
     }
 
@@ -1740,7 +1839,7 @@ impl Panel {
         } else {
             area.pb_4()
                 .when(
-                    !self.prompts && !self.searching && !self.frame.entries.is_empty(),
+                    !self.prompts && !self.searching && self.saved().next().is_some(),
                     |d| d.child(self.prompt_navigation(cx)),
                 )
                 .children(self.goal_text(s, cx))
@@ -1795,7 +1894,10 @@ impl Panel {
                 true => self.busy() && !self.is_quiet(),
                 false => self.media.busy(),
             };
-            let disabled = !ready || locked || (!stop && photos.is_empty() && empty);
+            let disabled = !ready
+                || locked
+                || self.live.opening.is_some()
+                || (!stop && photos.is_empty() && empty);
             let retry = self.requires_click();
             if retry {
                 area = area.child(caption(cx).text_color(cx.theme().warning).child(
@@ -1823,6 +1925,8 @@ impl Panel {
                 "Checking the terminal…"
             } else if native && !photos.is_empty() {
                 "Remove the images to run a command"
+            } else if self.reading_instead() {
+                "You can draft while the terminal is busy"
             } else if !ready {
                 "Answer in the terminal above first"
             } else if native && super::typing::clean(&self.draft.read(cx).value()).starts_with('!')
@@ -2089,7 +2193,7 @@ impl Panel {
                                     icon_button(
                                         "agent-peek",
                                         IconName::Terminal,
-                                        if self.live.pinned {
+                                        if self.live.pinned || self.inspecting() {
                                             "Hide the terminal below"
                                         } else {
                                             "Show the terminal here"
@@ -2097,12 +2201,11 @@ impl Panel {
                                     )
                                     .xsmall()
                                     .text_color(muted)
-                                    .selected(self.live.pinned)
+                                    .selected(self.live.pinned || self.inspecting())
                                     .debug_selector(|| "agent-peek".into())
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
-                                            this.live.pinned = !this.live.pinned;
-                                            this.live.failing = false;
+                                            this.toggle_peek();
                                             this.focus_draft(window, cx);
                                             cx.notify();
                                         },
@@ -2409,13 +2512,18 @@ const SETTLED: Duration = Duration::from_millis(150);
 
 impl Panel {
     /// Whether the next frames follow at once and each lays out the history:
-    /// something is dragged, or the pane changes its width.
+    /// something is dragged, the window moves, the pane changes its width
+    /// or the reader follows the end of a growing answer.
     fn moves(&self, cx: &App) -> bool {
-        let changed = self.width.get().1;
         let now = cx.background_executor().now();
+        let recent = |at| now.duration_since(at) < SETTLED;
         cx.has_active_drag()
-            || changed.is_some_and(|at| now.duration_since(at) < SETTLED)
-            || (self.owner.upgrade()).is_some_and(|owner| owner.read(cx).resizes_panes())
+            || self.width.get().1.is_some_and(recent)
+            || (self.last_text_change.is_some_and(recent) && at_chat_end(&self.scroll))
+            || self.owner.upgrade().is_some_and(|owner| {
+                let workspace = owner.read(cx);
+                workspace.resizes_panes() || workspace.last_bounds_change.is_some_and(recent)
+            })
     }
 
     /// Lay out what the frames have left out, once nothing moves any more, and
@@ -2676,11 +2784,63 @@ impl Render for Panel {
             ));
         };
         let height = self.dialog_height(cx);
-        if stage == Stage::Chat || height.is_some() {
+        if stage == Stage::Chat || height.is_some() || self.reading_instead() {
             let fill = StyleRefinement::default().flex_1().min_h_0().w_full();
             root = root.child(self.reading.clone().cached(fill));
             if stage == Stage::Chat && !self.prompts && !self.searching {
                 root = root.child(div().flex_none().w_full().child(self.turn.clone()));
+                if let Some(offer) = self.live.questions.filter(|_| {
+                    self.is_live()
+                        && !self.checks()
+                        && !worker::is_subagent(s)
+                        && self.cli() == Some("codex")
+                }) {
+                    let process = self.frame.process.clone();
+                    let address = self.frame.address().cloned();
+                    let label = match (self.live.opening.is_some(), offer.0) {
+                        (true, _) => "Opening question…".to_owned(),
+                        (false, 1) => "Open question".to_owned(),
+                        (false, n) => format!("Open {n} questions"),
+                    };
+                    let mut bar = row().py_1().child(
+                        icon_button(
+                            "agent-open-question",
+                            IconName::MessageSquare,
+                            "Show the queued question in Codex · Shift+←",
+                        )
+                        .debug_selector(|| "agent-open-question".into())
+                        .label(label)
+                        .text_color(cx.theme().warning)
+                        .disabled(self.busy() || self.is_silent(cx))
+                        .on_click(cx.listener(
+                            move |panel, _, window, cx| {
+                                if panel.frame.process == process
+                                    && panel.frame.address() == address.as_ref()
+                                {
+                                    panel.open_question(offer, window, cx);
+                                }
+                            },
+                        )),
+                    );
+                    if matches!(self.live.opening, Some(None)) {
+                        bar = bar.child(
+                            Button::new("stop-waiting")
+                                .debug_selector(|| "agent-stop-waiting".into())
+                                .small()
+                                .ghost()
+                                .label("Stop waiting")
+                                .tooltip("Resume sending without pressing a key in Codex")
+                                .on_click(cx.listener(|panel, _, window, cx| {
+                                    if matches!(panel.live.opening, Some(None)) {
+                                        panel.live.opening = None;
+                                        panel.focus_draft(window, cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    }
+                    root = root.child(centered(bar));
+                }
             }
         }
         if let Some(problem) = self.problem.as_deref().or(self.frame.problem.as_deref()) {
@@ -2691,6 +2851,19 @@ impl Render for Panel {
                     .flex_wrap()
                     .text_color(cx.theme().warning)
                     .child(div().min_w_0().child(problem.to_owned()))
+                    .when(stage == Stage::Chat && self.inspecting(), |row| {
+                        row.child(
+                            Button::new("agent-hide-inspection")
+                                .debug_selector(|| "agent-hide-inspection".into())
+                                .xsmall()
+                                .label("Hide terminal")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_peek();
+                                    this.focus_draft(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .children(self.helper_retry()),
             ));
         }
@@ -2710,6 +2883,7 @@ impl Render for Panel {
         // includes the first letter after the last word was deleted.
         let draft = self.draft.read(cx);
         let writing = stage == Stage::Chat
+            || self.reading_instead()
             || draft.focus_handle(cx).is_focused(window)
             || !draft.value().is_empty()
             || !self.draft_images().is_empty();
@@ -2866,7 +3040,7 @@ mod tests {
             entries: vec![own, peer],
             ..Default::default()
         };
-        assert_eq!(prompt_steps(&frame, None).count, 1);
+        assert_eq!(prompt_steps(frame.entries.iter(), None).count, 1);
     }
 
     #[test]

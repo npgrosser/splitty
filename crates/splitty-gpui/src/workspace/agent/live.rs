@@ -95,10 +95,13 @@ pub(super) struct Live {
     lost: bool,
     /// The CLI offers to take up at once what waits.
     pub now: bool,
-    /// Kept open by the user, or after a message that did not get through.
+    /// Number of queued Codex questions and the terminal connection offering them.
+    pub questions: Option<(u16, u64)>,
+    /// Waiting for the dialog to replace the offer. Once the timer has run,
+    /// the user can stop waiting, without sending anything to the CLI.
+    pub opening: Option<Option<Task<()>>>,
+    /// Kept open by the user.
     pub pinned: bool,
-    /// Pinned by a message that did not get through, until one does.
-    pub failing: bool,
     /// The composer has kept the keyboard in this dialog.
     kept: bool,
     /// Nobody has looked at the screen since the chat has rested, or since the
@@ -111,6 +114,8 @@ pub(super) struct Live {
     dialog: Option<usize>,
     /// The user wants to see more or less of this dialog.
     pub tall: Option<bool>,
+    /// The user is reading the chat while the input line is unrecognized.
+    pub reading: bool,
     /// Whether the terminal inside the chat has the keyboard.
     pub focused: Rc<Cell<bool>>,
     compared: Option<Instant>,
@@ -155,10 +160,13 @@ impl Live {
     /// The screen has changed while nobody looked. What was on it says nothing
     /// about a question any more.
     pub fn forget(&mut self) {
+        self.questions = None;
+        self.opening = None;
         self.held = None;
         (self.line, self.dialog, self.tall) = (None, None, None);
         (self.scan, self.missing) = (None, None);
         (self.lost, self.now, self.kept) = (false, false, false);
+        self.reading = false;
         self.focused.set(false);
         self.unread = true;
     }
@@ -210,13 +218,15 @@ impl Live {
             setup: None,
             lost: false,
             now: false,
+            questions: None,
+            opening: None,
             pinned: false,
-            failing: false,
             kept: false,
             unread: false,
             held: None,
             dialog: None,
             tall: None,
+            reading: false,
             focused,
             compared: None,
             scan: None,
@@ -265,7 +275,7 @@ impl Panel {
     ) {
         let mut starting = Starting::new(cli, cx);
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
-        starting.before = screen.map(|s| s.rows);
+        starting.before = screen.map(|s| s.rows.clone());
         self.starting = Some(starting);
         self.answered = false;
         self.live.lost = false;
@@ -421,7 +431,7 @@ impl Panel {
     pub(super) fn asks(&self) -> bool {
         match self.stage() {
             Stage::List => true,
-            Stage::Dialog => self.live.no_line(),
+            Stage::Dialog => !self.reading_instead() && self.live.no_line(),
             _ => false,
         }
     }
@@ -432,6 +442,13 @@ impl Panel {
     fn hears(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.asks() {
             return self.shows_terminal() && !self.refocus;
+        }
+        // A redraw can leave the question on display for a moment, but
+        // it must not take input on the strength of the preceding frame.
+        if !self.live.terminal.read(cx).up_to_date() && self.live.held.is_none() {
+            self.live.forget();
+            cx.notify();
+            return false;
         }
         self.scan(cx);
         self.asks() && !self.checks()
@@ -471,11 +488,25 @@ impl Panel {
         }
     }
 
+    /// A missing input line can be an incomplete redraw. Let the user
+    /// read and draft without turning it into permission to send.
+    pub(super) fn unrecognized(&self) -> bool {
+        self.stage() == Stage::Dialog
+            && !self.blocked()
+            && self.live.lost
+            && self.live.dialog.is_none()
+            && !self.checks()
+    }
+
+    pub(super) fn reading_instead(&self) -> bool {
+        self.live.reading && self.unrecognized()
+    }
+
     /// The terminal is part of the chat while it needs the user.
     pub(super) fn shows_terminal(&self) -> bool {
-        matches!(self.stage(), Stage::List | Stage::Dialog)
+        (matches!(self.stage(), Stage::List | Stage::Dialog) && !self.reading_instead())
             || self.ends()
-            || (self.live.pinned && self.stage() == Stage::Chat)
+            || ((self.live.pinned || self.inspecting()) && self.stage() == Stage::Chat)
     }
 
     /// Height of the terminal inside the chat. None fills it. What the user
@@ -570,7 +601,12 @@ impl Panel {
 
     pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
         let before = (self.stage(), self.asks());
+        let questions = self.live.questions;
+        let opening = self.live.opening.is_some();
         self.read_screen(cx);
+        if self.live.questions != questions || opening != self.live.opening.is_some() {
+            cx.notify();
+        }
         if (self.stage(), self.asks()) != before {
             // Focus needs the window. The next render has it, and no key comes
             // before that.
@@ -583,10 +619,16 @@ impl Panel {
     fn read_screen(&mut self, cx: &mut Context<Self>) {
         // Only the screen of now counts, and the CLI that is there. The host
         // and the terminal tell when they are as far.
-        if !self.live.terminal.read(cx).up_to_date() {
+        let terminal = self.live.terminal.read(cx);
+        if !terminal.has_all_output() {
             if self.live.held.is_none() {
                 self.live.forget();
             }
+            return;
+        }
+        // Keep the last complete view through synchronized output, including
+        // the user's choice to read the chat. The next frame is observed too.
+        if !terminal.up_to_date() {
             return;
         }
         if self.live.unread && self.checking() {
@@ -594,15 +636,28 @@ impl Panel {
         }
         let Some(cli) = self.cli().map(str::to_owned) else {
             self.live.setup = None;
+            self.live.questions = None;
+            self.live.opening = None;
             return;
         };
         let screen = self.live.terminal.update(cx, |t, _| t.screen());
-        // Sending leads back from the list of subagents to the line.
-        let line = screen
-            .as_ref()
-            .and_then(|s| prompt::find(&cli, s).or_else(|| prompt::beside_list(&cli, s)));
+        let line = screen.as_deref().and_then(|s| prompt::find(&cli, s));
+        self.live.questions = screen
+            .as_deref()
+            .filter(|_| cli == "codex" && line.is_some())
+            .and_then(prompt::queued_questions)
+            .zip(self.live.terminal.read(cx).connection());
+        // A new count, or a briefly absent prompt during a redraw, does
+        // not show that the key reached Codex. Wait for the ordinary line
+        // without an offer, or for the dialog to take over in lose().
+        if cli != "codex" || (line.is_some() && self.live.questions.is_none()) {
+            self.live.opening = None;
+        }
+        let claude = screen
+            .as_deref()
+            .filter(|_| cli == "claude" && line.is_some());
         if cli == "claude" {
-            let setup = screen.as_ref().and_then(prompt::setup);
+            let setup = claude.and_then(prompt::setup_above_line);
             let address = self.frame.selected().map(|s| &s.address);
             if self.live.set_up(address, setup) {
                 cx.notify();
@@ -610,14 +665,18 @@ impl Panel {
         } else {
             self.live.setup = None;
         }
-        let now = cli == "claude" && screen.as_ref().is_some_and(|s| prompt::offer(s).is_some());
+        let now = claude.and_then(prompt::offer_above_line).is_some();
+        // Sending leads back from the list of subagents to the line.
+        let line = line.or_else(|| prompt::beside_list(&cli, screen.as_deref()?));
         if std::mem::replace(&mut self.live.now, now) != now {
             cx.notify();
         }
         let dialog = screen
+            .as_deref()
             .filter(|_| line.is_none())
-            .and_then(|s| prompt::dialog(&cli, &s));
+            .and_then(|s| prompt::dialog(&cli, s));
         if line.is_none() && self.live.dialog != dialog {
+            self.live.reading = false;
             self.live.dialog = dialog;
             cx.notify();
         }
@@ -631,7 +690,6 @@ impl Panel {
         self.live.line = line;
         if let Some(starting) = &mut self.starting {
             if !found {
-                let screen = self.live.terminal.update(cx, |t, _| t.screen());
                 let screen = screen.unwrap_or_default();
                 let before = starting.before.get_or_insert_with(|| screen.rows.clone());
                 // A CLI that was fast has hidden the cursor of the shell.
@@ -664,7 +722,9 @@ impl Panel {
                 let _ = panel.update(cx, |panel, cx| {
                     // It can be back since the last look.
                     panel.scan(cx);
-                    if panel.live.missing.take().is_some() {
+                    if panel.live.missing.take().is_some()
+                        && panel.live.terminal.read(cx).up_to_date()
+                    {
                         panel.lose(true, cx);
                     }
                 });
@@ -686,7 +746,11 @@ impl Panel {
 
     fn lose(&mut self, lost: bool, cx: &mut Context<Self>) {
         self.checked(!lost);
+        if lost {
+            self.live.opening = None;
+        }
         self.live.lost = lost;
+        self.live.reading = false;
         self.live.tall = None;
         self.refocus = true;
         self.review();
@@ -747,15 +811,54 @@ impl Panel {
         }
     }
 
+    /// This shortcut opens a dialog. Only its eventual screen can take an
+    /// answer. Keep the composer and its ordinary text selection until then.
+    pub(super) fn open_question(
+        &mut self,
+        offer: (u16, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan(cx);
+        if self.stage() != Stage::Chat
+            || self.busy()
+            || !self.is_live()
+            || self.cli() != Some("codex")
+            || self.live.questions != Some(offer)
+            || self.is_silent(cx)
+        {
+            return;
+        }
+        let opened = self.live.terminal.update(cx, |t, _| {
+            t.connection() == Some(offer.1) && t.up_to_date() && t.press_key("left", false, true)
+        });
+        if opened {
+            self.focus_draft(window, cx);
+            // A timeout cannot tell whether the key reached a slow host.
+            self.live.opening = Some(Some(cx.spawn(async move |panel, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.live.opening = Some(None);
+                    panel.scan(cx);
+                    cx.notify();
+                });
+            })));
+            cx.notify();
+        }
+    }
+
     pub(super) fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.active() || self.sending || self.checks() {
+        if !self.active() || self.sending || self.checks() || self.live.opening.is_some() {
             return;
         }
         let Some(cli) = self.cli().map(str::to_owned) else {
             return;
         };
-        let screen = self.live.terminal.update(cx, |t, _| t.screen());
-        if !screen.is_some_and(|s| prompt::beside_list(&cli, &s).is_some()) {
+        let Some(screen) = self.live.terminal.update(cx, |t, _| t.screen()) else {
+            self.problem = Some("Not stopped. Check the terminal.".into());
+            return cx.notify();
+        };
+        if prompt::beside_list(&cli, &screen).is_none() {
             self.live
                 .terminal
                 .update(cx, |terminal, _| terminal.press("escape", false));

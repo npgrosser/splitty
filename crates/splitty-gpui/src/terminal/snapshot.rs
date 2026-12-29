@@ -40,10 +40,16 @@ impl Terminal {
     /// Whether `current` has everything that the program has drawn. The shown
     /// terminal follows live output unless it had to leave some out, or has
     /// just been attached.
-    pub(crate) fn up_to_date(&self) -> bool {
+    pub(crate) fn has_all_output(&self) -> bool {
         let stage = self.snapshot.as_ref();
         let lacks = stage.is_some_and(|stage| stage.skipped || stage.initial);
         self.current().is_some() && !lacks && !self.is_away()
+    }
+
+    /// Even a complete stream can end halfway through a synchronized
+    /// update. Only a finished frame can decide who gets a key.
+    pub(crate) fn up_to_date(&self) -> bool {
+        self.has_all_output() && self.current().and_then(Engine::pending_update).is_none()
     }
 
     pub(crate) fn begin_snapshot(&mut self, cols: u16, rows: u16, initial: bool, skipped: bool) {
@@ -146,6 +152,7 @@ impl Terminal {
         {
             if stage.skipped {
                 self.replacement = Some(stage);
+                self.watch_held_frame(cx);
             }
             return;
         }

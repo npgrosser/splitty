@@ -9,9 +9,22 @@ pub struct Screen {
     /// Column and row of the cursor, also of a hidden one.
     pub cursor: (u16, u16),
     pub cursor_visible: bool,
+    /// The CLI can show a suggested message in faint text at the cursor.
+    pub cursor_faint: bool,
 }
 
 impl Engine {
+    /// Reads of the same active grid can share the formatter's result. The
+    /// cache belongs to this engine, including during snapshot replacement.
+    pub(crate) fn active_text(&mut self) -> Result<Rc<Screen>> {
+        if let Some(text) = &self.active_text {
+            return Ok(text.clone());
+        }
+        let text = Rc::new(self.screen()?);
+        self.active_text = Some(text.clone());
+        Ok(text)
+    }
+
     pub fn screen(&mut self) -> Result<Screen> {
         let mut screen = Screen::default();
         // SAFETY: each output exactly matches its terminal data key.
@@ -31,6 +44,14 @@ impl Engine {
                 ffi::DATA_CURSOR_VISIBLE,
                 ptr::from_mut(&mut screen.cursor_visible).cast(),
             ))?;
+        }
+        let cell = self.active_cell(screen.cursor.0, u32::from(screen.cursor.1))?;
+        // SAFETY: the cell belongs to this unchanged terminal. The style
+        // is the same fixed-size output type as for a rendered cell.
+        unsafe {
+            let mut style: ffi::Style = mem::zeroed();
+            check(ffi::ghostty_grid_ref_style(&cell, &mut style))?;
+            screen.cursor_faint = style.flags & STYLE_FAINT != 0;
         }
         let mut formatter = Owned::new(ffi::ghostty_formatter_free);
         // SAFETY: the references stay valid because nothing changes the

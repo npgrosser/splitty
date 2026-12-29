@@ -271,6 +271,7 @@ pub(crate) async fn inspect_receipt(
             include_images: false,
             include_context: false,
             recent: false,
+            text_tail: None,
             since: if use_tail { None } else { next_cursor.clone() },
             last: if use_tail { Some(200) } else { None },
             limit: 1000,

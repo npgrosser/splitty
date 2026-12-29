@@ -31,10 +31,17 @@ history the chat displays at that moment.
 - Text that you left unsent in the terminal is put aside first. Claude Code
   brings it back after the next message, Codex keeps it in its history (**↑**).
   Other agents have no such key, so Splitty sends nothing and tells you.
+  You can send the same words as a dim suggestion. If the program gives
+  no way to tell its hint from a draft, check the line in the terminal
+  before continuing.
 - Nothing is typed while the terminal shows something other than the input
-  line. If a message does not get through, it returns to the composer and the
-  terminal opens below. Check it there before you click **Send again**. Splitty
-  never repeats a message by itself.
+  line. If a message comes back to the composer, check the terminal and the
+  history before sending it again. **Hide terminal** closes the check. When
+  delivery is uncertain, only a click on the arrow can resend the message.
+  If the history confirms it shortly after Enter, Splitty can clear the
+  returned text. Later edits and pictures stay in the composer.
+- Splitty presses Enter once. If a completion menu took it, check the
+  command in the terminal before pressing Enter there.
 
 Paste a screenshot with **Ctrl+V**, drop image files on the composer or use
 **Image**. PNG, JPEG and WebP are supported, up to four images and 10 MiB per
@@ -51,11 +58,24 @@ path of the stored file.
 
 ## Questions, pickers and sessions
 
+Codex can queue questions while it keeps working. Click **Open question**
+in the chat to open the question in Codex. The button sends the offered
+shortcut once. You can keep editing your draft while you wait. Sending
+stays off until the screen changes. If the question does not appear,
+check the terminal or click **Stop waiting** to resume sending. Neither
+action sends your draft. In the terminal, use **Shift+Left** when Codex
+offers it.
+
 When the agent asks for approval, has a question or shows a picker, the live
 terminal appears inside the chat. Answer there. The composer returns
 afterwards. If you were writing when the question appeared, your words stay in
 the composer and never answer it. What you enter just after a question has ended
 goes into the composer too, and nothing is sent.
+
+If Splitty loses sight of the input line without recognizing a dialog,
+**Back to chat** lets you read and draft. Use **Show terminal** to see
+what the program is doing. Sending becomes available again when the
+input line returns.
 
 **Sessions** opens the agent's own list: the session list of Claude Code and
 Codex, or `/resume` elsewhere. Pick or start a session there and the chat
@@ -85,6 +105,7 @@ The chat shows an answer of Claude Code, Codex and OpenCode while it is written.
 From Claude Code the text comes line by line. Antigravity has no interface for
 it, so its answers appear block by block, when each is complete. "…" at the top
 of a growing answer means that Splitty joined later and lacks the beginning.
+When the agent records the answer, it takes the place of the growing text.
 
 Codex and OpenCode offer the text themselves. Claude Code (2.1.280 or later)
 hands it over through a small plugin that comes with Splitty:
@@ -108,9 +129,11 @@ Without the plugin, answers appear block by block.
 
 ## Reading
 
-**Prompts** lists recent prompts, newest first. The magnifier searches the
-recent messages. The arrows above the composer and **Alt+Up**/**Alt+Down** step
+**Prompts** lists loaded prompts, newest first. The magnifier searches the
+loaded messages. The arrows above the composer and **Alt+Up**/**Alt+Down** step
 from prompt to prompt, **Latest** returns to the end.
+While you read further up, the chat keeps your place as the window changes
+size, including in an answer that is still growing.
 
 Drag across text and use **Ctrl+C** or the right mouse button to copy a
 passage. **Copy** takes a whole message, even if the chat shows a shortened
@@ -147,9 +170,17 @@ dragging moves the image, a click switches between the whole image and its
 details, and **Esc** closes it. **+**, **-** and **0** work as well. Over SSH a
 very large image arrives smaller. Chat never follows a path or URL in a text.
 
-The chat loads the recent part of a history. Reminders and other records that
-an agent writes for its model are left out. Compacting a conversation or
-sending it to the background keeps its earlier messages in the chat.
+The chat starts with recent messages. Use **Load earlier messages** at the
+top to read further back. The passage in view stays in place. Earlier pages
+contain text, with tools and pictures on the recent page only. A single
+message too large for a page shows a marked preview. As you read
+further back, **Load newer messages** brings intervening pages back.
+**Latest** returns to the live conversation. Older hosts offer only the
+recent page.
+
+Reminders and other records that an agent writes for its model are left out.
+After a compaction or a move to the background, the chat can follow earlier
+transcripts where the agent identifies their origin and when they split.
 
 ## What goes on without Splitty
 

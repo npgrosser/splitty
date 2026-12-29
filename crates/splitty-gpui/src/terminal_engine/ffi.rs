@@ -348,6 +348,7 @@ unsafe extern "C" {
         out: *mut Coordinate,
     ) -> Status;
     pub fn ghostty_grid_ref_cell(reference: *const GridRef, out: *mut u64) -> Status;
+    pub fn ghostty_grid_ref_style(reference: *const GridRef, out: *mut Style) -> Status;
     pub fn ghostty_grid_ref_row(reference: *const GridRef, out: *mut u64) -> Status;
     pub fn ghostty_row_get(row: u64, data: c_int, out: *mut c_void) -> Status;
     pub fn ghostty_grid_ref_graphemes(

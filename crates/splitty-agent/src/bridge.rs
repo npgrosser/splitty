@@ -37,6 +37,8 @@ pub enum Input {
     Picture(u64, String, String),
     /// Number and shell. Only for hosts whose frames carry `shell_output`.
     Shell(u64, String),
+    /// Only on a route with `earlier` in the current frame.
+    Earlier(u64, Address, String),
     /// Only for hosts whose frames carry `limits`.
     Limits(bool),
 }
@@ -49,6 +51,7 @@ pub enum Output {
     Closed,
     Picture(u64, Option<Picture>),
     Shell(u64, Option<ShellOutput>),
+    Earlier(u64, Option<Earlier>),
     /// In place of a frame in which nothing but `writing` is new
     /// (`bridge::shared`). Only for desktops that announce `Facts::writing`.
     Writing(Vec<(usize, Writing)>),
@@ -210,21 +213,6 @@ impl Hub {
     }
 }
 
-// Enforce per-direction limits before putting an agent command on a
-// shared terminal carrier or copying a host-provided event into its queue.
-struct Remaining(usize);
-
-impl io::Write for Remaining {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self.0.checked_sub(bytes.len()).ok_or_else(invalid)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// A single negotiated SSH carrier owns this endpoint. Dropping it invalidates
 /// all subscribers, even when a window still has a handle to the old Hub.
 pub struct Remote {
@@ -373,6 +361,10 @@ async fn desktop_routes(
                             let answer = wanted.lock().unwrap().remove(&seq);
                             if let Some(Answer::Shell(answer)) = answer { let _ = answer.send(output); }
                         }
+                        (Some(Route::Panel(_,_,_,wanted)), Output::Earlier(seq,page)) => {
+                            let answer = wanted.lock().unwrap().remove(&seq);
+                            if let Some(Answer::Earlier(answer)) = answer { let _ = answer.send(page); }
+                        }
                         (Some(Route::Panel(_,ack,..)), Output::Ack(seq,result)) => {
                             if let Err(mpsc::error::TrySendError::Full(_)) = ack.try_send((seq,result)) { return Err(invalid()); }
                         }
@@ -408,6 +400,7 @@ type Ack = (u64, Result<(), String>);
 enum Answer {
     Picture(oneshot::Sender<Option<Picture>>),
     Shell(oneshot::Sender<Option<ShellOutput>>),
+    Earlier(oneshot::Sender<Option<Earlier>>),
 }
 
 impl Answer {
@@ -415,6 +408,7 @@ impl Answer {
         match self {
             Self::Picture(answer) => answer.is_closed(),
             Self::Shell(answer) => answer.is_closed(),
+            Self::Earlier(answer) => answer.is_closed(),
         }
     }
 }
@@ -529,6 +523,21 @@ async fn forward(
                 asked += 1;
                 want(wanted, asked, Answer::Shell(answer));
                 send(Input::Shell(asked, shell)).await?;
+            }
+            Some(Request::Earlier(address, before, answer)) => {
+                // A retained desktop page can belong to another helper.
+                // An older helper closes the stream on an unknown input.
+                let allowed = {
+                    let frame = client.frames.borrow();
+                    frame.earlier && frame.address() == Some(&address)
+                };
+                if !allowed || before.len() > 4096 || address.to_string().len() > 4096 {
+                    let _ = answer.send(None);
+                    continue;
+                }
+                asked += 1;
+                want(wanted, asked, Answer::Earlier(answer));
+                send(Input::Earlier(asked, address, before)).await?;
             }
             Some(Request::Suspend(resume)) => {
                 send(Input::Suspend).await?;

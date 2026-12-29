@@ -24,6 +24,130 @@ pub(super) const LEFT: &str = "Not sent. You went to the terminal first.";
 const ANOTHER: &str =
     "The conversation in the terminal has changed. Check it before you send this.";
 
+/// Inspecting the terminal after a failed attempt is independent of the
+/// user's choice to keep it open. Hiding it does not authorize another send.
+pub(super) struct Inspection {
+    open: bool,
+    notice: Option<SharedString>,
+    returned: Option<ReturnedDraft>,
+}
+
+/// Evidence for a late history record. No keys, paths or attachments are
+/// retained for replay. Only an untouched return can leave the composer.
+struct ReturnedDraft {
+    entry: Entry,
+    earlier: HashSet<String>,
+    process: Option<Identity>,
+    until: Instant,
+    alone: bool,
+}
+
+impl Panel {
+    pub(super) fn inspect_line(&mut self) {
+        self.inspection = Some(Inspection {
+            open: !self.live.pinned,
+            notice: self.problem.clone(),
+            returned: None,
+        });
+    }
+
+    pub(super) fn inspecting(&self) -> bool {
+        self.inspection.as_ref().is_some_and(|i| i.open)
+    }
+
+    pub(super) fn toggle_peek(&mut self) {
+        if let Some(i) = self.inspection.as_mut().filter(|i| i.open) {
+            i.open = false;
+        } else {
+            self.live.pinned = !self.live.pinned;
+        }
+    }
+
+    pub(super) fn end_inspection(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.inspection.take() {
+            if self.problem == i.notice {
+                self.problem = None;
+            }
+            self.refocus |= i.open;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn draft_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.has_words(cx) {
+            if let Some(place) = &self.draft_for {
+                self.doubtful.remove(place);
+            }
+            self.end_inspection(cx);
+        } else if let Some(draft) = self.inspection.as_mut().and_then(|i| i.returned.as_mut()) {
+            draft.alone &= self.draft.read(cx).value().as_ref() == draft.entry.text;
+        }
+    }
+
+    /// Once the text is back in the editor even a small difference matters.
+    /// A peer, an old prompt, or an answer in another session cannot confirm it.
+    pub(super) fn confirm_returned(
+        &mut self,
+        frame: &Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.inspection.as_ref().and_then(|i| i.returned.as_ref()) else {
+            return;
+        };
+        if self.draft_for.as_ref() != Some(&draft.entry.session) || frame.process != draft.process {
+            self.end_inspection(cx);
+            return;
+        }
+        if cx.background_executor().now() > draft.until {
+            if let Some(inspection) = self.inspection.as_mut() {
+                inspection.returned = None;
+            }
+            return;
+        }
+        if frame.address() != Some(&draft.entry.session)
+            || frame.history_read == Some(false)
+            || frame.problem.is_some()
+        {
+            return;
+        }
+        let sent = timestamp(draft.entry.at.as_deref());
+        let own = draft.entry.text.trim().replace('\t', "    ");
+        let Some(found) = frame.entries.iter().find(|e| {
+            e.session == draft.entry.session
+                && !draft.earlier.contains(&e.id)
+                && !self.settled.contains(&e.id)
+                && chat::prompt(e)
+                && timestamp(e.at.as_deref())
+                    .zip(sent)
+                    .is_none_or(|(at, sent)| at + CLOCKS >= sent)
+                && typing::clean(&chat::claude_pastes(&e.text))
+                    .trim()
+                    .replace('\t', "    ")
+                    == own
+        }) else {
+            return;
+        };
+        self.settled.insert(found.id.clone());
+        if draft.alone
+            && self.draft_images().is_empty()
+            && self.draft.read(cx).value().as_ref() == draft.entry.text
+        {
+            self.doubtful.remove(&draft.entry.session);
+            self.set_draft("".into(), window, cx);
+        }
+        self.end_inspection(cx);
+    }
+
+    /// The first name and the first record can arrive separately.
+    /// settle_in and confirm_returned have checked the draft and process.
+    pub(super) fn follows_returned(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .is_some_and(|i| i.returned.is_some())
+    }
+}
+
 /// What a message knows while it waits. Its entry names the conversation.
 #[derive(Default)]
 pub(super) struct Ticket {
@@ -145,6 +269,11 @@ impl Panel {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The next key may already belong to a dialog on the host. Leave
+        // the words in the composer, with no pending submission.
+        if self.live.opening.is_some() {
+            return;
+        }
         let place = self.draft_for.clone().filter(|_| self.has_words(cx));
         let Some(place) = place.filter(|_| !self.media.busy()) else {
             return;
@@ -189,6 +318,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_inspection(cx);
         let cli = self.cli().unwrap_or_default().to_owned();
         let id = Uuid::new_v4().to_string();
         let mut photos = Vec::new();
@@ -383,7 +513,7 @@ impl Panel {
             stop(LATE)
         } else {
             match self.shows(p) {
-                Verdict::Go if self.is_silent(cx) => Verdict::Wait,
+                Verdict::Go if self.is_silent(cx) || self.live.opening.is_some() => Verdict::Wait,
                 verdict => verdict,
             }
         }
@@ -481,9 +611,6 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         self.line_is_free(window, cx);
-        if result.is_ok() && std::mem::take(&mut self.live.failing) {
-            self.live.pinned = false;
-        }
         let Some(at) = self.pending.iter().position(|p| p.entry.id == id) else {
             // Its record was faster.
             return true;
@@ -507,17 +634,38 @@ impl Panel {
                 self.confirm(&self.frame.clone());
             }
             Err(refusal) => {
-                // What went wrong is on the screen.
-                self.live.failing |= !self.live.pinned;
-                self.live.pinned = true;
+                let alone = at + 1 == self.pending.len() && !self.has_words(cx);
                 let p = &mut self.pending[at];
-                p.ticket.doubtful |= refusal == Refusal::Unsent;
+                p.ticket.doubtful |= matches!(refusal, Refusal::Unsent | Refusal::Unconfirmed);
                 // That it may have arrived is more important.
                 let why = match p.is_in_doubt() {
                     true => Refusal::Lost(Left::Enter),
                     false => refusal,
                 };
+                let returned =
+                    (p.ticket.written && !p.ticket.command && p.ticket.doubtful).then(|| {
+                        ReturnedDraft {
+                            entry: p.entry.clone(),
+                            earlier: std::mem::take(&mut p.earlier),
+                            process: p.ticket.process.clone(),
+                            until: cx.background_executor().now() + CONFIRMED,
+                            alone: alone && refusal == Refusal::Unconfirmed && p.photos.is_empty(),
+                        }
+                    });
                 self.bring_back(at, Some(why.message().into()), window, cx);
+                // A send may finish after a switch. Leave the notice
+                // about the other draft, without opening this terminal.
+                if returned.as_ref().is_some_and(|draft| {
+                    self.draft_for.as_ref() != Some(&draft.entry.session)
+                        || self.frame.process != draft.process
+                }) {
+                    return true;
+                }
+                self.inspect_line();
+                if let Some(i) = self.inspection.as_mut() {
+                    i.returned = returned;
+                }
+                self.confirm_returned(&self.frame.clone(), window, cx);
             }
         }
         true
@@ -677,6 +825,11 @@ impl Panel {
             Age::Earlier
         };
         if age != Age::Earlier {
+            if let Some(returned) = self.inspection.as_mut().and_then(|i| i.returned.as_mut()) {
+                if returned.entry.session == old && returned.process == next.process {
+                    returned.entry.session = place.clone();
+                }
+            }
             for p in self.pending.iter_mut().filter(|p| own(p)) {
                 p.entry.session = place.clone();
                 // One that waits is for a conversation in which nobody has said

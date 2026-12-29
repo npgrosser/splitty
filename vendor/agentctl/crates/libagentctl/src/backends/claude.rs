@@ -1025,6 +1025,85 @@ impl Backend for ClaudeBackend {
         })
         .await
     }
+    async fn earlier(&self, session: &Session, before: &str, limit: usize) -> Result<Vec<Entry>> {
+        let owned = session.clone();
+        let root = self.root()?.to_owned();
+        let before = before.to_string();
+        // Dropping the future on timeout cannot abort a blocking task.
+        // Stop the backwards scan at the next record in that case.
+        let (reader, _waiting) = tokio::sync::oneshot::channel::<()>();
+        self.find_and_use(session, move |found| {
+            let child = transcript_identity(&owned)?.1;
+            let id = found.path.file_stem().and_then(|id| id.to_str());
+            let origins = id.filter(|_| child.is_none()).and_then(|id| {
+                let head = head(&found.path);
+                head.compacted?;
+                Some(Origins::new(&root, id, head, found.until))
+            });
+            let own = std::iter::once((found.path.clone(), found.until));
+            let mut entries = Vec::new();
+            let mut anchor = false;
+            let mut cutoff = None;
+            let origins = origins.into_iter().flatten().map(|(p, t)| (p, Some(t)));
+            let time = |e: &Entry| e.at.as_deref().and_then(parse_time);
+            for (path, until) in own.chain(origins) {
+                if entries.len() >= limit && entries.last().and_then(time) > until {
+                    break;
+                }
+                let mut file = File::open(path).map_err(|_| Error::unavailable("claude"))?;
+                let size = file
+                    .metadata()
+                    .map_err(|_| Error::unavailable("claude"))?
+                    .len();
+                let end = complete_end(&mut file, size)?;
+                let until = until.into_iter().chain(cutoff).min();
+                let start = entries.len();
+                backwards(&mut file, end, |line| {
+                    if reader.is_closed() {
+                        return Err(Error::unavailable("claude"));
+                    }
+                    let Some(row) = parse_row(line) else {
+                        return Ok(false);
+                    };
+                    let at = time_of(&row["timestamp"]);
+                    if until.is_some_and(|t| at.is_none_or(|at| at > t)) {
+                        return Ok(false);
+                    }
+                    let Some(entry) = parse_value(&row, &owned, true)? else {
+                        return Ok(false);
+                    };
+                    // Compaction can retain records, including the anchor.
+                    if entry.id == before {
+                        // The file order resolves ties with the anchor.
+                        // Drop same-time rows that came after it here.
+                        entries.truncate(start);
+                        anchor = true;
+                        cutoff = at;
+                    } else if anchor
+                        && entries.len() - start < limit
+                        && !entries.iter().any(|e| e.id == entry.id)
+                    {
+                        entries.push(entry);
+                    }
+                    Ok(anchor
+                        && entries.len() - start >= limit
+                        && (cutoff.is_none() || at != cutoff))
+                })?;
+                // Retained messages can have gaps. Merge only the nearest
+                // page from each origin, just like the normal history read.
+                if until.is_some() {
+                    entries.sort_by_cached_key(|e| std::cmp::Reverse(time(e)));
+                    entries.truncate(limit);
+                }
+            }
+            if !anchor {
+                return Err(Error::cursor());
+            }
+            entries.reverse();
+            Ok(entries)
+        })
+        .await
+    }
     async fn goal(&self, session: &Session) -> Result<Option<crate::Goal>> {
         let (root, child) = transcript_identity(session)?;
         if child.is_some() || session.continued_in.is_some() {
@@ -1884,6 +1963,52 @@ fn observe_context(
     }
 }
 
+/// Visit complete lines newest first. Return the start of the first matching
+/// line, or zero when the caller has seen the whole file.
+fn backwards(
+    file: &mut File,
+    mut end: u64,
+    mut stop: impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<u64> {
+    // A single record can hold a large image. Accumulate a split line in
+    // reverse order so each chunk is copied at most once to join it.
+    let mut tail = Vec::new();
+    let mut buffer = vec![0; 65536];
+    while end > 0 {
+        let start = end.saturating_sub(65536);
+        let chunk = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))
+            .and_then(|_| file.read_exact(chunk))
+            .map_err(|_| Error::unavailable("claude"))?;
+        let mut to = chunk.len();
+        while to > 0 {
+            let search = if tail.is_empty() { to - 1 } else { to };
+            let at = chunk[..search].iter().rposition(|b| *b == b'\n');
+            if at.is_none() && start > 0 {
+                tail.extend(chunk[..to].iter().rev().copied());
+                break;
+            }
+            let from = at.map_or(0, |i| i + 1);
+            let line = &chunk[from..to];
+            let matched = if tail.is_empty() {
+                stop(line)?
+            } else {
+                tail.extend(line.iter().rev().copied());
+                tail.reverse();
+                let result = stop(&tail)?;
+                tail.clear();
+                result
+            };
+            if matched {
+                return Ok(start + from as u64);
+            }
+            to = from;
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
 /// Records after `until` are left out as if they were not there.
 fn read_file(
     path: &Path,
@@ -1916,41 +2041,11 @@ fn read_file(
     } else if let Some(last) = query.last {
         // Locate only the last N matching text entries by scanning backwards in
         // chunks, rather than loading a large transcript on every tail read.
-        let mut position = end;
-        let mut tail = Vec::new();
         let mut found = 0;
-        while position > 0 || !tail.is_empty() {
-            if tail.ends_with(b"\n") {
-                let inner = &tail[..tail.len() - 1];
-                if let Some(boundary) = inner.iter().rposition(|b| *b == b'\n') {
-                    let row = tail.split_off(boundary + 1);
-                    let row_start = position + boundary as u64 + 1;
-                    if row_matches(&row, session, query, &outside)? {
-                        found += 1;
-                        if found == last {
-                            start = row_start;
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if position == 0 {
-                    start = 0;
-                    break;
-                }
-            }
-            if position == 0 {
-                break;
-            }
-            let lower = position.saturating_sub(65536);
-            let mut chunk = vec![0; (position - lower) as usize];
-            file.seek(SeekFrom::Start(lower))
-                .and_then(|_| file.read_exact(&mut chunk))
-                .map_err(|_| Error::unavailable("claude"))?;
-            chunk.extend_from_slice(&tail);
-            tail = chunk;
-            position = lower;
-        }
+        start = backwards(&mut file, end, |row| {
+            found += usize::from(row_matches(row, session, query, &outside)?);
+            Ok(found == last)
+        })?;
     }
     let is_child = session.id.contains("/subagent/");
     file.seek(SeekFrom::Start(start))

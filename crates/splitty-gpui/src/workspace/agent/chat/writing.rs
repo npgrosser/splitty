@@ -51,9 +51,14 @@ impl Panel {
             let ids = successors.iter().map(|entry| entry.id.clone());
             self.expanded.extend(ids);
         }
-        let entries = next.entries.iter().map(|e| &e.id);
+        drop(texts);
+        self.retain_texts(next);
+    }
+
+    pub(in crate::workspace::agent) fn retain_texts(&self, next: &Frame) {
+        let entries = self.earlier.entries().chain(&next.entries).map(|e| &e.id);
         let shown: HashSet<_> = entries.chain(next.writing.iter().map(|w| &w.id)).collect();
-        texts.retain(|id, _| shown.contains(id));
+        self.texts.borrow_mut().retain(|id, _| shown.contains(id));
     }
 }
 
@@ -308,6 +313,199 @@ mod view_tests {
             writes(window, &panel, "Hello");
             let first = body(window, "agent-body-w");
             assert!(first.top() < body(window, "agent-viewport").top() + px(160.));
+        });
+    }
+
+    #[test]
+    fn a_passage_in_a_live_answer_stays_in_view_across_a_resize() {
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, _, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.simulate_resize(size(px(1400.), px(700.)));
+            let prose = "This paragraph wraps again in a narrower pane. ".repeat(45);
+            let text = format!("{prose}\n\n```\nhere\n```\n\n{prose}");
+            writes(window, &panel, &text);
+            pass(window, 400);
+            let block = |window: &mut VisualTestContext| {
+                window.debug_bounds("agent-copy-code-here").unwrap().top()
+            };
+            let by = block(window) - body(window, "agent-viewport").center().y;
+            window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_scroll_by(by, cx)));
+            pass(window, 350);
+            let before = block(window);
+            for width in [950., 700., 540.] {
+                window.simulate_resize(size(px(width), px(700.)));
+                pass(window, 20);
+            }
+            for _ in 0..3 {
+                pass(window, 350);
+            }
+            let after = block(window);
+            assert!((after - before).abs() < px(70.), "{before} to {after}");
+        });
+    }
+
+    #[test]
+    fn loading_an_earlier_page_keeps_the_passage_and_follows_the_latest_again() {
+        use splitty_client_core::agent::{Earlier, Request};
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.simulate_resize(size(px(850.), px(640.)));
+            host(window, &panel, |frame| {
+                let mut reply = frame.entries[1].clone();
+                reply.text = "A paragraph of a longer answer. ".repeat(9);
+                frame.entries = (0..15)
+                    .map(|i| {
+                        reply.id = format!("current-{i}");
+                        reply.clone()
+                    })
+                    .collect();
+            });
+            pass(window, 400);
+            assert!(window.debug_bounds("agent-earlier").is_none());
+            host(window, &panel, |frame| frame.earlier = true);
+            let top = |window: &mut VisualTestContext| {
+                window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_scroll_to(0., cx)));
+                pass(window, 0);
+            };
+            top(window);
+            let before = body(window, "agent-body-current-1").top();
+            click(window, "agent-earlier");
+            let mut asked = || loop {
+                if let Request::Earlier(address, before, answer) = requests.try_recv().unwrap() {
+                    return (address, before, answer);
+                }
+            };
+            let (address, first, answer) = asked();
+            assert_eq!(first, "current-0");
+            host(window, &panel, |frame| {
+                let mut latest = frame.entries.remove(0);
+                latest.id = "latest".into();
+                frame.entries.push(latest);
+            });
+            let mut earlier = window.update(|_, cx| panel.read(cx).frame.entries[0].clone());
+            assert_eq!(earlier.session, address);
+            earlier.id = "previous".into();
+            answer
+                .send(Some(Earlier {
+                    entries: vec![earlier.clone()],
+                    more: true,
+                }))
+                .unwrap();
+            for _ in 0..3 {
+                pass(window, 20);
+            }
+            assert_eq!(body(window, "agent-body-current-1").top(), before);
+            top(window);
+            assert!(body(window, "agent-body-previous").size.height > px(0.));
+            let saved = window.update(|_, cx| panel.read(cx).frame.entries.clone());
+            host(window, &panel, |frame| {
+                frame.problem = Some("History unavailable".into());
+                frame.earlier = false;
+                frame.entries.clear();
+            });
+            assert!(body(window, "agent-body-previous").size.height > px(0.));
+            host(window, &panel, |frame| {
+                frame.problem = None;
+                frame.earlier = true;
+                frame.entries = saved;
+            });
+            top(window);
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                assert_eq!(panel.saved().next().unwrap().id, "previous");
+                assert_eq!(panel.frame.entries[0].id, "current-0");
+            });
+            click(window, "agent-earlier");
+            let (_, first, late) = asked();
+            assert_eq!(first, "previous");
+            click(window, "agent-latest");
+            earlier.id = "still-older".into();
+            let _ = late.send(Some(Earlier {
+                entries: vec![earlier.clone()],
+                more: false,
+            }));
+            pass(window, 400);
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                assert!(panel.fixture_at_end());
+                assert_eq!(panel.saved().next().unwrap().id, "current-0");
+                assert_eq!(panel.saved().next_back().unwrap().id, "latest");
+            });
+            // Even the same anchor in another conversation cannot take
+            // a page from the previous one.
+            top(window);
+            click(window, "agent-earlier");
+            let (_, _, late) = asked();
+            host(window, &panel, |frame| {
+                let other = agentctl_protocol::Address::new("claude", "elsewhere").unwrap();
+                let session = &mut frame.sessions[0];
+                session.id = "elsewhere".into();
+                session.address = other.clone();
+                frame.target = Some(splitty_client_core::agent::Target::manual(other.clone()));
+                for entry in &mut frame.entries {
+                    entry.session = other.clone();
+                }
+            });
+            let _ = late.send(Some(Earlier {
+                entries: vec![earlier],
+                more: false,
+            }));
+            pass(window, 400);
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                assert!(panel.earlier.entries().next().is_none());
+                assert_eq!(panel.saved().next().unwrap().id, "current-0");
+            });
+        });
+    }
+
+    #[test]
+    fn older_pages_can_return_to_a_recent_page_with_only_tools() {
+        use splitty_client_core::agent::{Earlier, Request};
+        with_view(|window, view| {
+            let mut receiver = setup(window, &view, attached_model());
+            let mut cli = Cli::default();
+            let (panel, _, mut requests) = open_chat(window, &view, &mut receiver, &mut cli);
+            window.simulate_resize(size(px(850.), px(900.)));
+            let mut reply = window.update(|_, cx| panel.read(cx).frame.entries[1].clone());
+            host(window, &panel, |frame| {
+                frame.entries.clear();
+                frame.earlier = true;
+                let (kind, done) = (ActivityKind::ToolCall, ActivityStatus::Completed);
+                let step = Activity::new("step", reply.session.clone(), kind, done, "Bash");
+                frame.tools.push(step);
+            });
+            pass(window, 400);
+            for i in (0..4).rev() {
+                click(window, "agent-earlier");
+                let (before, answer) = loop {
+                    if let Request::Earlier(_, before, answer) = requests.try_recv().unwrap() {
+                        break (before, answer);
+                    }
+                };
+                assert_eq!(before.is_empty(), i == 3);
+                reply.id = format!("older-{i}");
+                answer
+                    .send(Some(Earlier {
+                        entries: vec![reply.clone()],
+                        more: i > 0,
+                    }))
+                    .unwrap();
+                pass(window, 100);
+            }
+            assert!(window.debug_bounds("agent-newer").is_some());
+            click(window, "agent-newer");
+            let mut next = std::iter::from_fn(|| requests.try_recv().ok());
+            assert!(next.any(|r| matches!(r, Request::Earlier(_, id, _) if id.is_empty())));
+            reply.id = "latest".into();
+            host(window, &panel, |frame| frame.entries.push(reply));
+            assert!(body(window, "agent-body-older-1").size.height > px(0.));
+            host(window, &panel, |frame| frame.entries.clear());
+            assert!(body(window, "agent-body-older-1").size.height > px(0.));
         });
     }
 
