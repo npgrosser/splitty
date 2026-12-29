@@ -114,7 +114,7 @@ impl Hub {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let (reports, mut progress) = mpsc::channel(8);
-        let host = target.as_str().to_owned();
+        let host = target.name().to_owned();
         // Keep a completed backend outside the progress writer: a late EOF or
         // failed progress write must still await that backend's cleanup.
         let mut reached = None;

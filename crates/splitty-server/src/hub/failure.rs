@@ -502,7 +502,7 @@ impl HubError {
             ),
             HubError::Handshake(error) => Failure::new(
                 Code::Daemon,
-                format!("Failed to start the Splitty daemon on {host}: {error}"),
+                format!("Failed to reach the Splitty daemon on {host}: {error}"),
                 None,
             ),
             HubError::NoDaemon { .. } => Failure::new(Code::Daemon, self.to_string(), None),
@@ -736,9 +736,6 @@ mod tests {
         assert_eq!(failure.hint, None);
     }
 
-    /// ssh's own failures (255), wherever they happen, say whether the host
-    /// key, the login or the network failed.
-    #[cfg(unix)]
     /// The app's own SSH client names the cause itself; its text decides nothing.
     #[test]
     fn typed_connection_failures_tell_host_key_login_and_network_apart() {
@@ -766,6 +763,9 @@ mod tests {
         }
     }
 
+    /// ssh's own failures (255), wherever they happen, say whether the host
+    /// key, the login or the network failed.
+    #[cfg(unix)]
     #[test]
     fn ssh_failures_tell_host_key_login_and_network_apart() {
         let host_key = HubError::Install(InstallError::Ssh(classified(
