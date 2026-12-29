@@ -246,8 +246,8 @@ goes with `make uninstall-no-gui`).
 
 ## The README's clips
 
-The README shows a continuous recording of two screens, including a Markdown
-preview. The [media branch](https://github.com/npgrosser/splitty/tree/media)
+The README shows terminal multiplexing, coding agents and a remote screen
+over SSH. The [media branch](https://github.com/npgrosser/splitty/tree/media)
 describes the recording and holds both the animation and its still frame.
 
 To record the earlier standalone demos, run

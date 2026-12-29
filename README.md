@@ -2,18 +2,45 @@
 
 **A graphical multiplexer for terminals and coding agents.**
 
-Splitty combines terminal splits and tabs with persistent SSH sessions,
-port forwarding and live file previews. Claude Code, Codex and Antigravity
-sessions have both a terminal and a native chat view.
+Splitty groups terminals by project, locally and over SSH. You can work on
+one project and still see when an agent in another needs your input.
 
 [**Download for Linux, macOS or Windows**](https://github.com/npgrosser/splitty/releases/latest) · [Android preview](https://github.com/npgrosser/splitty/releases/tag/android-preview) · [User guide](docs/guide.md)
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/npgrosser/splitty/d295690fbcef762d9a99afb89631908c1c219b8d/workspace-still.webp">
-  <img src="https://raw.githubusercontent.com/npgrosser/splitty/d295690fbcef762d9a99afb89631908c1c219b8d/workspace.webp" width="100%" alt="Splitty on Linux with Codex beside a Markdown file, a Git diff in another tab and a second screen with Claude Code and tests.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace-still.webp">
+  <img src="https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp" width="100%" alt="Switching between a local Codex session and an SSH host, then splitting a new screen to run tests alongside Claude Code.">
 </picture>
 
-[Full resolution · 1920 × 1080](https://raw.githubusercontent.com/npgrosser/splitty/d295690fbcef762d9a99afb89631908c1c219b8d/workspace.webp) · Splitty 0.7.18 on Linux · 24 s
+[Full resolution · 1920 × 1080](https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp) · Splitty 0.7.18 on Linux · 19.7 s
+
+## Features
+
+### Terminal multiplexing
+
+Each screen groups terminals into splits and tabs. You can switch between
+entire projects while their shells, servers and tests keep running.
+[Templates](docs/guide.md#templates) save a layout and its startup commands
+for reuse.
+
+### Remote development
+
+Splitty connects to [remote machines](docs/remote.md) over SSH. Your sessions
+keep running on the host if you lose the connection or close the app.
+Reconnecting brings back the same terminals and layout.
+
+Local sessions normally end when you quit. For persistent local sessions,
+start a separate [daemon](docs/cli.md#splitty-daemon) with `splitty daemon start`.
+
+### Parallel coding agents
+
+Claude Code, Codex and Antigravity run alongside your shells. You can follow
+several sessions from the sidebar and switch between the terminal and a
+native chat view of any session.
+
+Agents can also [run commands in Splitty](docs/cli-jobs.md). For example,
+when an agent starts a development server, you can follow its output and
+take over in the same terminal.
 
 ## Install
 
@@ -39,52 +66,6 @@ On Nix, `nix run github:npgrosser/splitty` runs the packaged release.
 
 The [Android client](packaging/android/README.md) connects to Splitty hosts
 over SSH. It requires Android 9 or later on ARM64.
-
-## Features
-
-- **Screens, splits and tabs.** Each project can have its own screen. Every
-  split can hold several tabs. Drag a tab to an edge to split, or double-click
-  to maximize a group. [Templates](docs/guide.md#templates) save layouts and startup commands.
-- **[SSH](docs/remote.md).** Local and remote screens appear together in the
-  sidebar. Splitty uses your SSH configuration and installs its server over
-  SSH. Remote processes keep running after you close the app.
-- **[Ports](docs/remote.md#ports).** Splitty detects listening ports on a host.
-  Forward individual services, enable automatic forwarding or share a local
-  port with the host.
-- **Coding agents.** The sidebar shows which sessions are working or waiting
-  for input. Chat shows messages and tool calls from the running CLI. Each
-  session has its own scratchpad for drafting prompts.
-- **[Files and previews](docs/files-and-editors.md).** Source code, Markdown,
-  images and PDFs open beside the shell. Dragging a file into a remote terminal
-  uploads it and inserts its path. This also works with pasted screenshots.
-- **Web and media.** Windows and macOS support audio and video playback and
-  [web previews](docs/files-and-editors.md#show-a-web-page-in-a-pane) with hot reload,
-  including development servers running on SSH hosts.
-- **[Keyboard](docs/keyboard.md) and [themes](docs/themes.md).** Configurable
-  shortcuts, UI themes and terminal color palettes.
-
-## CLI
-
-The desktop packages include `splitty`. These commands work from a Splitty pane
-on either side of an SSH connection.
-
-```sh
-splitty open --split README.md       # Preview beside the shell
-splitty download build/report.pdf    # Save to this computer
-splitty run --tab -- npm run dev     # Start a job in a new tab
-splitty jobs --json                  # List jobs and their status
-```
-
-[Managed jobs](docs/cli-jobs.md) let scripts and agents start a program in a
-visible terminal and read its output. `splitty agent guide` prints the commands
-for the installed version.
-
-## Session lifetime
-
-Local shells normally exit with the desktop app. For persistent local sessions,
-`splitty daemon start` starts a separate server. `splitty attach` connects from
-a plain terminal. Screens created over SSH are also available
-[directly on the host](docs/remote.md#back-at-the-computer).
 
 ## Documentation
 
