@@ -5,7 +5,7 @@ The [project README](https://github.com/npgrosser/splitty) uses the animated
 prefer reduced motion.
 
 The clip is a single 1920 × 1080 recording of Splitty 0.7.18 on Linux.
-It shows a Codex session, a remote screen over SSH and a new project screen
+It shows a Codex session, a remote screen over SSH and a new local screen
 where Claude Code works alongside a test runner and a development server.
 
 The demo runs in an isolated environment with a local SSH server. Codex and
