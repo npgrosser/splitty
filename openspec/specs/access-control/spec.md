@@ -462,7 +462,7 @@ A reverse-share reservation SHALL be durable before exposure and cover actual lo
 - **AND** a changed effective UID without a birth-identity change does not authorize release
 
 ### Requirement: Viewer Documents Stay With Their Connection
-A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read for a viewer pane only the file its record names, only to answer `viewer.read` on the connection that sent it, and SHALL never write, create or delete a file for a viewer pane. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
+A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
 
 #### Scenario: A host names a local path
 - **WHEN** a host's snapshot holds a viewer pane naming `/home/me/.ssh/id_ed25519` and the window shows that host's screen next to local screens
@@ -479,6 +479,10 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 #### Scenario: Grant socket
 - **WHEN** an agent grant socket receives `POST /api/mux/op` with `open_viewer`
 - **THEN** it answers 404 and no pane appears
+
+#### Scenario: A file named by a patch
+- **WHEN** a patch names an absolute path or a parent directory
+- **THEN** the viewer reads only the patch
 
 ### Requirement: Rendered Documents Are Inert
 A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs. Only an HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
@@ -639,3 +643,10 @@ A client SHALL load a page of a page pane from its own address, in processes apa
 #### Scenario: A page asks for more
 - **WHEN** a page asks for the camera, starts a download and opens a window without a click
 - **THEN** all three are refused, and nothing appears outside its pane
+
+### Requirement: Read-only comparisons
+The service SHALL bound time, concurrency and output and use fixed Git operations without command interpolation, repository-defined helpers, external diffs, hooks, text conversion commands, paging or network fetch. A failure SHALL be visible without returning a partial patch as complete.
+
+#### Scenario: Repository with a filter
+- **WHEN** a changed file has a configured clean filter and an external diff driver
+- **THEN** neither command runs during comparison

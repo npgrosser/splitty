@@ -687,3 +687,14 @@ The former commands `serve`, `connect` and `issue-bootstrap` SHALL NOT start a s
 #### Scenario: An address with a password
 - **WHEN** a process runs `splitty open https://me:secret@example.com/`
 - **THEN** the command fails with a usage error, and no pane appears
+
+### Requirement: Open Git changes
+`splitty diff [--staged | <commit>] [--split] [--pane <id>] [--screen <id>]` SHALL open the comparison in the current directory with the placement, output and authority of `splitty open`. It SHALL report an unsupported server as needing an update and refuse option-like revisions.
+
+#### Scenario: Review the index
+- **WHEN** a terminal runs `splitty diff --staged --split`
+- **THEN** it asks for the staged comparison to its right
+
+#### Scenario: Named base
+- **WHEN** a terminal runs `splitty diff HEAD~1`
+- **THEN** it asks for the working tree against HEAD~1

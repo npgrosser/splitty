@@ -171,7 +171,7 @@ The server SHALL turn the annotations of a pane into one Markdown text, the revi
 - a heading with the file's name or the text document's title, and for a file its absolute path;
 - for the answer to a waiting process, a line with its verdict, `Verdict: approved` or `Verdict: changes requested`, and, when the window saw the document change during the wait, a note that the review's lines and quotes refer to the version shown when it was answered;
 - the general comments of the review, before the annotations with a passage, each under its number;
-- each annotation of the review with a passage in the order of the pane's list, under its number, with its current lines, or its recorded lines and the note `(passage changed in the current version)` or `(passage not found in the current version)`, and no lines for one that a window has named as having none;
+- each annotation of the review with a passage in the order of the pane's list, under its number, with its file, side and lines on that side for a diff selection, otherwise with its current lines, or its recorded lines and the note `(passage changed in the current version)` or `(passage not found in the current version)`, and no lines for one that a window has named as having none;
 - for each, its kind, its quote as a block quote, its remark, and for a `change` its replacement in a fenced block that its text cannot close, or the request to delete the passage when the replacement is empty;
 - for each annotation, its replies in their order, each with its author and its further lines indented under it;
 - when the review holds an annotation, a last line naming the command with which an agent replies in a thread of this pane, by the viewer pane's ID, in single quotes unless it consists of letters, digits and `-_./:` only, and with the text in single quotes (see `cli`, Comments Command).
@@ -213,6 +213,10 @@ The review SHALL contain nothing else. Control characters other than tab and lin
 #### Scenario: Added just before the review
 - **WHEN** a window saves a new comment and asks for the review right after it on the same connection
 - **THEN** the review holds the comment with the number the server gave it
+
+#### Scenario: Two files in the same review
+- **WHEN** the user sends comments on a deletion from one file and an addition to another
+- **THEN** one review names the old path and old line for the deletion and the new path and new line for the addition
 
 ### Requirement: Handing A Review To A Terminal
 A window SHALL offer to send a pane's review to a terminal pane of the same workspace: by default the viewer's origin while it exists as a terminal pane, otherwise one the user chooses among the terminal panes of the screen. Sending SHALL paste the review into the terminal as the user's own paste would, without submitting it, and focus that terminal. When the terminal's program has not enabled bracketed paste and the review has more than one line, the window SHALL instead store the review as a file and insert its path, and say so. The window SHALL also offer to store the review as a file on that terminal's server with `upload` and insert its quoted path, as a drop with path insertion does, and, when the result stays within the scratchpad's limit, to append it to the terminal's scratchpad. Sending in any of these forms SHALL, once the review went out, mark the annotations and the user's replies the review held as handed over with `mark_sent`, naming each with the content the review held, and SHALL keep them; an entry added or changed in the meantime, in this window or another, SHALL stay pending. A review stored as a file SHALL go out only once the server stored it and its path was inserted; a store that fails, or a terminal that is gone by then, SHALL mark nothing, and the window SHALL say so; a store the user cancels SHALL mark nothing. Copying the review to the clipboard and saving it as a download of the window SHALL mark nothing.
@@ -374,3 +378,10 @@ A passage that the user selects in the rendered view of an HTML file SHALL becom
 #### Scenario: Words in a script
 - **WHEN** the words that the user selects are also in a script of the file
 - **THEN** no annotation ever names a line of the script
+
+### Requirement: Quotes on a diff side
+For a diff selection the target SHALL include `diff` with its path, side and first line there in addition to its source position. The service SHALL anchor the quote only within that file and side. Older services SHALL receive ordinary source selections only.
+
+#### Scenario: Same quote elsewhere
+- **WHEN** the passage disappears and an identical line remains in another file
+- **THEN** the comment retains its original location as missing

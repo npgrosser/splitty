@@ -166,7 +166,7 @@ While a viewer pane of a `file` document is shown in a visible window, the clien
 - **THEN** the pane says that the file is gone, and within a few seconds of its return shows it again
 
 ### Requirement: Showing A Document
-A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, an HTML file runs with its scripts instead ("Running A Document").
+A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show unified and Git patches in .diff and .patch files as diffs with their source available, falling back to source for unrecognized text; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, an HTML file runs with its scripts instead ("Running A Document").
 
 #### Scenario: A Markdown plan
 - **WHEN** a viewer pane shows `PLAN.md`
@@ -191,6 +191,14 @@ A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or 
 #### Scenario: Inspect a PDF
 - **WHEN** a user turns to the second page of a PDF
 - **THEN** the viewer shows that page without running document scripts
+
+#### Scenario: An emailed patch
+- **WHEN** a terminal opens a .patch file with a mail header and unified hunks in two files outside a repository
+- **THEN** the viewer offers both files and shows additions and deletions with their original line numbers, in unified and side-by-side views
+
+#### Scenario: A malformed diff
+- **WHEN** a .diff file contains an incomplete hunk
+- **THEN** its full source remains readable
 
 ### Requirement: Viewer Capability
 The server SHALL announce `viewer-v1` in `mux.welcome.capabilities`. A client SHALL offer to open viewer panes on a server's screens, and SHALL build a pane of the role `viewer` as a viewer pane, only when that server announced it. A client SHALL never start a terminal session for a pane of the role `viewer`; when its record is missing or malformed, the pane SHALL say that it cannot be shown.
@@ -388,3 +396,21 @@ A source viewer SHALL copy selected document text without line numbers, preservi
 #### Scenario: Copy from a long source file
 - **WHEN** a reader selects all and copies a file that extends below the visible pane
 - **THEN** the clipboard holds its complete normalized source, including blank lines and any final newline
+
+### Requirement: Repository diffs
+A server SHALL announce `viewer-diffs-v1` for `open_viewer` with source `kind: diff`, absolute `directory`, optional `staged` or `base` as in docs/protocol.ts. It SHALL keep just the comparison in a text record with a `diff` field. A terminal's Review Changes action SHALL ask its own server for the unstaged changes in its folder only with this capability. Identical comparisons on one Screen SHALL reopen as files do.
+
+#### Scenario: Another host
+- **WHEN** a user opens changes from a terminal on a host
+- **THEN** only that host receives the request and a repeated request reuses the same viewer and its threads
+
+#### Scenario: An old host
+- **WHEN** the server lacks the capability
+- **THEN** the window requests an update and sends no diff operation
+
+### Requirement: Reading diffs
+A comparison SHALL use versioned viewer reads on its own connection. It SHALL show Working Tree against Index, Index against HEAD for staged, or Working Tree against a named commit for base, with untracked names separately for Working Tree. The window SHALL offer the file list and both patch views, distinguish an empty result from an error and support refreshing. No diff content SHALL be persisted apart from annotations.
+
+#### Scenario: A changed comparison
+- **WHEN** the working tree changes after the first chunk
+- **THEN** the next chunk fails with changed and a fresh read can show the new diff
