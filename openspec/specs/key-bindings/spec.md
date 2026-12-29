@@ -34,6 +34,12 @@ The window SHALL bind default keys per platform. Defaults SHALL NOT take a chara
 ### Requirement: Bindings File
 The user's bindings SHALL be read from `keybindings.json` in the configuration directory of the computer the application runs on: an object whose `bindings` maps command identifiers to lists of chords. A chord SHALL be modifier names (`ctrl`, `alt`, `shift`, and `cmd` on macOS or `super` elsewhere) and one key name joined by `+`. A listed command SHALL have exactly the listed chords in place of its defaults, and none for an empty list; a chord listed for a command SHALL no longer start the command that has it by default. An unknown identifier, a chord that cannot be read, and a chord that is plain typing (a character, Enter, Tab, Escape, Backspace or a navigation key without a modifier other than Shift; Shift with PageUp, PageDown, Home or End is not) SHALL be reported and skipped while the rest applies; a command whose list holds no usable chord SHALL keep its default keys. A missing or unreadable file SHALL leave the defaults. The file SHALL NOT be read or written by the starts that leave the remembered appearance alone.
 
+An optional top-level `macosOptionAsAlt` in the same file SHALL accept `auto`, `never` or `always`. A missing value SHALL mean `auto`. An invalid value SHALL be reported and fall back to `auto` without discarding bindings. Editing or resetting shortcuts SHALL preserve this preference.
+
+#### Scenario: Invalid Option preference
+- **WHEN** the file specifies an unknown Option mode and a valid shortcut
+- **THEN** the shortcut works and the window reports the problem and uses automatic mode
+
 #### Scenario: Replaced and removed keys
 - **WHEN** the file binds `screen.next` to `alt+n` and `drawer.toggle` to an empty list
 - **THEN** Alt+N shows the next Screen, Ctrl+Tab reaches the terminal, and the drawer has no key
@@ -48,6 +54,18 @@ The user's bindings SHALL be read from `keybindings.json` in the configuration d
 
 ### Requirement: Keyboard Settings
 The settings SHALL list every command with its current keys, grouped and searchable, and SHALL let the user record a new chord for a command, remove its key and return it to the default. A change SHALL apply at once and be written to the bindings file. Recording a chord another command holds SHALL say which command loses it; recording a chord that terminal programs commonly use (Ctrl with a letter, Alt with a letter on Linux and Windows) SHALL be allowed with a note. While a chord is being recorded, the pressed keys SHALL NOT start commands or reach a terminal.
+
+On macOS the keyboard settings SHALL let the user choose how both Option keys work for unbound printable input in terminals. Automatic mode SHALL use Alt with U.S. Standard and U.S. International and native text input on other or unknown layouts. Always SHALL use Alt on every layout and Never SHALL use native text. Commands retain priority. Non-printable keys and combinations with Control, Command or Fn remain outside this choice.
+
+#### Scenario: Change layouts
+- **WHEN** automatic mode is active and the layout changes from U.S. Standard to German
+- **THEN** Option+B acts as Alt+B before the change and Option+7 types a pipe after it
+- **AND** Option+N followed by Space delivers one tilde and nothing before the commit
+
+#### Scenario: Override the layout
+- **WHEN** the user chooses Always on German, then Never
+- **THEN** an unbound Option+7 first sends Alt+7 and then types a pipe, with the last choice retained after restart
+- **AND** a shortcut assigned to Option+7 takes precedence in either mode
 
 #### Scenario: Record a key
 - **WHEN** the user records Ctrl+Shift+N for `screen.new`
