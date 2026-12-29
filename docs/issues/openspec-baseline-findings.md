@@ -483,6 +483,11 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **Legacy Alt+Shift with a letter can lose Shift** (2026-12-29, `mac-option-as-alt`).
+  The Linux encoder probe with the lowercase base key produced the same bytes for Alt+B and
+  Alt+Shift+B. A shell cannot distinguish them when the platform reports Shift separately.
+  macOS now supplies uppercase text for that event. Check which Linux and Windows layouts
+  report a lowercase key with Shift and compare both shortcuts with the terminal in legacy mode.
 - **API write failures and queued replies** (2026-12-29, `recover-local-api-streams`). Orderly EOF
   permits draining received replies. A hard writer failure can instead cancel a queued reply and leave
   a write unconfirmed until the next read. Exercise both close orders with a pending settings write

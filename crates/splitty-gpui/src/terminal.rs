@@ -2153,6 +2153,23 @@ impl Terminal {
             cx.stop_propagation();
             return;
         }
+        // After commands, leave Option text and dead keys to macOS unless
+        // the current layout and keyboard settings select terminal Alt.
+        if key.modifiers.alt
+            && cx.platform_info().is_mac()
+            && !key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.function
+            && key
+                .key_char
+                .as_deref()
+                .is_some_and(|text| !text.contains(char::is_control))
+            && !crate::keys::keymap(cx)
+                .option_as_alt()
+                .enabled(cx.keyboard_layout().id())
+        {
+            return;
+        }
         let result = self.current_mut().map(|engine| {
             engine.key(
                 &key.key,

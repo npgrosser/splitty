@@ -8,6 +8,8 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **mac-option-as-alt MOA-1** (2026-12-29, provisional, tbd). Keep the mode in `keybindings.json`, omit automatic mode on save and reset only shortcuts with Reset All. A separate file would need independent synchronization. See `mac-option-as-alt/design.md`.
+
 - **[Agent chat](specs/agent-session-view/spec.md) SAC-1 to SAC-7** (2026-12-29, provisional, tbd)
   - **SAC-1** A terminal shown to check a submission can be dismissed directly and closes when the reason is gone. Waiting for the next successful send can leave the chat obscured.
   - **SAC-2** Moving a window uses the same 150 ms settling interval as resizing a pane. A separate timer could end the optimization during a resize.

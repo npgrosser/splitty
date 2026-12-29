@@ -105,10 +105,50 @@ fn notices(
 
 // Level: in-process (the workspace view with the settings open).
 #[test]
+fn mac_option_mode_applies_and_survives_shortcut_changes() {
+    use gpui_kit::OperatingSystem;
+    use splitty_client_core::keymap::OptionAsAlt;
+    with_view(|window, view| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keybindings.json");
+        let mut platform = window.update(|_, cx| cx.platform_info());
+        platform.os = OperatingSystem::Mac;
+        window.set_platform_info(platform);
+        open(window, &view, path.clone());
+        assert_eq!(keymap(window).option_as_alt(), OptionAsAlt::Auto);
+        click(window, "option-always");
+        assert_eq!(keymap(window).option_as_alt(), OptionAsAlt::Always);
+        click(window, "keyboard-remove-screen.new");
+        assert_eq!(
+            KeybindingsFile::open(path.clone())
+                .overrides()
+                .option_as_alt(),
+            OptionAsAlt::Always
+        );
+        click(window, "option-never");
+        assert!(keymap(window).bindings(Command::NewScreen).is_empty());
+        click(window, "keyboard-reset-all");
+        click(window, "keyboard-reset-all-confirm");
+        assert!(keymap(window).is_default(Command::NewScreen));
+        assert_eq!(
+            KeybindingsFile::open(path.clone())
+                .overrides()
+                .option_as_alt(),
+            OptionAsAlt::Never
+        );
+        click(window, "option-auto");
+        assert_eq!(keymap(window).option_as_alt(), OptionAsAlt::Auto);
+        assert!(!file_text(&path).contains("macosOptionAsAlt"));
+    });
+}
+
+#[test]
 fn the_keyboard_page_lists_every_command_and_its_search_filters_by_title_and_key() {
     with_view(|window, view| {
         let dir = tempfile::tempdir().unwrap();
         open(window, &view, dir.path().join("keybindings.json"));
+        let mac = window.update(|_, cx| cx.platform_info().is_mac());
+        assert_eq!(shown(window, "option-auto"), mac);
         window.update(|_, cx| {
             let workspace = view.read(cx);
             assert!(workspace.destination == Destination::Settings);

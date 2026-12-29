@@ -480,7 +480,7 @@ jobs:
         run: |
           SPLITTY_TEST_REQUIRE_AGENT_PTY=1 cargo test --locked -p splitty-agent
           cargo test --locked -p splitty-client-core --lib -- keymap:: agent_bridge_requires_both_preludes shell_hint_is_optional
-          cargo test --locked -p splitty-gpui --features ui-test-support -- agent workspace_chords_do_not_claim picker_follows
+          cargo test --locked -p splitty-gpui --features ui-test-support -- agent workspace_chords_do_not_claim picker_follows mac_option_ keys_follow_modes
 
       - name: Verify macOS native carrier failure and cancellation cleanup
         run: cargo test --locked -p splitty-remote --lib bridge::tests -- --nocapture

@@ -734,6 +734,30 @@ fn directory() -> PathBuf {
 }
 
 #[test]
+fn mac_option_follows_the_current_layout_unless_overridden() {
+    let auto = Keymap::defaults(Platform::Mac).option_as_alt();
+    for (layout, alt) in [
+        ("com.apple.keylayout.US", true),
+        ("com.apple.keylayout.USInternational", true),
+        ("com.apple.keylayout.German", false),
+        ("com.apple.keylayout.USCustom", false),
+        ("", false),
+    ] {
+        assert_eq!(auto.enabled(layout), alt, "{layout}");
+        assert!(OptionAsAlt::Always.enabled(layout));
+        assert!(!OptionAsAlt::Never.enabled(layout));
+    }
+    let only_mode = Overrides::from_json(r#"{"macosOptionAsAlt":"always"}"#);
+    assert_eq!(only_mode.option_as_alt(), OptionAsAlt::Always);
+    let invalid =
+        Overrides::from_json(r#"{"macosOptionAsAlt":"left","bindings":{"drawer.toggle":[]}}"#);
+    assert_eq!(invalid.option_as_alt, OptionAsAlt::Auto);
+    assert_eq!(invalid.problems().len(), 1);
+    assert_eq!(invalid.get(Command::ToggleDrawer), Some([].as_slice()));
+    assert!(!invalid.to_json(Platform::Mac).contains("macosOptionAsAlt"));
+}
+
+#[test]
 fn the_file_round_trips_and_a_missing_or_broken_one_holds_no_overrides() {
     let directory = directory();
     let path = directory.join("keybindings.json");
@@ -748,6 +772,7 @@ fn the_file_round_trips_and_a_missing_or_broken_one_holds_no_overrides() {
         .set(Command::ZoomIn, vec![chord("ctrl+plus"), chord("super+=")])
         .unwrap();
     overrides.set(Command::ToggleDrawer, Vec::new()).unwrap();
+    overrides.option_as_alt = OptionAsAlt::Never;
     file.save(overrides.clone()).unwrap();
     assert_eq!(file.overrides(), &overrides);
     let read = KeybindingsFile::open(path.clone());
@@ -756,6 +781,7 @@ fn the_file_round_trips_and_a_missing_or_broken_one_holds_no_overrides() {
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["bindings"]["drawer.toggle"], serde_json::json!([]));
     assert_eq!(value["bindings"]["zoom.in"][0], "ctrl+plus");
+    assert_eq!(value["macosOptionAsAlt"], "never");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

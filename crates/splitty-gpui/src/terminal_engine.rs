@@ -1019,9 +1019,18 @@ impl Engine {
         let Some((code, text)) = key_code(key, control, alt) else {
             return Ok(None);
         };
+        // GPUI on macOS keeps Shift separate for ASCII letters. Legacy Alt
+        // prefixes the supplied text, while extended modes also need the base.
+        let shifted;
+        let utf8 = if cfg!(target_os = "macos") && alt && shift && !control {
+            shifted = text.to_ascii_uppercase();
+            shifted.as_str()
+        } else {
+            text
+        };
         let mut event = Owned::new(ffi::ghostty_key_event_free);
         // SAFETY: the event is freed before this method returns, including every
-        // error path, so its borrowed `text` never outlives key. No event escapes.
+        // error path, while the borrowed UTF-8 is still alive. No event escapes.
         unsafe {
             check(ffi::ghostty_key_event_new(ptr::null(), &mut event.raw))?;
             check(ffi::ghostty_key_event_set_action(event.raw, 1))?;
@@ -1031,8 +1040,8 @@ impl Engine {
             check(ffi::ghostty_key_event_set_utf8(
                 event.raw,
                 ffi::StringView {
-                    ptr: text.as_ptr(),
-                    len: text.len(),
+                    ptr: utf8.as_ptr(),
+                    len: utf8.len(),
                 },
             ))?;
             check(ffi::ghostty_key_event_set_unshifted_codepoint(
@@ -1043,6 +1052,15 @@ impl Engine {
                 self.encoder,
                 self.terminal,
             ))?;
+            // The view has already left native Option text to macOS. Alt
+            // here means terminal Alt. Syncing modes above resets this flag.
+            if alt {
+                check(ffi::ghostty_key_encoder_set(
+                    self.encoder,
+                    ffi::KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+                    ptr::from_ref(&ffi::OPTION_AS_ALT_TRUE).cast(),
+                ))?;
+            }
         }
         let mut bytes = output_buffer(MAX_INPUT, |buffer, len, written| {
             // SAFETY: all handles and the output slice live through this call.

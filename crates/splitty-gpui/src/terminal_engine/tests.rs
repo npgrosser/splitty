@@ -104,6 +104,8 @@ fn keys_follow_modes_and_leave_printable_commits_to_platform() -> Result<()> {
         engine.key("x", false, true, false)?,
         Some(b"\x1bx".to_vec())
     );
+    #[cfg(target_os = "macos")]
+    assert_eq!(engine.key("b", false, true, true)?, Some(b"\x1bB".to_vec()));
     for (key, byte) in [
         ("@", 0),
         ("i", 9),

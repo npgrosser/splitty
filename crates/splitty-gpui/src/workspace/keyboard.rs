@@ -4,7 +4,8 @@
 use super::settings::SettingsView;
 use super::*;
 use gpui_kit::base::Selectable as _;
-use keymap::{defaults, Category, Chord, Keymap, Overrides, Platform, Reserved};
+use gpui_kit::component::button::ButtonGroup;
+use keymap::{defaults, Category, Chord, Keymap, OptionAsAlt, Overrides, Platform, Reserved};
 
 /// Key names of modifier presses, which recording waits past.
 const MODIFIER_KEYS: &[&str] = &[
@@ -23,6 +24,7 @@ pub(super) enum BindingChange {
     Reset(KeyCommand),
     /// Every command gets its default keys back.
     ResetAll,
+    OptionAsAlt(OptionAsAlt),
 }
 
 impl BindingChange {
@@ -32,7 +34,7 @@ impl BindingChange {
             Self::Record(command, _) | Self::Remove(command) | Self::Reset(command) => {
                 Some(*command)
             }
-            Self::ResetAll => None,
+            Self::ResetAll | Self::OptionAsAlt(_) => None,
         }
     }
 }
@@ -178,6 +180,39 @@ impl KeyboardPage {
             );
         }
         page = page.child(messages);
+
+        if keymap.platform().is_mac() {
+            let mut modes = ButtonGroup::new("keyboard-option").small();
+            for (id, label, mode) in [
+                ("option-auto", "Automatic", OptionAsAlt::Auto),
+                ("option-never", "Never", OptionAsAlt::Never),
+                ("option-always", "Always", OptionAsAlt::Always),
+            ] {
+                let workspace = self.workspace.clone();
+                modes = modes.child(
+                    Button::new(id)
+                        .label(label)
+                        .accessibility_label(format!("Use Option as Alt in terminals, {label}"))
+                        .selected(keymap.option_as_alt() == mode)
+                        .when(cfg!(all(test, feature = "ui-test-support")), |button| {
+                            button.debug_selector(move || id.into())
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.change_key_binding(BindingChange::OptionAsAlt(mode), cx)
+                            });
+                        }),
+                );
+            }
+            page = page.child(
+                div().flex().flex_col().gap_1()
+                    .child(div().flex().flex_wrap().items_center().gap_2()
+                        .child(div().text_sm().child("Use Option as Alt in terminals"))
+                        .child(modes))
+                    .child(div().text_xs().text_color(muted)
+                        .child("Automatic uses Alt on U.S. and U.S. International. Other layouts keep Option for typing.")),
+            );
+        }
 
         let all_default = KeyCommand::all()
             .into_iter()
@@ -506,6 +541,7 @@ fn changed_overrides(
 ) -> Result<(Overrides, Vec<Notice>), Notice> {
     let platform = keymap.platform();
     let mut next = Overrides::default();
+    next.set_option_as_alt(overrides.option_as_alt());
     for (command, chords) in overrides.iter() {
         // Kept overrides hold no typing chord, so none is refused here.
         let _ = next.set(command, chords.to_vec());
@@ -551,7 +587,8 @@ fn changed_overrides(
                 take(&mut next, *command, &chord);
             }
         }
-        BindingChange::ResetAll => next = Overrides::default(),
+        BindingChange::ResetAll => next.reset_bindings(),
+        BindingChange::OptionAsAlt(mode) => next.set_option_as_alt(*mode),
     }
     Ok((next, notices))
 }

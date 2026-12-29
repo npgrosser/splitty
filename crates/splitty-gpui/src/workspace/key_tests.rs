@@ -61,6 +61,10 @@ fn press(
     keys: &str,
 ) -> (Vec<Vec<u8>>, bool) {
     window.simulate_keystrokes(keys);
+    effects(receiver)
+}
+
+fn effects(receiver: &mut mpsc::Receiver<WorkerCommand>) -> (Vec<Vec<u8>>, bool) {
     let mut inputs = Vec::new();
     let mut split = false;
     while let Ok(command) = receiver.try_recv() {
@@ -144,13 +148,7 @@ fn an_override_moves_the_command_to_its_new_key_and_frees_the_old_one() {
 }
 
 fn sent(receiver: &mut mpsc::Receiver<WorkerCommand>) -> Vec<Vec<u8>> {
-    let commands = std::iter::from_fn(|| receiver.try_recv().ok());
-    commands
-        .filter_map(|command| match command.kind() {
-            Command::Input { bytes, .. } => Some(bytes.to_vec()),
-            _ => None,
-        })
-        .collect()
+    effects(receiver).0
 }
 
 /// Windows sends AltGr as Ctrl+Alt and says that a character is meant.
@@ -180,6 +178,100 @@ fn a_character_typed_with_alt_gr_is_no_control_key() {
                 window.simulate_event(event);
                 assert_eq!(sent(&mut receiver), [b"\x1b\x11"]);
             }
+        }
+    });
+}
+
+#[test]
+fn mac_option_characters_reach_the_terminal_through_text_input() {
+    use gpui_kit::{
+        EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput,
+    };
+    use splitty_client_core::keymap::OptionAsAlt;
+
+    with_view(|window, view| {
+        let mut platform = window.update(|_, cx| cx.platform_info());
+        platform.os = OperatingSystem::Mac;
+        window.set_platform_info(platform);
+        let mut receiver = setup(window, &view);
+        let option = |key: &str, text: &str| Keystroke {
+            key: key.into(),
+            key_char: Some(text.into()),
+            modifiers: Modifiers::alt(),
+        };
+        // German layout. GPUI reports Shift+7 as the key "/" on macOS.
+        for (key, text) in [
+            ("7", "|"),
+            ("l", "@"),
+            ("5", "["),
+            ("6", "]"),
+            ("8", "{"),
+            ("9", "}"),
+            ("/", "\\"),
+        ] {
+            window.update(|window, cx| window.dispatch_keystroke(option(key, text), cx));
+            assert_eq!(sent(&mut receiver), [text.as_bytes()], "{key}");
+        }
+
+        // Option+N only starts composition. The input method commits the
+        // tilde when Space follows.
+        window.update(|window, cx| {
+            let event = KeyDownEvent {
+                keystroke: option("n", "~"),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(
+                window
+                    .dispatch_event(PlatformInput::KeyDown(event), cx)
+                    .propagate
+            );
+            let terminal = view.read(cx).focused_terminal().unwrap();
+            terminal.update(cx, |terminal, cx| {
+                terminal.replace_and_mark_text_in_range(None, "~", None, window, cx);
+                assert!(sent(&mut receiver).is_empty());
+                terminal.replace_text_in_range(None, "~", window, cx);
+            });
+        });
+        assert_eq!(sent(&mut receiver), [b"~"]);
+
+        // Even with a key_char, Option+Enter is still a terminal key.
+        window.update(|window, cx| window.dispatch_keystroke(option("enter", "\n"), cx));
+        assert_eq!(sent(&mut receiver), [b"\x1b\r"]);
+
+        let mut overrides = Overrides::default();
+        for (mode, expected) in [
+            (OptionAsAlt::Always, b"\x1b7".as_slice()),
+            (OptionAsAlt::Never, b"|".as_slice()),
+        ] {
+            overrides.set_option_as_alt(mode);
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace
+                        .apply_key_overrides(overrides.clone(), cx)
+                        .unwrap()
+                });
+                window.dispatch_keystroke(option("7", "|"), cx);
+                window.dispatch_keystroke(option("7", "|"), cx);
+            });
+            assert_eq!(sent(&mut receiver), [expected, expected]);
+        }
+
+        // An explicit binding takes precedence over either behavior.
+        overrides
+            .set(KeyCommand::SplitRight, vec![Chord::new("7").alt()])
+            .unwrap();
+        for mode in [OptionAsAlt::Never, OptionAsAlt::Always] {
+            overrides.set_option_as_alt(mode);
+            window.update(|window, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace
+                        .apply_key_overrides(overrides.clone(), cx)
+                        .unwrap()
+                });
+                window.dispatch_keystroke(option("7", "|"), cx);
+            });
+            assert_eq!(effects(&mut receiver), (Vec::new(), true));
         }
     });
 }

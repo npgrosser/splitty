@@ -6,6 +6,8 @@ use std::ffi::{c_int, c_void};
 
 pub type Handle = *mut c_void;
 pub type Status = c_int;
+pub const KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT: c_int = 7;
+pub const OPTION_AS_ALT_TRUE: c_int = 1;
 pub const SUCCESS: Status = 0;
 pub const INVALID_VALUE: Status = -2;
 pub const OUT_OF_SPACE: Status = -3;
@@ -445,6 +447,7 @@ unsafe extern "C" {
     pub fn ghostty_mouse_event_set_position(event: Handle, position: MousePosition) -> Status;
     pub fn ghostty_key_encoder_new(allocator: *const c_void, out: *mut Handle) -> Status;
     pub fn ghostty_key_encoder_free(encoder: Handle);
+    pub fn ghostty_key_encoder_set(encoder: Handle, option: c_int, value: *const c_void) -> Status;
     pub fn ghostty_key_encoder_set_from_terminal(encoder: Handle, terminal: Handle) -> Status;
     pub fn ghostty_key_encoder_encode(
         encoder: Handle,

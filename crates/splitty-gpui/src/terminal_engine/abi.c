@@ -17,6 +17,10 @@ _Static_assert(GHOSTTY_VT_VERSION_MAJOR == 1 && GHOSTTY_VT_VERSION_MINOR == 0 &&
                GHOSTTY_VT_VERSION_PATCH == 0, "pinned ABI revision");
 LAYOUT(void *, 8, 8);
 LAYOUT(int, 4, 4);
+LAYOUT(GhosttyOptionAsAlt, 4, 4);
+LAYOUT(GhosttyKeyEncoderOption, 4, 4);
+VALUE(GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT, 7);
+VALUE(GHOSTTY_OPTION_AS_ALT_TRUE, 1);
 LAYOUT(bool, 1, 1);
 LAYOUT(GhosttyColorRgb, 3, 1);
 LAYOUT(GhosttyString, 16, 8);

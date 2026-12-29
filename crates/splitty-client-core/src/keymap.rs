@@ -16,10 +16,36 @@ pub use file::KeybindingsFile;
 
 use std::collections::{BTreeMap, HashMap};
 
+/// How unbound Option combinations type in a macOS terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionAsAlt {
+    #[default]
+    Auto,
+    Never,
+    Always,
+}
+
+impl OptionAsAlt {
+    pub fn enabled(self, layout_id: &str) -> bool {
+        match self {
+            // Use Ghostty's exact Apple input source IDs. Unknown layouts
+            // may rely on Option for punctuation needed by the shell.
+            Self::Auto => matches!(
+                layout_id,
+                "com.apple.keylayout.US" | "com.apple.keylayout.USInternational"
+            ),
+            Self::Never => false,
+            Self::Always => true,
+        }
+    }
+}
+
 /// The user's bindings: a command's list of chords replaces its defaults,
 /// and an empty list unbinds it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
+    option_as_alt: OptionAsAlt,
     bindings: BTreeMap<Command, Vec<Chord>>,
     problems: Vec<String>,
 }
@@ -29,6 +55,14 @@ pub struct Overrides {
 pub struct TypingChord(pub Chord);
 
 impl Overrides {
+    pub fn option_as_alt(&self) -> OptionAsAlt {
+        self.option_as_alt
+    }
+
+    pub fn set_option_as_alt(&mut self, mode: OptionAsAlt) {
+        self.option_as_alt = mode;
+    }
+
     /// Reads the file form, `{"bindings": {"screen.next": ["ctrl+tab"]}}`.
     /// Unknown ids, chords that do not parse and typing chords are skipped
     /// and reported; the rest is kept.
@@ -43,6 +77,14 @@ impl Overrides {
                 return overrides;
             }
         };
+        if let Some(mode) = value.get("macosOptionAsAlt") {
+            match serde_json::from_value(mode.clone()) {
+                Ok(parsed) if mode.is_string() => overrides.option_as_alt = parsed,
+                _ => overrides.problems.push(
+                    "macosOptionAsAlt must be auto, never or always. Using automatic mode.".into(),
+                ),
+            }
+        }
         let Some(bindings) = value.get("bindings").and_then(|value| value.as_object()) else {
             overrides.problems.push(
                 "The keybindings file has no \"bindings\" object; the default keys apply.".into(),
@@ -116,8 +158,11 @@ impl Overrides {
                 )
             })
             .collect();
-        serde_json::to_string_pretty(&serde_json::json!({ "bindings": bindings }))
-            .expect("a JSON object")
+        let mut file = serde_json::json!({ "bindings": bindings });
+        if self.option_as_alt != OptionAsAlt::Auto {
+            file["macosOptionAsAlt"] = serde_json::json!(self.option_as_alt);
+        }
+        serde_json::to_string_pretty(&file).expect("a JSON object")
     }
 
     /// Bind `command` to `chords` instead of its defaults; an empty list
@@ -144,6 +189,11 @@ impl Overrides {
         self.bindings.remove(&command);
     }
 
+    /// Restore every command's defaults, keeping the typing preference.
+    pub fn reset_bindings(&mut self) {
+        self.bindings.clear();
+    }
+
     /// The chords the user gave `command`, if any.
     pub fn get(&self, command: Command) -> Option<&[Chord]> {
         self.bindings.get(&command).map(Vec::as_slice)
@@ -157,7 +207,7 @@ impl Overrides {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.option_as_alt == OptionAsAlt::Auto
     }
 
     /// What was skipped while reading, each as a sentence.
@@ -178,6 +228,7 @@ fn typing_problem(chord: &Chord, command: Command) -> String {
 /// user's overrides applied.
 #[derive(Clone, Debug)]
 pub struct Keymap {
+    option_as_alt: OptionAsAlt,
     platform: Platform,
     bindings: BTreeMap<Command, Vec<Chord>>,
     index: HashMap<Chord, Command>,
@@ -226,6 +277,7 @@ impl Keymap {
             }
         }
         Self {
+            option_as_alt: overrides.option_as_alt,
             platform,
             bindings,
             index,
@@ -240,6 +292,10 @@ impl Keymap {
 
     pub fn platform(&self) -> Platform {
         self.platform
+    }
+
+    pub fn option_as_alt(&self) -> OptionAsAlt {
+        self.option_as_alt
     }
 
     /// The command `chord` runs.

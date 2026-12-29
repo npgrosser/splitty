@@ -42,6 +42,24 @@ only what differs from the defaults:
 
 A key bound to a command does not reach the terminal. Every other key does.
 
+## Option on macOS
+
+In Settings → Keyboard, **Use Option as Alt in terminals** applies to both
+Option keys in every window. Splitty shortcuts still take priority.
+An active input method can consume a key before it reaches Splitty.
+
+- **Automatic** (default) uses Alt on U.S. and U.S. International. Other
+  layouts keep Option for typing, including dead keys.
+- **Never** keeps Option for typing on every layout. On German, `⌥7` types
+  `|` and `⌥N` followed by Space types `~`.
+- **Always** sends Alt to terminal programs on every layout. For example,
+  `⌥B` and `⌥F` move by word in Readline. This takes over combinations
+  such as `⌥7` on German.
+
+The optional `macosOptionAsAlt` field sits beside `bindings` in
+`keybindings.json` and accepts `"auto"`, `"never"` or `"always"`.
+Reset All restores the shortcuts and keeps this choice.
+
 ## Find and file paths
 
 Find in Pane follows the active terminal, chat or document. In a chat or a text viewer on Linux and Windows, `Ctrl+F` also starts find with the default bindings. In a terminal, `Ctrl+F` stays with the program. Chat results include the answer currently being written. Use `Enter` and `Shift+Enter` to navigate and `Esc` to leave. In a file pane, `Ctrl+L` (`⌘L` on macOS) selects the file path.
