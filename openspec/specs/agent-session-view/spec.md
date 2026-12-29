@@ -738,6 +738,14 @@ While an agent writes, the conversation SHALL contain the text it has so far, wh
 - **WHEN** a desktop does not announce that it shows text while it is written
 - **THEN** the host sends it the same updates as before
 
+#### Scenario: A shorter page
+- **WHEN** the chat has seen a record replace live text and a later page no longer contains that record
+- **THEN** the old live text does not appear again at the end of the conversation
+
+#### Scenario: An answer leaves the recent page during a pause
+- **WHEN** the chat returns to the same long turn with later recorded replies and the record of an earlier live reply is already outside the recent page
+- **THEN** the chat withholds the earlier live reply when the newer records establish that the agent has gone on and still shows a new reply with the same words
+
 ### Requirement: Following an answer changes nothing in the agent
 
 Splitty SHALL follow the text of an answer without a change to the settings of the agent, its tools, its instructions or the answer. It SHALL answer no question that the agent asks. A session that is not loaded SHALL not be loaded for it.
@@ -844,3 +852,60 @@ The user SHALL be able to save a picture of the conversation, whose file the des
 #### Scenario: A picture from an SSH host
 - **WHEN** a user saves a picture that an agent on an SSH host has read
 - **THEN** its file is on the user's computer, at the place they chose
+
+### Requirement: Open a queued question
+
+When Codex offers a question above its ordinary input line while work continues, the chat SHALL let the user open that question without interrupting the composer. Only an explicit request with a current offer on the same connection SHALL send the shortcut to open the question. It SHALL NOT send an answer.
+
+#### Scenario: An agent works while a question waits
+- **WHEN** a queued question appears while the user is drafting a message
+- **THEN** the draft keeps the keyboard and the user may open the agent's question without sending the draft
+
+#### Scenario: The offer is no longer current
+- **WHEN** the user asks to open the question after the offer has disappeared, during an incomplete redraw or after a connection change
+- **THEN** the old offer sends no key
+
+#### Scenario: The dialog takes time to appear
+- **WHEN** the user opens a question and presses Enter or clicks again before the agent responds
+- **THEN** the draft stays in the composer and no other key goes to the terminal
+- **AND** the user can stop waiting without sending anything
+
+### Requirement: Read earlier messages
+
+When a frame offers `earlier`, the desktop MAY request an `Earlier` page of recorded messages before a given message of the displayed conversation. The host SHALL limit the response to that conversation and the desktop SHALL discard a late answer after changing conversations. Earlier messages SHALL be read on demand and SHALL NOT count as new evidence of delivery. The reader SHALL be able to return to the latest messages. Without this capability the desktop SHALL send no such request.
+
+#### Scenario: An earlier page across compaction
+- **WHEN** a reader asks for messages before the recent part and the agent identifies an earlier transcript and its cutoff
+- **THEN** the chat can show earlier messages without repeating retained records or including what the origin did after the cutoff
+
+#### Scenario: New messages during a read
+- **WHEN** an earlier page arrives while more messages have been recorded in the same conversation
+- **THEN** the reader keeps the passage in view and can return to the new messages
+
+#### Scenario: A different conversation
+- **WHEN** a request for older messages crosses a change of conversation
+- **THEN** messages of the previous conversation do not enter the current one
+
+#### Scenario: A host without earlier pages
+- **WHEN** the current host omits `earlier`
+- **THEN** the desktop continues to show recent history without requesting older messages
+
+### Requirement: Recover from an uncertain submission or a missing input line
+
+The view SHALL distinguish a submission whose delivery is uncertain from one that has not been sent. A terminal opened to check the submission SHALL be independently dismissible. The view SHALL preserve later drafts and SHALL NOT repeat a submission or its Enter automatically. Reconciliation SHALL use the process, conversation and a fresh user record.
+
+#### Scenario: A command opens a picker slowly
+- **WHEN** the terminal still shows a command after the chat has sent Enter
+- **THEN** the chat does not send another Enter that could select an item
+
+#### Scenario: An uncertain send
+- **WHEN** the terminal may have received a submission but has not confirmed it
+- **THEN** the chat indicates uncertainty, allows the user to dismiss the terminal inspection and never repeats the submission on its own
+
+#### Scenario: A late confirmation
+- **WHEN** the same conversation confirms a submission after the terminal check and the user has written more
+- **THEN** the chat preserves the new draft and a terminal opened only to check that submission does not stay pinned over the chat
+
+#### Scenario: An incomplete redraw
+- **WHEN** the input line is no longer recognized and there is no evidence of a question or picker
+- **THEN** the user can read and draft, and returning to the chat gives no permission to type into the program

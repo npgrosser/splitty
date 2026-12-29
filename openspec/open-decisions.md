@@ -8,6 +8,15 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Agent chat](specs/agent-session-view/spec.md) SAC-1 to SAC-7** (2026-12-29, provisional, tbd)
+  - **SAC-1** A terminal shown to check a submission can be dismissed directly and closes when the reason is gone. Waiting for the next successful send can leave the chat obscured.
+  - **SAC-2** Moving a window uses the same 150 ms settling interval as resizing a pane. A separate timer could end the optimization during a resize.
+  - **SAC-3** Send just one Enter for commands. Completing a command can require a manual check, since a second Enter can answer a picker.
+  - **SAC-4** When only the input line is missing, allow reading and drafting again. Keep sending unavailable until the line returns.
+  - **SAC-5** During an interactive window move on Windows, report the final position and each display change to GPUI. Every intermediate callback would force a fresh layout.
+  - **SAC-6** Read earlier messages on request in bounded pages of text. Keep tools and pictures on the recent page to limit transfers and layout work.
+  - **SAC-7** Open queued Codex questions only on request. Opening a dialog automatically could take the keyboard away from the composer.
+
 - **[Local API recovery](changes/recover-local-api-streams/design.md) LAS-1** (2026-12-29, provisional, tbd). Space repeated local settings reconnections by at least one second. Waiting for the next settings change could leave a stale error indefinitely.
 
 - **[HTML files run by default](changes/html-runs-by-default/design.md) HRD-1 to HRD-4 and HRD-7** (2026-12-25, provisional, tbd):
