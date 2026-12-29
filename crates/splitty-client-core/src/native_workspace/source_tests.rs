@@ -472,3 +472,55 @@ fn absent_or_rewrapped_authority_never_admits_a_non_lifecycle_intent() {
         _ => panic!("close rejection expected"),
     }
 }
+
+/// A workspace without local terminals starts empty and stays so, and says
+/// why a local Screen is not created.
+#[tokio::test]
+async fn a_remote_only_workspace_starts_without_a_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let (commands, receiver) = mpsc::channel(32);
+    let (sender, mut updates) = mpsc::channel(64);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cleanup = Arc::new(AtomicBool::new(false));
+    let service = crate::EmbeddedService::remote_only(crate::embedded::RemoteOnly {
+        config_dir: directory.path().join("config"),
+        connector: Box::new(crate::embedded::tests::NoHosts::default()),
+    });
+    let worker = tokio::spawn(run_service(
+        service,
+        receiver,
+        sender,
+        stop.clone(),
+        cleanup.clone(),
+        ColorScheme::Dark,
+    ));
+    let model = loop {
+        if let Update::Workspace(model) = next(&mut updates).await {
+            let model = local_projection(&model);
+            assert!(model.screens().is_empty());
+            assert!(!model.has_pending_create());
+            if model.catalog_initialized() {
+                break model;
+            }
+        }
+    };
+    commands
+        .send(Command::new(
+            model.source_token(),
+            CommandKind::CreateScreen(Some("Local".into())),
+        ))
+        .await
+        .unwrap();
+    loop {
+        match next(&mut updates).await {
+            Update::Status(status) if status.contains("no terminals") => break,
+            Update::Workspace(model) => assert!(local_projection(&model).screens().is_empty()),
+            _ => {}
+        }
+    }
+    stop.store(true, Ordering::Release);
+    drop(commands);
+    while updates.recv().await.is_some() {}
+    worker.await.unwrap().unwrap();
+    assert!(cleanup.load(Ordering::Acquire));
+}

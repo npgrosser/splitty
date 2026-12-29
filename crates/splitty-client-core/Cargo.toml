@@ -34,4 +34,5 @@ splitty-server = { path = "../splitty-server" }
 async-trait.workspace = true
 splitty-core = { path = "../splitty-core", features = ["testing"] }
 splitty-remote = { path = "../splitty-remote", features = ["testing"] }
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

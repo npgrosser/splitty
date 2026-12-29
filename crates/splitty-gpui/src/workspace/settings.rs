@@ -1615,10 +1615,15 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The compact layout's header leads back from here.
+        let closes = !crate::device::compact(window, cx);
         let mut nav = div().flex().gap_1().flex_wrap();
+        // Its only setting forwards ports without being asked.
+        let remote = !crate::device::remote_only(cx);
         let sections = Section::ALL
             .into_iter()
+            .filter(|section| remote || *section != Section::Remote)
             .chain(self.wsl.offered().then_some(Section::Wsl))
             .chain([Section::About]);
         for section in sections {
@@ -1655,6 +1660,9 @@ impl Render for SettingsView {
         let mut form = Form::new();
         let has_engine = crate::web_view::WebView::is_available();
         for field in self.section.fields_with(has_engine) {
+            if !crate::device::offers(field, cx) {
+                continue;
+            }
             if field == SettingsField::BackgroundImage && !image_backdrop && !has_image {
                 continue;
             }
@@ -1740,23 +1748,26 @@ impl Render for SettingsView {
                                                     .child(self.section.description()),
                                             ),
                                     )
-                                    .child(
-                                        Button::new("settings-close")
-                                            .when(
-                                                cfg!(all(test, feature = "ui-test-support")),
-                                                |button| {
-                                                    button
-                                                        .debug_selector(|| "settings-close".into())
-                                                },
-                                            )
-                                            .label("Close")
-                                            .ghost()
-                                            .small()
-                                            .flex_none()
-                                            .on_click(cx.listener(|_, _, _, cx| {
-                                                cx.emit(SettingsEvent::Close)
-                                            })),
-                                    ),
+                                    .when(closes, |header| {
+                                        header.child(
+                                            Button::new("settings-close")
+                                                .when(
+                                                    cfg!(all(test, feature = "ui-test-support")),
+                                                    |button| {
+                                                        button.debug_selector(|| {
+                                                            "settings-close".into()
+                                                        })
+                                                    },
+                                                )
+                                                .label("Close")
+                                                .ghost()
+                                                .small()
+                                                .flex_none()
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(SettingsEvent::Close)
+                                                })),
+                                        )
+                                    }),
                             )
                             .when_some(notification_notice, |view, notice| {
                                 view.child(

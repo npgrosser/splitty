@@ -358,6 +358,24 @@ impl WindowWorkspace {
         self.disconnect(id)?;
         self.finish_attempt(id)
     }
+    /// Why a host was given up, as the hub reports it.
+    #[doc(hidden)]
+    pub fn ui_test_refused(&mut self, id: SourceId, code: &str, retryable: bool) -> io::Result<()> {
+        let message = serde_json::json!({
+            "type": "remote.error", "code": code, "message": "not reached", "retryable": retryable,
+        });
+        let closed = splitty_transport::wire::Closed {
+            code: splitty_transport::wire::CloseCode::BackendLost,
+            message: message.to_string(),
+            retryable,
+        };
+        let diagnostic = HostDiagnostic::from_closed(&closed, &ConnectionBudget::default())?;
+        let action = self.host(id).map(|host| host.action_target().clone());
+        let host = action.and_then(|action| self.host_mut(&action));
+        host.ok_or_else(|| invalid("fixture host missing"))?
+            .diagnostic = Some(Arc::new(diagnostic));
+        Ok(())
+    }
     /// A lost host is connected again. Its Screens have not arrived yet.
     #[doc(hidden)]
     pub fn ui_test_reached(&mut self, id: SourceId) -> io::Result<SourceToken> {

@@ -23,6 +23,7 @@ into operating-system processes.
 | `gpui.c4` | The native desktop app (GPUI): window, workspace, terminal engine and startup |
 | `server.c4` | The components of `splitty-server` (the `splitty` binary) and their relationships, also into the core |
 | `remote.c4` | The components of `splitty-remote` (SSH, install, handshake, bridge, tunnel, known hosts) and their relationships |
+| `mobile.c4` | The Android app: window, own SSH client, connector of the hub and private files |
 | `views.c4` | Context, containers, connection components, the components of each crate, and one view per composition root |
 | `check/` | The workspace crate `splitty-architecture`, whose test runs the check |
 
@@ -66,7 +67,7 @@ finds the components of a capability.
 ## Conventions
 
 **Containers are the crates.** `splitty-core`, `splitty-server`,
-`splitty-client-core`, `splitty-agent` and `splitty-gpui` are containers,
+`splitty-client-core`, `splitty-agent`, `splitty-gpui` and `splitty-mobile` are containers,
 next to the stores. The core is a container of its own,
 although it is only ever linked into the `splitty` binary and the native desktop app. That way each
 crate's components sit in one place, and a relationship into the core reads as the use of a
@@ -74,7 +75,7 @@ library.
 
 **Components are modules.** A component names its code in `metadata { module 'splitty_core::mux' }`,
 the module path as Rust spells it, starting with the target's crate name: `splitty_core`,
-`splitty_client_core`, `splitty_server`, `splitty` (the server's binary) and `splitty_gpui`. Where one
+`splitty_client_core`, `splitty_server`, `splitty` (the server's binary), `splitty_gpui` and `splitty_mobile`. Where one
 capability covers a component, it also names its spec in `metadata { spec 'workspace-model' }`
 (a directory under `../openspec/specs/`). Components stop at top-level modules. The one exception
 is `mux::effect_runner`, which makes "within the mux, only the effect runner touches the PTY

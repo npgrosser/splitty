@@ -1,0 +1,153 @@
+name: Android preview
+
+# Builds the Android app (crates/splitty-mobile) for each release tag and puts it
+# into the prerelease `android-preview`, which always holds the newest build under
+# the same address. The app is experimental: it has a workflow of its own, so that
+# a failure neither stops nor delays the release of the same tag (release.yml).
+# A run started by hand builds and signs the app and publishes nothing, and a tag
+# with a suffix (`v0.2.0-rc.1`) builds none: its version code would be that of the
+# release that follows.
+#
+# The secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD hold the
+# signing key (packaging/android/README.md). A device updates an app only to one
+# signed with the same key, and an app installed anew needs a new key on every host.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+# Third-party actions are pinned to commit SHAs; Dependabot keeps the pins and
+# their version comments current. Only the publish job can write.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The app's version code comes from the version in the sources.
+      - name: Check the version files
+        if: github.ref_type == 'tag'
+        run: scripts/release.sh --check "$GITHUB_REF_NAME"
+
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+
+      - name: Build pinned native terminal library
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          prefix=$(python3 scripts/bootstrap-libghostty-vt.py --target aarch64-linux-android)
+          echo "GHOSTTY_VT_DIR=$prefix" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        env:
+          SPLITTY_COMMIT: ${{ github.sha }}
+        run: packaging/android/build.sh --unsigned --release --locked
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-unsigned
+          path: target/android-package/splitty-preview-arm64-v8a-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # On a machine of its own, where no build and none of its dependencies ran.
+  sign:
+    name: Sign the APK
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-unsigned
+          path: unsigned
+
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/android.p12"
+          trap 'rm -f "$ANDROID_KEYSTORE"' EXIT
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE")
+          mkdir out
+          packaging/android/sign.sh unsigned/*.apk out/splitty-android-preview.apk
+          (cd out && sha256sum splitty-android-preview.apk > splitty-android-preview.apk.sha256)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-preview
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish the preview
+    if: github.event_name == 'push'
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Two tags in a row must not mix their files.
+    concurrency:
+      group: android-preview
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-preview
+          path: out
+
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.apk
+
+      # A run that was started again for an old tag must not replace a newer app,
+      # which no device could update to. The title names the version it holds.
+      #
+      # Neither the name nor the kind makes it the latest release, which
+      # installers and tests look up.
+      - name: Replace the preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="Experimental Android app, built from $TAG ($GITHUB_SHA). It needs Android 9 or newer, a 64-bit ARM device and a host with Splitty installed."
+          if title=$(gh release view android-preview --json name --jq .name 2> /dev/null); then
+            held=$(sed -nE 's/.*\((v[0-9.]+)\)$/\1/p' <<< "$title")
+            if [ "$(printf '%s\n' "$held" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
+              echo "The preview already holds $held." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            gh release create android-preview --prerelease --latest=false \
+              --target "$GITHUB_SHA" --title "Android preview" --notes "$notes"
+          fi
+          # The title first: should the upload fail, the version it names still
+          # keeps older ones out, and this one can be uploaded again.
+          gh release edit android-preview --prerelease --latest=false \
+            --title "Android preview ($TAG)" --notes "$notes"
+          gh release upload android-preview out/* --clobber

@@ -401,6 +401,18 @@ impl CosmicTextSystemState {
         features: &FontFeatures,
         fallbacks: Option<&FontFallbacks>,
     ) -> Result<SmallVec<[FontId; 4]>> {
+        self.load_faces(name, features, fallbacks, false)
+    }
+
+    /// The faces of a family. A family asked only for what others lack
+    /// (`symbols`) may be without Latin letters.
+    fn load_faces(
+        &mut self,
+        name: &str,
+        features: &FontFeatures,
+        fallbacks: Option<&FontFallbacks>,
+        symbols: bool,
+    ) -> Result<SmallVec<[FontId; 4]>> {
         let loaded_font_key = FontKey::new(
             SharedString::from(name.to_owned()),
             features.clone(),
@@ -422,8 +434,14 @@ impl CosmicTextSystemState {
                     let fb_ids = if let Some(cached) = self.font_ids_by_family_cache.get(&fb_key) {
                         cached.clone()
                     } else {
-                        let loaded = self.load_family(fallback_name, features, None)?;
-                        self.font_ids_by_family_cache.insert(fb_key, loaded.clone());
+                        let loaded = self.load_faces(fallback_name, features, None, true)?;
+                        // The family may still be asked for as a primary one,
+                        // which has to have Latin letters.
+                        if loaded.first().is_some_and(|id| {
+                            self.loaded_font(*id).font.as_swash().charmap().map('m') != 0
+                        }) {
+                            self.font_ids_by_family_cache.insert(fb_key, loaded.clone());
+                        }
                         loaded
                     };
                     let Some(&fb_id) = fb_ids.first() else {
@@ -453,6 +471,25 @@ impl CosmicTextSystemState {
 
         let cosmic_features = cosmic_font_features(features)?;
 
+        // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
+        let allowed_bad_font_names = [
+            "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
+            "Segoe Fluent Icons",
+        ];
+        // This only decides whether a face can be a primary font. The
+        // editor measures layout with the width of 'm' and would panic
+        // without it.
+        //
+        // Don't remove the face from the font database. Arabic, Devanagari
+        // and emoji fonts often have no Latin glyphs, and they are exactly
+        // what cosmic-text falls back to when the primary font lacks a
+        // glyph.
+        let usable = |font: &CosmicTextFont, postscript_name: &str| {
+            symbols
+                || font.as_swash().charmap().map('m') != 0
+                || allowed_bad_font_names.contains(&postscript_name)
+        };
+
         let mut loaded_font_ids = SmallVec::new();
         for (database_id, postscript_name, weight) in families {
             let key = LoadedFontKey {
@@ -460,6 +497,9 @@ impl CosmicTextSystemState {
                 font: loaded_font_key.clone(),
             };
             if let Some(&font_id) = self.loaded_font_ids_by_key.get(&key) {
+                if !usable(&self.loaded_fonts[font_id.0].font, &postscript_name) {
+                    continue;
+                }
                 self.loaded_fonts[font_id.0].user_fallback_chain = Arc::clone(&user_fallback_chain);
                 loaded_font_ids.push(font_id);
                 continue;
@@ -470,25 +510,9 @@ impl CosmicTextSystemState {
                 .get_font(database_id, weight)
                 .context("Could not load font")?;
 
-            // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
-            let allowed_bad_font_names = [
-                "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
-                "Segoe Fluent Icons",
-            ];
-
-            // This only decides whether a face can be a primary font. The
-            // editor measures layout with the width of 'm' and would panic
-            // without it.
-            //
-            // Don't remove the face from the font database. Arabic, Devanagari
-            // and emoji fonts often have no Latin glyphs, and they are exactly
-            // what cosmic-text falls back to when the primary font lacks a
-            // glyph.
-            if font.as_swash().charmap().map('m') == 0
-                && !allowed_bad_font_names.contains(&postscript_name.as_str())
-            {
+            if !usable(&font, &postscript_name) {
                 continue;
-            };
+            }
 
             let font_id = FontId(self.loaded_fonts.len());
             loaded_font_ids.push(font_id);
@@ -617,6 +641,19 @@ impl CosmicTextSystemState {
         }
 
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
+        if params.is_emoji {
+            // Swash would fall back to the glyph's outline, which is empty in
+            // an emoji font.
+            let size = pixel_size * params.scale_factor;
+            let offset = (subpixel_offset.x, subpixel_offset.y);
+            let database = self.font_system.db();
+            let drawn = database.with_face_data(loaded_font.font.id(), |data, index| {
+                crate::color_outline::render(data, index, glyph_id, size, offset)
+            });
+            if let Some(image) = drawn.flatten() {
+                return Ok(Some(image));
+            }
+        }
         Ok(renderer.render(&mut scaler, glyph_id))
     }
 

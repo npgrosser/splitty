@@ -352,6 +352,11 @@ pub struct ScreenModel {
     pending_focus: Option<String>,
     pending_move: Option<PendingMove>,
     selected_tabs: HashMap<String, String>,
+    /// The window shows the focused pane alone (`WindowWorkspace::set_compact`).
+    compact: bool,
+    /// The tabs chosen while the window was compact, by slot. They stay this
+    /// window's own: the service is not told, also not with a later choice.
+    compact_tabs: HashMap<String, String>,
     tab_selection_supported: bool,
     sent_tab_selections: HashMap<String, SentTabSelection>,
     pending_panes: HashSet<String>,
@@ -415,6 +420,8 @@ impl ScreenModel {
             pending_focus: None,
             pending_move: None,
             selected_tabs: HashMap::new(),
+            compact: false,
+            compact_tabs: HashMap::new(),
             tab_selection_supported: false,
             sent_tab_selections: HashMap::new(),
             pending_panes,
@@ -533,8 +540,13 @@ impl ScreenModel {
     /// the groups put aside.
     pub fn presentation_root(&self) -> Option<&LayoutNode> {
         let screen = self.snapshot()?;
-        Some(
+        let alone = if self.compact {
+            self.focused_slot_id()
+        } else {
             self.maximized_slot_id()
+        };
+        Some(
+            alone
                 .and_then(|id| self.open_group(id))
                 .filter(|node| matches!(node, LayoutNode::Slot { pane_ids, .. } if !pane_ids.is_empty()))
                 .unwrap_or(self.minimized.open(screen).root),
@@ -569,7 +581,7 @@ impl ScreenModel {
             .then(|| (selected, pane_ids.iter().map(PaneId::as_str).collect()))
     }
     pub fn presented_floats(&self) -> &[FloatingEntry] {
-        if self.maximized_slot.is_some() {
+        if self.compact || self.maximized_slot.is_some() {
             &[]
         } else {
             self.open().map_or(&[], |open| open.floating)
@@ -732,6 +744,11 @@ impl ScreenModel {
         let slot = id.to_string();
         self.bring_back(&slot, pane_id);
         let changed = self.selected_tabs.get(&slot).map(String::as_str) != Some(pane_id);
+        if self.compact {
+            self.compact_tabs.insert(slot.clone(), pane_id.to_owned());
+        } else if changed {
+            self.compact_tabs.remove(&slot);
+        }
         self.selected_tabs.insert(slot, pane_id.to_owned());
         self.focused_pane = Some(pane_id.to_owned());
         self.waiting.remove(pane_id);
@@ -1407,6 +1424,7 @@ impl ScreenModel {
                 &mut selections,
             );
         }
+        selections.retain(|(slot, pane)| self.compact_tabs.get(slot) != Some(pane));
         selections
     }
 
@@ -1472,6 +1490,8 @@ impl ScreenModel {
             reconcile_node(&floating.root, &mut self.selected_tabs, &mut valid_slots);
         }
         self.selected_tabs
+            .retain(|slot_id, _| valid_slots.contains(slot_id));
+        self.compact_tabs
             .retain(|slot_id, _| valid_slots.contains(slot_id));
         if let Some(back) = self.minimized.follow(screen) {
             if let Some(slot) = find_slot(screen, back.as_str()) {

@@ -114,7 +114,7 @@ impl Hub {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let (reports, mut progress) = mpsc::channel(8);
-        let host = target.as_str().to_owned();
+        let display_host = target.name().to_owned();
         // Keep a completed backend outside the progress writer: a late EOF or
         // failed progress write must still await that backend's cleanup.
         let mut reached = None;
@@ -152,7 +152,7 @@ impl Hub {
             Ok(reached) => reached,
             Err(error) => {
                 let frame = failure_frame(
-                    error.failure_budgeted(&host, &context.budget)?,
+                    error.failure_budgeted(&display_host, &context.budget)?,
                     &context.budget,
                 )?;
                 tokio::time::timeout(
@@ -179,7 +179,7 @@ impl Hub {
         let mut client = None;
         let mut stream = None;
         let result = async {
-        let ready = negotiation::host_ready(bridge.ready(), &host, &context.budget)?;
+        let ready = negotiation::host_ready(bridge.ready(), target.as_str(), &context.budget)?;
         tokio::select! {
             _ = &mut shutdown => return Ok(()),
             result = negotiation::offer(&mut read, &mut write, &context.budget, &ready) => result?,

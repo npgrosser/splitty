@@ -9,6 +9,8 @@ members = [
     "crates/splitty-client-core",
     "crates/splitty-gpui",
     "crates/splitty-agent",
+    "vendor/gpui_platform_android",
+    "crates/splitty-mobile",
     "architecture/check",
 ]
 

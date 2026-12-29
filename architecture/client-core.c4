@@ -22,6 +22,7 @@ model {
     owned_service -> client_root 'Create the existing Unix embedded backend'
     owned_service -> splitty.remote.owner 'Start, open and join the existing app-owned helper'
     owned_service -> splitty.remote.ssh 'Accept an already validated host target for the existing owned adapter'
+    owned_service -> embedded 'Start the service of an app without local terminals'
     owned_service -> splitty.transport.budget 'Preserve charged host progress ownership'
     owned_service -> splitty.transport.wire 'Return existing typed host progress envelopes'
     owned_service -> splitty.transport.queue 'Cancel startup while retaining its cleanup future'
@@ -178,7 +179,7 @@ model {
     }
 
     embedded = component 'embedded' {
-      description 'Unix embedded service composition and lifecycle for the native client, and the entry of the askpass helper the embedded service starts.'
+      description 'Unix embedded service composition and lifecycle for the native client, and the entry of the askpass helper the embedded service starts. For an app without local terminals it composes a service that refuses local Screens and reaches hosts with the connector and in the directory the app names.'
       metadata { module 'splitty_client_core::embedded' }
     }
 

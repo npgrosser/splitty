@@ -146,6 +146,9 @@ fn new_hub() -> worker::Hub {
     let hub = worker::Hub::start();
     #[cfg(windows)]
     let hub = worker::Hub::start_wsl(crate::startup::agent_command());
+    // No agent runs on the device; those of a host come with its connection.
+    #[cfg(target_os = "android")]
+    let hub = worker::Hub::unavailable();
     hub
 }
 

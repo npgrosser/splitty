@@ -144,6 +144,7 @@ impl SourceWorkspace {
         let ids = ScreenIds::new();
         let mut screen = ScreenModel::new(ids.clone(), self.connection_id);
         screen.source_id = self.source_id;
+        screen.compact = self.compact;
         screen.set_tab_selection_supported(self.tab_selection_supported);
         screen.resync_pending = true;
         self.models.insert(ids.screen_id.clone(), screen);

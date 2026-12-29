@@ -13,7 +13,7 @@ use splitty_client_core::{
         ForwardState, MappingKey,
     },
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct PortsView {
@@ -24,7 +24,12 @@ pub(super) struct PortsView {
     open_requests: HashMap<Uuid, OpenOrigin>,
     pub(super) error: Option<String>,
     pub(super) link_notice: Option<String>,
+    /// The forwards there were when the user ended all of them, and until when
+    /// they are stopped again. One that is left then is up to the user.
+    stopping: Option<(HashSet<MappingKey>, Instant)>,
 }
+
+const STOP_WITHIN: Duration = Duration::from_secs(120);
 
 struct PortForm {
     owner: SourceToken,
@@ -183,6 +188,14 @@ impl PortsView {
                 .values()
                 .any(|feedback| feedback.outcome != ForwardOutcome::Pending)
     }
+
+    /// What the user does with a forward counts more than having ended all.
+    fn keep(&mut self, key: &MappingKey) {
+        if let Some((keys, _)) = &mut self.stopping {
+            keys.remove(key);
+        }
+    }
+
     pub(super) fn pending(&self, key: &MappingKey) -> bool {
         self.feedback
             .get(key)
@@ -927,7 +940,12 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .max_h(px((f32::from(window.viewport_size().height) - 160.).max(180.)))
+                        // A software keyboard covers the window without making it smaller.
+                        .max_h({
+                            let insets = window.insets();
+                            let covered = insets.ime.bottom + insets.safe_area.top;
+                            (window.viewport_size().height - covered - px(160.)).max(px(180.))
+                        })
                         .overflow_y_scroll()
                         .gap_3()
                         .child(field("port-target", "SSH target", &target, editing))
@@ -942,8 +960,9 @@ impl Workspace {
                                 .tooltip("Remove the shared entry; keep local forwards and settings")
                                 .on_click(move |_, window, cx| { let _ = shared_remove.update(cx, |this, cx| this.submit_port_catalog(true, None, window, cx)); }))))
                         .child(div().border_t_1().border_color(cx.theme().border).pt_3().child("Forwarding on this computer"))
+                        .when(!crate::device::remote_only(cx), |view| view
                         .child(field("port-bind", "Listen on IP address", &bind, matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding))))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("127.0.0.1: this computer only · LAN/VPN IP: that interface · 0.0.0.0: all IPv4 interfaces. Network clients can access the forwarded service; its authentication still applies."))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("127.0.0.1: this computer only · LAN/VPN IP: that interface · 0.0.0.0: all IPv4 interfaces. Network clients can access the forwarded service; its authentication still applies.")))
                         .child(field("port-local", "Local port (optional)", &local, matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding))))
                         .when(matches!(edit_state, Some(ForwardState::Up | ForwardState::Rebuilding)), |view| view.child(
                             div().text_sm().text_color(cx.theme().muted_foreground).child("Stop forwarding before changing the local port.")))
@@ -1207,6 +1226,7 @@ impl Workspace {
         }
         let id = Uuid::new_v4();
         let owner = form.owner;
+        self.ports.keep(&key);
         match self.commands.try_send(WorkerCommand::new(
             owner,
             Command::ManageForward {
@@ -1436,6 +1456,51 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Every forward there is, with its local port.
+    pub(crate) fn held_forwards(&self) -> Vec<(MappingKey, u16)> {
+        let snapshot = self.ports.snapshot.as_ref();
+        snapshot.map_or_else(Vec::new, |snapshot| snapshot.held().collect())
+    }
+
+    /// Ends every forward there is, also one that is only opening. The service
+    /// takes a limited number of requests at once, so what a new list still
+    /// holds is asked for again (`stop_left_forwards`).
+    pub(crate) fn stop_forwards(&mut self, cx: &mut Context<Self>) {
+        let held = self.held_forwards().into_iter().map(|(key, _)| key);
+        let opening = self.ports.feedback.iter().filter(|(_, feedback)| {
+            feedback.outcome == ForwardOutcome::Pending
+                && matches!(feedback.action, ForwardAction::Start | ForwardAction::Open)
+        });
+        let mut keys: HashSet<_> = held.chain(opening.map(|(key, _)| key.clone())).collect();
+        // Those of an earlier press may still be opening.
+        let earlier = self.ports.stopping.take();
+        keys.extend(earlier.into_iter().flat_map(|(keys, _)| keys));
+        for key in &keys {
+            self.submit_forward(ForwardRequest::stop(key.clone()), OpenOrigin::Hosts, cx);
+        }
+        self.ports.stopping = Some((keys, Instant::now() + STOP_WITHIN));
+    }
+
+    pub(super) fn stop_left_forwards(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.ports.snapshot.as_ref();
+        if snapshot.is_none_or(|snapshot| snapshot.is_loading()) {
+            return;
+        }
+        let stopping = self.ports.stopping.take();
+        self.ports.stopping = stopping.filter(|(_, until)| Instant::now() < *until);
+        let Some((keys, _)) = &self.ports.stopping else {
+            return;
+        };
+        // One that no list holds yet may still be opening, so it stays in mind.
+        let held = self.held_forwards().into_iter().map(|(key, _)| key);
+        let left: Vec<_> = held
+            .filter(|key| keys.contains(key) && !self.ports.pending(key))
+            .collect();
+        for key in left {
+            self.submit_forward(ForwardRequest::stop(key), OpenOrigin::Hosts, cx);
+        }
+    }
+
     pub(super) fn submit_forward(
         &mut self,
         request: ForwardRequest,
@@ -1456,6 +1521,9 @@ impl Workspace {
             return;
         };
         let key = request.key().clone();
+        if request.action() != ForwardAction::Stop {
+            self.ports.keep(&key);
+        }
         if let OpenOrigin::Drawer(group) = &origin {
             if group.owner() != owner
                 || !self.ports.can_manage()
@@ -2321,6 +2389,97 @@ mod tests {
                     assert!(!handle.is_active());
                 });
             });
+        });
+    }
+
+    /// What an embedding application shows about the forwards, and its way to
+    /// end them.
+    #[test]
+    fn an_embedder_names_every_forward_and_stops_them() {
+        with_view(|window, view| {
+            let model = WindowWorkspace::new(Uuid::new_v4());
+            let token = model.local_source().source_token();
+            let mut commands = crate::workspace::command_tests::setup(window, &view, model);
+            let active = r#"[{"target":"vm1","remote":3000,"local":3001,"state":"up"},{"target":"vm2","remote":80,"local":8080,"state":"down"}]"#;
+            let snapshot = ForwardSnapshot::ui_test_fixture(token, 1, Some(active), None).unwrap();
+            window.update(|_, cx| {
+                view.update(cx, |workspace, cx| {
+                    assert!(workspace.held_forwards().is_empty());
+                    workspace.ports.set_owner(token);
+                    assert!(workspace.ports.accept(Arc::new(snapshot)));
+                    let held = workspace.held_forwards();
+                    let held: Vec<_> = (held.iter())
+                        .map(|(key, local)| (key.target(), key.remote(), *local))
+                        .collect();
+                    assert_eq!(held, [("vm1", 3000, 3001), ("vm2", 80, 8080)]);
+                    workspace.stop_forwards(cx);
+                });
+            });
+            let stopped_hosts = |commands: &mut mpsc::Receiver<_>| {
+                let mut stopped: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+                    .filter_map(
+                        |command: crate::workspace::WorkerCommand| match command.kind() {
+                            Command::ManageForward { request, .. }
+                                if request.action() == ForwardAction::Stop =>
+                            {
+                                Some(request.key().target().to_owned())
+                            }
+                            _ => None,
+                        },
+                    )
+                    .collect();
+                stopped.sort();
+                stopped
+            };
+            let stopped = stopped_hosts(&mut commands);
+            assert_eq!(stopped, ["vm1", "vm2"]);
+            // The service refused one of them, and another host is connected,
+            // whose forward comes back meanwhile.
+            let left = r#"[{"target":"vm1","remote":3000,"local":3001,"state":"up"},{"target":"vm3","remote":22,"local":2222,"state":"up"}]"#;
+            let stops =
+                |window: &mut VisualTestContext, commands: &mut _, generation, starts: bool| {
+                    let list =
+                        ForwardSnapshot::ui_test_fixture(token, generation, Some(left), None);
+                    window.update(|_, cx| {
+                        view.update(cx, |workspace, cx| {
+                            workspace.ports.feedback.clear();
+                            if starts {
+                                let key = MappingKey::new("vm1", 3000).unwrap();
+                                let start = ForwardRequest::start(key, None, false, None).unwrap();
+                                workspace.submit_forward(start, OpenOrigin::Hosts, cx);
+                            }
+                            assert!(workspace.ports.accept(Arc::new(list.unwrap())));
+                            workspace.stop_left_forwards(cx);
+                        });
+                    });
+                    stopped_hosts(commands)
+                };
+            assert_eq!(stops(window, &mut commands, 2, false), ["vm1"]);
+            assert_eq!(
+                stops(window, &mut commands, 3, false),
+                ["vm1"],
+                "refused once more"
+            );
+            assert!(
+                stops(window, &mut commands, 4, true).is_empty(),
+                "the user started it again"
+            );
+            assert!(stops(window, &mut commands, 5, false).is_empty());
+            // It is not in a list while it opens, also when the user presses twice.
+            let empty = ForwardSnapshot::ui_test_fixture(token, 6, Some("[]"), None).unwrap();
+            window.update(|_, cx| {
+                view.update(cx, |workspace, cx| {
+                    let key = MappingKey::new("vm1", 3000).unwrap();
+                    workspace.ports.feedback.clear();
+                    let start = ForwardRequest::start(key, None, false, None).unwrap();
+                    workspace.submit_forward(start, OpenOrigin::Hosts, cx);
+                    assert!(workspace.ports.accept(Arc::new(empty)));
+                    workspace.stop_forwards(cx);
+                    workspace.stop_forwards(cx);
+                });
+            });
+            stopped_hosts(&mut commands);
+            assert_eq!(stops(window, &mut commands, 7, false), ["vm1"]);
         });
     }
 

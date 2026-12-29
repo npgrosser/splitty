@@ -96,6 +96,8 @@ pub(super) struct SourceRuntime {
     /// Close assessments under way: the request's wire ID with the window's
     /// close request (`mux-protocol`, Close Assessment).
     assessments: HashMap<String, u64>,
+    /// Whether an empty local workspace gets a Screen at the start.
+    first_screen: bool,
 }
 impl SourceRuntime {
     pub fn new(client: Client, owner: SourceToken) -> Self {
@@ -132,7 +134,13 @@ impl SourceRuntime {
             editors: editors::EditorRequests::default(),
             extractions: HashMap::new(),
             assessments: HashMap::new(),
+            first_screen: true,
         }
+    }
+    /// Whether an empty local workspace gets its first Screen at the start.
+    pub fn with_first_screen(mut self, create: bool) -> Self {
+        self.first_screen = create;
+        self
     }
     /// Greet welcomes with the presence of this window; until set, the
     /// window counts as not in use.
@@ -1004,6 +1012,7 @@ impl SourceRuntime {
             | CommandKind::OpenRemoteScreens { .. }
             | CommandKind::DetachRemoteScreen { .. }
             | CommandKind::SwitchScreen(_)
+            | CommandKind::SetCompact(_)
             | CommandKind::MoveScreen { .. }
             | CommandKind::CycleScreen { .. }
             | CommandKind::RefreshHostDirectory { .. }
@@ -1573,6 +1582,7 @@ impl SourceRuntime {
                         }
                         if local
                             && first
+                            && self.first_screen
                             && model.catalog_initialized()
                             && model.screens().is_empty()
                         {
