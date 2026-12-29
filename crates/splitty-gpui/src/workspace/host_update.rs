@@ -167,6 +167,7 @@ impl Workspace {
             let cancel_weak = weak.clone();
             let confirm_weak = weak.clone();
             dialog
+                .when(cx.theme().background.a < 1., |d| d.bg(cx.theme().popover))
                 .title("Update host")
                 .overlay_closable(false)
                 .keyboard(true)

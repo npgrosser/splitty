@@ -37,7 +37,7 @@ const VIEWPORT_MARGIN: f32 = 8.;
 fn surface(appearance: &NativeAppearance) -> Div {
     let modern = appearance.is_translucent() || appearance.card_border.is_some();
     let padding = if modern { 5. } else { PANEL_PADDING };
-    let base = appearance.overlay_bg();
+    let base = appearance.popover_bg();
     let dark = (0.2126 * base.r + 0.7152 * base.g + 0.0722 * base.b) < 0.5;
     let shadows = if appearance.is_translucent() {
         vec![
@@ -81,13 +81,13 @@ fn surface(appearance: &NativeAppearance) -> Div {
         .text_color(rgb(appearance.text))
         .text_size(chrome_rems(ITEM_TEXT))
         .font_weight(FontWeight::MEDIUM);
-    if appearance.is_translucent() && base.a < 1. {
+    if appearance.is_translucent() && appearance.overlay_bg().a < 1. {
         let lift = if dark { 0.06 } else { 0.04 };
         let top = Rgba {
             r: (base.r + lift).min(1.),
             g: (base.g + lift).min(1.),
             b: (base.b + lift).min(1.),
-            a: (base.a - 0.03).max(0.55),
+            a: base.a,
         };
         panel.bg(linear_gradient(
             180.,
@@ -121,7 +121,7 @@ pub(super) fn framed(appearance: &NativeAppearance, scrolling: impl IntoElement)
         div()
             .flex()
             .flex_col()
-            .bg(appearance.overlay_bg())
+            .bg(appearance.popover_bg())
             .rounded(chrome_rems(appearance.radius))
             .edged(appearance, Relief::Frame)
             .child(scrolling)

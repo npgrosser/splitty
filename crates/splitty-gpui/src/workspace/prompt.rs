@@ -120,7 +120,7 @@ impl Render for ThemedPrompt {
             .flex_col()
             .gap(chrome_rems(6.))
             .p(chrome_rems(PADDING))
-            .bg(colors.overlay_bg())
+            .bg(colors.popover_bg())
             .edged(colors, Relief::Frame)
             .rounded(chrome_rems(colors.radius))
             .shadow(vec![BoxShadow {

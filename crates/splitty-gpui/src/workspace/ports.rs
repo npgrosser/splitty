@@ -888,6 +888,7 @@ impl Workspace {
                     }); })))
             });
             dialog
+                .when(cx.theme().background.a < 1., |d| d.bg(cx.theme().popover))
                 .title(if editing { "Port settings" } else { "Add port" })
                 .overlay_closable(false)
                 .keyboard(true)

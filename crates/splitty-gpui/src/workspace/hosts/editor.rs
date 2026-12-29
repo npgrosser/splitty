@@ -178,6 +178,7 @@ impl Workspace {
             let footer_weak = weak.clone();
             let cancel_weak = weak.clone();
             dialog
+                .when(cx.theme().background.a < 1., |d| d.bg(cx.theme().popover))
                 .title("Connect to host")
                 .overlay_closable(false)
                 .keyboard(true)
@@ -478,6 +479,7 @@ impl Workspace {
             let save_weak = weak.clone();
             let cancel_weak = weak.clone();
             dialog
+                .when(cx.theme().background.a < 1., |d| d.bg(cx.theme().popover))
                 .title("Change display name")
                 .overlay_closable(false)
                 .keyboard(true)

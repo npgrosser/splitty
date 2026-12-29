@@ -395,6 +395,14 @@ impl NativeAppearance {
         self.alpha.overlay.map_or_else(|| rgb(self.overlay), rgba)
     }
 
+    /// Popovers paint over live terminal text without clipping the panes below.
+    pub fn popover_bg(&self) -> Rgba {
+        Rgba {
+            a: 1.,
+            ..self.overlay_bg()
+        }
+    }
+
     pub fn border_rgba(&self) -> Rgba {
         self.alpha.border.map_or_else(|| rgb(self.border), rgba)
     }
@@ -1357,7 +1365,7 @@ impl NativeAppearance {
             if self.is_translucent() {
                 theme.sidebar = self.raised_bg().into();
                 theme.background = self.surface_bg().into();
-                theme.popover = self.overlay_bg().into();
+                theme.popover = self.popover_bg().into();
             } else {
                 theme.sidebar.a = 1.;
                 theme.background.a = 1.;
@@ -2753,6 +2761,7 @@ mod tests {
             assert!(shown.card_border.is_some(), "{id}");
             assert!(shown.tab_bar_border.is_some(), "{id}");
             assert!(shown.title_bar.border.is_some(), "{id}");
+            assert_eq!(shown.popover_bg().a, 1., "{id}");
             if translucent {
                 assert!(shown.terminal_opacity < 1., "{id}");
                 assert!(
