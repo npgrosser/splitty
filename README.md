@@ -11,34 +11,6 @@
 
 [Full resolution · 1920 × 1080](https://raw.githubusercontent.com/npgrosser/splitty/9333673f1c40e1c00183d5155da7e33ad4080c25/workspace.webp) · Splitty 0.7.18 on Linux · 19.7 s
 
-## Features
-
-### Terminal multiplexing
-
-Each screen has its own layout of terminal splits and tabs. Sessions keep
-running when you switch screens.
-[Templates](docs/guide.md#templates) save a layout and its startup commands
-for reuse.
-
-### Remote development
-
-Splitty connects to [remote machines](docs/remote.md) over SSH. Your sessions
-keep running on the host if you lose the connection or close the app.
-Reconnecting brings back the same terminals and layout.
-
-Local sessions normally end when you quit. For persistent local sessions,
-start a separate [daemon](docs/cli.md#splitty-daemon) with `splitty daemon start`.
-
-### Parallel coding agents
-
-Claude Code, Codex and Antigravity run alongside your shells. You can follow
-several sessions from the sidebar and switch between the terminal and a
-native chat view of any session.
-
-Agents can also [run commands in Splitty](docs/cli-jobs.md). For example,
-when an agent starts a development server, you can follow its output and
-take over in the same terminal.
-
 ## Install
 
 | Platform | Package and requirements |
@@ -66,7 +38,7 @@ over SSH. It requires Android 9 or later on ARM64.
 
 ## Documentation
 
-[Shortcuts](docs/keyboard.md) · [Remote development](docs/remote.md) · [Files and editors](docs/files-and-editors.md) · [CLI reference](docs/cli.md) · [Known issues](docs/known-issues.md)
+[Shortcuts](docs/keyboard.md) · [Agent sessions](docs/agent-sessions.md) · [Remote development](docs/remote.md) · [Files and editors](docs/files-and-editors.md) · [CLI reference](docs/cli.md) · [Known issues](docs/known-issues.md)
 
 Splitty is under active development. It is written in Rust with
 [GPUI](https://www.gpui.rs) and [libghostty](https://ghostty.org).
