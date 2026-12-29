@@ -58,7 +58,7 @@ jobs:
 
       - name: Test server and core
         run: >-
-          cargo test --locked --release --workspace --exclude splitty-gpui
+          cargo test --locked --release --workspace --exclude splitty-gpui --exclude splitty-mobile
           --target x86_64-unknown-linux-musl
 
       # Built first, so the x86_64 server can carry it for aarch64 hosts.

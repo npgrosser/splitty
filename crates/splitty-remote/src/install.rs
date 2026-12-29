@@ -1091,7 +1091,11 @@ mod tests {
         );
         // On the own machine that is the same, and this client's own program
         // stands in for an install.
-        let cli = Some(Path::new("/opt/splitty/splitty"));
+        // A server on PATH takes precedence over older installed versions.
+        // Supply it even on machines that have never installed the CLI.
+        let program = bin.path().join("splitty");
+        fs::copy(old.join("splitty"), &program).expect("host CLI");
+        let cli = Some(program.as_path());
         let none = |_: &str, _: &str| -> Result<Option<Payload>, InstallError> {
             panic!("nothing is installed for an offer")
         };
@@ -1099,7 +1103,7 @@ mod tests {
         assert_eq!(own.expect("own daemon").server, kept.server);
         let own = prepare_own(&host, "0.1.0", Running::Ask, cli, none, |_| {}).await;
         let own = own.expect("own program");
-        assert_eq!(own.server.display(), "/opt/splitty/splitty");
+        assert_eq!(own.server.display(), program.to_str().expect("path"));
         assert!(own.had_payload && !own.uploaded && own.kept.is_none());
         assert_eq!(host.uploads.load(Ordering::SeqCst), 0);
 
