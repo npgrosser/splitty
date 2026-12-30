@@ -175,6 +175,12 @@ impl SourceWorkspace {
     pub(crate) fn set_pages_supported(&mut self, value: bool) {
         self.pages_supported = value;
     }
+    pub fn folders_supported(&self) -> bool {
+        self.folders_supported
+    }
+    pub(crate) fn set_folders_supported(&mut self, value: bool) {
+        self.folders_supported = value;
+    }
     pub fn html_assets_supported(&self) -> bool {
         self.html_assets_supported
     }

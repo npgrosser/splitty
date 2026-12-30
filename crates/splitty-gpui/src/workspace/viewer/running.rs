@@ -190,7 +190,7 @@ impl ViewerPane {
     /// shows something else. It waits for a file that cannot be read, and for
     /// one that cannot be shown until that has come to rest.
     pub(super) fn keep_running(&mut self, name: &str, cx: &mut App) {
-        let (text, now) = (self.runnable(name), Instant::now());
+        let (text, now) = (self.runnable(name), cx.background_executor().now());
         let waiting = self.awaiting_verification();
         let Some(running) = self.running.as_mut().filter(|it| it.name == name) else {
             self.running = None;
@@ -234,7 +234,7 @@ impl ViewerPane {
             // What comes after it starts like the first one.
             self.choice.decided = None;
         } else {
-            running.settle(asked_at, Instant::now(), cx);
+            running.settle(asked_at, cx.background_executor().now(), cx);
         }
     }
 

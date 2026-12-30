@@ -20,7 +20,7 @@ default = []
 # also resolves its alternative GPUI Fast backend with incompatible pins.
 capture = ["dep:gpui-platform-capture"]
 ui-test-support = ["capture", "splitty-client-core/ui-test-support"]
-web-spike = ["dep:cef", "dep:percent-encoding", "dep:tempfile"]
+web-spike = ["dep:cef", "dep:percent-encoding"]
 
 [dependencies]
 splitty-client-core = { path = "../splitty-client-core" }
@@ -50,14 +50,13 @@ time.workspace = true
 agentctl-protocol = { path = "../../vendor/agentctl/crates/agentctl-protocol" }
 cef = { version = "=156.3.0", default-features = false, features = ["sandbox"], optional = true }
 percent-encoding = { version = "2", optional = true }
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 
 # Tests start their services in private directories (`EmbeddedService::isolated`).
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
 splitty-client-core = { path = "../splitty-client-core", features = ["ui-test-support"] }
 
 [dev-dependencies]
-tempfile = "3"
 # The live reload of the development server in `tests/web_view.rs`.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 splitty-client-core = { path = "../splitty-client-core", features = ["agent-test-support"] }

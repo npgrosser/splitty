@@ -105,7 +105,7 @@ pub enum FileUpdate {
 /// text, without characters file systems refuse. Terminal controls and the bidirectional embeddings, overrides and isolates go: an
 /// offered name must not display in another order than it is saved in.
 /// Current servers offer no such name; an older or a hostile one may.
-fn download_name(name: &str) -> Option<String> {
+pub fn download_name(name: &str) -> Option<String> {
     if name.len() > MAX_NAME_BYTES {
         return None;
     }

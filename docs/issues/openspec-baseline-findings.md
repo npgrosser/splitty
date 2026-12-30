@@ -819,7 +819,10 @@ that area touches them.
 
 - **2026-12-19, `desktop-screen-handoff`.** Two early `screen_handoff` runs through
   `wsl.exe` exceeded the five-second handshake deadline on start or resume. Later
-  runs passed. The cause remains unconfirmed. Compare cold and warm runs with
+  runs passed. The first Windows workspace smoke during `browse-viewer-folders`
+  (2026-12-30) also timed out. The same binaries passed after explicit WSL startup,
+  as did the final demo with startup in the launcher. The cause remains unconfirmed.
+  Compare cold and warm runs with
   `SPLITTY_TEST_WSL_LAUNCHER=1` and measure time to the first native frame.
   During `unified-desktop-start` on 2026-12-20 two additional WSL launcher
   starts timed out. A separate `wsl.exe` echo took 14.7 seconds, then 0.22 and
@@ -887,13 +890,17 @@ that area touches them.
   (`splitty-client-core`) waited too long for the workspace ("workspace condition before timeout"). Three runs of it
   alone and two of the crate's whole suite passed. Not investigated.
 - Seen on 2026-12-25 under heavy load: `a_page_asks_a_server_that_does_not_answer_again` (`splitty-gpui`, view tests).
-  It compares with the real time, so it fails when a draw takes longer than the wait of a second that it expects.
+  A draw could take longer than the first one-second wait. The page retry timer now uses the GPUI executor
+  clock so that only simulated time passes in view tests (`browse-viewer-folders`, 2026-12-30).
 - Seen on 2026-12-27 on a machine with a load of 50 on its processors: three view tests of the pictures in a viewer pane
-  (`workspace::viewer::pictures::tests`, `splitty-gpui`), which compare with the real time as well, and
+  (`workspace::viewer::pictures::tests`, `splitty-gpui`) and
   `ports_slow_start_keeps_terminal_host_writes_and_passive_reads_responsive` (`splitty-client-core`, "Ports worker
   deadline"). Three runs of them alone passed. A day later, under the same load,
   `pending_failed_hub_read_does_not_block_settings_or_terminal_output` (`splitty-client-core`) ran out of the five
   seconds that it gives a shell; four runs alone took two to three.
+  On 2026-12-30, `few_pictures_stay_in_memory` and `automatic_start_needs_current_trust_even_for_inline_scripts`
+  also failed in isolation. After a slow draw a two-second poll overtook the expected prefetch or verification
+  request. Viewer reads, asset retry and settling now share the GPUI executor clock (`browse-viewer-folders`).
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three

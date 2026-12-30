@@ -4,6 +4,7 @@
 //! in a trusted HTML document, which runs apart from the window ([`running`]).
 mod diff;
 pub(super) mod find;
+mod folder;
 mod trust;
 pub(super) use trust::HtmlTrust;
 mod notes;
@@ -48,6 +49,11 @@ enum Shown {
 }
 
 pub(super) struct ViewerPane {
+    folder: Option<Box<folder::Folder>>,
+    /// A device or FIFO must not flip into a folder on every file poll.
+    folder_rejected: bool,
+    /// Raw bytes of the version in view, including encodings lost on display.
+    original: Option<Arc<[u8]>>,
     source: SourceToken,
     /// The record's revision the last read was asked for.
     revision: u64,
@@ -127,6 +133,7 @@ impl ViewerPane {
     fn rejoin(&mut self, source: SourceToken) {
         self.revoke_html();
         self.source = source;
+        self.folder_rejected = false;
         self.player = None;
         self.reading = false;
         self.last_read = None;
@@ -138,6 +145,9 @@ impl ViewerPane {
     fn new(source: SourceToken) -> Self {
         Self {
             source,
+            folder: None,
+            folder_rejected: false,
+            original: None,
             revision: 0,
             version: None,
             shown: None,
@@ -372,6 +382,7 @@ impl Workspace {
             return false;
         };
         let command = Command::OpenFile {
+            new_tab: false,
             screen: screen.to_owned(),
             pane: pane.pane_id().to_owned(),
             path,
@@ -417,7 +428,7 @@ impl Workspace {
             pane: pane.clone(),
             at: entry.map_or(0, |entry| entry.pictures.at),
             image: image.clone(),
-            name: entry.and_then(|entry| entry.pictures.name()),
+            name: entry.and_then(|entry| entry.copy_name().or_else(|| entry.pictures.name())),
             viewer: Viewer::new(decoded, size, window),
         });
         cx.notify();
@@ -453,7 +464,7 @@ impl Workspace {
             });
         let entry = self.viewers.get(&open.pane).filter(|_| shown);
         let at = entry.map_or(open.at, |entry| entry.pictures.at);
-        let name = entry.and_then(|entry| entry.pictures.name());
+        let name = entry.and_then(|entry| entry.copy_name().or_else(|| entry.pictures.name()));
         let broken = entry.and_then(|entry| entry.pictures.broken.get());
         let now = match entry.map(|entry| (&entry.shown, &entry.failure)) {
             Some((Some(Shown::Image(now)), _)) if broken != Some(now.id()) => Some(now.clone()),
@@ -565,7 +576,12 @@ impl Workspace {
                 let there = source.filter(|s| s.screen_for(key.pane_id()).is_some());
                 let now = there.map(SourceWorkspace::source_token);
                 if let Some(now) = now.filter(|now| *now != entry.source) {
-                    entry.rejoin(now);
+                    if entry.folder.is_some() {
+                        entry.pictures.forget(cx);
+                        *entry = ViewerPane::new(now);
+                    } else {
+                        entry.rejoin(now);
+                    }
                 }
             }
         }
@@ -586,12 +602,22 @@ impl Workspace {
         for key in &live {
             self.refresh_viewer_notes(key, cx);
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         for (key, source, revision, media, file, others) in due {
             let entry = self
                 .viewers
                 .entry(key.clone())
                 .or_insert_with(|| ViewerPane::new(source));
+            if entry.folder.is_some() && (revision != entry.revision || others.is_some()) {
+                entry.pictures.forget(cx);
+                *entry = ViewerPane::new(source);
+            }
+            if let Some(folder) = entry.folder.as_mut() {
+                if visible {
+                    folder.send_pending(&key, source, &self.commands, cx);
+                }
+                continue;
+            }
             if let Some(files) = others {
                 entry.follow_files(files, cx);
             }
@@ -619,7 +645,7 @@ impl Workspace {
                 && !entry.reading
                 && ahead.is_none()
             {
-                entry.asset_request(&self.html_trust)
+                entry.asset_request(&self.html_trust, now)
             } else {
                 None
             };
@@ -631,6 +657,7 @@ impl Workspace {
             }
             let picture = ahead.unwrap_or(entry.pictures.at);
             let command = Command::ReadViewer {
+                browse: None,
                 html_assets: assets.clone(),
                 media: media.then(Default::default),
                 pane: key.pane_id().to_owned(),
@@ -653,6 +680,9 @@ impl Workspace {
                 entry.assets.pending = assets;
                 entry.pictures.asked = picture;
                 if ahead.is_none() {
+                    if revision != entry.revision {
+                        entry.folder_rejected = false;
+                    }
                     entry.revision = revision;
                     entry.last_read = Some(now);
                 }
@@ -680,12 +710,13 @@ impl Workspace {
                     .find(|entry| entry.id.as_str() == update.pane)
             })
             .and_then(|entry| entry.viewer.as_ref());
+        let can_browse = model.folders_supported();
         let can_load_assets = self.execution_token(key.source_id()) == Some(update.source)
             && model.html_assets_supported();
         let revision = viewer.map(|viewer| viewer.revision);
         let in_view = self.viewers.get(&key).map_or(0, |entry| entry.pictures.at);
         let is_diff = viewer.is_some_and(|viewer| viewer.source.is_diff());
-        let described = viewer.map(|viewer| describe(&viewer.source, in_view));
+        let mut described = viewer.map(|viewer| describe(&viewer.source, in_view));
         let wait = self.viewer_wait(&key).map(|(id, _)| id);
         let Some(entry) = self
             .viewers
@@ -694,7 +725,25 @@ impl Workspace {
         else {
             return;
         };
-        if let ViewerContent::HtmlAssets { request, bytes } = update.content {
+        let content = match update.content {
+            ViewerContent::Folder { id, result } => {
+                if revision != Some(entry.revision) {
+                    return;
+                }
+                let Some((name, content)) = entry.accept_folder(id, result, cx) else {
+                    return;
+                };
+                described = Some(Described {
+                    name,
+                    file: true,
+                    markdown_text: false,
+                });
+                content
+            }
+            _ if entry.folder.is_some() => return,
+            other => other,
+        };
+        if let ViewerContent::HtmlAssets { request, bytes } = content {
             if entry.assets.pending.as_ref() != Some(&request) {
                 return;
             }
@@ -724,7 +773,7 @@ impl Workspace {
         }
         entry.reading &= entry.pictures.asked != update.picture;
         if update.picture != in_view {
-            entry.pictures.arrives(update.picture, update.content, cx);
+            entry.pictures.arrives(update.picture, content, cx);
             return cx.notify();
         }
         if revision.is_some_and(|revision| revision > entry.revision) {
@@ -737,11 +786,17 @@ impl Workspace {
             entry.trust_folder = None;
         }
         entry.name = name;
-        if !matches!(update.content, ViewerContent::Media { .. }) {
+        if !matches!(content, ViewerContent::Media { .. }) {
             entry.player = None;
         }
-        match update.content {
-            ViewerContent::HtmlAssets { .. } => unreachable!(),
+        if matches!(
+            content,
+            ViewerContent::Document { .. } | ViewerContent::Media { .. }
+        ) {
+            entry.folder_rejected = false;
+        }
+        match content {
+            ViewerContent::Folder { .. } | ViewerContent::HtmlAssets { .. } => unreachable!(),
             ViewerContent::Media {
                 offset,
                 size,
@@ -755,6 +810,7 @@ impl Workspace {
                     return;
                 };
                 if offset == 0 {
+                    entry.original = None;
                     entry.player = None;
                     entry.running = None;
                     entry.show_source = false;
@@ -786,6 +842,7 @@ impl Workspace {
                         version: Some(chunk.version().into()),
                     };
                     let command = Command::ReadViewer {
+                        browse: None,
                         html_assets: None,
                         media: Some(position),
                         pane: key.pane_id().to_owned(),
@@ -796,7 +853,7 @@ impl Workspace {
                         .commands
                         .try_send(WorkerCommand::new(entry.source, command))
                         .is_ok();
-                    entry.last_read = Some(Instant::now());
+                    entry.last_read = Some(cx.background_executor().now());
                     if !entry.reading {
                         entry.player = None;
                         entry.failure = Some("The host is busy. Try again.".into());
@@ -814,6 +871,24 @@ impl Workspace {
             ViewerContent::Failed { code, .. }
                 if code == "busy" && entry.pictures.place().is_some() => {}
             ViewerContent::Failed { code, error } => {
+                entry.original = None;
+                if code == "not_a_file"
+                    && can_browse
+                    && !entry.folder_rejected
+                    && entry.pictures.place().is_none()
+                    && described.as_ref().is_some_and(|d| d.file)
+                {
+                    let file = described.expect("single file");
+                    entry.pictures.forget(cx);
+                    let pictures = std::mem::take(&mut entry.pictures);
+                    let revision = entry.revision;
+                    *entry = ViewerPane::new(update.source);
+                    entry.pictures = pictures;
+                    entry.revision = revision;
+                    entry.folder = Some(Box::new(folder::Folder::new(&file.name)));
+                    self.sync_viewers(cx);
+                    return cx.notify();
+                }
                 if code == "changed" {
                     entry.changed_while_read(wait);
                     if entry.outlasts_write() {
@@ -831,6 +906,8 @@ impl Workspace {
                     "too_large" if entry.name.as_deref().and_then(splitty_client_core::workspace::viewer_media_type).is_some() =>
                         "This recording exceeds the host's preview limit (96 MiB on current hosts, 8 MiB on older hosts).".into(),
                     "too_large" => "This file is larger than 8 MiB and is not shown.".into(),
+                    "not_a_file" if !can_browse => "This is not a regular file. Update Splitty on this machine to browse folders.".into(),
+                    "not_a_file" if entry.folder_rejected => "This is not a regular file or folder.".into(),
                     "not_a_file" => "This is not a regular file.".into(),
                     "not_found" => "This file no longer exists.".into(),
                     _ if error.is_empty() => "The document could not be read.".into(),
@@ -843,6 +920,8 @@ impl Workspace {
                     return;
                 };
                 entry.assets = Default::default();
+                entry.original =
+                    (described.file && entry.pictures.place().is_none()).then(|| bytes.clone());
                 entry.version = Some(version.clone());
                 entry.failure = None;
                 // The text the service anchors annotations in: its ranges
@@ -861,12 +940,18 @@ impl Workspace {
                     None
                 };
                 entry.shown = Some(preview.unwrap_or_else(|| {
-                    match classify(
+                    let kind = classify(
                         &described.name,
                         described.file,
                         described.markdown_text,
                         &bytes,
-                    ) {
+                    );
+                    let kind = if kind == Kind::Html && entry.folder.is_some() {
+                        Kind::Text
+                    } else {
+                        kind
+                    };
+                    match kind {
                         Kind::Binary => Shown::Binary(bytes.len()),
                         Kind::Image(format) => {
                             Shown::Image(Arc::new(Image::from_bytes(format, bytes.to_vec())))
@@ -925,7 +1010,7 @@ impl Workspace {
                 if let Some(Shown::Image(image)) = &entry.shown {
                     entry.pictures.keep(in_view, version, image.clone(), cx);
                 }
-                entry.html = described.file && is_html(&described.name);
+                entry.html = entry.folder.is_none() && described.file && is_html(&described.name);
                 entry.keep_running(&described.name, cx);
                 // Colors follow on a worker; the plain lines show meanwhile.
                 entry.syntax = None;
@@ -974,7 +1059,12 @@ impl Workspace {
             if entry.retry_pdf(key, cx) {
                 return;
             }
+            if let Some(folder) = &mut entry.folder {
+                folder.refresh();
+                entry.clear_preview(cx);
+            }
             entry.failure = None;
+            entry.folder_rejected = false;
             entry.reading = false;
             entry.last_read = None;
         }
@@ -1196,6 +1286,7 @@ impl Workspace {
                         ),
                 )
             })
+            .children(self.save_copy_button(&key, false, cx))
             .children(self.pdf_controls(&key, cx))
             .children(self.render_picture_place(&key, cx))
             .children(self.trust_button(&key, cx))
@@ -1360,7 +1451,7 @@ impl Workspace {
                             }),
                     )
                     .context_menu({
-                        let name = entry.pictures.name();
+                        let name = entry.copy_name().or_else(|| entry.pictures.name());
                         let (image, this) = (image.clone(), cx.weak_entity());
                         move |menu, _, _| {
                             let (name, image, this) = (name.clone(), image.clone(), this.clone());
@@ -1446,6 +1537,11 @@ impl Workspace {
                     .into_any_element(),
             },
         };
+        if let Some(entry) = entry {
+            if let Some(folder) = &entry.folder {
+                return self.render_folder(&key, folder, body, cx);
+            }
+        }
         let body = match stage {
             running::Stage::Loading(view) => self.render_behind(view, body),
             _ => body,

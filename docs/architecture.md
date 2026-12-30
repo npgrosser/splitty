@@ -1461,6 +1461,21 @@ The protocol upload store bounds files to 512 MiB and sanitizes their names. Tem
 
 ## Viewer Panes
 
+A single file record can name a directory. With `viewer-folders-v1`, the
+desktop follows a `not_a_file` response with a `viewer.read` carrying
+`browse`. The owning service checks that the pane still names a directory.
+It returns a bounded listing in one chunk or reads one named child under
+the ordinary file limits and version checks. The user can navigate up to
+the service root. The initial directory is a starting point, with the same
+access as other viewer paths.
+
+The window owns folder history, filter, selection and preview. It matches
+a reply to the source connection, pane revision and selection request.
+Navigation leaves the shared viewer record intact. Only an explicit open
+creates a standalone viewer or a terminal with a structured working directory.
+Saving captures the complete file bytes when the dialog opens and publishes
+a new local file without replacing an existing entry.
+
 The window owns HTML trust, keyed by live source token and path. A file grant uses
 its parent as the resource root. A directory grant covers all HTML files in that
 tree. A program opening a pane supplies no trust. Without `viewer-html-assets-v1`

@@ -127,7 +127,7 @@ model {
     }
 
     client_document = component 'client_document' {
-      description 'Versioned viewer document reads and annotation data scoped to their source connection.'
+      description 'Validate folder listings and correlate preview reads with their selection. Versioned viewer document reads and annotation data scoped to their source connection.'
       metadata { module 'splitty_client_core::document' }
     }
 

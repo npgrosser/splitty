@@ -937,13 +937,31 @@ impl Client {
     /// A file of the service's machine in a viewer pane, placed as a document
     /// that a program shows from `anchor_pane_id`.
     pub fn open_file(&self, screen_id: &str, anchor_pane_id: &str, path: &str) -> io::Result<()> {
+        self.open_file_in(screen_id, anchor_pane_id, path, false)
+    }
+
+    pub(crate) fn open_file_in(
+        &self,
+        screen_id: &str,
+        anchor_pane_id: &str,
+        path: &str,
+        new_tab: bool,
+    ) -> io::Result<()> {
         identifier(screen_id)?;
         identifier(anchor_pane_id)?;
+        if !splitty_core::mux::viewer_path_is_valid(path) {
+            return Err(invalid("Invalid viewer path"));
+        }
         self.command(path.len(), || {
-            json!({"type":"mux.op", "screenId":screen_id, "op":{
+            let mut message = json!({"type":"mux.op", "screenId":screen_id, "op":{
                 "type":"open_viewer", "paneId":anchor_pane_id, "placement":"tab",
                 "source":{"kind":"file", "path":path}
-            }})
+            }});
+            if new_tab {
+                let id = Uuid::new_v4().simple().to_string();
+                message["op"]["newPaneId"] = json!(format!("viewer-{}", &id[..16]));
+            }
+            message
         })
     }
 

@@ -16,6 +16,7 @@
 
 pub mod capability;
 pub mod dispatcher;
+pub mod folders;
 pub mod html_assets;
 pub mod message_type;
 mod messages;

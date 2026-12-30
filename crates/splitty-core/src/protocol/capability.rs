@@ -81,6 +81,8 @@ pub const VIEWER_PAGES: &str = "viewer-pages-v1";
 pub const VIEWER_HTML_ASSETS: &str = "viewer-html-assets-v1";
 /// Repository comparisons and side-aware annotations on unified patches.
 pub const VIEWER_DIFFS: &str = "viewer-diffs-v1";
+/// Bounded listings and child previews on a directory's viewer connection.
+pub const VIEWER_FOLDERS: &str = "viewer-folders-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -107,7 +109,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 18] = [
+const SESSION: [&str; 19] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -123,6 +125,7 @@ const SESSION: [&str; 18] = [
     VIEWER_PAGES,
     VIEWER_DIFFS,
     VIEWER_HTML_ASSETS,
+    VIEWER_FOLDERS,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

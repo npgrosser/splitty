@@ -95,6 +95,7 @@ pub struct SourceWorkspace {
     templates_supported: bool,
     viewers_supported: bool,
     pages_supported: bool,
+    folders_supported: bool,
     html_assets_supported: bool,
     diffs_supported: bool,
     reviews_supported: bool,
@@ -519,6 +520,7 @@ impl SourceWorkspace {
             templates_supported: false,
             viewers_supported: false,
             pages_supported: false,
+            folders_supported: false,
             html_assets_supported: false,
             diffs_supported: false,
             reviews_supported: false,
@@ -1666,9 +1668,25 @@ impl SourceWorkspace {
         result
     }
     pub fn new_tab(&mut self, client: &Client, pane: &str) -> io::Result<String> {
+        self.new_tab_at(client, pane, None)
+    }
+    pub(crate) fn new_tab_at(
+        &mut self,
+        client: &Client,
+        pane: &str,
+        directory: Option<String>,
+    ) -> io::Result<String> {
+        if directory
+            .as_deref()
+            .is_some_and(|path| !super::viewer_path_is_valid(path))
+        {
+            return Err(crate::connection::invalid("Invalid working directory"));
+        }
         self.require_routes_settled()?;
         self.admit_new_pane()?;
-        let result = self.shown_mut()?.new_tab(client, pane);
+        let result = self
+            .shown_mut()?
+            .new_tab_with_profile(client, pane, None, directory);
         if result.is_ok() {
             self.cancel_placement_focus();
         }
@@ -1689,7 +1707,7 @@ impl SourceWorkspace {
         self.admit_new_pane()?;
         let result = self
             .shown_mut()?
-            .new_tab_with_profile(client, pane, Some(program));
+            .new_tab_with_profile(client, pane, Some(program), None);
         if result.is_ok() {
             self.cancel_placement_focus();
         }

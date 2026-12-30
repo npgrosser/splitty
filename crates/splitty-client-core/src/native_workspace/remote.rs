@@ -739,6 +739,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::SetScratchpad { .. }
                 | CommandKind::Split { .. }
                 | CommandKind::Tab { .. }
+                | CommandKind::TabInFolder { .. }
                 | CommandKind::ProfileTab {
                     program: crate::shell_profiles::TabProgram::Agent {
                         launch: crate::shell_profiles::AgentLaunch { expert: false, .. },

@@ -18,6 +18,9 @@ use splitty_core::protocol::capability;
 pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
     match kind {
         CommandKind::ReadViewer {
+            browse: Some(_), ..
+        } => Some(capability::VIEWER_FOLDERS),
+        CommandKind::ReadViewer {
             html_assets: Some(_),
             ..
         } => Some(capability::VIEWER_HTML_ASSETS),

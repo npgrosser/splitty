@@ -11,6 +11,7 @@
 //! pane's record when the message arrives, so that the connection's earlier
 //! operations are in it, and share the reads in flight.
 mod assets;
+mod folders;
 mod git;
 use std::io;
 use std::path::Path;
@@ -27,6 +28,7 @@ use splitty_core::mux::{
     AnnotationAnchor, RenderedPassage, ReviewRequest, SentEntry, Store, Verdict, ViewerSource,
     ViewerState, RENDERED_PASSAGE_LIMIT, VIEWER_TEXT_LIMIT,
 };
+use splitty_core::protocol::folders::Browse;
 use splitty_transport::budget::{ConnectionBudget, Lease};
 use tokio::sync::Semaphore;
 
@@ -102,6 +104,7 @@ struct ReadRequest {
     pane_id: String,
     /// The place of the file among a pane's pictures.
     picture: usize,
+    browse: Option<Browse>,
     html_assets: Option<splitty_core::protocol::html_assets::Request>,
     at: Position,
 }
@@ -118,6 +121,7 @@ impl ReadRequest {
             picture: usize,
             #[serde(default)]
             media: bool,
+            browse: Option<Browse>,
             html_assets: Option<splitty_core::protocol::html_assets::Request>,
             offset: u64,
             #[serde(default)]
@@ -139,6 +143,7 @@ impl ReadRequest {
                     request_id: read.request_id,
                     pane_id: read.pane_id,
                     picture: read.picture,
+                    browse: read.browse,
                     html_assets: read.html_assets,
                     at: Position {
                         media: read.media,
@@ -261,12 +266,31 @@ impl Reads {
                 request_id,
                 pane_id,
                 picture,
+                browse,
                 html_assets,
                 at,
             } = request;
             let budget = sender.context().budget;
             let answer = match store.viewer_source(&PaneId::from(pane_id)) {
                 None => Answer::Failed(Code::UnknownPane),
+                Some(source) if browse.is_some() => {
+                    let request = browse.expect("folder request");
+                    match source {
+                        ViewerSource::File { path, more }
+                            if more.is_empty()
+                                && picture == 0
+                                && !at.media
+                                && html_assets.is_none() =>
+                        {
+                            tokio::task::spawn_blocking(move || {
+                                folders::read(&path, &request, &at, &budget)
+                            })
+                            .await
+                            .unwrap_or(Answer::Failed(Code::Unreadable))
+                        }
+                        _ => Answer::Failed(Code::Invalid),
+                    }
+                }
                 Some(source) if html_assets.is_some() => {
                     let request = html_assets.expect("HTML resource read");
                     if picture != 0
@@ -975,6 +999,57 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(chunk["data"].as_str().expect("data"))
             .expect("base64")
+    }
+
+    #[tokio::test]
+    async fn a_folder_viewer_lists_safe_names_and_reads_a_versioned_child() {
+        use splitty_core::protocol::folders::{Kind, Listing};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        std::fs::create_dir(path.join("src")).unwrap();
+        std::fs::write(path.join(".hidden"), b"x").unwrap();
+        std::fs::write(path.join("bad\nname"), b"x").unwrap();
+        let document = path.join("File");
+        std::fs::write(&document, vec![42u8; CHUNK_BYTES as usize + 1]).unwrap();
+        let (reads, mut rx) = reads(store_showing(&[("d", file(path)), ("f", file(&document))]));
+        let mut request = json!({"type":"viewer.read","requestId":"browse","paneId":"d",
+            "offset":0,"browse":{"directory":path}});
+        reads.read(&request);
+        let chunk = answer(&mut rx).await;
+        assert_eq!(chunk["eof"], true, "{chunk}");
+        assert!(chunk["version"].as_str().unwrap().starts_with("l-"));
+        let listing: Listing = serde_json::from_slice(&decoded(&chunk)).unwrap();
+        assert!(listing.valid_for(path.to_str().unwrap()));
+        assert!(listing.incomplete);
+        assert_eq!(listing.entries.len(), 3);
+        assert_eq!(listing.entries[0].kind, Kind::Folder);
+        assert_eq!(listing.entries[1].name, ".hidden");
+        assert_eq!(listing.entries[2].size, CHUNK_BYTES + 1);
+
+        for (field, value, code) in [
+            ("paneId", json!("f"), "not_a_file"),
+            ("media", json!(true), "invalid"),
+            ("picture", json!(1), "invalid"),
+        ] {
+            let mut bad = request.clone();
+            bad[field] = value;
+            reads.read(&bad);
+            assert_eq!(answer(&mut rx).await["code"], code);
+        }
+        request["browse"]["name"] = json!("../File");
+        reads.read(&request);
+        assert_eq!(answer(&mut rx).await["code"], "invalid");
+        request["browse"]["name"] = json!("File");
+        reads.read(&request);
+        let chunk = answer(&mut rx).await;
+        assert_eq!(chunk["eof"], false);
+        request["version"] = chunk["version"].clone();
+        request["offset"] = json!(CHUNK_BYTES);
+        reads.read(&request);
+        assert_eq!(decoded(&answer(&mut rx).await), vec![42]);
+        std::fs::write(document, b"changed").unwrap();
+        reads.read(&request);
+        assert_eq!(answer(&mut rx).await["code"], "changed");
     }
 
     /// viewer-panes, Reading A Document (A file in two chunks, Nothing

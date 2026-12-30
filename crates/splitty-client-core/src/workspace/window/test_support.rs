@@ -650,6 +650,7 @@ impl WindowWorkspace {
     pub fn ui_test_reviews(&mut self, id: SourceId) {
         self.source_mut(id).unwrap().set_reviews_supported(true);
         self.source_mut(id).unwrap().set_diffs_supported(true);
+        self.source_mut(id).unwrap().set_folders_supported(true);
         self.source_mut(id).unwrap().set_html_assets_supported(true);
     }
 

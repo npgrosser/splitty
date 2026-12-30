@@ -2,6 +2,7 @@
 use crate::connection::{identifier, invalid, Client, Event};
 use base64::Engine as _;
 use serde_json::{json, Value};
+pub use splitty_core::protocol::folders::{self, Browse};
 pub use splitty_core::protocol::html_assets::{self, Request as HtmlAssets};
 use splitty_core::protocol::message_type::MessageType;
 use splitty_transport::budget::{ConnectionBudget, Lease};
@@ -52,8 +53,25 @@ pub struct MediaPosition {
     pub size: usize,
 }
 
+/// One generation of this window's folder selection. The token stays local.
+#[derive(Clone, Debug)]
+pub struct FolderRead {
+    pub id: Uuid,
+    pub target: Browse,
+}
+
+impl FolderRead {
+    pub fn new(target: Browse) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            target,
+        }
+    }
+}
+
 /// One pending read. A new connection needs a new read, even for the same pane.
 pub struct DocumentRead {
+    pub(crate) browse: Option<FolderRead>,
     pub(crate) html_assets: Option<HtmlAssets>,
     pub(crate) media: Option<MediaPosition>,
     connection_id: Uuid,
@@ -92,7 +110,7 @@ impl Client {
         picture: usize,
         if_version: Option<&str>,
     ) -> io::Result<DocumentRead> {
-        self.read_preview(pane_id, picture, if_version, None, None)
+        self.read_preview(pane_id, picture, if_version, None, None, None)
     }
 
     pub(crate) fn read_preview(
@@ -102,8 +120,18 @@ impl Client {
         if_version: Option<&str>,
         media: Option<MediaPosition>,
         html_assets: Option<HtmlAssets>,
+        browse: Option<FolderRead>,
     ) -> io::Result<DocumentRead> {
         identifier(pane_id)?;
+        if let Some(request) = &browse {
+            if picture != 0
+                || html_assets.is_some()
+                || media.is_some()
+                || request.target.path().is_none()
+            {
+                return Err(invalid("invalid folder request"));
+            }
+        }
         if if_version.is_some_and(|version| version.is_empty() || version.len() > 256) {
             return Err(invalid("invalid document version"));
         }
@@ -111,9 +139,10 @@ impl Client {
             .sender()
             .context()
             .budget
-            .reserve(1024, false)
+            .reserve(if browse.is_some() { 5120 } else { 1024 }, false)
             .map_err(io::Error::other)?;
         let read = DocumentRead {
+            browse,
             html_assets,
             media,
             connection_id: self.connection_id(),
@@ -234,11 +263,18 @@ impl DocumentRead {
                 + request.root.len()
                 + request.sources.iter().map(String::len).sum::<usize>()
         });
+        let request_size = request_size
+            + self.browse.as_ref().map_or(0, |b| {
+                b.target.directory.len() + b.target.name.as_ref().map_or(0, String::len)
+            });
         client.command(request_size, || {
             let mut message = json!({"type":"viewer.read", "requestId":self.request_id,
             "paneId":self.pane_id, "offset":offset, "version":version});
             if let Some(known) = if_version {
                 message["ifVersion"] = json!(known);
+            }
+            if let Some(read) = &self.browse {
+                message["browse"] = json!(read.target);
             }
             if let Some(request) = &self.html_assets {
                 message["htmlAssets"] = json!(request);
@@ -292,6 +328,16 @@ impl DocumentRead {
         let eof = value["eof"]
             .as_bool()
             .ok_or_else(|| invalid("missing document end flag"))?;
+        if let Some(read) = &self.browse {
+            let valid = if read.target.name.is_some() {
+                version.starts_with("f-")
+            } else {
+                version.starts_with("l-") && size <= MAX_CHUNK_BYTES && eof
+            };
+            if !valid {
+                return Err(invalid("invalid folder response"));
+            }
+        }
         let origin = self.media.as_ref().map_or(0, |p| p.offset);
         if self.document.is_none() {
             if offset != origin
@@ -356,6 +402,7 @@ mod tests {
 
     fn read(budget: &ConnectionBudget) -> DocumentRead {
         DocumentRead {
+            browse: None,
             html_assets: None,
             media: None,
             connection_id: Uuid::new_v4(),
@@ -373,6 +420,26 @@ mod tests {
     fn chunk(offset: usize, size: usize, version: &str, data: &[u8], eof: bool) -> Value {
         json!({"type":"viewer.chunk", "offset":offset, "size":size, "version":version,
             "data":base64::engine::general_purpose::STANDARD.encode(data), "eof":eof})
+    }
+
+    #[test]
+    fn folder_replies_distinguish_a_one_chunk_listing_from_a_file() {
+        let budget = ConnectionBudget::default();
+        for (name, version, eof, valid) in [
+            (None, "l-1", true, true),
+            (None, "l-1", false, false),
+            (None, "f-1", true, false),
+            (Some("file"), "f-1", false, true),
+            (Some("file"), "l-1", true, false),
+        ] {
+            let mut pending = read(&budget);
+            pending.browse = Some(FolderRead::new(Browse {
+                directory: "/dir".into(),
+                name: name.map(str::to_owned),
+            }));
+            let message = chunk(0, if eof { 2 } else { 4 }, version, b"ab", eof);
+            assert_eq!(pending.consume(&message, &budget).is_ok(), valid);
+        }
     }
 
     #[test]

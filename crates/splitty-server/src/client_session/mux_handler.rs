@@ -731,6 +731,7 @@ mod tests {
             "viewer-pages-v1",
             "viewer-diffs-v1",
             "viewer-html-assets-v1",
+            "viewer-folders-v1",
             "tab-group-transfer-v1",
             "port-catalog-v1",
             "terminal-state-v1",

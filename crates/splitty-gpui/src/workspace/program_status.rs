@@ -192,6 +192,14 @@ impl Workspace {
             let id = format!("tab-waiting-{}", pane.pane_id());
             return Some(render_dot(id, Severity::Info, NEW_DOCUMENT, cx));
         }
+        if self.folder_path(pane).is_some() {
+            return Some(
+                Icon::new(IconName::Folder)
+                    .size(chrome_rems(13.))
+                    .text_color(rgb(self.appearance.accent))
+                    .into_any_element(),
+            );
+        }
         let agent = self.pane_agent(pane, cx);
         let mark = self
             .pane_title_mark(pane.source_id(), pane.pane_id(), icon)

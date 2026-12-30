@@ -362,10 +362,14 @@ impl Pane<'_> {
     /// As if the time to ask a server again had come.
     fn let_wait_pass(&mut self) {
         self.window.update(|_, cx| {
-            self.view.update(cx, |view, _| {
+            self.view.update(cx, |view, cx| {
                 let page = view.pages.values_mut().next().unwrap();
                 let (since, _) = page.wait.as_mut().expect("it waits");
-                *since = Instant::now().checked_sub(LONGEST_WAIT).unwrap();
+                *since = cx
+                    .background_executor()
+                    .now()
+                    .checked_sub(LONGEST_WAIT)
+                    .unwrap();
             })
         });
         self.draw();

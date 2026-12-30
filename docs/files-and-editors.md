@@ -26,6 +26,29 @@ splitty download build/            # a folder goes as build.zip
 
 Splitty shows the offer with **Save** and **Dismiss** in the windows that show this terminal. The app saves the file into your Downloads folder and then offers **Show in folder**. The command waits until the file is saved, dismissed or the offer expires after 60 seconds. A folder is packed into a zip first (in `~/.cache/splitty/download/`, removed when the command ends) with everything below it except symbolic links and special files; up to 512 MB per file or packed folder.
 
+## Browse a folder in the desktop app
+
+Choose **File explorer** from the arrow beside **+** in a tab group. It opens
+a tab in the current folder on that terminal’s host. If the shell has yet to
+report a working directory, the explorer starts at `/`. Opening a directory
+path in a viewer also shows the explorer. The command `splitty open` still
+sends directory arguments to the configured external editor.
+
+- Click a folder to enter it. Click a file for a preview, or use the arrow
+  keys to skim files. In a narrow split the preview takes the full width.
+  Escape closes it. Double-click a file or choose **Open in tab** to keep it.
+- Use the search button to filter the current list and the eye to include
+  hidden names. Backspace goes to the parent folder. Alt+Left and Alt+Right
+  move through history. Refresh with F5. A partial list means the scan
+  reached a limit (at most 2,048 entries) or skipped unsupported names.
+- **Open in terminal** starts a new terminal tab in the displayed folder on
+  the same host. Navigation and previews are private to the window. Reopening
+  the workspace starts at the original folder.
+- **Save a copy…** saves the displayed file to a new path on this computer,
+  including when viewing a file over SSH or from WSL. Choose a new name if
+  the destination exists. Previews and copies use the ordinary 8 MiB file limit.
+  Use `splitty download` in the terminal for larger transfers.
+
 ## View files in Splitty: `splitty open`
 
 From a Splitty terminal, `splitty open <file>` shows the file in a viewer pane, as a tab in front of that terminal:

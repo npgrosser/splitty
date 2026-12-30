@@ -129,6 +129,8 @@ impl Pictures {
 impl ViewerPane {
     /// The record names these files now.
     pub(super) fn follow_files(&mut self, files: Vec<String>, cx: &mut App) {
+        self.original = None;
+        self.folder_rejected = false;
         let were_several = self.pictures.place().is_some();
         self.pictures.forget(cx);
         self.pictures = Pictures {
@@ -145,7 +147,7 @@ impl ViewerPane {
     }
 
     /// Goes to the picture beside the one in view.
-    fn turn(&mut self, forward: bool) {
+    fn turn(&mut self, forward: bool, now: Instant) {
         let pictures = &mut self.pictures;
         pictures.at = pictures.beside(forward);
         pictures.is_going_back = !forward;
@@ -162,7 +164,7 @@ impl ViewerPane {
         }
         // It may be on its way already.
         self.reading &= pictures.asked == pictures.at;
-        self.last_read = self.reading.then(Instant::now);
+        self.last_read = self.reading.then_some(now);
     }
 }
 
@@ -186,7 +188,7 @@ impl Workspace {
         let Some(entry) = entry.filter(|entry| entry.pictures.place().is_some()) else {
             return false;
         };
-        entry.turn(forward);
+        entry.turn(forward, cx.background_executor().now());
         self.sync_viewers(cx);
         cx.notify();
         true

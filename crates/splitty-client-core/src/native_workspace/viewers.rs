@@ -94,9 +94,39 @@ enum Ask {
     Review { token: u64 },
 }
 
+#[derive(Clone, Debug)]
+pub enum FolderData {
+    Listing(Arc<crate::document::folders::Listing>),
+    Preview(Arc<crate::Document>),
+}
+
+fn folder_data(
+    target: &crate::document::Browse,
+    outcome: ReadOutcome,
+) -> Result<FolderData, String> {
+    match outcome {
+        ReadOutcome::Document(document) if target.name.is_some() => {
+            Ok(FolderData::Preview(Arc::new(document)))
+        }
+        ReadOutcome::Document(document) => {
+            serde_json::from_slice::<crate::document::folders::Listing>(document.bytes())
+                .ok()
+                .filter(|list| list.valid_for(&target.directory))
+                .map(|list| FolderData::Listing(Arc::new(list)))
+                .ok_or_else(|| "invalid".into())
+        }
+        ReadOutcome::Failed { code, .. } => Err(code),
+        ReadOutcome::Unchanged => Err("invalid".into()),
+    }
+}
+
 /// What a read of a viewer pane's document brought.
 #[derive(Clone, Debug)]
 pub enum ViewerContent {
+    Folder {
+        id: uuid::Uuid,
+        result: Result<FolderData, String>,
+    },
     HtmlAssets {
         request: crate::document::HtmlAssets,
         /// Preserve the failure code so a rewritten report is read afresh.
@@ -136,21 +166,32 @@ pub(super) struct Viewers {
     /// Anchor and review requests under way: request ID, pane, what.
     asks: Vec<(String, String, Ask)>,
 }
+pub(super) struct ViewerRead<'a> {
+    pub pane: &'a str,
+    pub picture: usize,
+    pub media: Option<crate::document::MediaPosition>,
+    pub html_assets: Option<crate::document::HtmlAssets>,
+    pub browse: Option<crate::document::FolderRead>,
+    pub if_version: Option<&'a str>,
+}
+
 impl Viewers {
     /// Read `pane`'s document; a read of the same pane under way is replaced.
     pub(super) fn read(
         &mut self,
         client: &Client,
         source: SourceToken,
-        (pane, picture, media, html_assets): (
-            &str,
-            usize,
-            Option<crate::document::MediaPosition>,
-            Option<crate::document::HtmlAssets>,
-        ),
-        if_version: Option<&str>,
+        request: ViewerRead<'_>,
         out: &mut Vec<Update>,
     ) {
+        let ViewerRead {
+            pane,
+            picture,
+            media,
+            html_assets,
+            browse,
+            if_version,
+        } = request;
         self.reads.retain(|(held, _, _)| held != pane);
         let result = if self.reads.len() >= MAX_READS {
             Err(std::io::Error::new(
@@ -158,7 +199,14 @@ impl Viewers {
                 "Too many documents are being read",
             ))
         } else {
-            client.read_preview(pane, picture, if_version, media, html_assets.clone())
+            client.read_preview(
+                pane,
+                picture,
+                if_version,
+                media,
+                html_assets.clone(),
+                browse.clone(),
+            )
         };
         match result {
             Ok(read) => self.reads.push((pane.to_owned(), picture, read)),
@@ -166,12 +214,16 @@ impl Viewers {
                 source,
                 pane: pane.to_owned(),
                 picture,
-                content: match html_assets {
-                    Some(request) => ViewerContent::HtmlAssets {
+                content: match (browse, html_assets) {
+                    (Some(read), _) => ViewerContent::Folder {
+                        id: read.id,
+                        result: Err("not_sent".into()),
+                    },
+                    (_, Some(request)) => ViewerContent::HtmlAssets {
                         request,
                         bytes: Err("not_sent".into()),
                     },
-                    None => ViewerContent::Failed {
+                    _ => ViewerContent::Failed {
                         code: "not_sent".into(),
                         error: error.to_string(),
                     },
@@ -350,7 +402,12 @@ impl Viewers {
             source,
             pane,
             picture,
-            content: if let Some(request) = read.html_assets {
+            content: if let Some(browse) = read.browse {
+                ViewerContent::Folder {
+                    id: browse.id,
+                    result: folder_data(&browse.target, outcome),
+                }
+            } else if let Some(request) = read.html_assets {
                 let bytes = match outcome {
                     ReadOutcome::Document(document) if document.version().starts_with("a-") => {
                         Ok(Arc::from(document.bytes()))

@@ -126,3 +126,23 @@ fn a_command_with_its_capability_or_without_a_need_passes() {
     assert!(required_capability(&plain.kind).is_none());
     assert!(refusal(&plain, &[], false).is_none());
 }
+
+use crate::document::{Browse, FolderRead};
+
+#[test]
+fn only_the_negotiated_folder_read_can_carry_a_directory() {
+    let read = CommandKind::ReadViewer {
+        pane: "p".into(),
+        picture: 0,
+        media: None,
+        if_version: None,
+        html_assets: None,
+        browse: Some(FolderRead::new(Browse {
+            directory: "/dir".into(),
+            name: None,
+        })),
+    };
+    assert!(!admits(&read, &[]));
+    assert!(!admits(&read, &[capability::VIEWER_HTML_ASSETS.into()]));
+    assert!(admits(&read, &[capability::VIEWER_FOLDERS.into()]));
+}

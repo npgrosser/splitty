@@ -82,13 +82,16 @@ impl ViewerPane {
         self.assets = Assets::default();
     }
 
-    pub(super) fn asset_request(&self, grants: &HtmlTrust) -> Option<Request> {
+    pub(super) fn asset_request(&self, grants: &HtmlTrust, now: Instant) -> Option<Request> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         if !self.html || self.assets.verified() || self.assets.pending.is_some() {
             return None;
         }
         if self.assets.failures >= 3
-            || (self.assets.failures > 0 && self.last_read.is_some_and(|at| at.elapsed() < REREAD))
+            || (self.assets.failures > 0
+                && self
+                    .last_read
+                    .is_some_and(|at| now.saturating_duration_since(at) < REREAD))
         {
             return None;
         }
@@ -176,7 +179,9 @@ impl Workspace {
             self.html_trust
                 .trust_test_folder(source, parent(name).unwrap());
         }
-        let request = entry.asset_request(&self.html_trust).unwrap();
+        let request = entry
+            .asset_request(&self.html_trust, cx.background_executor().now())
+            .unwrap();
         entry.accept_assets(&request, Some(b"{}"), cx);
     }
 
@@ -426,12 +431,13 @@ mod tests {
         pane.name = Some("/w/report.html".into());
         pane.text = Some("<img src='photo.png'>".into());
         pane.assets.failures = 1;
-        pane.last_read = Some(std::time::Instant::now());
-        assert!(pane.asset_request(&grants).is_none());
-        pane.last_read = Some(std::time::Instant::now() - super::REREAD);
-        assert!(pane.asset_request(&grants).is_some());
+        let now = std::time::Instant::now();
+        pane.last_read = Some(now);
+        assert!(pane.asset_request(&grants, now).is_none());
+        let now = now + super::REREAD;
+        assert!(pane.asset_request(&grants, now).is_some());
         pane.assets.failures = 3;
-        assert!(pane.asset_request(&grants).is_none());
+        assert!(pane.asset_request(&grants, now).is_none());
         pane.assets.embedded = Some("embedded".into());
         pane.revoke_html();
         assert!(pane.assets.embedded.is_none());

@@ -1255,7 +1255,7 @@ impl ScreenModel {
     }
 
     pub fn new_tab(&mut self, client: &Client, pane_id: &str) -> io::Result<String> {
-        self.new_tab_with_profile(client, pane_id, None)
+        self.new_tab_with_profile(client, pane_id, None, None)
     }
 
     pub(super) fn new_tab_with_profile(
@@ -1263,6 +1263,7 @@ impl ScreenModel {
         client: &Client,
         pane_id: &str,
         program: Option<&crate::shell_profiles::TabProgram>,
+        cwd: Option<String>,
     ) -> io::Result<String> {
         use crate::shell_profiles::TabProgram;
         self.admit_new_pane()?;
@@ -1293,7 +1294,7 @@ impl ScreenModel {
                 let op = ScreenOp::NewTab {
                     pane_id: pane_id.into(),
                     new_pane_id: Some(id.clone().into()),
-                    cwd: None,
+                    cwd,
                     shell_profile_id,
                 };
                 (id, op)

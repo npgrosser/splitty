@@ -416,6 +416,7 @@ impl SourceRuntime {
             &command.kind,
             CommandKind::Split { .. }
                 | CommandKind::Tab { .. }
+                | CommandKind::TabInFolder { .. }
                 | CommandKind::Select { .. }
                 | CommandKind::Focus { .. }
                 | CommandKind::ResizeSplit { .. }
@@ -547,6 +548,7 @@ impl SourceRuntime {
                 return Ok(out);
             }
             CommandKind::ReadViewer {
+                browse,
                 html_assets,
                 media,
                 pane,
@@ -557,8 +559,14 @@ impl SourceRuntime {
                     self.viewers.read(
                         &self.client,
                         self.owner,
-                        (pane, *picture, media.clone(), html_assets.clone()),
-                        if_version.as_deref(),
+                        viewers::ViewerRead {
+                            pane,
+                            picture: *picture,
+                            media: media.clone(),
+                            html_assets: html_assets.clone(),
+                            browse: browse.clone(),
+                            if_version: if_version.as_deref(),
+                        },
                         &mut out.updates,
                     );
                 } else {
@@ -566,9 +574,16 @@ impl SourceRuntime {
                         source: self.owner,
                         pane: pane.clone(),
                         picture: *picture,
-                        content: viewers::ViewerContent::Failed {
-                            code: "gone".into(),
-                            error: "This document is no longer on its Screen".into(),
+                        content: if let Some(read) = browse {
+                            viewers::ViewerContent::Folder {
+                                id: read.id,
+                                result: Err("gone".into()),
+                            }
+                        } else {
+                            viewers::ViewerContent::Failed {
+                                code: "gone".into(),
+                                error: "This document is no longer on its Screen".into(),
+                            }
                         },
                     }));
                 }
@@ -1093,6 +1108,11 @@ impl SourceRuntime {
                 }
                 result
             }
+            CommandKind::TabInFolder {
+                pane, directory, ..
+            } => model
+                .new_tab_at(&self.client, &pane, Some(directory))
+                .map(|_| ()),
             CommandKind::Tab { pane, .. } => model.new_tab(&self.client, &pane).map(|_| ()),
             CommandKind::ProfileTab {
                 connection,
@@ -1324,7 +1344,12 @@ impl SourceRuntime {
                     result
                 }
             }
-            CommandKind::OpenFile { screen, pane, path } => {
+            CommandKind::OpenFile {
+                screen,
+                pane,
+                path,
+                new_tab,
+            } => {
                 if !model.viewers_supported() {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
@@ -1337,7 +1362,7 @@ impl SourceRuntime {
                         "The pane is no longer on the shown Screen",
                     ))
                 } else {
-                    let result = self.client.open_file(&screen, &pane, &path);
+                    let result = self.client.open_file_in(&screen, &pane, &path, new_tab);
                     if result.is_ok() {
                         model.mark_screen_dirty(&screen);
                     }
@@ -1444,6 +1469,7 @@ impl SourceRuntime {
                     workspace.set_viewers_supported(offered(capability::VIEWER));
                     workspace.set_pages_supported(offered(capability::VIEWER_PAGES));
                     workspace.set_diffs_supported(offered(capability::VIEWER_DIFFS));
+                    workspace.set_folders_supported(offered(capability::VIEWER_FOLDERS));
                     workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
@@ -3999,6 +4025,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    #[tokio::test]
+    async fn folder_tabs_and_terminal_stay_in_the_same_group_and_service() {
+        if !splitty_core::pty::testing::pty_available() {
+            return;
+        }
+        let (runtime, path) = crate::appearance::local::tests::fixture();
+        let directory = path.join("folder with spaces");
+        std::fs::create_dir_all(&directory).unwrap();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let screen = client.create_screen("Work").unwrap().screen_id;
+        let mut shown = ShownWindow::open(client, &screen, in_use(), (50, 30)).await;
+        let (id, token, initial) = (shown.id, shown.token, shown.pane.clone());
+        let send = |shown: &mut ShownWindow, kind| {
+            let effects = shown
+                .source
+                .command(&mut shown.window, Command::new(token, kind))
+                .unwrap();
+            for update in effects.updates {
+                if let Update::Status(error) = update {
+                    panic!("{error}");
+                }
+            }
+        };
+        let mut anchor = initial.clone();
+        for count in 1..=2 {
+            send(
+                &mut shown,
+                CommandKind::OpenFile {
+                    new_tab: true,
+                    screen: screen.clone(),
+                    pane: anchor.clone(),
+                    path: path.to_str().unwrap().into(),
+                },
+            );
+            shown
+                .pump("an explicit folder tab", |w| {
+                    let snapshot = w.window.source(id).unwrap().snapshot().unwrap();
+                    snapshot
+                        .panes
+                        .values()
+                        .filter(|pane| pane.viewer.is_some())
+                        .count()
+                        == count
+                })
+                .await;
+            let model = shown.window.source(id).unwrap();
+            assert!(model.folders_supported());
+            let next = model
+                .snapshot()
+                .unwrap()
+                .panes
+                .values()
+                .find(|pane| pane.viewer.is_some() && pane.id.as_str() != anchor)
+                .unwrap()
+                .id
+                .to_string();
+            assert_eq!(model.slot_for(&initial), model.slot_for(&next));
+            anchor = next;
+        }
+        let kind = CommandKind::TabInFolder {
+            screen: shown.screen.clone(),
+            pane: anchor,
+            directory: directory.to_str().unwrap().into(),
+        };
+        send(&mut shown, kind);
+        shown
+            .pump("the terminal in the folder", |w| {
+                let routes = w.window.source(id).unwrap().routes();
+                routes.len() == 2
+                    && routes
+                        .iter()
+                        .all(|route| w.source.attached.contains(&route.session_id))
+            })
+            .await;
+        let model = shown.window.source(id).unwrap();
+        let tab = model
+            .routes()
+            .into_iter()
+            .find(|r| r.pane_id != initial)
+            .unwrap();
+        assert_eq!(model.slot_for(&initial), model.slot_for(&tab.pane_id));
+        let route = TerminalToken::new(token, &tab.pane_id, &tab.session_id);
+        send(
+            &mut shown,
+            CommandKind::Input {
+                route,
+                bytes: b"printf 'HERE=%s\\n' \"$PWD\"\n".to_vec(),
+            },
+        );
+        let expected = format!("HERE={}", directory.canonicalize().unwrap().display());
+        shown
+            .pump("the requested working directory", |w| {
+                w.output
+                    .get(&tab.session_id)
+                    .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(&expected))
+            })
+            .await;
+        shown.source.client.finish().await.unwrap();
+        service.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     /// agent-session-view, Links in messages: a file opens in front of the
     /// terminal of the agent that named it.
     #[tokio::test]
@@ -4014,6 +4143,7 @@ mod tests {
         let (id, token, terminal) = (shown.id, shown.token, shown.pane.clone());
         let open = |shown: &mut ShownWindow, pane: &str| {
             let kind = CommandKind::OpenFile {
+                new_tab: false,
                 screen: screen.clone(),
                 pane: pane.into(),
                 path: "/w/docs/plan.md".into(),

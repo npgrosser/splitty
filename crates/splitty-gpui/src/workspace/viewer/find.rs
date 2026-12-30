@@ -196,11 +196,23 @@ impl Workspace {
         let Some(entry) = self.viewers.get(&bar.key) else {
             return;
         };
-        if *source != owner || describe(&record.source, entry.pictures.at).name != *base {
+        let actual = self
+            .folder_path(&bar.key)
+            .map(str::to_owned)
+            .unwrap_or_else(|| describe(&record.source, entry.pictures.at).name);
+        if *source != owner || actual != *base {
             return self.end_field(window, cx);
         }
         let value = bar.input.read(cx).value().to_string();
-        let Some(path) = resolve(base, &value) else {
+        let anchor = self
+            .folder_path(&bar.key)
+            .map(|path| format!("{}/", path.trim_end_matches('/')));
+        let value = if anchor.is_some() && value.ends_with('/') {
+            format!("{value}.")
+        } else {
+            value
+        };
+        let Some(path) = resolve(anchor.as_deref().unwrap_or(base), &value) else {
             self.viewer_bar.as_mut().expect("active").error = Some("Enter a file path");
             cx.notify();
             return;
@@ -227,6 +239,7 @@ impl Workspace {
         }
         if *base != path {
             let cmd = Command::OpenFile {
+                new_tab: false,
                 screen,
                 pane: bar.key.pane_id().to_owned(),
                 path,
@@ -284,7 +297,11 @@ impl Workspace {
             if location && !file.file || !location && entry.text.is_none() {
                 return false;
             }
-            location.then_some((source, file.name))
+            let name = self
+                .folder_path(key)
+                .map(str::to_owned)
+                .unwrap_or(file.name);
+            location.then_some((source, name))
         };
         let web = web.map(|v| v.downgrade());
         if let Some(bar) = self
@@ -432,6 +449,16 @@ impl Workspace {
             m.control && !m.platform
         };
         let primary = primary && !m.alt && !m.shift && command.is_none();
+        let find = command == Some(KeyCommand::Find) || primary && key.key == "f";
+        if (command.is_none() || find)
+            && !self.field_focused(window, cx)
+            && self.folder_key(&pane, key, find, window, cx)
+        {
+            return true;
+        }
+        if primary && key.key == "s" && self.save_copy(&pane, cx) {
+            return true;
+        }
         if (primary && matches!(key.key.as_str(), "a" | "c") || command == Some(KeyCommand::Copy))
             && self.focus.is_focused(window)
             && self.source_clipboard(&pane, primary && key.key == "a", cx)
@@ -441,7 +468,7 @@ impl Workspace {
         if primary && key.key == "l" {
             return self.select_address(window, cx) || self.start_field(&pane, true, window, cx);
         }
-        if command == Some(KeyCommand::Find) || primary && key.key == "f" {
+        if find {
             return self.find_content(window, cx);
         }
         false

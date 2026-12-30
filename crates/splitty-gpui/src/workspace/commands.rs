@@ -113,7 +113,7 @@ impl Workspace {
             .then_some(target)
     }
 
-    /// Open the focused group's picker. Hosts offer only their own agents.
+    /// Open the focused group's tab options on the same host.
     pub(super) fn new_tab_with_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(model) = self.selected_model() else {
             return;

@@ -1,10 +1,11 @@
-//! Local shell profiles and source-specific agent launchers for one captured tab.
+//! File explorer, shell profiles and agent launchers for one captured tab.
 use super::*;
 use gpui_kit::Modifiers;
 use splitty_client_core::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Choice {
+    Files,
     Shell(String),
     Agent(AgentCli),
 }
@@ -51,7 +52,9 @@ fn agent_name(cli: AgentCli) -> &'static str {
 }
 
 struct ProfileSource {
-    route: TerminalToken,
+    owner: SourceToken,
+    route: Option<TerminalToken>,
+    files: bool,
     slot: LayoutKey,
     /// What the group showed when the menu was opened: the terminal, or a
     /// document in front of it.
@@ -121,6 +124,7 @@ mod view_tests {
             let mut model = WindowWorkspace::new(connection);
             model.ui_test_local_screen_fixture("Work").unwrap();
             let owner = model.lifecycle_token();
+            model.ui_test_reviews(owner.source_id());
             model
                 .source_mut(owner.source_id())
                 .unwrap()
@@ -135,7 +139,7 @@ mod view_tests {
                             ]},
                         "panes":{"p0":{"id":"p0","sessionId":"s0"},
                                  "p1":{"id":"p1","sessionId":"s1"}},
-                        "sessions":{"s0":{"id":"s0","status":"running"},
+                        "sessions":{"s0":{"id":"s0","status":"running","cwd":"/work/project"},
                                     "s1":{"id":"s1","status":"running"}}
                     }}),
                 )
@@ -164,6 +168,15 @@ mod view_tests {
             window.update(|_, cx| assert!(view.read(cx).profile_picker.is_some()));
             window.update(|window, cx| window.draw(cx).clear(cx));
             let left_menu = window.debug_bounds("shell-profile-picker").unwrap();
+            assert!(window.debug_bounds("file-explorer").is_some());
+            window.update(|_, cx| {
+                let workspace = view.read(cx);
+                let picker = workspace.profile_picker.as_ref().unwrap();
+                assert_eq!(
+                    workspace.explorer_path(&picker.source).as_deref(),
+                    Some("/work/project")
+                );
+            });
             let left_delta = (f32::from(left_menu.left()) - f32::from(left_arrow.left())).abs();
             assert!(left_delta <= 1., "left arrow/menu delta: {left_delta}");
             assert!(left_menu.top() >= left_arrow.bottom());
@@ -247,7 +260,7 @@ mod view_tests {
             click(window, arrow.center());
             window.update(|_, cx| {
                 let picker = view.read(cx).profile_picker.as_ref().unwrap();
-                assert_eq!(picker.source.route.pane_id(), "p0");
+                assert_eq!(picker.source.route.as_ref().unwrap().pane_id(), "p0");
             });
             window.simulate_keystrokes("escape");
             window.update(|_, cx| assert!(view.read(cx).profile_picker.is_none()));
@@ -277,10 +290,21 @@ pub(super) struct ProfilePicker {
 }
 
 impl ProfilePicker {
+    fn include_files(&self, choices: &mut Vec<Choice>) {
+        if self.source.route.is_none() {
+            choices.clear();
+        }
+        if self.source.files {
+            choices.insert(0, Choice::Files);
+        }
+    }
+
     pub(super) fn valid_for(&self, model: &SourceWorkspace) -> bool {
         let source = &self.source;
-        if model.source_token() != source.route.source_token()
-            || (model.target().is_some() && model.remote_agent_launchers().is_empty())
+        if model.source_token() != source.owner
+            || (model.target().is_some()
+                && model.remote_agent_launchers().is_empty()
+                && !model.folders_supported())
             || model.shown_screen_id() != Some(source.slot.screen().screen_id())
             || model.screen_key(source.slot.screen().screen_id()) != *source.slot.screen()
         {
@@ -299,8 +323,11 @@ impl ProfilePicker {
 }
 
 fn source_matches_slot(screen: &ScreenModel, source: &ProfileSource, slot: &LayoutNode) -> bool {
-    screen.slot_terminal(slot) == Some(source.route.pane_id())
-        && screen.session_for(source.route.pane_id()) == Some(source.route.session_id())
+    screen.selected_pane(slot) == Some(&source.shown)
+        && source.route.as_ref().is_none_or(|route| {
+            screen.slot_terminal(slot) == Some(route.pane_id())
+                && screen.session_for(route.pane_id()) == Some(route.session_id())
+        })
 }
 
 impl Workspace {
@@ -316,10 +343,13 @@ impl Workspace {
         {
             return;
         }
-        if let Some(picker) = self.profile_picker.as_mut().filter(|picker| {
-            picker.source.route.source_token().connection_id() == snapshot.connection_id()
-        }) {
-            let choices = available(&snapshot, self.tab_prefs.agents);
+        if let Some(picker) = self
+            .profile_picker
+            .as_mut()
+            .filter(|picker| picker.source.owner.connection_id() == snapshot.connection_id())
+        {
+            let mut choices = available(&snapshot, self.tab_prefs.agents);
+            picker.include_files(&mut choices);
             if !picker
                 .selected
                 .as_ref()
@@ -380,10 +410,12 @@ impl Workspace {
         if self.profile_picker.as_ref().is_some_and(|picker| {
             picker.source.slot.node_id() == slot
                 && picker.source.slot.screen().screen_id() == target.screen_id.as_str()
-                && picker.source.route.source_token() == target.source_token()
+                && picker.source.owner == target.source_token()
                 && picker.source.shown == target.pane_id.as_str()
-                && (picker.source.shown != picker.source.route.pane_id()
-                    || picker.source.route.session_id() == target.session_id.as_str())
+                && picker.source.route.as_ref().is_none_or(|route| {
+                    picker.source.shown != route.pane_id()
+                        || route.session_id() == target.session_id.as_str()
+                })
         }) {
             let from_key = self
                 .profile_picker
@@ -418,7 +450,10 @@ impl Workspace {
             return;
         };
         let remote = self.is_remote_selected();
-        if remote && (!self.tab_prefs.agents || model.remote_agent_launchers().is_empty()) {
+        if remote
+            && !model.folders_supported()
+            && (!self.tab_prefs.agents || model.remote_agent_launchers().is_empty())
+        {
             return;
         }
         let Some(screen) = model.shown_screen_id() else {
@@ -432,7 +467,9 @@ impl Workspace {
             return;
         }
         let terminal = shown.and_then(|shown| shown.slot_terminal(source_slot));
-        let Some(route) = terminal.and_then(|terminal| model.terminal_token(terminal)) else {
+        let route = terminal.and_then(|terminal| model.terminal_token(terminal));
+        let files = model.folders_supported();
+        if route.is_none() && !files {
             self.status = if self.is_viewer_pane(pane) {
                 "This group has no terminal that a new one could start from".into()
             } else {
@@ -441,7 +478,12 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let selected = if remote {
+        let selected = if route.is_none()
+            || (remote && !self.tab_prefs.agents)
+            || (files && self.is_viewer_pane(pane))
+        {
+            None
+        } else if remote {
             model
                 .remote_agent_launchers()
                 .first()
@@ -468,12 +510,14 @@ impl Workspace {
             })
         };
         self.profile_picker = Some(ProfilePicker {
+            selected: selected.or_else(|| files.then_some(Choice::Files)),
             source: ProfileSource {
+                owner: model.source_token(),
+                files,
                 route,
                 slot: model.screen_key(screen).layout_key(slot),
                 shown: pane.to_owned(),
             },
-            selected,
             confirmation: None,
             scroll: ScrollHandle::new(),
             from_key: false,
@@ -489,7 +533,7 @@ impl Workspace {
             .profiles
             .as_ref()
             .filter(|_| !self.is_remote_selected());
-        let choices = match snapshot {
+        let mut choices = match snapshot {
             Some(snapshot) => available(snapshot, self.tab_prefs.agents),
             None if !self.tab_prefs.agents => Vec::new(),
             None => model
@@ -502,6 +546,7 @@ impl Workspace {
         let Some(picker) = self.profile_picker.as_mut() else {
             return;
         };
+        picker.include_files(&mut choices);
         if choices.is_empty() {
             return;
         }
@@ -516,13 +561,20 @@ impl Workspace {
         };
         let choice = &choices[index];
         picker.selected = Some(choice.clone());
+        if *choice == Choice::Files {
+            picker.scroll.scroll_to_item(0);
+            cx.notify();
+            return;
+        }
+        let offset = usize::from(picker.source.files);
         let Some(snapshot) = snapshot else {
-            picker.scroll.scroll_to_item(1 + index);
+            picker.scroll.scroll_to_item(1 + offset + index);
             cx.notify();
             return;
         };
         let mut shells = snapshot.state().profiles.iter().filter(|p| p.enabled);
         let row = match choice {
+            Choice::Files => None,
             Choice::Shell(id) => shells.position(|p| p.id == *id),
             Choice::Agent(cli) => snapshot
                 .agents()
@@ -530,7 +582,7 @@ impl Workspace {
                 .map(|i| shells.count().max(1) + 2 + i),
         };
         if let Some(row) = row {
-            picker.scroll.scroll_to_item(row);
+            picker.scroll.scroll_to_item(row + 2 * offset);
         }
         cx.notify();
     }
@@ -563,6 +615,7 @@ impl Workspace {
                     .and_then(|picker| picker.selected.clone())
                 {
                     match id {
+                        Choice::Files => self.choose_files(window, cx),
                         Choice::Shell(id) => self.choose_profile(&id, window, cx),
                         Choice::Agent(cli) => self.choose_agent(cli, None, window, cx),
                     }
@@ -572,6 +625,51 @@ impl Workspace {
         }
         // The picker owns every key while open, including unrecognized ones.
         cx.stop_propagation();
+    }
+
+    // A shell may have reported a new cwd while the menu was open.
+    // Keep the captured pane and session, but look up their path at activation.
+    fn explorer_path(&self, source: &ProfileSource) -> Option<String> {
+        let model = self.selected_model()?;
+        if !source.files || !model.folders_supported() || model.source_token() != source.owner {
+            return None;
+        }
+        let directory = self
+            .viewer_directory(&model.pane_key(&source.shown))
+            .or_else(|| transfer::pane_cwd(model, &source.shown))
+            .or_else(|| transfer::pane_cwd(model, source.route.as_ref()?.pane_id()))
+            .filter(|path| splitty_client_core::workspace::viewer_path_is_valid(path))
+            .unwrap_or_else(|| "/".into());
+        Some(directory)
+    }
+
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &self.profile_picker else {
+            return;
+        };
+        let Some(path) = self.explorer_path(&picker.source) else {
+            return;
+        };
+        let source = picker.source.owner;
+        if picker.confirmation.is_some()
+            || self.destination != Destination::Screens
+            || self.execution_token(source.source_id()) != Some(source)
+            || !self
+                .selected_model()
+                .is_some_and(|model| picker.valid_for(model))
+        {
+            self.close_profile_picker(window, cx);
+            return;
+        }
+        let command = Command::OpenFile {
+            new_tab: true,
+            screen: picker.source.slot.screen().screen_id().to_owned(),
+            pane: picker.source.shown.clone(),
+            path,
+        };
+        self.close_profile_picker(window, cx);
+        self.presence.wrote();
+        self.send_captured(source, command, cx);
     }
 
     pub(super) fn choose_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -601,14 +699,17 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let Some(route) = &picker.source.route else {
+            return;
+        };
         let command = Command::ProfileTab {
-            connection: picker.source.route.source_token().connection_id(),
+            connection: picker.source.owner.connection_id(),
             screen: picker.source.slot.screen().screen_id().to_owned(),
-            pane: picker.source.route.pane_id().to_owned(),
-            session: picker.source.route.session_id().to_owned(),
+            pane: route.pane_id().to_owned(),
+            session: route.session_id().to_owned(),
             program: TabProgram::Shell(id.to_owned()),
         };
-        self.send_captured(picker.source.route.source_token(), command, cx);
+        self.send_captured(picker.source.owner, command, cx);
         self.close_profile_picker(window, cx);
     }
 
@@ -625,7 +726,9 @@ impl Workspace {
         if picker.confirmation != confirmed || confirmed.is_some_and(|c| c.cli != cli) {
             return;
         }
-        let route = &picker.source.route;
+        let Some(route) = &picker.source.route else {
+            return;
+        };
         let source = route.source_token();
         let available = self.selected_model().is_some_and(|model| {
             picker.valid_for(model)
@@ -753,7 +856,36 @@ impl Workspace {
         // The default profile is the one the new-tab key opens.
         let new_tab_key = crate::keys::label(KeyCommand::NewTab, cx);
         let remote = self.is_remote_selected();
-        if let Some(snapshot) = self.profiles.as_ref().filter(|_| !remote) {
+        let terminal = picker.source.route.is_some();
+        if picker.source.files {
+            entries = entries.child(
+                menu_style::item(colors, picker.selected == Some(Choice::Files), false)
+                    .id("file-explorer")
+                    .debug_selector(|| "file-explorer".into())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::FolderOpen)
+                                    .small()
+                                    .text_color(rgb(colors.accent)),
+                            )
+                            .child("File explorer"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.choose_files(window, cx);
+                    })),
+            );
+            if terminal
+                && (!remote || self.tab_prefs.agents && self.selected_model()?.offers_agents())
+            {
+                entries = entries.child(menu_style::separator(colors));
+            }
+        }
+        if let Some(snapshot) = self.profiles.as_ref().filter(|_| !remote && terminal) {
             for (index, profile) in snapshot
                 .state()
                 .profiles
@@ -824,7 +956,7 @@ impl Workspace {
                 entries = entries.child(row);
             }
         }
-        if count == 0 && !remote {
+        if count == 0 && !remote && terminal {
             entries = entries.child(menu_style::disabled_item(colors).child(
                 if self.profiles.is_some() {
                     "No enabled shell profiles"
@@ -833,7 +965,7 @@ impl Workspace {
                 },
             ));
         }
-        let agents = if !self.tab_prefs.agents {
+        let agents = if !terminal || !self.tab_prefs.agents {
             Vec::new()
         } else if remote {
             self.selected_model()?.remote_agent_launchers().to_vec()
@@ -995,7 +1127,9 @@ mod tests {
         });
         screen.apply_snapshot(connection, &snapshot).unwrap();
         let source = ProfileSource {
-            route,
+            owner: route.source_token(),
+            route: Some(route),
+            files: false,
             slot: workspace.screen_key("screen").layout_key("float-slot"),
             shown: ids.pane_id.clone(),
         };
@@ -1008,7 +1142,7 @@ mod tests {
         assert!(source_matches_slot(&screen, &source, slot));
         let mut replaced = snapshot.clone();
         replaced["screen"]["revision"] = serde_json::json!(2);
-        replaced["screen"]["panes"][source.route.pane_id()]["sessionId"] =
+        replaced["screen"]["panes"][source.route.as_ref().unwrap().pane_id()]["sessionId"] =
             serde_json::json!("replaced");
         replaced["screen"]["sessions"] =
             serde_json::json!({"replaced":{"id":"replaced","status":"running"}});

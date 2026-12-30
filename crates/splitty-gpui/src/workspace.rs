@@ -4687,6 +4687,7 @@ impl Workspace {
         }
         if self.focused_pane_scratchpad_focused(window, cx)
             || self.field_focused(window, cx)
+            || self.folder_filter_focused(window, cx)
             || self.viewer_field_has_keyboard(window, cx)
             || self.page_field_has_keyboard(window, cx)
         {
@@ -7165,7 +7166,17 @@ impl Workspace {
                             let number = model.and_then(|model| model.tab_number(pane.as_str()));
                             format!("Terminal {}", number.unwrap_or(index + 1))
                         });
-                    let title = self.page_title(&pane_key, cx).unwrap_or(title);
+                    let title = self
+                        .folder_path(&pane_key)
+                        .map(|path| {
+                            path.rsplit('/')
+                                .next()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("/")
+                                .to_owned()
+                        })
+                        .or_else(|| self.page_title(&pane_key, cx))
+                        .unwrap_or(title);
                     let drag_title = title.clone();
                     let drag_appearance = self.appearance.clone();
                     let has_scratchpad = self.pane_has_scratchpad_text(pane.as_str(), cx);

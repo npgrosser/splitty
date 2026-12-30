@@ -44,7 +44,8 @@ pub use editors::{
     PathKind,
 };
 pub use files::{
-    download_dir, file_route, quote_path, wsl_file, FileRoute, FileUpdate, StoreItem, WslFile,
+    download_dir, download_name, file_route, quote_path, wsl_file, FileRoute, FileUpdate,
+    StoreItem, WslFile,
 };
 pub use handoff::{HandoffAction, HandoffState};
 use outbox::{publish, publish_model, publish_routed, publish_to, Outbox};
@@ -67,7 +68,8 @@ use std::{
 };
 use tokio::sync::mpsc;
 pub use viewers::{
-    AnnotationOp, ReviewAnswered, ViewerAnchors, ViewerContent, ViewerReviewed, ViewerUpdate,
+    AnnotationOp, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent, ViewerReviewed,
+    ViewerUpdate,
 };
 
 /// One immutable intent captured on its assigned source connection.
@@ -239,6 +241,7 @@ pub enum CommandKind {
     /// Show a file of the pane's machine, by its absolute path, in a pane in
     /// front of this one or beside its other documents.
     OpenFile {
+        new_tab: bool,
         screen: String,
         pane: String,
         path: String,
@@ -260,6 +263,7 @@ pub enum CommandKind {
     /// Read the document of a viewer pane, of several pictures the one at this
     /// place, unless it still is `if_version`.
     ReadViewer {
+        browse: Option<crate::document::FolderRead>,
         html_assets: Option<crate::document::HtmlAssets>,
         media: Option<crate::document::MediaPosition>,
         pane: String,
@@ -424,6 +428,11 @@ pub enum CommandKind {
     Tab {
         screen: ScreenKey,
         pane: String,
+    },
+    TabInFolder {
+        screen: ScreenKey,
+        pane: String,
+        directory: String,
     },
     ProfileTab {
         connection: uuid::Uuid,
@@ -694,6 +703,7 @@ fn validate_command_target(model: &SourceWorkspace, command: &CommandKind) -> st
     match command {
         CommandKind::Split { screen, pane, .. }
         | CommandKind::Tab { screen, pane }
+        | CommandKind::TabInFolder { screen, pane, .. }
         | CommandKind::Select { screen, pane } => {
             model.validate_shown_key(screen)?;
             if model.screen_for(pane) != Some(screen.screen_id()) {

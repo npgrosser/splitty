@@ -2795,8 +2795,20 @@ export type FileServerMessage =
 // t-<size>-<16 hex of its SHA-256>). Reading changes no state and reaches no
 // other client. For a comparison the patch is computed on demand and the
 // version is d- followed by the full SHA-256 digest of the result in hex.
+// viewer-folders-v1. One scan of at most 2,048 children and 384 KiB of
+// valid names. The listing is a single JSON document in a viewer.chunk,
+// version l- followed by the hex SHA-256 of that JSON. Size is in bytes.
+export type ViewerFolder = {
+  entries: { name: string; kind: "folder" | "file" | "other"; size: number; link: boolean }[];
+  incomplete: boolean;
+};
 export type ViewerClientMessage = {
   type: "viewer.read";
+  /** viewer-folders-v1, only on a pane naming one directory. List this
+   * absolute directory or preview one plain child as a regular file up to
+   * 8 MiB. Repeat on each chunk. Incompatible with media, picture > 0
+   * and htmlAssets. Navigation never changes the pane record. */
+  browse?: { directory: string; name?: string };
   /** viewer-html-assets-v1. Repeat on each chunk of a separate read.
    * Check the single HTML file record and its ordinary file version without
    * following symlinks. root is its explicitly permitted containing directory

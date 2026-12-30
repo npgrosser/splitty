@@ -241,18 +241,27 @@ impl Workspace {
         taken: super::picture::Taken,
         cx: &mut Context<Self>,
     ) {
-        use super::picture::Taken;
         let Some(source) = self.selected_model().map(|model| model.source_token()) else {
             return;
         };
-        let key = "picture".to_owned();
+        self.note_saved_file(source, "picture".into(), taken, cx);
+    }
+
+    pub(super) fn note_saved_file(
+        &mut self,
+        source: SourceToken,
+        key: String,
+        taken: super::picture::Taken,
+        cx: &mut Context<Self>,
+    ) {
+        use super::picture::Taken;
         let path = match taken {
             Taken::Copied => return,
             Taken::Failed(reason) => {
                 return self.file_failure(
                     key,
                     source,
-                    "The picture was not saved or copied",
+                    "The file could not be saved or copied",
                     reason,
                     cx,
                 )

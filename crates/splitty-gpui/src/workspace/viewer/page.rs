@@ -488,8 +488,9 @@ impl Workspace {
             return;
         };
         let view = view.read(cx);
-        if since.elapsed() >= *wait && !view.page().is_loading {
-            *since = Instant::now();
+        let now = cx.background_executor().now();
+        if now.saturating_duration_since(*since) >= *wait && !view.page().is_loading {
+            *since = now;
             view.go(Go::Again);
         }
     }
@@ -528,7 +529,7 @@ impl Workspace {
             PageEvent::Answers(true) => page.wait = None,
             PageEvent::Answers(false) => {
                 let next = page.wait.map(|(_, wait)| (wait * 2).min(LONGEST_WAIT));
-                page.wait = Some((Instant::now(), next.unwrap_or(FIRST_WAIT)));
+                page.wait = Some((cx.background_executor().now(), next.unwrap_or(FIRST_WAIT)));
             }
             PageEvent::Leads { address, by_click } => {
                 page.head_for(address.clone());
@@ -1017,7 +1018,7 @@ impl Workspace {
             PageAction::Again => {
                 if let Some(view) = &page.view {
                     if let Some(wait) = &mut page.wait {
-                        *wait = (Instant::now(), FIRST_WAIT);
+                        *wait = (cx.background_executor().now(), FIRST_WAIT);
                     }
                     view.read(cx).go(Go::Again);
                 }

@@ -197,6 +197,13 @@ impl Workspace {
     /// Anchor a pane's annotations again when its document or they changed,
     /// and mark the open ones in the rendered view once it is laid out.
     pub(super) fn refresh_viewer_notes(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
+        if self
+            .viewers
+            .get(key)
+            .is_some_and(|entry| entry.folder.is_some())
+        {
+            return;
+        }
         let Some((_, source, record)) = self.viewer_record(key) else {
             return;
         };
@@ -522,6 +529,9 @@ impl Workspace {
         let Some(entry) = self.viewers.get_mut(key) else {
             return;
         };
+        if entry.folder.is_some() {
+            return;
+        }
         let key = key.clone();
         entry.passage_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -751,6 +761,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(entry) = self.viewers.get_mut(key) {
+            if entry.folder.is_some() {
+                return;
+            }
             // The mark beside a line leads to its thread: the shortest
             // passage first.
             let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
