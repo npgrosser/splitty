@@ -1,0 +1,394 @@
+//! Speech in a window: dictation into whatever takes text. It begins with a
+//! key that can be held or tapped, and nothing listens before.
+mod dictation;
+mod names;
+mod page;
+mod place;
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests;
+
+use super::*;
+pub(super) use dictation::Dictated;
+use dictation::{Dictating, Phase};
+pub(super) use page::VoicePage;
+use splitty_voice::capture::CaptureError;
+use splitty_voice::hold::{Hold, Press, Release};
+
+/// How long a notice stays.
+const NOTICE: Duration = Duration::from_secs(5);
+const ANOTHER: &str = "The chosen microphone is not there. The one of the system listens.";
+
+/// So much of what was said shows up where its place does not show it.
+const WORDS: usize = 160;
+
+/// A key of speech while it is down.
+struct Pressed {
+    key: String,
+    modifiers: Modifiers,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    dictate: Hold,
+    /// In the order in which they were spoken. Only the last one can still
+    /// record, and those before it wait for their text.
+    dictations: Vec<Dictating>,
+    /// How many there have been.
+    dictated: u64,
+    /// The keys on their way to whoever has them, once somebody has dictated.
+    strokes: Option<Subscription>,
+    /// The key that was pressed last was for a dictation.
+    took: bool,
+    /// The key that ended the last recording, and when it was pressed or
+    /// repeated last.
+    ended_by: Option<(Pressed, Duration)>,
+    /// A message goes in this very step. No words are written before that.
+    is_sending: bool,
+    pressed: Option<Pressed>,
+    /// When the first key was pressed, for the times of all others.
+    since: Option<std::time::Instant>,
+    /// What the user has to know, and when it goes.
+    notice: Option<(SharedString, Task<()>)>,
+    /// The system looks for the key of the service, and a recording waits.
+    is_awaited: bool,
+    _finding: Option<Task<()>>,
+}
+
+/// What the system says of a key that is down already. X11 does not tell a
+/// repeated press from a new one.
+fn repeats(event: &KeyDownEvent) -> Option<bool> {
+    (event.is_held || !cfg!(target_os = "linux")).then_some(event.is_held)
+}
+
+fn microphone_problem(error: &CaptureError) -> String {
+    match error {
+        CaptureError::Missing => "No microphone was found.".into(),
+        CaptureError::Refused => {
+            "The system does not let Splitty use the microphone. Allow it in the privacy \
+             settings of the system."
+                .into()
+        }
+        CaptureError::Lost => "The microphone is gone.".into(),
+        CaptureError::Broken(_) => error.to_string(),
+    }
+}
+
+impl Workspace {
+    /// The notice of speech, beside those of the rest of the window.
+    pub(super) fn voice_message(&self) -> Option<String> {
+        let (notice, _) = self.voice.notice.as_ref()?;
+        Some(notice.to_string())
+    }
+
+    fn voice_notice(&mut self, notice: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let goes = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice.notice = None;
+                cx.notify();
+            });
+        });
+        self.voice.notice = Some((notice.into(), goes));
+        cx.notify();
+    }
+
+    fn voice_time(&mut self, cx: &App) -> Duration {
+        let now = cx.background_executor().now();
+        now.duration_since(*self.voice.since.get_or_insert(now))
+    }
+
+    /// A key while something of speech is open, or the key that opens it. True
+    /// where the press was for that.
+    pub(super) fn voice_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if crate::device::remote_only(cx) {
+            return false;
+        }
+        if std::mem::take(&mut self.voice.took) {
+            cx.stop_propagation();
+            return true;
+        }
+        let types = crate::keys::types_with_alt_gr(event);
+        let command = self.key_command(&event.keystroke, window, cx);
+        let command = command.filter(|_| !types);
+        let repeats = repeats(event);
+        if command == Some(KeyCommand::Dictate) {
+            cx.stop_propagation();
+            self.voice.pressed = Some(Pressed {
+                key: event.keystroke.key.to_lowercase(),
+                modifiers: event.keystroke.modifiers,
+            });
+            let now = self.voice_time(cx);
+            match self.voice.dictate.press(now, repeats) {
+                Press::Repeats => {}
+                Press::Starts if !self.is_dictating() => self.begin_dictation(window, cx),
+                Press::Starts | Press::Ends => self.finish_dictation(cx),
+            }
+            return true;
+        }
+        // The modifier of a held key is up first, and the letter types itself.
+        let is_rest = self.voice.pressed.as_ref().is_some_and(|pressed| {
+            pressed.key == event.keystroke.key.to_lowercase()
+                && self.voice.dictate.swallows_letter(repeats)
+        });
+        if is_rest {
+            cx.stop_propagation();
+        }
+        is_rest
+    }
+
+    /// The same key before anything else has it. A field acts on Enter itself,
+    /// and then it is too late for `voice_key`.
+    fn voice_stroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let types = event.input_preference == InputPreference::CharacterInput;
+        let command = self.key_command(key, window, cx).filter(|_| !types);
+        let is_down = |pressed: &Pressed| pressed.key == key.key.to_lowercase();
+        // The keys of speech themselves are no words.
+        let is_own = command == Some(KeyCommand::Dictate)
+            || self.voice.pressed.as_ref().is_some_and(is_down);
+        self.voice.took = !is_own && self.dictation_key(key, command, window, cx);
+        if self.voice.took {
+            cx.stop_propagation();
+        }
+    }
+
+    /// A key went up.
+    pub(super) fn voice_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.to_lowercase();
+        let ended_by = &mut self.voice.ended_by;
+        ended_by.take_if(|(last, _)| last.key == key);
+        let pressed = &mut self.voice.pressed;
+        if pressed.take_if(|pressed| pressed.key == key).is_some() {
+            self.voice_released(true, cx);
+        }
+    }
+
+    /// The modifiers have changed. Without one of its own a key is up.
+    pub(super) fn voice_modifiers(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = event.modifiers;
+        let is_released = |pressed: &Pressed| {
+            let held = pressed.modifiers;
+            (held.alt && !now.alt)
+                || (held.control && !now.control)
+                || (held.shift && !now.shift)
+                || (held.platform && !now.platform)
+        };
+        let ended_by = &mut self.voice.ended_by;
+        ended_by.take_if(|(last, _)| is_released(last));
+        if self.voice.pressed.as_ref().is_some_and(is_released) {
+            self.voice_released(false, cx);
+        }
+    }
+
+    fn voice_released(&mut self, letter: bool, cx: &mut Context<Self>) {
+        let now = self.voice_time(cx);
+        if self.voice.dictate.release(now, letter) == Release::Ends {
+            self.finish_dictation(cx);
+        }
+    }
+
+    /// The window has lost the keyboard. No release arrives any more, and
+    /// nobody expects a microphone behind another window.
+    pub(super) fn voice_window_left(&mut self, cx: &mut Context<Self>) {
+        self.voice.dictate.end();
+        self.voice.pressed = None;
+        self.voice.ended_by = None;
+        self.stop_recording(cx);
+    }
+
+    /// Another window takes the microphone.
+    fn stop_recording(&mut self, cx: &mut Context<Self>) {
+        if self.is_dictating() {
+            self.finish_dictation(cx);
+        }
+    }
+
+    /// Show the page with the settings of speech.
+    fn show_voice_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+        if self.destination == Destination::Settings {
+            self.settings
+                .update(cx, |view, cx| view.show_voice(window, cx));
+        }
+    }
+
+    /// The recording of a dictation above the window, or what has become of it.
+    pub(super) fn render_dictation(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let dictating = self.voice.shown_dictation()?;
+        if self.is_in_composer(dictating, cx) {
+            return None;
+        }
+        let id = dictating.id;
+        let colors = &self.appearance;
+        let text = |text: String| {
+            div()
+                .min_w_0()
+                .max_w(chrome_rems(420.))
+                .child(text)
+                .into_any_element()
+        };
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
+                .xsmall()
+                .outline()
+        };
+        let discard = |label| {
+            button("dictation-discard", label)
+                .ghost()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.discard_dictation(id, window, cx);
+                }))
+        };
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(chrome_rems(8.))
+            .px(chrome_rems(6.))
+            .h(chrome_rems(26.));
+        let words = place::end_of(dictating.unseen_words(), WORDS);
+        let row = match &dictating.phase {
+            Phase::Opens | Phase::Listens => row
+                .child(level(dictating.level, cx.theme().danger))
+                .child(text(match dictating.phase {
+                    Phase::Listens => "Listening…".into(),
+                    _ => "Opening the microphone…".into(),
+                }))
+                .child(
+                    button("dictation-stop", "Done")
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_dictation(cx))),
+                )
+                .child(discard("Discard")),
+            Phase::Writes => row
+                .child(working::Turning {
+                    size: px(14.),
+                    color: cx.theme().muted_foreground,
+                })
+                .child(text(match dictating.has_enter() {
+                    true => "Finishing, then Enter…".into(),
+                    false => "Finishing…".into(),
+                }))
+                .child(discard("Discard")),
+            Phase::Failed(failure) => row
+                .child(text(failure.to_string()))
+                .when(failure.is_about_the_key(), |row| {
+                    row.child(button("dictation-settings", "Settings").on_click(
+                        cx.listener(|this, _, window, cx| this.show_voice_page(window, cx)),
+                    ))
+                })
+                .child(button("dictation-retry", "Try again").on_click(
+                    cx.listener(move |this, _, window, cx| this.retry_dictations(window, cx)),
+                ))
+                .when(!words.is_empty(), |row| {
+                    row.child(
+                        button("dictation-accept", "Insert as is").on_click(cx.listener(
+                            move |this, _, window, cx| this.accept_dictation(id, window, cx),
+                        )),
+                    )
+                })
+                .child(discard("Discard")),
+            Phase::Homeless(_) => row
+                .child(text("The text has no place any more.".into()))
+                .child(
+                    button("dictation-copy", "Copy")
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy_homeless(id, cx))),
+                )
+                .child(discard("Discard")),
+        };
+        let panel = menu_style::panel(colors)
+            .id("dictation")
+            .debug_selector(|| "dictation".into())
+            .min_w_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                // The words go to where the keyboard is.
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .when(!words.is_empty(), |panel| {
+                let words = text(words.clone());
+                panel.child(div().px(chrome_rems(6.)).pt(chrome_rems(4.)).child(words))
+            })
+            .child(row);
+        // Beside the words, where the user looks. Nothing hides their line.
+        if let Some(cursor) = dictating.cursor(window, cx) {
+            let gap = chrome_rems(8.).to_pixels(window.rem_size());
+            let is_low = cursor.center().y > window.viewport_size().height / 2.;
+            let (anchor, at) = match is_low {
+                true => (Anchor::BottomLeft, cursor.origin - point(px(0.), gap)),
+                false => (Anchor::TopLeft, cursor.bottom_left() + point(px(0.), gap)),
+            };
+            let place = anchored()
+                .anchor(anchor)
+                .position(at)
+                .snap_to_window_with_margin(px(8.));
+            return Some(place.child(panel).into_any_element());
+        }
+        let place = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(chrome_rems(18.))
+            .flex()
+            .justify_center()
+            .child(panel);
+        Some(place.into_any_element())
+    }
+}
+
+/// Takes a new level if the difference can be seen. In silence nothing moves,
+/// and the window needs no new frame.
+fn follow(shown: &mut f32, level: f32) -> bool {
+    let is_visible = (*shown - level).abs() >= 0.03;
+    if is_visible {
+        *shown = level;
+    }
+    is_visible
+}
+
+/// How loud the microphone hears the user.
+pub(super) fn level(level: f32, color: Hsla) -> Div {
+    const BARS: usize = 5;
+    let bars = (0..BARS).map(|bar| {
+        // The bars in the middle move most.
+        let share = 1. - (bar as f32 - (BARS / 2) as f32).abs() * 0.24;
+        let height = 3. + 12. * (level * share).clamp(0., 1.);
+        div()
+            .w(chrome_rems(2.5))
+            .h(chrome_rems(height))
+            .rounded_full()
+            .bg(color)
+    });
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(chrome_rems(2.))
+        .h(chrome_rems(16.))
+        .children(bars)
+}

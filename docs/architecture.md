@@ -1567,6 +1567,16 @@ The server anchors the annotations and writes the review (`viewer-reviews-v1`). 
 
 The native annotation implementation is described under Native functions added after the remote slice. It uses the server's anchors and review text, scoped to the document version and source connection. An accepted `viewer.review_answered` permits marking the entries handed over; a changed entry stays pending.
 
+## Voice
+
+Dictation belongs to the native app alone: the microphone is where the app runs, and on Windows the terminal service is in WSL. The server knows nothing of it. `splitty-voice` has no UI and knows no screens. `splitty-gpui` holds the places a text can go to and the key.
+
+**Sound.** `capture` opens the microphone for exactly as long as a `Capture` exists, on a thread of its own: `cpal` on Windows and macOS, the PulseAudio protocol on Linux, so that no package needs a sound library. Everything after it works with 24 kHz, one channel, 16 bits (`pcm`).
+
+**The service.** `service` opens a WebSocket over TLS to OpenAI with the certificates the system trusts, and removes the key from every text that comes back. `dictation` is one recording and mostly one session: it records before it is connected, and keeps the sound until the final text is there, so that a failure costs no words. A long recording goes out in pieces that end at a pause (`dictation/silence.rs`), because the service can lose the end of a long one, and their texts are joined. Its state is in a task on a thread of its own (`worker`), which takes orders over a channel and tells events.
+
+**Dictation** (`workspace/voice/dictation.rs`) writes its text once, where the keyboard was when it began. Until then only a composer and a terminal show the words in place, as marked text, which nothing saves, sends or runs; every other field has them beside it. `place.rs` keeps the place in a field while the user edits around it. A terminal keeps what is entered meanwhile in a queue that the dictation owns (`Terminal::hold`), and gets it after the text. The next dictation can begin before the text of the last is there, so a window has them in a row (`State::dictations`), and each text waits for those before it.
+
 ## Server Modes
 
 ### Local Screen lifetime

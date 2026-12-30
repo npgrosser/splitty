@@ -269,6 +269,14 @@ impl Panel {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Words that are still on their way are part of the message.
+        match self.dictated(cx) {
+            Some((id, _)) => self.send_dictated(id, window, cx),
+            None => self.send_draft(window, cx),
+        }
+    }
+
+    pub(super) fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The next key may already belong to a dialog on the host. Leave
         // the words in the composer, with no pending submission.
         if self.live.opening.is_some() {

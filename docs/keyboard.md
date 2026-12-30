@@ -151,6 +151,12 @@ receives those keys.
 | Copy Working Directory | `terminal.copy-directory` | none | none |
 | Open Selection in Viewer | `terminal.open-viewer` | none | none |
 
+### Voice
+
+| Command | Identifier | Linux, Windows | macOS |
+|---|---|---|---|
+| Dictate | `voice.dictate` | `Alt+Shift+S` | `⇧⌘S` |
+
 ### View
 
 | Command | Identifier | Linux, Windows | macOS |

@@ -20,6 +20,11 @@ model {
     description 'On Windows, the Linux distribution in which the server, the PTYs and the shells run; the desktop app itself stays native.'
   }
 
+  speech_service = system 'Speech service' {
+    #external
+    description 'OpenAI\'s realtime API, with the key and at the expense of the user. It writes down dictation.'
+  }
+
   splitty = system 'Splitty' {
     description 'Terminal multiplexer: the Rust server is the source of truth for screens, layouts and terminal sessions; the native desktop app and CLI are its clients.'
 
@@ -57,7 +62,12 @@ model {
 
     gpui = container 'splitty-gpui' {
       technology 'Rust, GPUI, crates/splitty-gpui'
-      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses only splitty-client-core among the workspace crates; a separate offscreen web-engine experiment stays behind a feature.'
+      description 'The native desktop app and default desktop app: one window over the local service and opened hosts, with terminal, viewer and Markdown panes. Uses only splitty-client-core and splitty-voice among the workspace crates; a separate offscreen web-engine experiment stays behind a feature.'
+    }
+
+    voice = container 'splitty-voice' {
+      technology 'Rust library, crates/splitty-voice'
+      description 'Speech for the native app: the microphone, a dictation and the connection to the service. Knows nothing of screens, panes or the server, and connects only for a recording of the user or to check a key.'
     }
 
     mobile = container 'splitty-mobile' {
@@ -91,6 +101,11 @@ model {
   splitty.server -> splitty.agent 'runs WSL and SSH host adapters'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
+  splitty.gpui -> splitty.voice 'records and dictates'
+  splitty.voice.voice_service -> speech_service 'sends sound and hints, and takes text' {
+    technology 'WebSocket over TLS'
+  }
+  splitty.voice.voice_settings -> splitty.config_files 'reads and writes voice.json'
   user -> splitty.mobile 'works on hosts from a tablet or phone'
   splitty.mobile -> splitty.gpui 'embeds the desktop workspace and its terminal view'
   splitty.mobile -> splitty.client_core 'starts the embedded service without local terminals'

@@ -319,6 +319,7 @@ const TABLE: &[Row] = &[
         &[],
         None,
     ),
+    ("voice.dictate", "Dictate", "Voice", &["mod+shift+s"], None),
     (
         "drawer.toggle",
         "Toggle Drawer",

@@ -8,6 +8,7 @@ members = [
     "crates/splitty-transport",
     "crates/splitty-client-core",
     "crates/splitty-gpui",
+    "crates/splitty-voice",
     "crates/splitty-agent",
     "vendor/gpui_platform_android",
     "crates/splitty-mobile",

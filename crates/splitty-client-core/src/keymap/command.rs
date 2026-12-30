@@ -18,6 +18,7 @@ pub enum Category {
     Tabs,
     Panes,
     Terminal,
+    Voice,
     View,
     Window,
 }
@@ -29,6 +30,7 @@ impl Category {
             Self::Tabs => "Tabs",
             Self::Panes => "Panes",
             Self::Terminal => "Terminal",
+            Self::Voice => "Voice",
             Self::View => "View",
             Self::Window => "Window",
         }
@@ -88,6 +90,8 @@ pub enum Command {
     ScrollBottom,
     CopyWorkingDirectory,
     OpenSelectionInViewer,
+    /// Write what is spoken where the keyboard is.
+    Dictate,
     ToggleDrawer,
     FocusDrawer,
     Agents,
@@ -161,6 +165,12 @@ impl Command {
             ScrollBottom,
             CopyWorkingDirectory,
             OpenSelectionInViewer,
+        ]);
+        // The app for Android has no speech.
+        if !cfg!(target_os = "android") {
+            all.push(Dictate);
+        }
+        all.extend([
             ToggleDrawer,
             FocusDrawer,
             Agents,
@@ -236,6 +246,7 @@ impl Command {
             ScrollBottom => "terminal.scroll-bottom",
             CopyWorkingDirectory => "terminal.copy-directory",
             OpenSelectionInViewer => "terminal.open-viewer",
+            Dictate => "voice.dictate",
             ToggleDrawer => "drawer.toggle",
             FocusDrawer => "drawer.focus",
             Agents => "view.agents",
@@ -316,6 +327,7 @@ impl Command {
             ScrollBottom => "Scroll to Bottom",
             CopyWorkingDirectory => "Copy Working Directory",
             OpenSelectionInViewer => "Open Selection in Viewer",
+            Dictate => "Dictate",
             ToggleDrawer => "Toggle Drawer",
             FocusDrawer => "Focus Drawer",
             Agents => "Agents Overview",
@@ -367,6 +379,7 @@ impl Command {
             | ScrollBottom
             | CopyWorkingDirectory
             | OpenSelectionInViewer => Category::Terminal,
+            Dictate => Category::Voice,
             ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | Settings | CommandPalette
             | KeyboardShortcuts | ConnectHost => Category::View,
             ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | NewWindow | CloseWindow | Quit => {
@@ -442,6 +455,7 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         ScrollPageDown => fixed(&["shift+pagedown"]),
         ScrollTop => fixed(&["shift+home"]),
         ScrollBottom => fixed(&["shift+end"]),
+        Dictate => with("shift+s"),
         ToggleDrawer => with("shift+b"),
         FocusDrawer => with("e"),
         Agents => either(&["alt+a"], &["cmd+alt+a"]),

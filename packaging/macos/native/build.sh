@@ -209,6 +209,8 @@ cat > "$app/Contents/Info.plist" <<EOF
     </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Splitty listens when you dictate.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

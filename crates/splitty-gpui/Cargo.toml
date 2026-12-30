@@ -24,6 +24,9 @@ web-spike = ["dep:cef", "dep:percent-encoding"]
 
 [dependencies]
 splitty-client-core = { path = "../splitty-client-core" }
+splitty-voice = { path = "../splitty-voice" }
+# The language of the system, which is the one to expect in speech.
+sys-locale = "0.3"
 hayro = "0.10"
 base64 = "0.22"
 regex = "1"
@@ -60,6 +63,8 @@ splitty-client-core = { path = "../splitty-client-core", features = ["ui-test-su
 # The live reload of the development server in `tests/web_view.rs`.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 splitty-client-core = { path = "../splitty-client-core", features = ["agent-test-support"] }
+# A speech service and a microphone of the test's own.
+splitty-voice = { path = "../splitty-voice", features = ["test-util"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The window's own handle, to ask the system for square corners.
@@ -67,7 +72,8 @@ raw-window-handle = "0.6"
 # Running documents: the system's web engine, and the view it is embedded as.
 gpui_platform_windows = "=0.3.0"
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The above, and the languages of the user for speech.
+windows = { version = "0.62", features = ["System_UserProfile", "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Running documents: the system's web engine.

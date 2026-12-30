@@ -123,6 +123,14 @@ impl StoreTarget {
             Self::Terminal { .. } | Self::Scratchpad { .. } => "Nothing was pasted",
         }
     }
+
+    /// The terminal whose program gets the path.
+    fn terminal(&self) -> Option<&WeakEntity<Terminal>> {
+        match self {
+            Self::Terminal { terminal, .. } | Self::Review { terminal, .. } => Some(terminal),
+            Self::Agent { .. } | Self::Scratchpad { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -561,7 +569,7 @@ impl Workspace {
             model.execution_token(source.source_id()) == Some(source)
                 && model.accepts_terminal(&route)
         }) else {
-            return;
+            return terminal.update(cx, |terminal, _| terminal.lacks(None));
         };
         let local = source.source_id() == model.local_source().source_id();
         if route_files(local, &files, false) == FileRoute::OwnPaths {
@@ -591,6 +599,14 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// Whether the path of a file is still on its way to this terminal, or
+    /// waits for the user to send the file.
+    pub(super) fn awaits_files(&self, terminal: &Entity<Terminal>) -> bool {
+        let asked = self.file_drops.values().map(|(_, target, _)| target);
+        let mut targets = self.file_stores.values().map(|(_, it)| it).chain(asked);
+        targets.any(|target| target.terminal().is_some_and(|its| its == terminal))
     }
 
     /// Images and files pasted into a session's scratchpad.
@@ -844,6 +860,9 @@ impl Workspace {
             let detail = super::hosts::display(&reason).chars().take(180).collect();
             let _ = reply.send(Err(detail));
             return;
+        }
+        if let Some(terminal) = target.terminal() {
+            let _ = terminal.update(cx, |terminal, _| terminal.lacks(None));
         }
         self.file_failure(key, source, target.failure_title(), reason, cx);
     }

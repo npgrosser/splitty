@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-const SECOND: WindowId = WindowId::new(1);
+pub(super) const SECOND: WindowId = WindowId::new(1);
 
 fn open_test_window(id: WindowId, link: WorkerLink, cx: &mut App) -> Task<anyhow::Result<()>> {
     let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
@@ -111,6 +111,22 @@ fn run(app: &mut TestAppContext, id: WindowId, command: KeyCommand) {
 
 fn sent(commands: &mut mpsc::Receiver<WorkerCommand>) -> Vec<WorkerCommand> {
     std::iter::from_fn(|| commands.try_recv().ok()).collect()
+}
+
+/// Two windows with a terminal each.
+pub(super) fn two_windows() -> (TestAppContext, mpsc::Receiver<WorkerCommand>) {
+    let (mut app, commands) = application();
+    let mut model = WindowWorkspace::new(Uuid::new_v4());
+    let keys = model
+        .ui_test_local_screens_fixture(&["work", "notes"])
+        .unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
+    model.ui_test_open_window(SECOND).unwrap();
+    model.ui_test_move_screen(&keys[0], SECOND).unwrap();
+    model_for(&mut app, &model, WindowId::FIRST);
+    model_for(&mut app, &model, SECOND);
+    (app, commands)
 }
 
 #[test]

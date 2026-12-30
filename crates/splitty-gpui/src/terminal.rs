@@ -77,6 +77,56 @@ pub(crate) enum Entered {
 
 impl EventEmitter<Entered> for Terminal {}
 
+impl Entered {
+    /// Files that it pastes. The window knows how the terminal gets them.
+    pub(crate) fn files(&self) -> Option<Vec<PastedFile>> {
+        let Self::Paste(item) = self else {
+            return None;
+        };
+        match pasted(item) {
+            Pasted::Files(files) => Some(files),
+            Pasted::Text(_) | Pasted::Nothing => None,
+        }
+    }
+}
+
+/// Another view shows the end of a terminal from now on, and decides what its
+/// program gets.
+pub(crate) struct Inset;
+impl EventEmitter<Inset> for Terminal {}
+
+/// What the user has entered while words were on their way to the program. It
+/// is for the program after them.
+pub(crate) enum Held {
+    Entered(Entered),
+    /// It makes the program act on what it has got.
+    Enter(Entered),
+    Drop(Vec<std::path::PathBuf>),
+    Gap(Gap),
+}
+
+/// Something that the user has entered and the program does not get, as long as
+/// this queue of words is there. Without one it stays.
+pub(crate) type Gap = Option<Weak<RefCell<Vec<Held>>>>;
+
+impl Held {
+    fn new(entered: Entered, is_enter: bool) -> Self {
+        let has_line = match &entered {
+            Entered::Key(bytes) => bytes.iter().any(|byte| b"\r\n".contains(byte)),
+            Entered::Text(text) => text.contains(['\r', '\n']),
+            Entered::Paste(item) => item.text().is_some_and(|text| text.contains(['\r', '\n'])),
+        };
+        match is_enter || has_line {
+            true => Self::Enter(entered),
+            false => Self::Entered(entered),
+        }
+    }
+
+    pub(crate) fn is_enter(&self) -> bool {
+        matches!(self, Self::Enter(_))
+    }
+}
+
 /// The program has put something out, whether or not somebody sees it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Output;
@@ -175,6 +225,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ops::Range,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -929,6 +980,13 @@ pub struct Terminal {
     marks_choice: bool,
     /// Somebody has typed, clicked or scrolled here.
     used: bool,
+    /// The user dictated here and has pressed no key since.
+    dictated: bool,
+    /// Whoever brings words for the program keeps here what is entered in the
+    /// meantime. It is over as soon as they let go of it.
+    queue: Weak<RefCell<Vec<Held>>>,
+    /// What is missing in the line of the program.
+    gaps: Vec<Gap>,
     generation: u64,
     composition: String,
     pointer: PointerGestures,
@@ -1033,6 +1091,9 @@ impl Terminal {
             inset: None,
             marks_choice: false,
             used: false,
+            dictated: false,
+            queue: Weak::new(),
+            gaps: Vec::new(),
             generation: 0,
             composition: String::new(),
             pointer: PointerGestures::default(),
@@ -1913,31 +1974,67 @@ impl Terminal {
     }
 
     /// The user has entered this here, or in a view that shows this terminal.
-    fn entered(&mut self, entered: Entered, cx: &mut Context<Self>) {
+    fn entered(&mut self, entered: Entered, is_enter: bool, cx: &mut Context<Self>) {
         self.used = true;
         if self.refuses_input(cx) {
             return;
         }
-        if self.inset.is_some() {
-            cx.emit(entered);
-        } else {
-            self.enter(entered, cx);
+        if self.is_inset() {
+            return cx.emit(entered);
+        }
+        if let Some(queue) = self.queue.upgrade() {
+            return queue.borrow_mut().push(Held::new(entered, is_enter));
+        }
+        // The user has seen the line, and the next one is whole again.
+        let is_stop = matches!(&entered, Entered::Key(bytes) if bytes == b"\x03");
+        if is_enter || is_stop {
+            self.gaps.clear();
+        }
+        self.enter(entered, cx);
+    }
+
+    pub(crate) fn dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let paths = paths.paths().to_vec();
+        match self.queue.upgrade() {
+            _ if paths.is_empty() => {}
+            Some(queue) => queue.borrow_mut().push(Held::Drop(paths)),
+            None => cx.emit(FileDrop(paths)),
         }
     }
 
-    /// The program gets it.
-    pub(crate) fn enter(&mut self, entered: Entered, cx: &mut Context<Self>) {
+    /// What is entered from now on waits in this queue.
+    pub(crate) fn hold(&mut self, queue: &Rc<RefCell<Vec<Held>>>) {
+        self.queue = Rc::downgrade(queue);
+    }
+
+    /// No Enter that has waited runs the line without this.
+    pub(crate) fn lacks(&mut self, gap: Gap) {
+        self.gaps.push(gap);
+    }
+
+    pub(crate) fn has_gap(&self) -> bool {
+        let is_there = |gap: &Gap| gap.as_ref().is_none_or(|words| words.strong_count() > 0);
+        self.gaps.iter().any(is_there)
+    }
+
+    /// Whether another view shows the end of it, and decides what it gets.
+    pub(crate) fn is_inset(&self) -> bool {
+        self.inset.is_some()
+    }
+
+    /// The program gets it. False where it does not.
+    pub(crate) fn enter(&mut self, entered: Entered, cx: &mut Context<Self>) -> bool {
+        self.dictated = false;
         match entered {
-            Entered::Key(bytes) => {
-                self.send_bytes(bytes);
-            }
-            Entered::Text(text) => {
-                self.send_bytes(text.into_bytes());
-            }
+            Entered::Key(bytes) => self.send_bytes(bytes),
+            Entered::Text(text) => text.is_empty() || self.send_bytes(text.into_bytes()),
             Entered::Paste(item) => match pasted(&item) {
                 Pasted::Text(text) => self.paste_text(&text),
-                Pasted::Files(files) => cx.emit(FilePaste(files)),
-                Pasted::Nothing => {}
+                Pasted::Files(files) => {
+                    cx.emit(FilePaste(files));
+                    true
+                }
+                Pasted::Nothing => true,
             },
         }
     }
@@ -1948,18 +2045,43 @@ impl Terminal {
             .is_some_and(|engine| engine.bracketed_paste().unwrap_or(false))
     }
 
-    pub(crate) fn paste_text(&mut self, text: &str) {
+    /// False where the program does not get it.
+    pub(crate) fn paste_text(&mut self, text: &str) -> bool {
         let result = self.current_mut().map(|engine| engine.paste(text));
-        if let Some(reply) = result.and_then(|result| self.output(result)) {
-            // One bounded message keeps bracketed-paste framing intact.
-            self.send_bytes(reply);
+        let reply = result.and_then(|result| self.output(result));
+        // One bounded message keeps bracketed-paste framing intact.
+        let is_taken = reply.is_some_and(|reply| self.send_bytes(reply));
+        if !is_taken {
+            self.lacks(None);
         }
+        is_taken
+    }
+
+    pub(crate) fn dictated(&self) -> bool {
+        self.dictated
+    }
+
+    /// Text without control characters that was not typed, as one paste. False
+    /// where it goes nowhere.
+    pub(crate) fn take_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if text.len() > MAX_INPUT || self.is_inset() || self.refuses_input(cx) {
+            return false;
+        }
+        self.used = true;
+        let result = self.engine.as_mut().map(Engine::scroll_bottom);
+        self.operation(result);
+        self.dictated = text.is_empty() || self.paste_text(text);
+        cx.notify();
+        self.dictated
     }
 
     /// Show the end of the screen in a part of another view. The program keeps
     /// the size it has in the pane alone, whose height is given here.
     pub(crate) fn set_inset(&mut self, full: Option<Pixels>, cx: &mut Context<Self>) {
         if self.inset.map(|(full, _)| full) != full {
+            if !self.is_inset() {
+                cx.emit(Inset);
+            }
             self.inset = full.map(|full| (full, self.pane_size.rows));
             self.cancel_pointer();
             self.invalidate_presentation();
@@ -2013,6 +2135,7 @@ impl Terminal {
     }
 
     pub(crate) fn press_key(&mut self, key: &str, control: bool, shift: bool) -> bool {
+        self.dictated = false;
         let bytes = self
             .current_mut()
             .map(|engine| engine.key(key, control, false, shift))
@@ -2067,7 +2190,7 @@ impl Terminal {
             }
             LocalAction::Paste => {
                 if let Some(item) = cx.read_from_clipboard() {
-                    self.entered(Entered::Paste(item), cx);
+                    self.entered(Entered::Paste(item), false, cx);
                 }
                 cx.notify();
             }
@@ -2141,7 +2264,7 @@ impl Terminal {
         {
             let files = |item: &ClipboardItem| matches!(pasted(item), Pasted::Files(_));
             if let Some(item) = cx.read_from_clipboard().filter(files) {
-                self.entered(Entered::Paste(item), cx);
+                self.entered(Entered::Paste(item), false, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -2184,7 +2307,7 @@ impl Terminal {
                 self.operation(result);
                 self.links.cancel();
                 self.search_wake(cx);
-                self.entered(Entered::Key(bytes), cx);
+                self.entered(Entered::Key(bytes), key.key == "enter", cx);
                 window.notify_text_input_changed(&self.focus);
                 cx.stop_propagation();
                 cx.notify();
@@ -3870,11 +3993,7 @@ impl Terminal {
             })
             .on_key_down(cx.listener(Self::key))
             .drag_over::<ExternalPaths>(|terminal, _, _, _| terminal.opacity(0.7))
-            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
-                if !paths.paths().is_empty() {
-                    cx.emit(FileDrop(paths.paths().to_vec()));
-                }
-            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths, cx)))
             .when(link_preview.is_some(), |terminal| terminal.cursor_pointer())
             .on_modifiers_changed(cx.listener(Self::on_link_modifiers_changed))
             // Also on the scrollbar.
@@ -4031,7 +4150,7 @@ impl EntityInputHandler for Terminal {
         self.links.cancel();
         self.search_wake(cx);
         let text = ArmedModifiers::apply(text.to_owned(), cx);
-        self.entered(Entered::Text(text), cx);
+        self.entered(Entered::Text(text), false, cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -4085,7 +4204,7 @@ impl EntityInputHandler for Terminal {
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        self.entered(Entered::Paste(item), cx);
+        self.entered(Entered::Paste(item), false, cx);
         cx.notify();
     }
 }

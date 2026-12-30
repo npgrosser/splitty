@@ -55,6 +55,11 @@ saved default updates when every open window agrees, or when changed in
 Settings. Starting the app a second time is something else: that is a
 second, independent application with screens of its own.
 
+## Voice
+
+**Alt+Shift+S** (macOS: **⇧⌘S**) writes down what you say, in chats, text
+fields and terminals. That needs a key for OpenAI. See [Voice](voice.md).
+
 ## Templates
 
 **Templates** (Mod+P) opens the library of saved layouts. Saving the current

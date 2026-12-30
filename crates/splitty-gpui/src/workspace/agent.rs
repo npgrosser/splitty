@@ -13,6 +13,7 @@ mod picture;
 mod prompt;
 mod reading;
 mod typing;
+mod voice;
 use super::picture::Shows as _;
 use super::*;
 use agentctl_protocol::{

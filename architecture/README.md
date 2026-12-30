@@ -21,6 +21,7 @@ into operating-system processes.
 | `client-core.c4` | The UI-free native client of the native app, its local workspace model and its dependencies on the service crates |
 | `agent.c4` | Local agent watches, delivery and the private WSL adapter |
 | `gpui.c4` | The native desktop app (GPUI): window, workspace, terminal engine and startup |
+| `voice.c4` | Speech for the native app: microphone, dictation and the connection to the service |
 | `server.c4` | The components of `splitty-server` (the `splitty` binary) and their relationships, also into the core |
 | `remote.c4` | The components of `splitty-remote` (SSH, install, handshake, bridge, tunnel, known hosts) and their relationships |
 | `mobile.c4` | The Android app: window, own SSH client, connector of the hub and private files |
@@ -67,7 +68,7 @@ finds the components of a capability.
 ## Conventions
 
 **Containers are the crates.** `splitty-core`, `splitty-server`,
-`splitty-client-core`, `splitty-agent`, `splitty-gpui` and `splitty-mobile` are containers,
+`splitty-client-core`, `splitty-agent`, `splitty-gpui`, `splitty-voice` and `splitty-mobile` are containers,
 next to the stores. The core is a container of its own,
 although it is only ever linked into the `splitty` binary and the native desktop app. That way each
 crate's components sit in one place, and a relationship into the core reads as the use of a
@@ -75,7 +76,7 @@ library.
 
 **Components are modules.** A component names its code in `metadata { module 'splitty_core::mux' }`,
 the module path as Rust spells it, starting with the target's crate name: `splitty_core`,
-`splitty_client_core`, `splitty_server`, `splitty` (the server's binary), `splitty_gpui` and `splitty_mobile`. Where one
+`splitty_client_core`, `splitty_server`, `splitty` (the server's binary), `splitty_gpui`, `splitty_voice` and `splitty_mobile`. Where one
 capability covers a component, it also names its spec in `metadata { spec 'workspace-model' }`
 (a directory under `../openspec/specs/`). Components stop at top-level modules. The one exception
 is `mux::effect_runner`, which makes "within the mux, only the effect runner touches the PTY
@@ -143,14 +144,17 @@ check:
    native client of its framed pipe. Test code may name it anywhere, to build services of its
    own. Example: `crates/splitty-client-core/src/hub.rs:526 names splitty_server::native::client::Connector: production code of splitty_client_core names splitty_server only from embedded, connection, api_stream`.
    A relationship in the model does not let such a reference pass.
-10. The native app (`splitty_gpui`) names no crate of the workspace but `splitty_client_core`,
-    tests included, as its manifest allows.
+10. The native app (`splitty_gpui`) names no crate of the workspace but `splitty_client_core`
+    and `splitty_voice`, tests included, as its manifest allows.
 11. The native client reads SSH questions only over the protocol: production code of
     `splitty_client_core` names `splitty_remote::askpass` only from `embedded`, for the askpass
     helper entry the embedded service starts the app executable as. Test code may publish
     questions through it anywhere. Rule 9's check takes a module path as well as a crate.
 
-Rules 8 to 11 are tests in `check/tests/model.rs`; the unit tests of `check/src` show each rule
+12. Speech stays a library of its own: `splitty_voice` names no crate of the workspace but
+    `splitty_core`, for the configuration directory. So it cannot reach a pane or the server.
+
+Rules 8 to 12 are tests in `check/tests/model.rs`; the unit tests of `check/src` show each rule
 failing on a small fixture.
 
 A change that adds a crate, a top-level module or a dependency between components updates the

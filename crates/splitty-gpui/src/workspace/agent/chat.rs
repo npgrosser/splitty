@@ -224,7 +224,7 @@ fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
 
@@ -237,7 +237,7 @@ pub(super) fn centered(child: impl IntoElement) -> Div {
         .child(column().w_full().max_w(chrome_rems(904.)).child(child))
 }
 
-fn caption(cx: &App) -> Div {
+pub(super) fn caption(cx: &App) -> Div {
     div()
         .text_size(chrome_rems(12.))
         .line_height(chrome_rems(18.))
@@ -2025,6 +2025,8 @@ impl Panel {
                         .w_full()
                         .aria_label("Message the agent"),
                 );
+            let dictated = self.dictated(cx);
+            let stop = stop && dictated.is_none();
             let send = Button::new("send")
                 .debug_selector(|| "agent-send".into())
                 .when(!stop, |b| b.primary())
@@ -2042,9 +2044,11 @@ impl Panel {
                 } else {
                     format!("{action} · Enter   /   New line · Shift+Enter")
                 })
-                .disabled(disabled)
+                .disabled(disabled && dictated.is_none())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if stop {
+                    if let Some((id, _)) = dictated {
+                        this.send_dictated(id, window, cx);
+                    } else if stop {
                         this.interrupt(window, cx);
                     } else {
                         this.send(window, cx);
@@ -2216,29 +2220,37 @@ impl Panel {
                                     }
                                 })
                                 .child(div().flex_1())
-                                .child(
-                                    icon_button(
-                                        "agent-peek",
-                                        IconName::Terminal,
-                                        if self.live.pinned || self.inspecting() {
-                                            "Hide the terminal below"
-                                        } else {
-                                            "Show the terminal here"
-                                        },
-                                    )
-                                    .xsmall()
-                                    .text_color(muted)
-                                    .selected(self.live.pinned || self.inspecting())
-                                    .debug_selector(|| "agent-peek".into())
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.toggle_peek();
-                                            this.focus_draft(window, cx);
-                                            cx.notify();
-                                        },
-                                    )),
+                                .children(
+                                    dictated.map(|dictated| self.dictation_status(dictated, cx)),
                                 )
-                                .child(self.settings_button(s, cx))
+                                .when(dictated.is_none(), |row| {
+                                    row.child(
+                                        icon_button(
+                                            "agent-peek",
+                                            IconName::Terminal,
+                                            if self.live.pinned || self.inspecting() {
+                                                "Hide the terminal below"
+                                            } else {
+                                                "Show the terminal here"
+                                            },
+                                        )
+                                        .xsmall()
+                                        .text_color(muted)
+                                        .selected(self.live.pinned || self.inspecting())
+                                        .debug_selector(|| "agent-peek".into())
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.toggle_peek();
+                                                this.focus_draft(window, cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(self.settings_button(s, cx))
+                                })
+                                .when(!crate::device::remote_only(cx), |row| {
+                                    row.child(self.dictation_button(cx))
+                                })
                                 .child(send),
                         ),
                     }),

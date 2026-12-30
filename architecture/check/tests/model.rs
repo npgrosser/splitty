@@ -149,14 +149,26 @@ fn the_native_client_reads_ssh_questions_only_over_the_protocol() {
     ));
 }
 
-/// The native app depends on no crate of the workspace but the client core, tests included
-/// (`crates/splitty-gpui/Cargo.toml`).
+/// The native app depends on no crate of the workspace but the client core and speech, tests
+/// included (`crates/splitty-gpui/Cargo.toml`).
 #[test]
-fn the_native_app_uses_only_the_client_core() {
+fn the_native_app_uses_only_the_client_core_and_speech() {
     assert_none(check::foreign_crates(
         &checked().code,
         &repository(),
         "splitty_gpui",
-        &["splitty_client_core"],
+        &["splitty_client_core", "splitty_voice"],
+    ));
+}
+
+/// Speech takes the configuration directory from the core and knows nothing else of the
+/// workspace, so what goes to the service is what the app hands over.
+#[test]
+fn speech_names_only_the_core() {
+    assert_none(check::foreign_crates(
+        &checked().code,
+        &repository(),
+        "splitty_voice",
+        &["splitty_core"],
     ));
 }

@@ -1,0 +1,49 @@
+// The components of splitty-voice: speech from the microphone to the service and back.
+
+model {
+  extend splitty.voice {
+    voice_capture = component 'voice_capture' {
+      description 'The microphone, open exactly as long as its handle exists: PulseAudio on Linux, WASAPI on Windows, Core Audio on macOS. Tells a missing, refused and lost device apart and lists those to choose from. A test build gives a quiet hum and never opens one.'
+      metadata { module 'splitty_voice::capture' }
+    }
+    voice_pcm = component 'voice_pcm' {
+      description 'The one form of sound that leaves the computer, mono at 24 kHz, and the conversion into it from what a device gives.'
+      metadata { module 'splitty_voice::pcm' }
+    }
+    voice_hold = component 'voice_hold' {
+      description 'One key with a tapped and a held meaning, for systems that tell a repeated press from a new one and those that do not.'
+      metadata { module 'splitty_voice::hold' }
+    }
+    voice_dictation = component 'voice_dictation' {
+      description 'One recording: sound from its first moment on, cut at pauses where it is long, provisional words, the final text, and another attempt with the kept sound after a failure. Names of the workspace go along as bounded hints.'
+      metadata { module 'splitty_voice::dictation' }
+    }
+    voice_service = component 'voice_service' {
+      description 'The connection to the speech service over a verified certificate, the user\'s key, which no error text repeats, and the check of a key.'
+      metadata { module 'splitty_voice::service' }
+    }
+    voice_settings = component 'voice_settings' {
+      description 'voice.json on the computer the app runs on: languages, microphone, and whether names go along as hints. Never the key.'
+      metadata { module 'splitty_voice::settings' }
+    }
+    voice_worker = component 'voice_worker' {
+      description 'One runtime thread for all connections, started with the first of them.'
+      metadata { module 'splitty_voice::worker' }
+    }
+    voice_testing = component 'voice_testing' {
+      description 'A speech service on the loopback for tests of this crate and of the app.'
+      metadata { module 'splitty_voice::testing' }
+    }
+
+    voice_capture -> voice_pcm 'Convert what a device gives'
+    voice_dictation -> voice_capture 'Record from the first moment on and learn how a recording ends'
+    voice_dictation -> voice_pcm 'Measure lengths and the level'
+    voice_dictation -> voice_service 'Open a transcription and report its failures'
+    voice_dictation -> voice_worker 'Run beside the application'
+    voice_dictation -> voice_testing 'Play the service in tests'
+    voice_service -> voice_worker 'Check a key beside the application'
+    voice_service -> voice_testing 'Play the service in tests'
+    voice_testing -> voice_service 'Name the local service and its key'
+    voice_settings -> splitty.core.config 'Find the configuration directory and write the file privately'
+  }
+}

@@ -359,6 +359,17 @@ A page pane shows a web page in the same engines, with rules of its own
   and the store of a host lasts only from macOS 14 on. A page's own requests to another
   port of `localhost` reach the window's computer, as in the system browser.
 
+## Voice
+
+Dictation (`crates/splitty-voice`, `workspace/voice`).
+[Architecture](architecture.md#voice) explains the design, [Voice](voice.md) is the
+guide, and the change `dictation` holds what was measured and decided.
+
+- Tests need neither a microphone nor the service. The feature `test-util` of
+  `splitty-voice` replaces both (`testing.rs`, a quiet hum or a WAV file as the
+  microphone), and `workspace/voice/tests.rs` plays whole requests against it.
+- Open: real microphones on macOS and on Linux with Wayland.
+
 ## Architecture boundaries and recent regression lessons
 
 - Server mux state, session lifecycle and host launch defaults remain canonical.

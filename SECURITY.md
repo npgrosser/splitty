@@ -143,6 +143,14 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   What remains: a document can use the processor, can show anything in its pane, may put text on the
   clipboard when the user clicks in it, reads files that the user picks for it
   (on Windows only), and relies on the engine, which the system updates.
+- **Speech** goes to OpenAI, with a key that is in the credential store of the
+  computer and never in a file, a log or the environment of a pane. The
+  microphone opens for a recording that the user starts, and closes with it, at
+  the latest after five minutes or when another window comes to the front. No
+  program, agent, page or host can start one. The text goes into a field, or into
+  a terminal as one paste without control characters, and nothing is sent or run
+  by itself. What remains: whoever dictates into a terminal that asks for a
+  password sends that to the service, since the terminal does not tell.
 - **Links in terminals** open only as bounded absolute `http(s)` URLs, and only
   on a click; every other scheme is dropped
   (`crates/splitty-client-core/src/external_links.rs`, with unit tests).

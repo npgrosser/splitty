@@ -464,7 +464,8 @@ impl Panel {
     ) {
         if self.hears(cx) {
             let terminal = self.live.terminal.clone();
-            return terminal.update(cx, |t, cx| t.enter(entered.clone(), cx));
+            terminal.update(cx, |t, cx| t.enter(entered.clone(), cx));
+            return;
         }
         self.place_focus(window, cx);
         // Nor is it for a question that nobody has confirmed yet.

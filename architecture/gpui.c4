@@ -52,6 +52,11 @@ model {
       metadata { module 'splitty_gpui::keys' }
     }
 
+    gpui_voice = component 'gpui_voice' {
+      description 'Speech as all windows share it: its settings, the key of the service in the credential store of the system, the languages of the user, and the window that has the microphone.'
+      metadata { module 'splitty_gpui::voice' }
+    }
+
     gpui_web_view = component 'gpui_web_view' {
       description 'The system\'s web engine, embedded beneath the window\'s own content: WebView2 on Windows, WKWebView on macOS, none on Linux. It shows an HTML document, a web page or a built-in player. Only the player receives a private versioned range reader for one recording. One policy says what a document may do, and each engine refuses the rest once more. The document has an address of its own that the app answers from memory; the app hands it nothing and hears nothing from it but that it shows or has ended. A page is loaded from its server, in an engine process apart from the documents and with stores of its machine\'s pages, and gets no window, file, device or program; the app hears its address, its title and whether its server answers. The app\'s command keys stay the app\'s while one of them has the keyboard.'
       metadata { module 'splitty_gpui::web_view' }
@@ -148,6 +153,18 @@ model {
     gpui_workspace -> splitty.client_core.client_document 'Consume versioned media ranges one at a time'
     gpui_workspace -> gpui_web_view 'Find in live pages, serve isolated players with bounded recording ranges, run verified trusted HTML documents in their viewer panes, behind the rendered view until they have painted, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
     gpui_workspace -> splitty.client_core.client_pages 'Load a host\'s page through its forward and show the address at the host'
+    gpui_main -> gpui_voice 'Read the settings of speech before the first window opens'
+    gpui_voice -> gpui_workspace 'Remember the window that records'
+    gpui_voice -> splitty.voice.voice_service 'Keep the key and name the service'
+    gpui_voice -> splitty.voice.voice_settings 'Hold the settings for all windows'
+    gpui_workspace -> gpui_voice 'Read and change the settings and the key, and take the microphone'
+    gpui_workspace -> splitty.voice.voice_hold 'Tell a tapped key of speech from a held one'
+    gpui_workspace -> splitty.voice.voice_dictation 'Write what is said into the focused field or terminal'
+    gpui_workspace -> splitty.voice.voice_capture 'List the microphones and explain a missing one'
+    gpui_workspace -> splitty.voice.voice_service 'Check a key and tell a failure about it from others'
+    gpui_workspace -> splitty.voice.voice_settings 'Show and change the settings'
+    gpui_workspace -> splitty.voice.voice_testing 'Play the service in view tests'
+    gpui_workspace -> splitty.voice.voice_pcm 'Tell how long a recording is in view tests'
     gpui_web_view -> gpui_keys 'Read the effective keymap'
     gpui_web_view -> splitty.client_core.client_pages 'Decide where a page may go'
     gpui_web_view -> splitty.client_core.external_links 'Hold the validated address of a page'

@@ -132,6 +132,13 @@ the private directories and peers. Owned group-writable ancestors such as
 `~/.local` with `0775` are supported for native endpoints without changing the
 parents' modes; the final endpoint directory remains `0700`, its socket `0600`.
 
+## The speech service
+
+[Dictation](voice.md) uses a service on the internet. The app itself opens a
+WebSocket over TLS to `api.openai.com`, never the local backend or a host. The
+key comes from the credential store of the computer and goes nowhere else. Each
+recording and the check of a new key have one connection, which ends with them.
+
 ## Deliberate development-port forwarding
 
 Forwarding an application port is a separate, opt-in feature. A forward makes a

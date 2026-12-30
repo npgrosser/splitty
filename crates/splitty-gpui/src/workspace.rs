@@ -55,6 +55,7 @@ mod title;
 mod transfer;
 mod unread;
 mod viewer;
+mod voice;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod windows_tests;
 mod working;
@@ -994,7 +995,7 @@ struct PaneView {
     capture: ResizeCapture,
     terminal: Entity<Terminal>,
     /// They act in the name of `route`.
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
     pending_resize: Arc<Mutex<Option<PendingResize>>>,
     marker: bool,
     tail: String,
@@ -1570,6 +1571,7 @@ pub struct Workspace {
     profile_picker: Option<ProfilePicker>,
     template_dialog: Option<TemplateDialog>,
     palette: Option<palette::Palette>,
+    voice: voice::State,
     pending_template_apply: Option<(Uuid, Uuid)>,
     tab_context_menu: Option<TabContextMenu>,
     terminal_menu: Option<TerminalMenu>,
@@ -2005,6 +2007,7 @@ impl Workspace {
                 cx.notify();
             }
             if !window.is_window_active() {
+                this.voice_window_left(cx);
                 this.cancel_terminal_menu(window, cx);
                 let changed = this.float_gesture.take().is_some() | this.screen_motion.clear();
                 if changed {
@@ -2200,6 +2203,7 @@ impl Workspace {
             profile_picker: None,
             template_dialog: None,
             palette: None,
+            voice: voice::State::default(),
             pending_template_apply: None,
             tab_context_menu: None,
             terminal_menu: None,
@@ -4113,7 +4117,7 @@ impl Workspace {
         route: &TerminalToken,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 5] {
+    ) -> [Subscription; 6] {
         let owned = route.clone();
         let link = cx.subscribe(terminal, move |this, _, event: &terminal::LinkEvent, cx| {
             let terminal::LinkEvent::RemoteLoopback(url) = event;
@@ -4146,7 +4150,14 @@ impl Workspace {
         let refused = cx.subscribe(terminal, move |this, _, _: &terminal::Refused, cx| {
             this.tell_away(host, cx);
         });
-        [link, menu, paste, drop, refused]
+        let inset = cx.subscribe_in(
+            terminal,
+            window,
+            |this, terminal, _: &terminal::Inset, window, cx| {
+                this.dictation_loses(terminal, window, cx);
+            },
+        );
+        [link, menu, paste, drop, refused, inset]
     }
 
     fn reconcile(
@@ -4349,6 +4360,7 @@ impl Workspace {
         // The Screen may have gone to another window, which then shows the
         // same terminal views.
         for (pane, route, terminal, chat) in left {
+            self.dictation_loses(&terminal, window, cx);
             crate::windows::Windows::park(pane, route, terminal, chat, cx);
         }
         self.follow_agent_hosts(&window_model, cx);
@@ -4916,7 +4928,7 @@ impl Workspace {
         crate::keys::command(key, window.modifiers().shift, cx.keyboard_layout().id(), cx)
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.record_key(event, window, cx) {
+        if self.record_key(event, window, cx) || self.voice_key(event, window, cx) {
             return;
         }
         if self.palette.is_some() {
@@ -5244,6 +5256,7 @@ impl Workspace {
             }
             KeyCommand::CopyWorkingDirectory => self.copy_working_directory(cx),
             KeyCommand::OpenSelectionInViewer => self.open_selection_in_viewer(cx),
+            KeyCommand::Dictate => self.toggle_dictation(window, cx),
             KeyCommand::ToggleDrawer => self.toggle_drawer_overlay(cx),
             KeyCommand::FocusDrawer => self.focus_drawer(window, cx),
             KeyCommand::Hosts => self.show_hosts(window, cx),
@@ -8005,6 +8018,7 @@ impl Render for Workspace {
         if let Some(error) = &self.notification_settings_error {
             messages.push(format!("Notifications: {error}"));
         }
+        messages.extend(self.voice_message());
         messages.extend(self.arrange_hint());
         if self.compact {
             return self.render_compact(messages, window, cx);
@@ -8143,6 +8157,8 @@ impl Render for Workspace {
             .font(font(self.appearance.font_family.clone()))
             .text_size(chrome_rems(self.appearance.font_size))
             .capture_key_down(cx.listener(Self::key))
+            .capture_key_up(cx.listener(Self::voice_key_up))
+            .on_modifiers_changed(cx.listener(Self::voice_modifiers))
             .capture_any_mouse_down(cx.listener(Self::preserve_screen_motion_focus))
             // The user's own interaction, for the servers' PTY size policy
             // and for documents that arrive.
@@ -8523,6 +8539,7 @@ impl Render for Workspace {
             .children(self.render_tab_context_menu(window, cx))
             .children(self.render_drawer_popover(window, cx))
             .children(self.render_palette(cx))
+            .children(self.render_dictation(window, cx))
             .into_any_element()
     }
 }

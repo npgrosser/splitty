@@ -21,6 +21,7 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 use super::keyboard::KeyboardPage;
+use super::voice::VoicePage;
 use super::Workspace;
 
 const APPEARANCE: &[SettingsField] = &[
@@ -123,6 +124,7 @@ enum Section {
     /// The keys of the window's commands: the application's own bindings
     /// file, not a setting of the service.
     Keyboard,
+    Voice,
     /// Windows only, and only while several WSL distributions are installed.
     Wsl,
     /// Read-only: what this build and its local backend are.
@@ -130,7 +132,7 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Terminal,
         Self::Workspace,
@@ -138,6 +140,7 @@ impl Section {
         Self::Remote,
         Self::Notifications,
         Self::Keyboard,
+        Self::Voice,
     ];
 
     fn id(self) -> &'static str {
@@ -149,6 +152,7 @@ impl Section {
             Self::Remote => "remote",
             Self::Notifications => "notifications",
             Self::Keyboard => "keyboard",
+            Self::Voice => "voice",
             Self::Wsl => "wsl",
             Self::About => "about",
         }
@@ -163,6 +167,7 @@ impl Section {
             Self::Remote => "Remote",
             Self::Notifications => "Notifications",
             Self::Keyboard => "Keyboard",
+            Self::Voice => "Voice",
             Self::Wsl => "WSL",
             Self::About => "About",
         }
@@ -176,7 +181,7 @@ impl Section {
             Self::Agents => AGENTS,
             Self::Remote => REMOTE,
             Self::Notifications => NOTIFICATIONS,
-            Self::Keyboard | Self::Wsl | Self::About => &[],
+            Self::Keyboard | Self::Voice | Self::Wsl | Self::About => &[],
         }
     }
 
@@ -195,6 +200,7 @@ impl Section {
             Self::Remote => "Hosts and their ports",
             Self::Notifications => "Activity from other terminals",
             Self::Keyboard => "The keys of the window's commands",
+            Self::Voice => "Dictation",
             Self::Wsl => "The distribution local terminals run in",
             Self::About => "This build and the local backend it uses",
         }
@@ -340,6 +346,7 @@ pub(super) struct SettingsView {
     /// The version the window's local backend reported, ready to show.
     backend_version: Option<String>,
     pub(super) keyboard: KeyboardPage,
+    voice: Entity<VoicePage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -427,6 +434,7 @@ impl SettingsView {
             wsl,
             backend_version: None,
             keyboard,
+            voice: cx.new(|cx| VoicePage::new(window, cx)),
             _subscriptions: subscriptions,
         }
     }
@@ -966,6 +974,18 @@ impl SettingsView {
         }
         self.keyboard.cancel_recording();
         self.keyboard.focus_search(window, cx);
+        cx.notify();
+    }
+
+    /// Show the Voice section, ready for a key.
+    pub(super) fn show_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyboard.cancel_recording();
+        self.section = Section::Voice;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.voice.update(cx, |page, cx| {
+            page.open(window, cx);
+            page.focus_key(window, cx);
+        });
         cx.notify();
     }
 
@@ -1623,7 +1643,7 @@ impl Render for SettingsView {
         let remote = !crate::device::remote_only(cx);
         let sections = Section::ALL
             .into_iter()
-            .filter(|section| remote || *section != Section::Remote)
+            .filter(|section| remote || !matches!(section, Section::Remote | Section::Voice))
             .chain(self.wsl.offered().then_some(Section::Wsl))
             .chain([Section::About]);
         for section in sections {
@@ -1638,11 +1658,14 @@ impl Render for SettingsView {
                     .ghost()
                     .xsmall()
                     .h(rems(24. / 16.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.section != section {
                             this.section = section;
                             this.keyboard.cancel_recording();
                             this.scroll.set_offset(point(px(0.), px(0.)));
+                            if section == Section::Voice {
+                                this.voice.update(cx, |page, cx| page.open(window, cx));
+                            }
                             cx.notify();
                         }
                     })),
@@ -1783,6 +1806,9 @@ impl Render for SettingsView {
                             })
                             .when(self.section == Section::Keyboard, |view| {
                                 view.child(self.keyboard.render(cx))
+                            })
+                            .when(self.section == Section::Voice, |view| {
+                                view.child(self.voice.clone())
                             })
                             .when(self.section == Section::About, |view| {
                                 view.child(self.render_about(cx))
