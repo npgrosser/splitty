@@ -126,6 +126,8 @@ A viewer pane SHALL be closed, moved, stacked, floated, docked, arranged and mov
 ### Requirement: Reading A Document
 A client SHALL read a viewer pane's document with `{"type":"viewer.read","requestId","paneId","offset"}` over the connection whose screen holds the pane, starting at offset 0 and then at the next offset, every later message carrying the `version` of the first answer. For a pane of several pictures the message SHALL name one by its place as `picture`, the first by 0 or by leaving it out, in every message of the read. The server SHALL answer every such message with `{"type":"viewer.chunk","requestId","offset","size","version","data","eof"}`, holding at most 1 MiB of the document as base64 and `eof` true for the last chunk; with `{"type":"viewer.unchanged","requestId","version"}` when a read at offset 0 carries an `ifVersion` equal to the document's current version; or with `{"type":"viewer.failed","requestId","code","error"}`. For a `file` document the server SHALL follow symbolic links, read only a regular file of at most 8 MiB (96 MiB for an audio or video file when the client explicitly sets `media` to true) without waiting on a FIFO or a device, and take the version from the file it opened, so that a file which changes between two chunks fails the read with `changed` rather than mixing two versions. A `text` document SHALL be read in the same way from the server's copy. The codes SHALL be `unknown_pane` (no viewer pane with that ID), `not_found`, `not_a_file`, `too_large`, `unreadable`, `changed`, `busy` (four reads of the connection are already in flight, or the connection's output has no room for the chunk) and `invalid` (a malformed message, a later chunk without `version`, or a `picture` that the document does not have). Reading SHALL change no workspace state and SHALL send nothing to other clients.
 
+With `viewer-ranges-v1`, a client MAY request `rangeBytes` from zero to 1 MiB on one regular file of a single-file pane or one named folder child. The response SHALL describe the whole file and contain only the requested range up to its end. Zero requests metadata with empty data. Version checks apply even after a seek back to zero. A range MUST NOT select a listing, picture group, text, diff or HTML supplement. A range with `media` SHALL address only a recognized recording up to 2^53 − 1 bytes. Other ranges are for explicit local downloads up to 512 MiB. Without this capability the client SHALL omit the extension and honor the earlier limits.
+
 #### Scenario: A file in two chunks
 - **WHEN** a client reads a viewer pane's file of 1.5 MiB
 - **THEN** it receives a chunk at offset 0 with 1 MiB and `eof` false, asks for offset 1,048,576 with that chunk's `version`, and receives the remaining 0.5 MiB with `eof` true
@@ -150,6 +152,11 @@ A client SHALL read a viewer pane's document with `{"type":"viewer.read","reques
 - **WHEN** a client reads a pane of three pictures at offset 0 with `picture` 2, and then one with `picture` 3
 - **THEN** it receives the third picture's file for the first read, and `viewer.failed` with `invalid` for the second
 
+#### Scenario: Seeking in a recording
+- **WHEN** a client asks for metadata for a supported large recording and then a range well into the file
+- **THEN** the first reply contains no recording bytes and the second contains only the requested part
+- **AND** replacing the file before a later seek fails the read with `changed`
+
 ### Requirement: Keeping A Shown Document Current
 For a regular file, while a viewer pane of a `file` document is shown in a visible window, the client SHALL read its document again with `ifVersion` at most every 2 seconds, or half a second after the arrival of a new version of a running document (see Running A Document), and at once when a snapshot carries a higher `revision` for it, and SHALL show a changed content in place of the old one, keeping the reading position as far as the new content allows. Of several pictures this SHALL hold for the one in view; the client MAY read others ahead once. A pane that is not shown, and every pane of a hidden window, SHALL send no reads. When a read fails, the pane SHALL say why in place of the content and offer to read again, and SHALL keep reading, so that a document that can be read again shows by itself.
 
@@ -167,6 +174,8 @@ For a regular file, while a viewer pane of a `file` document is shown in a visib
 
 ### Requirement: Showing A Document
 A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or `.htm` of at most 2 MiB and offer to switch to its source; show PNG, JPEG, GIF, WebP and SVG images as images; show PDFs as inert pages and audio and video files with playback controls where a compatible system engine is available, with an explicit fallback otherwise; show unified and Git patches in .diff and .patch files as diffs with their source available, falling back to source for unrecognized text; show other documents whose first 8 KiB hold no NUL byte as text with line numbers and syntax highlighting chosen by the file's name; show any other document as a notice with its size and without its content; show a `text` document with the `format` `markdown` as a rendered Markdown document; and show any other `text` document as plain text. Rendering follows "Rendered Documents Are Inert" of `access-control`. Where the system has a web engine, a trusted HTML file runs with its scripts instead ("Running A Document").
+
+Audio and video SHALL start paused. On a range-capable host, the player SHALL load only metadata until playback is requested, then fetch bounded ranges on demand for playback and seeking. Hiding or replacing a player SHALL end playback and prevent further reads by that player. Buffering and codec availability depend on the platform.
 
 #### Scenario: A Markdown plan
 - **WHEN** a viewer pane shows `PLAN.md`
@@ -199,6 +208,10 @@ A client SHALL render a document named `.md`, `.markdown`, `.mdown`, `.html` or 
 #### Scenario: A malformed diff
 - **WHEN** a .diff file contains an incomplete hunk
 - **THEN** its full source remains readable
+
+#### Scenario: Inspect a recording without playing it
+- **WHEN** a window shows an audio or video file on a range-capable host and the user has not started playback
+- **THEN** the window presents a paused player or an explicit fallback without fetching the recording
 
 ### Requirement: Viewer Capability
 The server SHALL announce `viewer-v1` in `mux.welcome.capabilities`. A client SHALL offer to open viewer panes on a server's screens, and SHALL build a pane of the role `viewer` as a viewer pane, only when that server announced it. A client SHALL never start a terminal session for a pane of the role `viewer`; when its record is missing or malformed, the pane SHALL say that it cannot be shown.
@@ -431,11 +444,13 @@ With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file vers
 - **THEN** the service rejects the read and the pane does not start that version
 
 ### Requirement: Browsing a folder
-A window MAY open a folder as a single-path file pane. On `not_a_file` with `viewer-folders-v1` it SHALL request a listing with `viewer.read.browse` on that pane's connection. Only panes naming a directory may use this extension. Each request SHALL name an absolute viewer path as its directory and optionally one child name for a regular file preview. The service SHALL return at most 2,048 entries in a single bounded JSON document with an indication of missing entries, or versioned file chunks under the ordinary 8 MiB limit, as in Reading A Document. No media or HTML supplement may accompany the request. Payload shapes are in `docs/protocol.ts`.
+A window MAY open a folder as a single-path file pane. On `not_a_file` with `viewer-folders-v1` it SHALL request a listing with `viewer.read.browse` on that pane's connection. Only panes naming a directory may use this extension. Each request SHALL name an absolute viewer path as its directory and optionally one child name for a regular file preview. The service SHALL return at most 2,048 entries in a single bounded JSON document with an indication of missing entries, or versioned file chunks under the ordinary 8 MiB limit, as in Reading A Document. No HTML supplement may accompany the request. Media requires the range extension. Payload shapes are in `docs/protocol.ts`.
 
 Navigation, refresh and preview selection SHALL belong to the window. Only an explicit open SHALL create a viewer tab or a terminal, on the same Screen, with the displayed directory as the new terminal's working directory. Reconnection or a new revision SHALL start again at the pane's original path and discard previous requests.
 
 The open preview SHALL retain its own file path and content across navigation and filtering until dismissed or replaced. Opening the preview in a tab and saving a copy SHALL refer to that file. Refresh SHALL reread the folder and revalidate the preview at its own path. It SHALL preserve the reading position for unchanged content and show changed content in place. If the file cannot be read, the window SHALL identify the last loaded copy as stale and keep it available for explicit local saving.
+
+A recording preview MAY use `viewer-ranges-v1` and `media` together for one named child. Its reads SHALL refer to the selected recording across directory changes. With that extension an explicit download MAY copy a regular file to a new local file in checked ranges. It SHALL publish only a complete single version and never overwrite an existing destination. No host path may choose a local destination.
 
 #### Scenario: Browsing on a host
 - **WHEN** the user opens a folder, enters a child folder and previews two files on a host
@@ -457,3 +472,7 @@ The open preview SHALL retain its own file path and content across navigation an
 #### Scenario: Refresh a missing file
 - **WHEN** a refresh cannot read the previously loaded file
 - **THEN** its last complete bytes remain available to save with a visible warning until the preview is closed, replaced or successfully revalidated
+
+#### Scenario: Download a large folder entry
+- **WHEN** a user selects a large file and then chooses a new local destination
+- **THEN** only the explicit download transfers the full contents, and interruption or a change of version leaves no partial destination

@@ -682,3 +682,10 @@ Only the user's explicit save action and destination choice SHALL write a copy o
 #### Scenario: Save while switching previews
 - **WHEN** the user starts saving a file from a host and another preview arrives before the choice
 - **THEN** the chosen new local file contains exactly the original bytes and cancellation creates nothing
+
+### Requirement: A Player Has One Recording
+Only the built-in media player SHALL be able to request bounded sections of its one versioned recording on its own private origin. It SHALL have no network listener, file URL, host-selected markup or way to supply a path. Host documents, including trusted HTML, and web pages SHALL have no access to this resource. The engine SHALL receive only fixed playback markup, a recognized media type and data for the player’s recording.
+
+#### Scenario: A document asks for media
+- **WHEN** an ordinary document requests the same relative address as the built-in player
+- **THEN** no recording data is supplied and no host read is issued
