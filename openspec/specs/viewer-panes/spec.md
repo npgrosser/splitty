@@ -151,7 +151,7 @@ A client SHALL read a viewer pane's document with `{"type":"viewer.read","reques
 - **THEN** it receives the third picture's file for the first read, and `viewer.failed` with `invalid` for the second
 
 ### Requirement: Keeping A Shown Document Current
-While a viewer pane of a `file` document is shown in a visible window, the client SHALL read its document again with `ifVersion` at most every 2 seconds, or half a second after the arrival of a new version of a running document (see Running A Document), and at once when a snapshot carries a higher `revision` for it, and SHALL show a changed content in place of the old one, keeping the reading position as far as the new content allows. Of several pictures this SHALL hold for the one in view; the client MAY read others ahead once. A pane that is not shown, and every pane of a hidden window, SHALL send no reads. When a read fails, the pane SHALL say why in place of the content and offer to read again, and SHALL keep reading, so that a document that can be read again shows by itself.
+For a regular file, while a viewer pane of a `file` document is shown in a visible window, the client SHALL read its document again with `ifVersion` at most every 2 seconds, or half a second after the arrival of a new version of a running document (see Running A Document), and at once when a snapshot carries a higher `revision` for it, and SHALL show a changed content in place of the old one, keeping the reading position as far as the new content allows. Of several pictures this SHALL hold for the one in view; the client MAY read others ahead once. A pane that is not shown, and every pane of a hidden window, SHALL send no reads. When a read fails, the pane SHALL say why in place of the content and offer to read again, and SHALL keep reading, so that a document that can be read again shows by itself.
 
 #### Scenario: An agent rewrites the plan
 - **WHEN** a process rewrites the file a shown viewer pane displays
@@ -429,3 +429,21 @@ With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file vers
 #### Scenario: A replaced file
 - **WHEN** the HTML version changes before its supplement is read
 - **THEN** the service rejects the read and the pane does not start that version
+
+### Requirement: Browsing a folder
+A window MAY open a folder as a single-path file pane. On `not_a_file` with `viewer-folders-v1` it SHALL request a listing with `viewer.read.browse` on that pane's connection. Only panes naming a directory may use this extension. Each request SHALL name an absolute viewer path as its directory and optionally one child name for a regular file preview. The service SHALL return at most 2,048 entries in a single bounded JSON document with an indication of missing entries, or versioned file chunks under the ordinary 8 MiB limit, as in Reading A Document. No media or HTML supplement may accompany the request. Payload shapes are in `docs/protocol.ts`.
+
+Navigation, refresh and preview selection SHALL belong to the window. Only an explicit open SHALL create a viewer tab or a terminal, on the same Screen, with the displayed directory as the new terminal's working directory. Reconnection or a new revision SHALL start again at the pane's original path and discard previous requests.
+
+#### Scenario: Browsing on a host
+- **WHEN** the user opens a folder, enters a child folder and previews two files on a host
+- **THEN** one viewer pane suffices and only the latest selection is shown even if an earlier reply arrives late
+- **AND** opening a file creates a separate tab and opening a terminal starts it in that child folder on the host
+
+#### Scenario: A large folder
+- **WHEN** a directory has more entries than the bound
+- **THEN** one bounded listing shows that some entries were omitted
+
+#### Scenario: An older service
+- **WHEN** the connection lacks `viewer-folders-v1`
+- **THEN** no browse request is sent and regular file reads still work

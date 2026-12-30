@@ -462,7 +462,7 @@ A reverse-share reservation SHALL be durable before exposure and cover actual lo
 - **AND** a changed effective UID without a birth-identity change does not authorize release
 
 ### Requirement: Viewer Documents Stay With Their Connection
-A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file, the permitted HTML resource supplement or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
+A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file, the requested folder listing or preview of a folder pane, the permitted HTML resource supplement or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
 
 #### Scenario: A host names a local path
 - **WHEN** a host's snapshot holds a viewer pane naming `/home/me/.ssh/id_ed25519` and the window shows that host's screen next to local screens
@@ -483,6 +483,10 @@ A client SHALL read a viewer pane's document only over the connection whose scre
 #### Scenario: A file named by a patch
 - **WHEN** a patch names an absolute path or a parent directory
 - **THEN** the viewer reads only the patch
+
+#### Scenario: An untrusted directory entry
+- **WHEN** a host includes an absolute path, parent segment or other invalid child name in a listing
+- **THEN** the window refuses it and never uses it for a read, a shell command or a local destination
 
 ### Requirement: Rendered Documents Are Inert
 A client SHALL render a Markdown or HTML document without executing any script, event handler attribute or `javascript:` URL in it, without frames, objects, embedded documents or forms, and without loading anything over the network or from Splitty's own service: images SHALL show only from `data:` URLs or in-memory bytes of a permitted HTML resource supplement. Only a trusted HTML file that runs (see `viewer-panes`, Running A Document) is exempt, while it runs, and "Running Documents Are Isolated" applies to it instead. The rendered document SHALL stay inside its pane: its styles SHALL apply only within the rendered document, and nothing it positions SHALL cover anything outside the pane. A link SHALL open an `http:` or `https:` URL through the external opener, a relative link the named file in a viewer pane, and a link to an anchor the position within the document; any other link SHALL do nothing.
@@ -671,3 +675,10 @@ The service SHALL reject absolute and network references, escapes and symlinks. 
 #### Scenario: Revocation and reconnect
 - **WHEN** a user revokes trust during a supplemental read or the connection ends
 - **THEN** even a running document without local resources stops, a late answer does nothing and a new connection starts without trust
+
+### Requirement: Local file copies
+Only the user's explicit save action and destination choice SHALL write a copy of the complete file version in view. The window SHALL suggest only a sanitized filename, leave existing files intact and never send a destination or write to the source service.
+
+#### Scenario: Save while switching previews
+- **WHEN** the user starts saving a file from a host and another preview arrives before the choice
+- **THEN** the chosen new local file contains exactly the original bytes and cancellation creates nothing
