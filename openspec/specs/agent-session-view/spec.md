@@ -151,6 +151,8 @@ The view SHALL show a local submission immediately, distinguish it from delivery
 
 Chat SHALL summarize available tool activity, retain paired input and output and indicate truncation. Image previews SHALL use bounded native user attachments, embedded agent results or explicitly selected draft images associated with that conversation.
 
+For recognizable outgoing messages in the displayed conversation's recent tool activity, Chat SHALL identify the destination and let the reader inspect the available message text. This includes direct literal `agentctl send` and `agentctl ask` invocations, Claude Code `SendMessage` calls and Codex messages to existing agents. The view SHALL distinguish an observed request, a failed call, a queued message and evidence of successful submission. Neither a request alone nor a mention in text establishes a send. Inspecting a message SHALL NOT read a referenced file, change the input route or fetch another conversation automatically.
+
 #### Scenario: Tool result arrives
 - **WHEN** a native result matches a call
 - **THEN** the user can inspect both available details without exposing reasoning
@@ -158,6 +160,23 @@ Chat SHALL summarize available tool activity, retain paired input and output and
 #### Scenario: A message mentions an image
 - **WHEN** text contains a URL, a path or a placeholder without a supported attachment
 - **THEN** displaying it does not fetch or open the referenced resource
+
+#### Scenario: An agent sends a message during a series of steps
+- **WHEN** an agent records a message to another session and the corresponding result confirms the submission
+- **THEN** the reader can identify the send and its recipient without searching the other steps and can inspect the recorded text
+
+#### Scenario: An agent requests a send without confirmation
+- **WHEN** the history contains only a request, a queue receipt or a failure
+- **THEN** the view shows the available evidence and does not report delivery
+
+#### Scenario: A command is only an example
+- **WHEN** a message, tool output or unrelated command mentions a send
+- **THEN** that mention does not count as an outgoing message
+
+#### Scenario: A message goes to a subagent
+- **WHEN** the recipient identifies a readable subagent of the displayed conversation
+- **THEN** the reader can open its history on request under the same rules as for an incoming subagent message
+- **AND** a name or an address of another session cannot redirect the terminal
 
 ### Requirement: Independent discovery
 

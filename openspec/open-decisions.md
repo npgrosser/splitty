@@ -8,6 +8,10 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Outgoing agent messages](specs/agent-session-view/spec.md) OAM-1 and OAM-2** (2026-12-30, provisional, tbd). See `show-outgoing-agent-messages/design.md`.
+  - **OAM-1** Show requests without a result as unconfirmed. Requiring a receipt would hide Antigravity requests and calls in progress.
+  - **OAM-2** Keep inspection in the sending chat. Open history only for an identified subagent of the same conversation. A jump to a different pane would need a way to resolve multiple terminals and stale addresses.
+
 - **mac-option-as-alt MOA-1** (2026-12-29, provisional, tbd). Keep the mode in `keybindings.json`, omit automatic mode on save and reset only shortcuts with Reset All. A separate file would need independent synchronization. See `mac-option-as-alt/design.md`.
 
 - **[Agent chat](specs/agent-session-view/spec.md) SAC-1 to SAC-7** (2026-12-29, provisional, tbd)
