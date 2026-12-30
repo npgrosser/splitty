@@ -273,34 +273,50 @@ fn held_words_go_into_the_composer_and_nowhere_else() {
     script.join().unwrap();
 }
 
-/// Whoever clicks on it before the text is there sends the text all the same.
+/// Whoever sends before the text is there sends the text all the same, and
+/// once, however long the key is down.
 #[test]
-fn the_button_sends_a_dictation_once_it_is_written() {
+fn enter_and_the_button_send_a_dictation_once_it_is_written() {
     let (service, script) = serve(|fake| async move {
-        let mut session = fake.accept().await;
-        session.greet().await;
-        writes(&mut session, "Mach").await;
-        session.recording().await;
-        session.send(transcript("Mach weiter.")).await;
-        session.rest().await;
+        for _ in 0..2 {
+            let mut session = fake.accept().await;
+            session.greet().await;
+            writes(&mut session, "Mach").await;
+            session.recording().await;
+            session.send(transcript("Mach weiter.")).await;
+            session.rest().await;
+        }
     });
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
         let mut cli = Cli::default();
         let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
         let _directory = speech(window, &service, Some(key()), VoiceSettings::default());
-        tap(window, "alt-shift-s");
-        until(window, "the first words", |window| {
-            (draft(window, &panel) == "Mach").then_some(())
-        });
-        let button = window.debug_bounds("agent-send").unwrap();
-        window.simulate_click(button.center(), Default::default());
-        until(window, "the message", |window| {
-            cli.run(window, &mut receiver, &terminal);
-            (!cli.sent.is_empty()).then_some(())
-        });
-        assert_eq!(cli.sent, ["Mach weiter."]);
-        assert_eq!(draft(window, &panel), "");
+        for is_enter in [true, false] {
+            tap(window, "alt-shift-s");
+            until(window, "the first words", |window| {
+                (draft(window, &panel) == "Mach").then_some(())
+            });
+            match is_enter {
+                true => down(window, "enter", false),
+                false => {
+                    let button = window.debug_bounds("agent-send").unwrap();
+                    window.simulate_click(button.center(), Default::default());
+                }
+            }
+            until(window, "the message", |window| {
+                cli.run(window, &mut receiver, &terminal);
+                (!cli.sent.is_empty()).then_some(())
+            });
+            if is_enter {
+                down(window, "enter", true);
+                up(window, "enter");
+                pass(window, 1000);
+                cli.run(window, &mut receiver, &terminal);
+            }
+            assert_eq!(std::mem::take(&mut cli.sent), ["Mach weiter."]);
+            assert_eq!(draft(window, &panel), "");
+        }
     });
     script.join().unwrap();
 }
@@ -519,13 +535,11 @@ fn a_scratchpad_takes_the_words_like_typed_ones() {
     script.join().unwrap();
 }
 
-/// Enter ends the recording and is no order to send. Whoever types on goes on
-/// behind the words, and their final text still takes their place unless they
-/// have been changed.
+/// Whoever types on goes on behind the words, and their final text still takes
+/// their place unless they have been changed.
 #[test]
-fn enter_and_typing_end_a_dictation_into_a_chat() {
+fn typing_ends_a_dictation_into_a_chat() {
     let ends = [
-        ("enter", "Mach weiter."),
         ("!", "Mach weiter.!?"),
         ("shift-enter", "Mach weiter.\n"),
         ("secondary-v", "Mach weiter. x"),
@@ -994,14 +1008,11 @@ fn a_message_waits_for_its_words() {
         release.send(()).unwrap();
         has_words(window, &panel, "hello!");
 
-        // The Enter that ends the recording repeats while it is down.
+        // Every way to send waits.
         tap(window, "alt-shift-s");
         has_words(window, &panel, "hello! Mach");
-        down(window, "enter", false);
+        tap(window, "alt-shift-s");
         is_at(window, &view, Phase::Writes);
-        pass(window, 600);
-        down(window, "enter", true);
-        up(window, "enter");
         let sends = |window: &mut VisualTestContext| {
             let chat = window.update(|_, cx| panel.read(cx).composer_for().cloned());
             update(window, &view, |w, _, _| {
@@ -1009,7 +1020,6 @@ fn a_message_waits_for_its_words() {
             })
         };
         assert_eq!(sends(window).map(|(_, it)| it), Some(Dictated::Writes));
-        // Every way to send waits.
         window.simulate_keystrokes("secondary-enter");
         assert_eq!(sends(window).map(|(_, it)| it), Some(Dictated::Sends));
         cli.run(window, &mut receiver, &terminal);

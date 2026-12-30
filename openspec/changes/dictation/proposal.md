@@ -10,7 +10,7 @@ The microphone, the speech service, the key and the state of a recording can als
 
 - **A command for dictation**: `voice.dictate`, by default `Alt+Shift+S` on Linux and Windows and `⇧⌘S` on macOS. Held, it records until it is released. Tapped, it records until the next tap. The composer of a chat gets a microphone button.
 - **Text where the keyboard is**: a chat, a scratchpad, any other text field or a terminal. The words appear there while the user speaks and are final a moment after the end.
-- **Nothing is sent by itself**: dictation inserts text. A message goes out and a command runs only when the user presses Enter afterwards.
+- **Nothing is sent by itself**: dictation inserts text. A message goes out and a command runs only when the user sends it. In a chat, one Enter ends the recording and sends.
 - **OpenAI as the first speech service**, with the user's own key. Without a key nothing is recorded and nothing leaves the computer. The key lives in the credential store of the operating system.
 - **Names as hints**: screens, hosts and agent sessions of the window help the recognition. A setting turns this off.
 - **A page Voice in the settings**: key, languages, microphone, hints.

@@ -18,9 +18,10 @@ words, in a terminal too, where it shows once they are there. The words go to
 the field or terminal that had the keyboard when you began, also if you go on
 to something else.
 
-Nothing is sent and no command runs by itself. Enter ends the recording and no
-more. In a chat, the send button works at once and waits for the last words.
-Escape throws the recording away, and one undo removes the whole text.
+Nothing is sent and no command runs by itself. In a chat, Enter and the send
+button work at once and wait for the last words. End with the key of dictation
+to read the text first. In a terminal, Enter only ends the recording. Escape
+throws it away, and one undo removes the whole text.
 
 In a terminal you can press Enter before the words are there. If something is
 missing in the line by then, such as a file that is still being copied, Splitty

@@ -1210,7 +1210,12 @@ impl Workspace {
         cx.notify();
         let is_taken = match &mut dictating.target {
             _ if is_escape && is_open => true,
-            _ if is_enter && is_open => true,
+            // It is the key to send in a chat, so one press is enough.
+            Target::Field(field) if is_enter && is_open => {
+                dictating.sends = field.chat.is_some();
+                true
+            }
+            Target::Terminal(..) if is_enter && is_open => true,
             Target::Terminal(terminal, _) => {
                 let is_input = matches!(command, None | Some(KeyCommand::Paste));
                 let held = key.modifiers;

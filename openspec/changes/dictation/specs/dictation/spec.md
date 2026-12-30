@@ -116,12 +116,20 @@ While the user speaks, the window SHALL show the words recognized so far, marked
 - **WHEN** a composer shows words, the service fails, and the user presses Enter
 - **THEN** no message contains these words
 
-### Requirement: Dictation Sends Nothing
-Dictation SHALL only insert text. It SHALL NOT send a message, press Enter or run a command, whatever was said. Enter during a recording SHALL end the recording and do nothing else, however long the key is down. Another Enter after that SHALL act once the text is final in a chat and a terminal, and SHALL do nothing until then in any other field of one line. The send button of a composer and every other way to send SHALL end the recording and send the message once the text is final. If the message changes in any way until then, also by an unfinished input or a picture that is taken out, it SHALL stay in the composer and the window SHALL say so.
+### Requirement: Dictation Sends Nothing By Itself
+Dictation SHALL only insert text. It SHALL NOT send a message, press Enter or run a command, whatever was said. In a chat, Enter, the send button and every other way to send SHALL end the recording and send the message once the text is final, once per press, however long the key is down. In a terminal and in any other field, Enter during a recording SHALL end the recording and do nothing else. An Enter after the end SHALL act once the text is final in a chat and a terminal, and SHALL do nothing until then in any other field of one line. If the message changes in any way until then, also by an unfinished input or a picture that is taken out, it SHALL stay in the composer and the window SHALL say so.
 
 #### Scenario: Enter while speaking into a chat
 - **WHEN** the user presses Enter during a dictation into a composer
-- **THEN** the recording ends, the final text stays in the draft, and no message goes out, also while the key repeats
+- **THEN** the recording ends, and one message goes out with the final text, also while the key repeats
+
+#### Scenario: Reading before sending
+- **WHEN** the user ends a dictation into a composer with the key of dictation
+- **THEN** the final text stays in the draft until they send it
+
+#### Scenario: Enter while speaking into a terminal
+- **WHEN** the user presses Enter during a dictation into a terminal
+- **THEN** the recording ends, the text is at the prompt, and nothing has run, also while the key repeats
 
 #### Scenario: Another message in the meantime
 - **WHEN** the user clicks the send button, deletes the words and writes something else before the text is final

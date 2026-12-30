@@ -36,13 +36,14 @@ Each point names what holds now, the alternative, and where it is recorded.
 - **[Outgoing agent messages](specs/agent-session-view/spec.md) OAM-1 and OAM-2** (2026-12-30, provisional, tbd). See `show-outgoing-agent-messages/design.md`.
   - **OAM-1** Show requests without a result as unconfirmed. Requiring a receipt would hide Antigravity requests and calls in progress.
   - **OAM-2** Keep inspection in the sending chat. Open history only for an identified subagent of the same conversation. A jump to a different pane would need a way to resolve multiple terminals and stale addresses.
-- **[Dictation](changes/dictation/design.md) DIC-1 to DIC-6** (2026-12-30, provisional, tbd)
+- **[Dictation](changes/dictation/design.md) DIC-1 to DIC-7** (2026-12-30, provisional, tbd)
   - **DIC-1** Default keys `Alt+Shift+S` and `⇧⌘S`, with `Alt+S` and `⌥⌘S` kept free for an assistant that acts on what is said. Alternative: the shorter keys for dictation.
   - **DIC-2** Voice settings live in `voice.json` beside `keybindings.json`, on the computer with the microphone. Alternative: the settings of the terminal service, which on Windows live in WSL.
   - **DIC-3** Names of screens, hosts and sessions go to the speech service as hints by default. Alternative: off, with more wrong names.
   - **DIC-4** Losing the focus ends a recording, and so do five minutes. Alternative: a tapped recording goes on in the background.
   - **DIC-5** Linux records through the PulseAudio protocol only. Alternative: ALSA as well, with a new system library.
   - **DIC-6** Without a credential store the key lasts until the application ends. Alternative: an owner-only file.
+  - **DIC-7** One Enter ends a dictation into a chat and sends it, and in a terminal it only ends the recording. Alternative: a second Enter sends in a chat as well.
 
 - **mac-option-as-alt MOA-1** (2026-12-29, provisional, tbd). Keep the mode in `keybindings.json`, omit automatic mode on save and reset only shortcuts with Reset All. A separate file would need independent synchronization. See `mac-option-as-alt/design.md`.
 
