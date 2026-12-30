@@ -154,6 +154,16 @@ subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
 message parsing.
 
+The desktop recognizes outgoing messages in recent tool activity. The host
+already pairs Claude calls and results by session, turn and call ID. The
+Codex reader retains the destination and prompt of a message to one other
+thread as a tool call. Older hosts may omit it. The desktop also recognizes
+literal agentctl commands in the four providers’ shell tools. It checks the
+recorded result before reporting submission. Antigravity exposes only the
+request. The panel keys disclosure by call and uses the existing subagent
+reader for exact native IDs under the same root. These records never enter
+the draft or its delivery checks.
+
 An `earlier` frame offers a separate, read-only `Earlier` request for text
 before a given message in that conversation. The host checks the displayed
 address, permits one such read per panel and answers with at most 50 records

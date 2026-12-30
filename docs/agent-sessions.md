@@ -248,6 +248,20 @@ there if Claude does not name it.
 A message of another session names that session. One of a subagent names its
 task, and **Open** beside it shows the history of that subagent.
 
+In the sending chat, **Message to** marks an outgoing message among the
+recent steps. Click the row to read or copy the recorded text. **Tool details**
+shows the original evidence. **Sent** means the call succeeded. **Queued**
+means the message is waiting. **Delivered** requires a delivery receipt.
+**Unconfirmed** means Splitty saw the request but cannot verify the send.
+A failed or interrupted call can still have sent a message before it stopped.
+
+This works for direct, literal `agentctl send` and `agentctl ask` commands
+in Claude Code, Codex, OpenCode and Antigravity, and for native Claude Code
+and Codex messages to other agents. Antigravity records only the request.
+Splitty leaves scripts in the ordinary tool list and never opens a file to
+recover a message. **Open** is available for a native recipient that matches
+a readable subagent of this conversation. **Back** returns to the sender.
+
 ## Usage limits
 
 After the tokens in the context stands how much of the subscription's usage

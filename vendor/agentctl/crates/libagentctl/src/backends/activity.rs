@@ -96,6 +96,21 @@ pub(super) fn codex(item: &Value, turn: &Value, session: &Session) -> Vec<Activi
         "commandExecution" => (ActivityKind::ToolCall, "Command", Some(serde_json::json!({
             "command": item["command"], "output": item["aggregatedOutput"], "exit_code": item["exitCode"]
         }).to_string())),
+        // A message to an existing agent belongs to the sender's history.
+        // agentsStates can contain other threads' answers. Keep it out.
+        "collabAgentToolCall" if item["senderThreadId"] == session.id
+            && matches!(item["tool"].as_str(), Some("sendMessage" | "sendInput" | "followupTask")) =>
+        {
+            let Some([Value::String(to)]) = item["receiverThreadIds"].as_array().map(Vec::as_slice) else {
+                return vec![];
+            };
+            if to.is_empty() || to == &session.id {
+                return vec![];
+            }
+            (ActivityKind::ToolCall, "Agent message", Some(serde_json::json!({
+                "tool": item["tool"], "to": to, "message": item["prompt"].as_str()
+            }).to_string()))
+        }
         "mcpToolCall" => (ActivityKind::ToolCall, item["tool"].as_str().unwrap_or("MCP tool"), Some(serde_json::json!({
             "server": item["server"], "arguments": item["arguments"], "result": item["result"], "error": item["error"]
         }).to_string())),
@@ -240,5 +255,48 @@ mod tests {
                 .detail
                 .is_none()
         );
+    }
+
+    #[cfg(feature = "codex")]
+    #[test]
+    fn codex_messages_only_expose_the_senders_call() {
+        use serde_json::json;
+        let session = session("codex");
+        let turn = json!({"id":"turn"});
+        let mut item = json!({
+            "id":"call", "type":"collabAgentToolCall", "status":"completed",
+            "senderThreadId":"test", "receiverThreadIds":["child"], "prompt":"Check this",
+            "agentsStates":{"child":{"message":"PRIVATE"}}, "reasoningEffort":"PRIVATE"
+        });
+        for tool in ["sendInput", "followupTask", "sendMessage"] {
+            item["tool"] = json!(tool);
+            let rows = codex(&item, &turn, &session);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "Agent message");
+            assert_eq!(rows[0].status, ActivityStatus::Completed);
+            assert_eq!(rows[0].call_id.as_deref(), Some("call"));
+            let detail: Value = serde_json::from_str(rows[0].detail.as_ref().unwrap()).unwrap();
+            assert_eq!(
+                detail,
+                json!({"tool":tool,"to":"child","message":"Check this"})
+            );
+        }
+        item["status"] = json!("failed");
+        assert_eq!(
+            codex(&item, &turn, &session)[0].status,
+            ActivityStatus::Failed
+        );
+        for (field, value) in [
+            ("tool", json!("spawnAgent")),
+            ("tool", json!("wait")),
+            ("senderThreadId", json!("another")),
+            ("receiverThreadIds", json!([])),
+            ("receiverThreadIds", json!(["test"])),
+            ("receiverThreadIds", json!(["child", "other"])),
+        ] {
+            let mut other = item.clone();
+            other[field] = value;
+            assert!(codex(&other, &turn, &session).is_empty());
+        }
     }
 }

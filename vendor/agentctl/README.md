@@ -35,6 +35,9 @@ refreshing:
   (`thread/items/list`, `thread/turns/list`, up to 600 items) and falls back to
   `thread/read`. Overlapping pages keep the newest copy per turn and item.
   Reading a long thread as a whole exceeds the request limit.
+- Preserve Codex collaboration messages from the selected thread to a single
+  other thread as bounded `Agent message` activities. Keep only the operation,
+  recipient and prompt in the detail. Omit agent states and reasoning.
 - The Codex listener keeps up to 256 notifications and 256 KiB of early
   answer text while joining a loaded thread. It checks the thread identity
   before passing on any of them and never replies to a service request.

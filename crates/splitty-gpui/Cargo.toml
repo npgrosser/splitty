@@ -27,6 +27,7 @@ splitty-client-core = { path = "../splitty-client-core" }
 hayro = "0.10"
 base64 = "0.22"
 regex = "1"
+shell-words = "1"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "assets", "component", "syntect"] }
 gpui-platform-capture = { package = "gpui_platform", version = "=0.3.0", features = ["test-support"], optional = true }
 tokio.workspace = true

@@ -8461,6 +8461,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shell-words",
  "splitty-client-core",
  "syntect",
  "tempfile",

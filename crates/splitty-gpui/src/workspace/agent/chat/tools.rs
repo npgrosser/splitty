@@ -116,6 +116,9 @@ fn summary(tool: &Activity, input: Option<&Activity>) -> String {
 
 impl Panel {
     pub(super) fn tool_summary(&self, tool: &Activity) -> String {
+        if let Some(message) = self.dispatches.get(&tool.id) {
+            return format!("Message to {}", message.to);
+        }
         summary(tool, self.frame.tool_inputs.get(&tool.id))
     }
 
@@ -126,9 +129,14 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Div {
         let input = self.frame.tool_inputs.get(&tool.id);
-        let id = tool.id.clone();
+        let call = input.unwrap_or(tool);
+        let id = call.id.clone();
         let open = single || self.inspected.contains(&id);
-        let title = self.tool_summary(tool);
+        let title = if self.dispatches.contains_key(&tool.id) {
+            format!("Tool details · {}", call.name)
+        } else {
+            self.tool_summary(tool)
+        };
         let mut step = column().gap_1().child(
             row()
                 .gap_2()
@@ -147,6 +155,7 @@ impl Panel {
                             "Inspect tool",
                         )
                         .xsmall()
+                        .debug_selector(|| format!("agent-inspect-{id}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.inspected.remove(&id) {
                                 this.inspected.insert(id.clone());
@@ -181,50 +190,46 @@ impl Panel {
             );
         }
         for (label, text) in fields {
-            let key = format!("{}-{label}", tool.id);
-            let full = SharedString::from(text);
-            let copy = full.clone();
-            step = step.child(
-                column()
-                    .bg(cx.theme().muted.opacity(0.42))
-                    .rounded_lg()
-                    .p_2()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(caption(cx).child(label))
-                            .child(
-                                icon_button(
-                                    format!("copy-tool-{key}"),
-                                    IconName::Copy,
-                                    "Copy detail",
-                                )
-                                .xsmall()
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy.to_string(),
-                                    ))
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("detail-{key}")))
-                            .max_h(chrome_rems(240.))
-                            .overflow_y_scroll()
-                            .text_sm()
-                            .child(text::selectable(
-                                &key,
-                                full.clone(),
-                                "Copy detail",
-                                text::plain(full),
-                                None,
-                            )),
-                    ),
-            );
+            let key = format!("{}-{label}", call.id);
+            step = step.child(detail(key, label, text, cx));
         }
         step
     }
+}
+
+pub(super) fn detail(key: String, label: &'static str, text: String, cx: &App) -> Div {
+    let full = SharedString::from(text);
+    let copy = full.clone();
+    column()
+        .bg(cx.theme().muted.opacity(0.42))
+        .rounded_lg()
+        .p_2()
+        .child(
+            row()
+                .justify_between()
+                .child(caption(cx).child(label))
+                .child(
+                    icon_button(format!("copy-tool-{key}"), IconName::Copy, "Copy detail")
+                        .xsmall()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("detail-{key}")))
+                .max_h(chrome_rems(240.))
+                .overflow_y_scroll()
+                .text_sm()
+                .child(text::selectable(
+                    &key,
+                    full.clone(),
+                    "Copy detail",
+                    text::plain(full),
+                    None,
+                )),
+        )
 }
 
 #[cfg(test)]

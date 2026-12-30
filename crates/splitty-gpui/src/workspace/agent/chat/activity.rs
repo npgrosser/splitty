@@ -447,7 +447,7 @@ fn turn(frame: &Frame, s: &Session, active: bool) -> Turn {
 }
 
 /// A name for a small label, cut at the end of a word where there is one.
-fn shortened(text: &str, max: usize) -> String {
+pub(super) fn shortened(text: &str, max: usize) -> String {
     let start = excerpt(text, max);
     if start.len() == text.len() {
         return text.to_owned();
@@ -481,16 +481,25 @@ impl Panel {
         Some(address.clone())
     }
 
-    /// The subagent of this conversation with this ID. Others can have one
-    /// with the same.
-    pub(super) fn sender(&self, id: &str) -> Option<&Session> {
+    /// Match native IDs only within this conversation. Claude addresses a
+    /// child by its local ID, Codex by its thread ID.
+    pub(super) fn subagent_by_id(&self, id: &str) -> Option<&Session> {
         let sessions = &self.frame.sessions;
-        let root = worker::root_of(sessions, self.frame.address()?);
-        let mut agents = sessions.iter().filter(|s| worker::is_subagent(s));
-        agents.find(|s| {
-            let own = s.id.rsplit_once("/subagent/").map(|(_, own)| own);
-            own == Some(id) && worker::root_of(sessions, &s.address) == root
-        })
+        let current = self.frame.address()?;
+        let root = worker::root_of(sessions, current);
+        let mut matches = sessions.iter().filter(|s| {
+            let own = match s.address.backend() {
+                "claude" => s.id.rsplit_once("/subagent/").map(|(_, own)| own),
+                "codex" => Some(s.id.as_str()),
+                _ => None,
+            };
+            own == Some(id)
+                && s.address.backend() == current.backend()
+                && worker::is_subagent(s)
+                && worker::root_of(sessions, &s.address) == root
+        });
+        let agent = matches.next()?;
+        matches.next().is_none().then_some(agent)
     }
 
     /// Show the history of a subagent in place of the conversation.

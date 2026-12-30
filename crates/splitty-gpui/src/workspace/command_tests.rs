@@ -6214,10 +6214,117 @@ fn the_bar_of_an_agent_fits_into_its_pane() {
 }
 
 #[test]
+fn outgoing_messages_keep_their_place_and_disclosure_when_the_result_arrives() {
+    use super::chrome::view_tests::click;
+    use agentctl_protocol::{Activity, ActivityKind, ActivityStatus};
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let draw = |window: &mut VisualTestContext| {
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        frame.entries.truncate(1);
+                        let address = frame.address().unwrap().clone();
+                        let call = |id: &str, name: &str| {
+                            Activity::new(
+                                id,
+                                address.clone(),
+                                ActivityKind::ToolCall,
+                                ActivityStatus::Started,
+                                name,
+                            )
+                        };
+                        let mut send = call("first-send", "SendMessage")
+                            .with_detail(r#"{"to":"reviewer","message":"Review this"}"#);
+                        send.call_id = Some("native".into());
+                        frame.tools = vec![
+                            call("before", "Read"),
+                            send,
+                            call("after", "Edit"),
+                            call("second-send", "Bash").with_detail(
+                                r#"{"command":"agentctl send codex:two --file notes"}"#,
+                            ),
+                        ];
+                    },
+                    window,
+                    cx,
+                )
+            });
+            window.draw(cx).clear(cx);
+        });
+        draw(window);
+        let mut y = |selector| window.debug_bounds(selector).expect(selector).center().y;
+        assert!(y("agent-tools-before") < y("agent-outgoing-first-send"));
+        assert!(y("agent-outgoing-first-send") < y("agent-tools-after"));
+        assert!(y("agent-tools-after") < y("agent-outgoing-second-send"));
+        assert!(window
+            .debug_bounds("agent-body-outgoing-first-send")
+            .is_none());
+        assert!(window.debug_bounds("agent-outgoing-Sent").is_none());
+        click(window, "agent-outgoing-first-send");
+        draw(window);
+        assert!(window
+            .debug_bounds("agent-body-outgoing-first-send")
+            .is_some());
+        assert!(window.debug_bounds("agent-inspect-second-send").is_none());
+        click(window, "agent-inspect-first-send");
+        draw(window);
+        assert!(window.debug_bounds("agent-body-first-send-Input").is_some());
+        assert!(window
+            .debug_bounds("agent-body-first-send-Output")
+            .is_none());
+
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        let input = frame.tools[1].clone();
+                        let mut result = input.clone().with_detail(r#"{"success":true}"#);
+                        result.id = "answer".into();
+                        result.kind = ActivityKind::ToolResult;
+                        result.status = ActivityStatus::Completed;
+                        frame.tool_inputs.insert(result.id.clone(), input);
+                        frame.tools[1] = result;
+                    },
+                    window,
+                    cx,
+                )
+            });
+            window.draw(cx).clear(cx);
+        });
+        draw(window);
+        assert!(window.debug_bounds("agent-outgoing-Sent").is_some());
+        assert!(window
+            .debug_bounds("agent-body-outgoing-first-send")
+            .is_some());
+        assert!(window.debug_bounds("agent-body-first-send-Input").is_some());
+        assert!(window
+            .debug_bounds("agent-body-first-send-Output")
+            .is_some());
+        click(window, "agent-outgoing-first-send");
+        draw(window);
+        assert!(window
+            .debug_bounds("agent-body-outgoing-first-send")
+            .is_none());
+        assert!(window
+            .debug_bounds("agent-body-first-send-Output")
+            .is_none());
+        assert!(!std::iter::from_fn(|| receiver.try_recv().ok())
+            .any(|command| matches!(command.kind(), Command::Input { .. })));
+    });
+}
+
+#[test]
 fn a_subagent_opens_in_the_chat_and_takes_no_message() {
     use super::agent::TestRequest;
     use super::chrome::view_tests::click;
-    use agentctl_protocol::Address;
+    use agentctl_protocol::{Activity, ActivityKind, ActivityStatus, Address};
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
         let mut cli = Cli::default();
@@ -6244,7 +6351,12 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         assert!(window.debug_bounds("agent-keeps-running").is_some());
         // A message of this subagent leads to it, one of another session nowhere.
         assert!(window.debug_bounds("agent-sender").is_none());
-        for (id, has_link) in [("gone", false), ("b1", false), ("a1", true)] {
+        for (id, readable, has_link) in [
+            ("gone", true, false),
+            ("b1", true, false),
+            ("a1", false, false),
+            ("a1", true, true),
+        ] {
             window.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     let change = |frame: &mut Frame| {
@@ -6256,6 +6368,15 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
                         other.parent = Some(address("other"));
                         frame.sessions.truncate(2);
                         frame.sessions.push(other);
+                        frame.sessions[1].can_read = readable;
+                        frame.tools = vec![Activity::new(
+                            "outgoing",
+                            main.clone(),
+                            ActivityKind::ToolCall,
+                            ActivityStatus::Started,
+                            "SendMessage",
+                        )
+                        .with_detail(serde_json::json!({"to":id, "message":"Check"}).to_string())];
                         let message =
                             format!("<agent-message from=\"{id}\">\nDone\n</agent-message>");
                         frame
@@ -6270,11 +6391,25 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
+                window.debug_bounds("agent-recipient").is_some(),
+                has_link,
+                "{id}"
+            );
+            assert_eq!(
                 window.debug_bounds("agent-sender").is_some(),
                 has_link,
                 "{id}"
             );
         }
+        click(window, "agent-recipient");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+        show(window, &main);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(|frame| frame.tools.clear(), window, cx)
+            });
+            window.draw(cx).clear(cx);
+        });
         click(window, "agent-sender");
         assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
         show(window, &main);

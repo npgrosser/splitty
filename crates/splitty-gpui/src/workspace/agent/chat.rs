@@ -2,6 +2,7 @@
 //! through the terminal.
 pub(super) mod activity;
 mod completion;
+pub(super) mod dispatch;
 mod files;
 pub(super) mod limits;
 mod reading;
@@ -300,7 +301,7 @@ impl Panel {
             Some(Phase::Commentary | Phase::Partial | Phase::Summary)
         );
         let sender = match record {
-            Record::FromAgent(id, _) => self.sender(id),
+            Record::FromAgent(id, _) => self.subagent_by_id(id),
             _ => None,
         };
         let role = if mine {
@@ -794,7 +795,32 @@ impl Panel {
     }
 
     /// The steps between two messages, with the pictures the agent looked at.
-    fn tools(&self, tools: &[&Activity], viewed: &[&Entry], cx: &mut Context<Self>) -> Div {
+    fn tools(&self, tools: &[&Activity], mut viewed: &[&Entry], cx: &mut Context<Self>) -> Div {
+        let mut section = column();
+        let mut start = 0;
+        for (i, tool) in tools.iter().enumerate() {
+            if let Some(message) = self.dispatches.get(&tool.id) {
+                if start < i {
+                    section = section.child(self.tool_group(
+                        &tools[start..i],
+                        std::mem::take(&mut viewed),
+                        cx,
+                    ));
+                }
+                section = section.child(self.dispatch(tool, message, cx));
+                start = i + 1;
+            }
+        }
+        if start == 0 {
+            return self.tool_group(tools, viewed, cx);
+        }
+        if start < tools.len() || !viewed.is_empty() {
+            section = section.child(self.tool_group(&tools[start..], viewed, cx));
+        }
+        section
+    }
+
+    fn tool_group(&self, tools: &[&Activity], viewed: &[&Entry], cx: &mut Context<Self>) -> Div {
         let images = viewed
             .iter()
             .flat_map(|e| self.recorded_images(e))
@@ -863,6 +889,7 @@ impl Panel {
                             IconName::ChevronRight
                         }))
                         .label(label)
+                        .debug_selector(|| format!("agent-tools-{id}"))
                         .accessibility_label("Toggle tool activity")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.open_tools.remove(&toggle) {

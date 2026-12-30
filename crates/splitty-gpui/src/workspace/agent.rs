@@ -775,6 +775,8 @@ pub(super) struct Panel {
     // Use the entry identity rather than an index into a rolling history page.
     anchor: Option<String>,
     flash: Option<Task<()>>,
+    /// Messages in this page's tool records, parsed once across redraws.
+    dispatches: HashMap<String, chat::dispatch::Message>,
     open_tools: HashSet<String>,
     inspected: HashSet<String>,
     copied: Option<String>,
@@ -939,6 +941,7 @@ impl Panel {
             scroll: ScrollHandle::new(),
             anchor: None,
             flash: None,
+            dispatches: HashMap::new(),
             open_tools: HashSet::new(),
             inspected: HashSet::new(),
             copied: None,
@@ -1037,6 +1040,7 @@ impl Panel {
         } else {
             // A legacy adapter cannot acknowledge a specific wake.
             self.frame = Arc::default();
+            self.dispatches.clear();
         }
     }
 
@@ -1121,13 +1125,18 @@ impl Panel {
         self.sync_images(&next);
         self.record_writing(&next);
         self.reconcile_anchor(&next);
+        let steps_changed =
+            self.frame.tools != next.tools || self.frame.tool_inputs != next.tool_inputs;
+        if steps_changed || self.frame.address() != next.address() {
+            self.dispatches = chat::dispatch::messages(&next);
+        }
         if next.selected().is_some()
             && !self.searching
             && !self.prompts
             && reads_end
             && (text_changed
                 || self.frame.entries != next.entries
-                || self.frame.tools != next.tools
+                || steps_changed
                 || self.frame.thumbnails.len() != next.thumbnails.len())
         {
             self.scroll.scroll_to_bottom();
