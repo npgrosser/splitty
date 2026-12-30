@@ -1,7 +1,7 @@
 //! The document in WebView2.
 //!
 //! What keeps the document to itself, besides its headers:
-//! - every request goes to [`Served::answer`], which knows only the document;
+//! - every request goes to [`Served::answer`], which knows the document and, for the built-in player, its recording;
 //! - every navigation, window, download, dialog, permission and other program
 //!   the document asks for is refused by an event handler;
 //! - WebRTC, which no event reports, is taken out of the document, and the
@@ -52,6 +52,7 @@ pub(super) struct Served {
     /// resolve (RFC 6761), and random, so documents share no origin.
     pub(super) address: String,
     document: RefCell<Arc<str>>,
+    player: Option<media::Player>,
     environment: ICoreWebView2Environment10,
     pub(super) reports: Reports,
     has_loaded: Cell<bool>,
@@ -61,12 +62,14 @@ pub(super) struct Served {
 impl Served {
     pub(super) fn new(
         document: Arc<str>,
+        player: Option<media::Player>,
         environment: ICoreWebView2Environment10,
         reports: Reports,
     ) -> Self {
         Self {
             address: format!("https://{}.invalid/", uuid::Uuid::new_v4().simple()),
             document: RefCell::new(document),
+            player,
             environment,
             reports,
             has_loaded: Cell::new(false),
@@ -86,6 +89,9 @@ impl Served {
 
     /// Takes over another version, and returns whether it is one.
     pub(super) fn replace(&self, document: &Arc<str>) -> bool {
+        if self.player.is_some() {
+            return false;
+        }
         let is_new = *self.document.borrow() != *document;
         self.document.replace(document.clone());
         is_new
@@ -94,14 +100,23 @@ impl Served {
     /// The answer to a request: the document for its own address, and an empty
     /// refusal for any other.
     fn answer(&self, address: &str) -> WinResult<ICoreWebView2WebResourceResponse> {
-        let own = is_own_address(address, &self.address);
+        let own = if self.player.is_some() {
+            address == self.address
+        } else {
+            is_own_address(address, &self.address)
+        };
         let (status, reason) = if own { (200, "OK") } else { (403, "Forbidden") };
         let mut content: Option<IStream> = None;
         let mut lines = String::new();
         if own {
             // SAFETY: the stream copies the text.
             content = unsafe { SHCreateMemStream(Some(self.document.borrow().as_bytes())) };
-            for (name, value) in headers() {
+            let fields = if self.player.is_some() {
+                super::super::policy::player_headers()
+            } else {
+                headers()
+            };
+            for (name, value) in fields {
                 lines.push_str(name);
                 lines.push_str(": ");
                 lines.push_str(value);
@@ -205,6 +220,47 @@ impl Shown {
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let address = text(|value| args.Request()?.Uri(value)).unwrap_or_default();
+                    if let Some(player) = known
+                        .player
+                        .as_ref()
+                        .filter(|player| player.matches(&address, &known.address))
+                    {
+                        let request = args.Request()?;
+                        if text(|v| request.Method(v)).is_ok_and(|method| method == "GET") {
+                            let range = text(|out| {
+                                request
+                                    .Headers()?
+                                    .GetHeader(::windows::core::w!("Range"), out)
+                            })
+                            .unwrap_or_else(|_| "bytes=0-".into());
+                            let deferral = args.GetDeferral()?;
+                            let args = args.clone();
+                            let environment = known.environment.clone();
+                            // The callback returns on this same UI thread, including on failure.
+                            player.serve(&range, move |reply| {
+                                let mut lines = String::new();
+                                for (name, value) in reply.fields {
+                                    lines.push_str(&format!("{name}: {value}\r\n"));
+                                }
+                                let reason = match reply.status {
+                                    206 => "Partial Content",
+                                    416 => "Range Not Satisfiable",
+                                    _ => "Service Unavailable",
+                                };
+                                let stream = SHCreateMemStream(Some(reply.body));
+                                if let Ok(response) = environment.CreateWebResourceResponse(
+                                    stream.as_ref(),
+                                    reply.status.into(),
+                                    &HSTRING::from(reason),
+                                    &HSTRING::from(lines.trim_end()),
+                                ) {
+                                    let _ = args.SetResponse(&response);
+                                }
+                                let _ = deferral.Complete();
+                            });
+                            return Ok(());
+                        }
+                    }
                     args.SetResponse(&known.answer(&address)?)
                 })),
                 &mut token,

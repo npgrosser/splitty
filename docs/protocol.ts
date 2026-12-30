@@ -2806,8 +2806,8 @@ export type ViewerClientMessage = {
   type: "viewer.read";
   /** viewer-folders-v1, only on a pane naming one directory. List this
    * absolute directory or preview one plain child as a regular file up to
-   * 8 MiB. Repeat on each chunk. Incompatible with media, picture > 0
-   * and htmlAssets. Navigation never changes the pane record. */
+   * 8 MiB without rangeBytes. Repeat on each chunk. No picture > 0
+   * or htmlAssets. Media requires rangeBytes. Navigation is local. */
   browse?: { directory: string; name?: string };
   /** viewer-html-assets-v1. Repeat on each chunk of a separate read.
    * Check the single HTML file record and its ordinary file version without
@@ -2817,7 +2817,14 @@ export type ViewerClientMessage = {
    * JS/MJS, CSS and fonts. The result is a JSON object mapping allowed sources
    * to standard base64 bytes. Version a- followed by the hex SHA-256 of that JSON. */
   htmlAssets?: { document: string; documentVersion: string; root: string; sources: string[] };
-  /** Opt in on each chunk for audio/video files up to 96 MiB. Older services retain the 8 MiB limit. */
+  /** viewer-ranges-v1. One single-path regular file or named folder child.
+   * 0 for metadata only at offset zero, otherwise 1 through 1 MiB, returning
+   * up to the end of the file. The reply size and eof describe the full file.
+   * Pin version across seeks, even at offset zero. No HTML supplement.
+   * Playback with media up to 2^53 - 1 bytes, downloads up to 512 MiB. */
+  rangeBytes?: number;
+  /** Opt in on each chunk for audio/video. Without rangeBytes the limit
+   * is 96 MiB on media-aware services, 8 MiB on earlier ones. */
   media?: boolean;
   /** At most 128 bytes; echoed in the answer. */
   requestId: string;

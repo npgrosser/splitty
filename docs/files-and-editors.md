@@ -53,8 +53,14 @@ sends directory arguments to the configured external editor.
   the workspace starts at the original folder.
 - **Save a copy…** saves the displayed file to a new path on this computer,
   including when viewing a file over SSH or from WSL. Choose a new name if
-  the destination exists. Previews and copies use the ordinary 8 MiB file limit.
-  Use `splitty download` in the terminal for larger transfers.
+  the destination exists. Document previews and copies are limited to 8 MiB.
+- With a current host, select an audio or video file and press **Play**
+  when ready. Browsing and refreshing check the recording's size and
+  version without transferring its contents. Switching tabs stops playback.
+- **Download…** saves a recording or a larger folder entry up to 512 MiB.
+  Choose a new local file to start. Click the progress indicator to cancel.
+  A partial file is discarded if the transfer fails or the source changes.
+  On older hosts, use `splitty download` in the terminal.
 
 ## View files in Splitty: `splitty open`
 
@@ -81,7 +87,7 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 
 **PDF.** Use the page arrows beside the path. The preview renders the page as an image. Forms, scripts and text search are unavailable.
 
-**Recordings.** Windows and macOS use their embedded web engine. The file loads completely from its host before playback. Use the player's controls to play, pause and seek. Changing tabs stops playback. MP4, M4V, MOV, WebM, OGV, MP3, M4A, AAC, WAV, FLAC, Ogg and Opus are recognized. Codec support depends on the system. An updated host accepts recordings up to 96 MiB. Older hosts retain the 8 MiB limit. Linux shows a notice because the desktop has no embedded web engine there.
+**Recordings.** Windows and macOS use their embedded web engine. In both the explorer and a file tab, playback starts only when you choose **Play**. The player fetches sections as it buffers or seeks. Changing tabs stops playback. MP4, M4V, MOV, WebM, OGV, MP3, M4A, AAC, WAV, FLAC, Ogg and Opus are recognized. Codec support depends on the system. With an older host, use **Open in tab**. Those hosts limit recordings to 96 MiB or 8 MiB and can send an initial chunk when opening the tab. Linux shows a notice because the desktop has no embedded web engine there.
 
 To read beside the terminal, drag the tab to one of its sides or use `--split`. Further files from this terminal then open there as tabs too. A file does not cover what you are doing: while you type, and while another terminal or a document that waits for your review is in front, it waits behind, and its tab has a dot. Closing a file brings its terminal back to the front.
 

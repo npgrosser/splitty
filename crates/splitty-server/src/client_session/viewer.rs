@@ -91,6 +91,7 @@ impl Code {
 #[derive(Debug)]
 struct Position {
     media: bool,
+    range_bytes: Option<u64>,
     offset: u64,
     /// The version of the first chunk; required after it.
     version: Option<String>,
@@ -121,6 +122,7 @@ impl ReadRequest {
             picture: usize,
             #[serde(default)]
             media: bool,
+            range_bytes: Option<u64>,
             browse: Option<Browse>,
             html_assets: Option<splitty_core::protocol::html_assets::Request>,
             offset: u64,
@@ -137,7 +139,18 @@ impl ReadRequest {
         match Incoming::deserialize(value) {
             Ok(read)
                 if read.request_id.len() <= MAX_REQUEST_ID
-                    && (read.offset == 0 || read.version.is_some()) =>
+                    && (read.offset == 0 || read.version.is_some())
+                    && read.range_bytes.is_none_or(|length| {
+                        length <= CHUNK_BYTES
+                            && (length > 0 || read.offset == 0)
+                            && read.picture == 0
+                            && read.html_assets.is_none()
+                            && read
+                                .browse
+                                .as_ref()
+                                .is_none_or(|target| target.name.is_some())
+                            && !(read.version.is_some() && read.if_version.is_some())
+                    }) =>
             {
                 Ok(Self {
                     request_id: read.request_id,
@@ -147,6 +160,7 @@ impl ReadRequest {
                     html_assets: read.html_assets,
                     at: Position {
                         media: read.media,
+                        range_bytes: read.range_bytes,
                         offset: read.offset,
                         version: read.version,
                         if_version: read.if_version,
@@ -273,13 +287,19 @@ impl Reads {
             let budget = sender.context().budget;
             let answer = match store.viewer_source(&PaneId::from(pane_id)) {
                 None => Answer::Failed(Code::UnknownPane),
+                Some(ref source)
+                    if at.range_bytes.is_some()
+                        && !matches!(source, ViewerSource::File { more, .. } if more.is_empty()) =>
+                {
+                    Answer::Failed(Code::Invalid)
+                }
                 Some(source) if browse.is_some() => {
                     let request = browse.expect("folder request");
                     match source {
                         ViewerSource::File { path, more }
                             if more.is_empty()
                                 && picture == 0
-                                && !at.media
+                                && (!at.media || at.range_bytes.is_some())
                                 && html_assets.is_none() =>
                         {
                             tokio::task::spawn_blocking(move || {
@@ -621,10 +641,13 @@ fn read_file(at: &Position, path: &str, budget: &ConnectionBudget) -> Answer {
         Err(OpenError::Unreadable) => return Answer::Failed(Code::Unreadable),
         Err(OpenError::NotAFile) => return Answer::Failed(Code::NotAFile),
     };
-    let limit = if at.media && splitty_core::mux::viewer_media_type(path).is_some() {
-        splitty_core::mux::VIEWER_MEDIA_LIMIT as u64
-    } else {
-        MAX_FILE_BYTES
+    let recording = at.media && splitty_core::mux::viewer_media_type(path).is_some();
+    let limit = match (at.range_bytes, recording) {
+        (Some(_), true) => splitty_core::protocol::folders::MAX_STREAM_BYTES,
+        (Some(_), false) if at.media => return Answer::Failed(Code::Invalid),
+        (Some(_), false) => splitty_core::protocol::upload::MAX_FILE_BYTES,
+        (None, true) => splitty_core::mux::VIEWER_MEDIA_LIMIT as u64,
+        (None, false) => MAX_FILE_BYTES,
     };
     if metadata.len() > limit {
         return Answer::Failed(Code::TooLarge);
@@ -707,7 +730,7 @@ fn chunk(
     let Some(left) = size.checked_sub(at.offset) else {
         return Answer::Failed(Code::Invalid);
     };
-    let len = left.min(CHUNK_BYTES);
+    let len = left.min(at.range_bytes.unwrap_or(CHUNK_BYTES));
     // Reserve the raw read and its Base64 before either is allocated; a
     // connection whose output is full is answered `busy`.
     let scratch = usize::try_from(len).ok().and_then(|length| {
@@ -1049,6 +1072,44 @@ mod tests {
         assert_eq!(decoded(&answer(&mut rx).await), vec![42]);
         std::fs::write(document, b"changed").unwrap();
         reads.read(&request);
+        assert_eq!(answer(&mut rx).await["code"], "changed");
+
+        let movie = path.join("long.mp4");
+        let end = 640 * CHUNK_BYTES;
+        let mut sparse = std::fs::File::create(&movie).unwrap();
+        sparse.set_len(end).unwrap();
+        use std::io::{Seek, Write};
+        sparse.seek(io::SeekFrom::End(-5)).unwrap();
+        sparse.write_all(b"movie").unwrap();
+        drop(sparse);
+        let mut probe = json!({"type":"viewer.read","requestId":"movie","paneId":"d",
+            "offset":0,"media":true,"rangeBytes":0,"browse":{"directory":path,"name":"long.mp4"}});
+        reads.read(&probe);
+        let info = answer(&mut rx).await;
+        assert_eq!(info["size"], end, "{info}");
+        assert_eq!(info["data"], "");
+        assert_eq!(info["eof"], false);
+        probe["version"] = info["version"].clone();
+        probe["offset"] = json!(end - 5);
+        probe["rangeBytes"] = json!(3);
+        reads.read(&probe);
+        let part = answer(&mut rx).await;
+        assert_eq!(decoded(&part), b"mov");
+        assert_eq!(part["eof"], false);
+        for (field, value, code) in [
+            ("rangeBytes", json!(CHUNK_BYTES + 1), "invalid"),
+            ("media", json!(false), "too_large"),
+            ("browse", json!({"directory":path}), "invalid"),
+            ("browse", json!({"directory":path,"name":"File"}), "invalid"),
+        ] {
+            let mut bad = probe.clone();
+            bad[field] = value;
+            reads.read(&bad);
+            assert_eq!(answer(&mut rx).await["code"], code);
+        }
+        std::fs::write(&movie, b"new version").unwrap();
+        probe["offset"] = json!(0);
+        reads.read(&probe);
         assert_eq!(answer(&mut rx).await["code"], "changed");
     }
 

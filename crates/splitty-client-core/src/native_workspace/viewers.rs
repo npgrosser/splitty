@@ -98,6 +98,7 @@ enum Ask {
 pub enum FolderData {
     Listing(Arc<crate::document::folders::Listing>),
     Preview(Arc<crate::Document>),
+    Recording { size: usize, version: String },
     Unchanged,
 }
 
@@ -194,7 +195,15 @@ impl Viewers {
             browse,
             if_version,
         } = request;
-        self.reads.retain(|(held, _, _)| held != pane);
+        // Engine seeks and save operations have their own bounded reply
+        // channel. They must not replace a listing or another seek.
+        let reply = media.as_ref().and_then(|part| part.reply.clone());
+        self.reads.retain(|(held, _, read)| {
+            match read.media.as_ref().and_then(|p| p.reply.as_ref()) {
+                Some(channel) => !channel.is_closed(),
+                None => reply.is_some() || held != pane,
+            }
+        });
         let result = if self.reads.len() >= MAX_READS {
             Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
@@ -212,6 +221,11 @@ impl Viewers {
         };
         match result {
             Ok(read) => self.reads.push((pane.to_owned(), picture, read)),
+            Err(_) if reply.is_some() => {
+                if let Some(reply) = reply {
+                    let _ = reply.try_send(Err("not_sent".into()));
+                }
+            }
             Err(error) => out.push(Update::Viewer(ViewerUpdate {
                 source,
                 pane: pane.to_owned(),
@@ -400,6 +414,14 @@ impl Viewers {
             return;
         };
         let (pane, picture, read) = self.reads.remove(index);
+        if let Some(reply) = read.media.as_ref().and_then(|part| part.reply.as_ref()) {
+            let _ = reply.try_send(match outcome {
+                ReadOutcome::Document(chunk) => Ok((read.size, chunk)),
+                ReadOutcome::Failed { code, .. } => Err(code),
+                ReadOutcome::Unchanged => Err("invalid".into()),
+            });
+            return;
+        }
         out.push(Update::Viewer(ViewerUpdate {
             source,
             pane,
@@ -407,7 +429,15 @@ impl Viewers {
             content: if let Some(browse) = read.browse {
                 ViewerContent::Folder {
                     id: browse.id,
-                    result: folder_data(&browse.target, outcome),
+                    result: match outcome {
+                        ReadOutcome::Document(document) if read.media.is_some() => {
+                            Ok(FolderData::Recording {
+                                size: read.size,
+                                version: document.version().to_owned(),
+                            })
+                        }
+                        other => folder_data(&browse.target, other),
+                    },
                 }
             } else if let Some(request) = read.html_assets {
                 let bytes = match outcome {

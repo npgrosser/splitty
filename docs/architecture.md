@@ -1471,7 +1471,7 @@ access as other viewer paths.
 
 The window keeps the preview path separate from folder history, filter and
 row selection. It matches a reply to the source connection, pane revision
-and request. A pane has one pending read, so refresh lists the directory
+and request. A pane has one replaceable preview or listing read, so refresh lists the directory
 first and then revalidates the preview with `ifVersion` at its original
 path. An unchanged reply keeps the document view. On read failure, the
 window marks the last complete copy as stale and keeps it available to save.
@@ -1516,7 +1516,27 @@ The native viewer (`splitty-gpui`, `workspace/viewer.rs`) reads through the sour
 
 File locations use the pane's source token and the active picture index. A new path uses the existing tab operation on the same connection. The window routes find by surface and keeps terms local. Static files use source line byte ranges. Live pages use native find APIs.
 
-The PDF renderer rasterizes one page on a background worker. Media reads opt in with `viewer.read.media` on the same connection. Only the viewer asks for the next chunk after consuming the previous one, with offset, size and version checks. Each chunk holds its transport lease through delivery. The window builds a single data URL incrementally in an isolated player document. It has no route to a host file or local HTTP server. The 96 MiB limit applies to the original recording. The encoded source takes about a third more space before engine copies and decoding.
+The PDF renderer rasterizes one page on a background worker. With
+`viewer-ranges-v1`, the window asks for the size and version of a recording
+using `viewer.read` with `media` and zero `rangeBytes`. The built-in player
+has fixed markup, a private origin and one media resource. WebView2 handles
+it with a deferred web resource response, WKWebView with a scheme task.
+Only a trusted click assigns the media source. Requests for sections of it
+become versioned reads on the originating pane and connection, up to 1 MiB
+per reply. Seeking to zero still names the version. A player permits three
+outstanding requests and returns partial content. No listener or temporary
+media cache is created. The ordinary document policy has no such resource.
+On older hosts a standalone tab learns metadata from the first legacy
+media chunk and serves subsequent requests within the host's 96 or 8 MiB
+limit. A folder on such a host offers the file tab.
+
+A player or an explicit local download receives its own single-use response
+channel. These reads share the connection's read and memory budgets with
+document requests. The client keeps each chunk charged until delivery.
+The player is tied to one view generation. Hiding or replacing it invalidates
+late responses. A download pins the source and version, writes each chunk
+off the UI thread, then publishes a completed temporary file without
+replacing any destination. Its limit is the existing 512 MiB transfer limit.
 
 Several pictures are one `file` source: `path` is the first and `more` holds the others, so a version without them shows the first. `open_viewer` names them as a kind of its own, `pictures`, which such a version refuses. The list of a pane never changes, so `viewer.read` names a picture by its place. Which one is in view belongs to the window (`workspace/viewer/pictures.rs`). A pane reads one file at a time: the one in view, and once that is there the next one in the direction of the last step. It keeps five, with a claim on their decoded pixels, and asks only for the one in view again. The picture over the whole window follows its pane.
 

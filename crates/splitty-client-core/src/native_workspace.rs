@@ -265,7 +265,7 @@ pub enum CommandKind {
     ReadViewer {
         browse: Option<crate::document::FolderRead>,
         html_assets: Option<crate::document::HtmlAssets>,
-        media: Option<crate::document::MediaPosition>,
+        media: Option<Box<crate::document::MediaPosition>>,
         pane: String,
         picture: usize,
         if_version: Option<String>,

@@ -178,6 +178,12 @@ impl SourceWorkspace {
     pub fn folders_supported(&self) -> bool {
         self.folders_supported
     }
+    pub fn ranges_supported(&self) -> bool {
+        self.ranges_supported
+    }
+    pub(crate) fn set_ranges_supported(&mut self, value: bool) {
+        self.ranges_supported = value;
+    }
     pub(crate) fn set_folders_supported(&mut self, value: bool) {
         self.folders_supported = value;
     }

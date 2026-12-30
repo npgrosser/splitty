@@ -1178,21 +1178,62 @@ fn the_location_of_a_remote_file_stays_on_its_host() {
 }
 
 #[test]
-fn a_player_waits_for_the_last_range_and_closes_with_its_tab() {
+fn a_player_waits_for_play_seeks_and_stops_with_its_tab() {
     use splitty_client_core::Document as Chunk;
-    with_viewer("/srv/demo.mp4", |v| {
+    use std::{cell::Cell, sync::Arc};
+    with_trusted_viewer("/srv/demo.mp4", |v| {
         v.runs_html(false);
-        let receive = |offset, bytes: &[u8]| ViewerContent::Media {
-            offset,
-            size: 7,
-            chunk: std::sync::Arc::new(Chunk::ui_test_chunk("v1", bytes)),
-        };
-        v.read(receive(0, b"abcd"));
-        assert!(Document::all().is_empty());
-        assert!(std::iter::from_fn(||v.sent.try_recv().ok()).any(|c|matches!(c.kind(),Command::ReadViewer{media:Some(pos),..} if pos.offset==4 && pos.version.as_deref()==Some("v1"))));
-        v.read(receive(4, b"efg"));
+        let size = 800 * 1024 * 1024;
+        v.read(ViewerContent::Media {
+            offset: 0,
+            size,
+            chunk: Arc::new(Chunk::ui_test_chunk("f-v1", b"")),
+        });
         let doc = Document::all().pop().expect("player");
-        assert!(doc.versions.borrow()[0].contains("data:video/mp4;base64,YWJjZGVmZw=="));
+        let page = doc.versions.borrow()[0].clone();
+        assert!(page.contains("<video") && !page.contains("autoplay") && !page.contains("base64,"));
+        let player = doc.player.borrow().clone().unwrap();
+        assert!(
+            !std::iter::from_fn(|| v.sent.try_recv().ok()).any(|c| matches!(
+            c.kind(),Command::ReadViewer{media:Some(pos),..} if pos.range_bytes!=Some(0)))
+        );
+        for code in ["busy", "not_sent"] {
+            v.read(ViewerContent::Failed {
+                code: code.into(),
+                error: String::new(),
+            });
+            assert!(
+                Document::all().iter().any(|d| Rc::ptr_eq(d, &doc)),
+                "{code} during polling closed the player"
+            );
+        }
+        let done = Rc::new(Cell::new(false));
+        let received = done.clone();
+        player.serve("bytes=500000000-500000002", move |response| {
+            assert_eq!(response.status, 206);
+            assert_eq!(response.body, b"abc");
+            received.set(true);
+        });
+        v.draw();
+        let range = next_range(v);
+        assert_eq!(range.version.as_deref(), Some("f-v1"));
+        assert_eq!((range.offset, range.range_bytes), (500000000, Some(3)));
+        range.reply.unwrap().try_send(Err("busy".into())).unwrap();
+        v.draw();
+        v.window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        v.draw();
+        let retry = next_range(v);
+        assert_eq!(retry.offset, range.offset);
+        assert_eq!(retry.version, range.version);
+        retry
+            .reply
+            .unwrap()
+            .try_send(Ok((size, Chunk::ui_test_chunk("f-v1", b"abc"))))
+            .unwrap();
+        v.draw();
+        assert!(done.get());
         drop(doc);
         v.window.update(|window, cx| {
             v.view.update(cx, |view, cx| {
@@ -1201,7 +1242,24 @@ fn a_player_waits_for_the_last_range_and_closes_with_its_tab() {
                 assert!(view.viewers.values().all(|e| e.running.is_none()));
             })
         });
+        player.serve("bytes=0-1", |response| assert_eq!(response.status, 503));
+        v.draw();
+        assert!(
+            !std::iter::from_fn(|| v.sent.try_recv().ok()).any(|c| matches!(
+            c.kind(),Command::ReadViewer{media:Some(pos),..} if pos.reply.is_some()))
+        );
     });
+}
+
+fn next_range(v: &mut Viewer<'_>) -> splitty_client_core::document::MediaPosition {
+    std::iter::from_fn(|| v.sent.try_recv().ok())
+        .find_map(|command| match command.kind() {
+            Command::ReadViewer {
+                media: Some(pos), ..
+            } if pos.reply.is_some() => Some(pos.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a range request")
 }
 
 #[test]
@@ -1673,6 +1731,15 @@ fn listed(
     read: splitty_client_core::document::FolderRead,
     names: &[&str],
 ) {
+    listed_with_size(viewer, read, names, 21);
+}
+
+fn listed_with_size(
+    viewer: &mut Viewer<'_>,
+    read: splitty_client_core::document::FolderRead,
+    names: &[&str],
+    size: u64,
+) {
     use splitty_client_core::document::folders::{Entry, Kind, Listing};
     use splitty_client_core::native_workspace::FolderData;
     assert!(read.target.name.is_none());
@@ -1685,7 +1752,7 @@ fn listed(
             } else {
                 Kind::File
             },
-            size: 21,
+            size,
             link: false,
         })
         .collect();
@@ -1750,6 +1817,181 @@ fn folder_navigation_keeps_the_original_file_separate_from_a_namesake() {
         );
         assert!(!v.is_shown("viewer-save-copy"));
     });
+}
+
+#[test]
+fn folder_media_is_metadata_only_until_play_and_stays_bound_to_the_original_file() {
+    use splitty_client_core::native_workspace::FolderData;
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        v.click("folder-refresh");
+        let list = folder_read(v);
+        listed(v, list, &["src", "clip.wav"]);
+        v.click("folder-row-clip.wav");
+        let id = std::iter::from_fn(|| v.sent.try_recv().ok())
+            .find_map(|command| match command.kind() {
+                Command::ReadViewer {
+                    browse: Some(b),
+                    media: Some(pos),
+                    ..
+                } => {
+                    assert_eq!(pos.range_bytes, Some(0));
+                    assert!(pos.reply.is_none());
+                    Some(b.id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        v.read(ViewerContent::Folder {
+            id,
+            result: Ok(FolderData::Recording {
+                size: 9000,
+                version: "f-1".into(),
+            }),
+        });
+        let doc = Document::all().pop().expect("audio player");
+        assert!(doc.versions.borrow()[0].contains("<audio"));
+        let player = doc.player.borrow().clone().unwrap();
+        doc.show();
+        v.draw();
+        v.click("folder-refresh");
+        let list = folder_read(v);
+        listed(v, list, &["src", "clip.wav"]);
+        let (check, version) = folder_request(v);
+        assert_eq!(version.as_deref(), Some("f-1"));
+        v.read(ViewerContent::Folder {
+            id: check.id,
+            result: Ok(FolderData::Unchanged),
+        });
+        assert!(
+            Document::all().iter().any(|d| Rc::ptr_eq(d, &doc)),
+            "refresh closed the unchanged recording"
+        );
+        v.click("folder-row-src");
+        let next = folder_read(v);
+        listed(v, next, &["other"]);
+        player.serve("bytes=8-9", |reply| assert_eq!(reply.status, 503));
+        v.draw();
+        let pending = std::iter::from_fn(|| v.sent.try_recv().ok())
+            .find_map(|command| match command.kind() {
+                Command::ReadViewer {
+                    media: Some(p),
+                    browse: Some(read),
+                    ..
+                } => {
+                    assert_eq!(read.target.path().as_deref(), Some("/srv/clip.wav"));
+                    p.reply.clone()
+                }
+                _ => None,
+            })
+            .unwrap();
+        v.click("folder-row-other");
+        let _ = folder_read(v);
+        pending
+            .try_send(Ok((
+                9000,
+                splitty_client_core::Document::ui_test_chunk("f-1", b"hi"),
+            )))
+            .unwrap();
+        v.draw();
+        assert!(Document::all().is_empty());
+    })
+}
+
+#[test]
+fn folder_refresh_updates_the_size_of_a_large_download() {
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        let dir = tempfile::tempdir().unwrap();
+        for mb in [12, 14] {
+            v.click("folder-refresh");
+            let list = folder_read(v);
+            listed_with_size(v, list, &["backup.zip"], mb * 1024 * 1024);
+            if mb == 12 {
+                v.click("folder-row-backup.zip");
+            }
+            let file = folder_read(v);
+            v.read(ViewerContent::Folder {
+                id: file.id,
+                result: Err("too_large".into()),
+            });
+        }
+        v.click("viewer-download");
+        v.window
+            .simulate_new_path_selection(|_| Some(dir.path().join("backup.zip")));
+        v.draw();
+        let first = next_range(v);
+        assert!(first.download);
+        assert_eq!(first.size, 14 * 1024 * 1024);
+        v.click("viewer-cancel-download");
+    });
+}
+
+#[test]
+fn folder_download_requires_a_destination_and_publishes_only_a_complete_version() {
+    use splitty_client_core::{native_workspace::FolderData, Document as Chunk};
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        v.click("folder-refresh");
+        let list = folder_read(v);
+        listed(v, list, &["clip.mp4"]);
+        v.click("folder-row-clip.mp4");
+        let id = folder_read(v).id;
+        let size = 1024 * 1024 + 3;
+        v.read(ViewerContent::Folder {
+            id,
+            result: Ok(FolderData::Recording {
+                size,
+                version: "f-1".into(),
+            }),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("clip.mp4");
+        v.click("viewer-download");
+        assert!(v.window.did_prompt_for_new_path());
+        assert!(!std::iter::from_fn(||v.sent.try_recv().ok()).any(|command|matches!(command.kind(),Command::ReadViewer {media:Some(part),..} if part.download)));
+        v.window.simulate_new_path_selection(|_| None);
+        v.draw();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let chunk = vec![42; 1024 * 1024];
+        for action in ["cancel", "changed", "success", "exists"] {
+            v.click("viewer-download");
+            v.window.simulate_new_path_selection(|_| Some(dest.clone()));
+            v.draw();
+            let first = next_range(v);
+            assert!(first.download && first.offset == 0);
+            first
+                .reply
+                .unwrap()
+                .try_send(Ok((size, Chunk::ui_test_chunk("f-1", &chunk))))
+                .unwrap();
+            v.draw();
+            assert!(v.is_shown("viewer-cancel-download"));
+            let second = next_range(v);
+            assert_eq!(second.offset, 1024 * 1024);
+            assert_eq!(second.version.as_deref(), Some("f-1"));
+            if action == "cancel" {
+                v.click("viewer-cancel-download");
+            } else {
+                let version = if action == "changed" { "f-2" } else { "f-1" };
+                let tail = if action == "exists" { b"bad" } else { b"end" };
+                second
+                    .reply
+                    .unwrap()
+                    .try_send(Ok((size, Chunk::ui_test_chunk(version, tail))))
+                    .unwrap();
+            }
+            v.draw();
+            if action == "success" || action == "exists" {
+                let data = std::fs::read(&dest).unwrap();
+                assert_eq!(&data[chunk.len()..], b"end");
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            } else {
+                assert!(!dest.exists());
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
+        }
+    })
 }
 
 #[test]

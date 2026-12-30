@@ -18,6 +18,9 @@ use splitty_core::protocol::capability;
 pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
     match kind {
         CommandKind::ReadViewer {
+            media: Some(part), ..
+        } if part.range_bytes.is_some() => Some(capability::VIEWER_RANGES),
+        CommandKind::ReadViewer {
             browse: Some(_), ..
         } => Some(capability::VIEWER_FOLDERS),
         CommandKind::ReadViewer {
@@ -44,8 +47,15 @@ pub(super) fn outdated_server(remote: bool) -> String {
 
 /// Whether `offered`, a server's announced capabilities, lets `kind` through.
 pub(super) fn admits(kind: &CommandKind, offered: &[String]) -> bool {
-    required_capability(kind)
-        .is_none_or(|needed| offered.iter().any(|capability| capability == needed))
+    let offers = |needed| offered.iter().any(|capability| capability == needed);
+    required_capability(kind).is_none_or(offers)
+        && (!matches!(
+            kind,
+            CommandKind::ReadViewer {
+                browse: Some(_),
+                ..
+            }
+        ) || offers(capability::VIEWER_FOLDERS))
 }
 
 /// What the window gets instead of a command its server cannot take, or

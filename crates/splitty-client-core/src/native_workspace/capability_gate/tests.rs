@@ -145,4 +145,24 @@ fn only_the_negotiated_folder_read_can_carry_a_directory() {
     assert!(!admits(&read, &[]));
     assert!(!admits(&read, &[capability::VIEWER_HTML_ASSETS.into()]));
     assert!(admits(&read, &[capability::VIEWER_FOLDERS.into()]));
+    let read = CommandKind::ReadViewer {
+        pane: "p".into(),
+        picture: 0,
+        if_version: None,
+        html_assets: None,
+        media: Some(Box::new(crate::document::MediaPosition::inspect(true))),
+        browse: Some(FolderRead::new(Browse {
+            directory: "/dir".into(),
+            name: Some("clip.wav".into()),
+        })),
+    };
+    assert!(!admits(&read, &[capability::VIEWER_FOLDERS.into()]));
+    assert!(!admits(&read, &[capability::VIEWER_RANGES.into()]));
+    assert!(admits(
+        &read,
+        &[
+            capability::VIEWER_RANGES.into(),
+            capability::VIEWER_FOLDERS.into()
+        ]
+    ));
 }

@@ -555,6 +555,13 @@ impl SourceRuntime {
                 picture,
                 if_version,
             } => {
+                if media
+                    .as_ref()
+                    .and_then(|part| part.reply.as_ref())
+                    .is_some_and(|reply| reply.is_closed())
+                {
+                    return Ok(out);
+                }
                 if self.viewer_known(window, pane) {
                     self.viewers.read(
                         &self.client,
@@ -562,13 +569,15 @@ impl SourceRuntime {
                         viewers::ViewerRead {
                             pane,
                             picture: *picture,
-                            media: media.clone(),
+                            media: media.as_deref().cloned(),
                             html_assets: html_assets.clone(),
                             browse: browse.clone(),
                             if_version: if_version.as_deref(),
                         },
                         &mut out.updates,
                     );
+                } else if let Some(reply) = media.as_ref().and_then(|part| part.reply.as_ref()) {
+                    let _ = reply.try_send(Err("unknown_pane".into()));
                 } else {
                     out.push(Update::Viewer(viewers::ViewerUpdate {
                         source: self.owner,
@@ -1470,6 +1479,7 @@ impl SourceRuntime {
                     workspace.set_pages_supported(offered(capability::VIEWER_PAGES));
                     workspace.set_diffs_supported(offered(capability::VIEWER_DIFFS));
                     workspace.set_folders_supported(offered(capability::VIEWER_FOLDERS));
+                    workspace.set_ranges_supported(offered(capability::VIEWER_RANGES));
                     workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
@@ -4152,6 +4162,77 @@ mod tests {
             matches!(preview(&mut shown, &anchor, folder, version).await, Err(code) if code == "not_found")
         );
 
+        // Engine replies and a new listing can arrive in either order.
+        assert!(shown.window.source(id).unwrap().ranges_supported());
+        std::fs::write(path.join("clip.mp4"), b"recording").unwrap();
+        let target = crate::document::Browse {
+            directory: folder.into(),
+            name: Some("clip.mp4".into()),
+        };
+        let request = |target, media| CommandKind::ReadViewer {
+            pane: anchor.clone(),
+            picture: 0,
+            if_version: None,
+            html_assets: None,
+            media,
+            browse: Some(crate::document::FolderRead::new(target)),
+        };
+        let mut pending = Vec::new();
+        for download in [true, false] {
+            let (reply, rx) = tokio::sync::mpsc::channel(1);
+            pending.push(rx);
+            send(
+                &mut shown,
+                request(
+                    target.clone(),
+                    Some(Box::new(crate::document::MediaPosition {
+                        range_bytes: Some(3),
+                        download,
+                        reply: Some(reply),
+                        ..Default::default()
+                    })),
+                ),
+            );
+        }
+        send(
+            &mut shown,
+            request(
+                crate::document::Browse {
+                    directory: folder.into(),
+                    name: None,
+                },
+                None,
+            ),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut listed = false;
+            while !listed || pending.iter().any(|rx| rx.is_empty()) {
+                let event = shown.source.client.next_event().await.unwrap().unwrap();
+                let effects = shown
+                    .source
+                    .event(&mut shown.window, Box::new(event))
+                    .unwrap();
+                listed |= effects.updates.iter().any(|u| {
+                    matches!(
+                        u,
+                        Update::Viewer(viewers::ViewerUpdate {
+                            content: ViewerContent::Folder {
+                                result: Ok(FolderData::Listing(_)),
+                                ..
+                            },
+                            ..
+                        })
+                    )
+                });
+            }
+        })
+        .await
+        .unwrap();
+        for mut rx in pending {
+            let (size, chunk) = rx.try_recv().unwrap().unwrap();
+            assert_eq!(size, 9);
+            assert_eq!(chunk.bytes(), b"rec");
+        }
         let kind = CommandKind::TabInFolder {
             screen: shown.screen.clone(),
             pane: anchor,

@@ -4,6 +4,7 @@ use crate::mux::viewer_path_is_valid;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub const MAX_STREAM_BYTES: u64 = (1 << 53) - 1;
 pub const MAX_ENTRIES: usize = 2048;
 /// Leave room in one chunk for JSON fields and escaping double quotes.
 pub const MAX_NAMES: usize = 384 * 1024;

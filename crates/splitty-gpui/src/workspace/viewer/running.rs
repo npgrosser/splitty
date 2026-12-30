@@ -32,6 +32,7 @@ pub(super) struct Choice {
 }
 
 pub(super) struct Running {
+    pub(super) id: Uuid,
     /// The document that runs.
     name: String,
     view: Entity<WebView>,
@@ -272,11 +273,6 @@ impl ViewerPane {
     /// The document of this name, if it may have scripts to run. What the pane
     /// has read under another name is not it.
     fn runnable(&self, name: &str) -> Option<Arc<str>> {
-        if let Some(Shown::Media(player)) = &self.shown {
-            return player
-                .clone()
-                .filter(|_| self.name.as_deref() == Some(name));
-        }
         let is_it = self.html && self.assets.verified() && self.name.as_deref() == Some(name);
         self.assets
             .embedded
@@ -325,7 +321,14 @@ impl Workspace {
         let panes = model.displayed_panes().into_iter();
         panes
             .map(|pane| model.pane_key(&pane))
-            .filter(|key| self.viewers.contains_key(key))
+            .filter(|key| {
+                self.viewers.get(key).is_some_and(|entry| {
+                    entry
+                        .folder
+                        .as_ref()
+                        .is_none_or(|folder| self.folder_player_visible(key, folder))
+                })
+            })
             .collect()
     }
 
@@ -357,12 +360,6 @@ impl Workspace {
             if matches!(entry.shown, Some(Shown::Media(_))) && !in_sight.contains(key) {
                 entry.running = None;
                 entry.choice.decided = None;
-                // Hidden tabs do not retain entire encoded recordings.
-                entry.player = None;
-                entry.shown = None;
-                entry.version = None;
-                entry.last_read = None;
-                entry.reading = false;
             }
             let is_new = review.is_some() && entry.choice.review != review;
             if is_new {
@@ -429,9 +426,11 @@ impl Workspace {
         let is_next = entry.running.is_none()
             && !entry.show_source
             && entry.failure.is_none()
-            && name
-                .as_ref()
-                .is_some_and(|name| entry.runnable(name).is_some())
+            && name.as_ref().is_some_and(|name| {
+                entry.runnable(name).is_some()
+                    || matches!(entry.shown, Some(Shown::Media(_)))
+                        && entry.name.as_ref() == Some(name)
+            })
             && entry.choice.decided != name;
         if !is_next {
             return;
@@ -476,7 +475,17 @@ impl Workspace {
     }
 
     pub(super) fn document_name(&self, key: &PaneKey) -> Option<String> {
-        let (_, _, record) = self.viewer_record(key)?;
+        let (_, source, record) = self.viewer_record(key)?;
+        if let Some(entry) = self
+            .viewers
+            .get(key)
+            .filter(|v| v.folder.is_some() && matches!(v.shown, Some(Shown::Media(_))))
+        {
+            if source != entry.source || record.revision != entry.revision {
+                return None;
+            }
+            return entry.folder.as_ref()?.recording_target()?.path();
+        }
         Some(describe(&record.source, 0).name)
     }
 
@@ -499,16 +508,24 @@ impl Workspace {
         }
         let look = self.web_look();
         let name = self.document_name(key);
-        let entry = self.viewers.get_mut(key);
-        let runs = entry.zip(name).and_then(|(entry, name)| {
-            let text = entry.runnable(&name)?;
-            Some((name, text))
-        });
-        let Some((name, text)) = runs else {
+        let Some((entry, name)) = self.viewers.get(key).zip(name) else {
             return false;
         };
-        let view = cx.new(|cx| WebView::new(Content::Document(text.clone()), look, window, cx));
+        let id = Uuid::new_v4();
+        let (content, text) = if let Some(Shown::Media(size)) = entry.shown {
+            let Some(player) = self.recording(key, size, id, cx) else {
+                return false;
+            };
+            (Content::Player(player), Arc::from(""))
+        } else {
+            let Some(text) = entry.runnable(&name) else {
+                return false;
+            };
+            (Content::Document(text.clone()), text)
+        };
+        let view = cx.new(|cx| WebView::new(content, look, window, cx));
         let running = Running {
+            id,
             name: name.clone(),
             was_asked,
             has_shown: false,

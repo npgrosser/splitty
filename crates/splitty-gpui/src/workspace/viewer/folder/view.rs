@@ -208,6 +208,27 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn folder_width(&self, key: &PaneKey) -> f32 {
+        let bounds = self
+            .selected_model()
+            .and_then(|model| model.slot_for(key.pane_id()))
+            .and_then(|slot| self.current_layout_key(slot))
+            .and_then(|slot| self.slot_bounds.get(&slot));
+        bounds.map_or(600., |b| {
+            f32::from(b.size.width) / self.appearance.zoom.window_scale()
+        })
+    }
+
+    pub(in crate::workspace::viewer) fn folder_player_visible(
+        &self,
+        key: &PaneKey,
+        folder: &Folder,
+    ) -> bool {
+        folder.preview.as_ref().is_some_and(|p| {
+            p.error.is_none() && (!p.list_in_front || self.folder_width(key) >= 400.)
+        })
+    }
+
     pub(in crate::workspace::viewer) fn render_folder(
         &self,
         key: &PaneKey,
@@ -216,14 +237,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = &self.appearance;
-        let bounds = self
-            .selected_model()
-            .and_then(|model| model.slot_for(key.pane_id()))
-            .and_then(|slot| self.current_layout_key(slot))
-            .and_then(|slot| self.slot_bounds.get(&slot));
-        let width = bounds.map_or(600., |b| {
-            f32::from(b.size.width) / colors.zoom.window_scale()
-        });
+        let width = self.folder_width(key);
         let compact = width < 400.;
         let preview = folder
             .preview
@@ -271,6 +285,7 @@ impl Workspace {
                 )
             })
             .child(self.path_label(key, folder.directory.clone(), true, cx))
+            .children(self.download_progress(key, cx))
             .child(
                 action_button(key, Action::Refresh, cx)
                     .disabled(folder.listing.is_none() && folder.pending.is_some()),

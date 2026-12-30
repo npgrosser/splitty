@@ -1,8 +1,5 @@
-//! Inert PDF pages and a player for a single recording. Neither receives a
-//! file name, a host address, or a way back into the workspace.
+//! Inert PDF pages.
 use super::*;
-
-use base64::Engine as _;
 
 pub(super) struct PdfPage {
     bytes: Arc<[u8]>,
@@ -50,83 +47,6 @@ fn raster(bytes: &[u8], index: usize) -> Option<(usize, Arc<Image>)> {
     ))
 }
 
-/// Build the player's source as ranges arrive. The partial base64 group
-/// crosses chunk boundaries so padding occurs only once, at the end.
-pub(super) struct Player {
-    page: String,
-    tag: &'static str,
-    tail: Vec<u8>,
-    size: usize,
-    offset: usize,
-    version: String,
-}
-impl Player {
-    pub(super) fn new(mime: &str, size: usize, version: &str) -> Self {
-        let tag = if mime.starts_with("video/") {
-            "video"
-        } else {
-            "audio"
-        };
-        let mut page = format!(
-            r#"<!doctype html><meta charset="utf-8"><style>
-    :root{{color-scheme:dark}} body{{margin:0;height:100vh;display:grid;place-items:center;background:#101114;color:#eee;font:14px system-ui}}
-    video{{width:100%;height:100vh}}audio{{width:min(90%,560px)}}main{{width:100%;text-align:center}}canvas{{display:block;margin:auto;width:min(90%,560px);height:88px}}
-    </style><main><{tag} controls playsinline preload="metadata" src="data:{mime};base64,"#
-        );
-        page.reserve(size.div_ceil(3) * 4);
-        Self {
-            page,
-            tag,
-            tail: Vec::new(),
-            size,
-            offset: 0,
-            version: version.into(),
-        }
-    }
-    pub(super) fn accepts(&self, offset: usize, size: usize, version: &str) -> bool {
-        offset == self.offset && size == self.size && version == self.version
-    }
-    pub(super) fn progress(&self) -> String {
-        format!("Loading {}%…", 100 * self.offset / self.size.max(1))
-    }
-    pub(super) fn append(&mut self, bytes: &[u8]) {
-        self.offset += bytes.len();
-        self.tail.extend_from_slice(bytes);
-        let whole = self.tail.len() / 3 * 3;
-        base64::engine::general_purpose::STANDARD
-            .encode_string(&self.tail[..whole], &mut self.page);
-        self.tail.drain(..whole);
-    }
-    pub(super) fn finish(self) -> Arc<str> {
-        let Self {
-            mut page,
-            tag,
-            tail,
-            ..
-        } = self;
-        base64::engine::general_purpose::STANDARD.encode_string(tail, &mut page);
-        page.push_str(&format!(r#""></{tag}><p hidden>This format or codec is unavailable on this device.</p></main>
-    <script>const media=document.querySelector('{tag}');const fail=()=>document.querySelector('p').hidden=false;
-    media.addEventListener('error',fail);if(media.error)fail();</script>"#));
-        if tag == "audio" {
-            page.push_str(r#"<script>
-        const canvas=document.createElement('canvas');canvas.width=1120;canvas.height=176;media.before(canvas);
-        const ctx=canvas.getContext('2d');let analyser;
-        function draw(){
-          const bars=new Uint8Array(128);if(analyser)analyser.getByteFrequencyData(bars);
-          ctx.clearRect(0,0,1120,176);ctx.fillStyle='#86caba';
-          bars.forEach((v,i)=>{const h=4+v*.63;ctx.fillRect(8+i*8.6,88-h/2,5,h)});
-          if(!media.paused)requestAnimationFrame(draw)
-        }
-        draw();media.addEventListener('play',()=>{
-          if(!analyser && window.AudioContext){const audio=new AudioContext();analyser=audio.createAnalyser();
-            analyser.fftSize=256;audio.createMediaElementSource(media).connect(analyser);analyser.connect(audio.destination);audio.resume()}
-          draw()
-        })</script>"#);
-        }
-        page.into()
-    }
-}
 impl ViewerPane {
     pub(super) fn retry_pdf(&mut self, key: &PaneKey, cx: &mut Context<Workspace>) -> bool {
         let Some(Shown::Pdf(page)) = &self.shown else {
@@ -262,20 +182,9 @@ impl PdfPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{raster, Player};
-    fn player(mime: &str, bytes: &[u8]) -> std::sync::Arc<str> {
-        let mut player = Player::new(mime, bytes.len(), "v1");
-        for chunk in bytes.chunks(4) {
-            player.append(chunk)
-        }
-        player.finish()
-    }
+    use super::raster;
     #[test]
-    fn player_contains_only_the_chosen_bytes() {
-        let page = player("video/mp4", b"</video><script>unexpected()");
-        assert!(!page.contains("unexpected"));
-        assert!(page.contains("<video controls"));
-        assert!(player("audio/mpeg", b"x").contains("<audio controls"));
+    fn rejects_invalid_pages() {
         assert!(raster(b"invalid", 0).is_none());
     }
     #[test]

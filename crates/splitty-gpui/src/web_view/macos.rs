@@ -225,7 +225,10 @@ pub(super) fn open(
         let main = MainThreadMarker::new()
             .ok_or_else(|| explain("it was not called on the main thread"))?;
         let shown = match content {
-            Content::Document(document) => document::open(main, document, reports).await?,
+            Content::Document(document) => document::open(main, document, None, reports).await?,
+            Content::Player(player) => {
+                document::open(main, player.page(), Some(player), reports).await?
+            }
             Content::Page(site) => page::open(main, site, reports)?,
         };
         shown.set_look(look);

@@ -1,6 +1,7 @@
 //! A directory is an ordinary viewer record. Only this window knows the
 //! current location, its history and the file being skimmed.
 mod copy;
+pub(super) use copy::Download;
 mod view;
 
 use super::*;
@@ -21,6 +22,7 @@ struct Filter {
 struct Preview {
     target: Browse,
     regular: bool,
+    size: u64,
     needs_read: bool,
     error: Option<&'static str>,
     list_in_front: bool,
@@ -30,6 +32,7 @@ pub(super) enum Reply {
     Handled,
     Document(String, Arc<splitty_client_core::document::Document>),
     OpenFile(String),
+    Recording(String, usize, String),
 }
 
 pub(super) struct Folder {
@@ -99,6 +102,10 @@ impl Folder {
 
     fn selected(&self) -> Option<&Entry> {
         self.listing.as_ref()?.entries.get(self.selected?)
+    }
+
+    pub(super) fn recording_target(&self) -> Option<Browse> {
+        Some(self.preview.as_ref()?.target.clone())
     }
 
     fn previewing(&self) -> bool {
@@ -173,6 +180,19 @@ impl Folder {
                 .iter()
                 .position(|item| item.name == old.name && item.kind == old.kind)
         });
+        // An oversized file has no document to supply its current download size.
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|p| p.regular && p.target.directory == self.directory)
+        {
+            if let Some(item) = listing.entries.iter().find(|item| {
+                item.kind == ItemKind::File
+                    && Some(item.name.as_str()) == preview.target.name.as_deref()
+            }) {
+                preview.size = item.size;
+            }
+        }
         self.listing = Some(listing);
         self.refilter(cx, false);
     }
@@ -263,6 +283,7 @@ impl Folder {
         key: &PaneKey,
         source: SourceToken,
         version: Option<&str>,
+        ranged: bool,
         commands: &Commands,
         cx: &mut Context<Workspace>,
     ) {
@@ -287,10 +308,24 @@ impl Folder {
             }
             return;
         }
+        let recording = read
+            .target
+            .name
+            .as_deref()
+            .and_then(splitty_client_core::workspace::viewer_media_type)
+            .is_some();
+        if recording && !ranged {
+            self.fail_pending(
+                "Use Open in tab to play this recording. Update the host for inline playback.",
+            );
+            cx.notify();
+            return;
+        }
         let command = Command::ReadViewer {
             browse: Some(read.clone()),
             html_assets: None,
-            media: None,
+            media: recording
+                .then(|| Box::new(splitty_client_core::document::MediaPosition::inspect(true))),
             pane: key.pane_id().into(),
             picture: 0,
             if_version: version.filter(|_| file).map(str::to_owned),
@@ -329,11 +364,20 @@ impl ViewerPane {
                 }
                 folder.install(list, cx);
             }
+            Ok(FolderData::Recording { size, version }) if file => {
+                let preview = folder.preview.as_mut()?;
+                preview.error = None;
+                preview.size = size as u64;
+                return Some(Reply::Recording(target.path()?, size, version));
+            }
             Ok(FolderData::Preview(document)) if file => {
                 folder.preview.as_mut()?.error = None;
                 return Some(Reply::Document(target.path()?, document));
             }
-            Ok(FolderData::Unchanged) if file && self.original.is_some() => {
+            Ok(FolderData::Unchanged)
+                if file
+                    && (self.original.is_some() || matches!(self.shown, Some(Shown::Media(_)))) =>
+            {
                 folder.preview.as_mut()?.error = None;
             }
             Err(code) if code == "busy" && file && folder.retry_at.is_none() => {
@@ -361,7 +405,7 @@ impl ViewerPane {
             }
             Err(code) => {
                 let error = match code.as_str() {
-                    "too_large" => "Over 8 MiB. Use splitty download in a terminal to save it.",
+                    "too_large" => "Over 8 MiB. Choose Download if available or use splitty download in a terminal.",
                     "not_found" if file => "File moved or deleted.",
                     "not_found" if typed => "Entered path not found.",
                     "not_found" => "Folder not found.",
@@ -381,6 +425,8 @@ impl ViewerPane {
 
     pub(super) fn clear_preview(&mut self, cx: &mut App) {
         self.pictures.forget(cx);
+        self.running = None;
+        self.choice = Default::default();
         self.name = None;
         self.shown = None;
         self.original = None;
@@ -516,7 +562,7 @@ impl Workspace {
         let Some(path) = child(&folder.directory, &item.name) else {
             return;
         };
-        let (kind, name) = (item.kind, item.name.clone());
+        let (kind, name, size) = (item.kind, item.name.clone(), item.size);
         if kind == ItemKind::Folder {
             if enter {
                 folder.navigate(path);
@@ -546,6 +592,7 @@ impl Workspace {
             folder.preview = Some(Preview {
                 target,
                 regular,
+                size,
                 needs_read: regular,
                 list_in_front: false,
                 error: warning.or((!regular).then_some("Only regular files can be previewed.")),

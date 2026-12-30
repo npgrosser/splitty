@@ -2,15 +2,16 @@
 //!
 //! The engine is WebView2 on Windows and WKWebView on macOS. It composites
 //! beneath the window's own content, so menus and dialogs stay in front of what
-//! it shows. That is one of two things, with rules and processes of its own:
+//! it shows. Each surface has rules of its own:
 //!
 //! - A document. Its scripts run, and reach nothing but the document: no address
 //!   exists for them but its own. It may do what [`policy`] says, and each engine
 //!   refuses the rest once more by itself.
+//! - A built-in player. Its only resource is the selected recording.
 //! - A web page. It is loaded from its address as in a browser, and stays in its
 //!   place: it gets no window, file, device or program.
 //!
-//! The app hands neither of them anything. Of a page it hears its address, its
+//! Of a page the app hears its address, its
 //! title, whether its server answers, and what the user has clicked that leads
 //! out of it.
 use gpui_kit::{prelude::*, *};
@@ -27,6 +28,11 @@ use tokio::sync::mpsc;
 pub(crate) mod fake;
 #[cfg(all(target_os = "macos", not(all(test, feature = "ui-test-support"))))]
 mod macos;
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos", test)),
+    allow(dead_code)
+)]
+pub(crate) mod media;
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
@@ -61,6 +67,7 @@ use windows as engine;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Content {
     Document(Arc<str>),
+    Player(media::Player),
     Page(Site),
 }
 

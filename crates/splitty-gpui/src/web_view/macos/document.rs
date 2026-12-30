@@ -2,7 +2,7 @@
 //!
 //! What keeps the document to itself, besides its headers:
 //! - it has a scheme of its own, whose requests all go to [`Keeper::answer`],
-//!   which knows only the document;
+//!   which knows the document and, for the built-in player, its recording;
 //! - content rules block every other request, and the engine is told that no
 //!   host may be reached at all;
 //! - every navigation, download and other program the document asks for is
@@ -112,6 +112,8 @@ pub(super) struct Served {
     /// origin.
     address: String,
     document: RefCell<Arc<str>>,
+    player: Option<media::Player>,
+    requests: std::rc::Rc<RefCell<BTreeSet<usize>>>,
     /// Where it was read last, in the words of [`KEEP_POSITION`].
     position: RefCell<Option<Retained<NSString>>>,
     reports: Reports,
@@ -135,8 +137,11 @@ define_class!(
         }
 
         #[unsafe(method(webView:stopURLSchemeTask:))]
-        fn stop_task(&self, _: &WKWebView, _: &ProtocolObject<dyn WKURLSchemeTask>) {
-            // A task is over as soon as it has started.
+        fn stop_task(&self, _: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+            self.ivars()
+                .requests
+                .borrow_mut()
+                .remove(&(std::ptr::from_ref(task) as usize));
         }
     }
 
@@ -211,9 +216,79 @@ impl Keeper {
         let Some(url) = (unsafe { task.request() }).URL() else {
             return;
         };
-        let own = is_own_address(&address_of(Some(&url)), &served.address);
+        let address = address_of(Some(&url));
+        if let Some(player) = served
+            .player
+            .as_ref()
+            .filter(|p| p.matches(&address, &served.address))
+        {
+            // SAFETY: this task has just started. Keep the task alive but
+            // never deliver after the engine cancels it or its view is gone.
+            let request = unsafe { task.request() };
+            if request
+                .HTTPMethod()
+                .is_some_and(|method| method.to_string() == "GET")
+            {
+                use objc2::Message as _;
+                let range = request
+                    .valueForHTTPHeaderField(&NSString::from_str("Range"))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "bytes=0-".into());
+                let id = std::ptr::from_ref(task) as usize;
+                served.requests.borrow_mut().insert(id);
+                let alive = std::rc::Rc::downgrade(&served.requests);
+                let task = task.retain();
+                player.serve(&range, move |reply| {
+                    let Some(tasks) = alive.upgrade() else { return };
+                    if !tasks.borrow().contains(&id) {
+                        return;
+                    }
+                    let (names, values): (Vec<_>, Vec<_>) = reply
+                        .fields
+                        .iter()
+                        .map(|(name, value)| (NSString::from_str(name), NSString::from_str(value)))
+                        .unzip();
+                    let names: Vec<&NSString> = names.iter().map(|s| &**s).collect();
+                    let fields = NSDictionary::from_retained_objects(&names, &values);
+                    let response =
+                        NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+                            NSHTTPURLResponse::alloc(),
+                            &url,
+                            reply.status as isize,
+                            Some(&NSString::from_str("HTTP/1.1")),
+                            Some(&fields),
+                        );
+                    let Some(response) = response else {
+                        tasks.borrow_mut().remove(&id);
+                        return;
+                    };
+                    // SAFETY: delivered on the main thread. The engine can
+                    // stop a scheme task during either of these callbacks.
+                    unsafe {
+                        task.didReceiveResponse(&response);
+                        if tasks.borrow().contains(&id) {
+                            task.didReceiveData(&NSData::with_bytes(reply.body));
+                        }
+                        if tasks.borrow_mut().remove(&id) {
+                            task.didFinish();
+                        }
+                    }
+                });
+                return;
+            }
+        }
+        let own = if served.player.is_some() {
+            address == served.address
+        } else {
+            is_own_address(&address, &served.address)
+        };
         let (status, content, fields) = if own {
-            let (names, values): (Vec<_>, Vec<_>) = headers()
+            let headers = if served.player.is_some() {
+                super::super::policy::player_headers()
+            } else {
+                headers()
+            };
+            let (names, values): (Vec<_>, Vec<_>) = headers
                 .into_iter()
                 .map(|(name, value)| (NSString::from_str(name), NSString::from_str(value)))
                 .unzip();
@@ -305,12 +380,15 @@ fn turn_off_undocumented(
 pub(super) async fn open(
     main: MainThreadMarker,
     document: Arc<str>,
+    player: Option<media::Player>,
     reports: Reports,
 ) -> Result<Shown, SharedString> {
     let rules = rules(main).await?;
     let keeper = Keeper::alloc(main).set_ivars(Served {
         address: format!("{SCHEME}://{}/", uuid::Uuid::new_v4().simple()),
         document: RefCell::new(document),
+        player,
+        requests: Default::default(),
         position: RefCell::new(None),
         reports,
     });
@@ -374,6 +452,9 @@ pub(super) async fn open(
 impl Keeper {
     /// Takes over another version, and returns whether it is one.
     pub(super) fn replace(&self, document: &Arc<str>) -> bool {
+        if self.ivars().player.is_some() {
+            return false;
+        }
         let served = self.ivars();
         let is_new = *served.document.borrow() != *document;
         served.document.replace(document.clone());

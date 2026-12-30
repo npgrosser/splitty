@@ -44,6 +44,11 @@ impl Document {
     }
 }
 
+pub const DOWNLOAD_BYTES: u64 = splitty_core::protocol::upload::MAX_FILE_BYTES;
+
+/// A range consumer gets one charged chunk, independently of document updates.
+pub type Part = Result<(usize, Document), String>;
+
 /// A single range for a native player. Later ranges always name the
 /// version and total length seen in the first answer.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +56,27 @@ pub struct MediaPosition {
     pub offset: usize,
     pub version: Option<String>,
     pub size: usize,
+    /// Absent on older services. Zero requests metadata only.
+    pub range_bytes: Option<usize>,
+    pub download: bool,
+    pub reply: Option<tokio::sync::mpsc::Sender<Part>>,
+}
+
+impl MediaPosition {
+    pub fn inspect(ranged: bool) -> Self {
+        Self {
+            range_bytes: ranged.then_some(0),
+            ..Self::default()
+        }
+    }
+
+    fn max_file_size(&self) -> u64 {
+        match (self.range_bytes, self.download) {
+            (None, _) => splitty_core::mux::VIEWER_MEDIA_LIMIT as u64,
+            (_, true) => DOWNLOAD_BYTES,
+            _ => folders::MAX_STREAM_BYTES,
+        }
+    }
 }
 
 /// One generation of this window's folder selection. The token stays local.
@@ -126,10 +152,28 @@ impl Client {
         if let Some(request) = &browse {
             if picture != 0
                 || html_assets.is_some()
-                || media.is_some()
+                || media
+                    .as_ref()
+                    .is_some_and(|part| part.range_bytes.is_none() || request.target.name.is_none())
                 || request.target.path().is_none()
             {
                 return Err(invalid("invalid folder request"));
+            }
+        }
+        if let Some(part) = &media {
+            if picture != 0
+                || html_assets.is_some()
+                || part.offset > 0 && part.version.is_none()
+                || part
+                    .range_bytes
+                    .is_some_and(|n| n > MAX_CHUNK_BYTES || n == 0 && part.offset != 0)
+                || part.download && (part.range_bytes.is_none() || part.reply.is_none())
+                || part
+                    .version
+                    .as_ref()
+                    .is_some_and(|v| v.is_empty() || v.len() > 256 || if_version.is_some())
+            {
+                return Err(invalid("invalid viewer range"));
             }
         }
         if if_version.is_some_and(|version| version.is_empty() || version.len() > 256) {
@@ -196,14 +240,14 @@ impl DocumentRead {
         match MessageType::of(value) {
             MessageType::ViewerUnchanged => {
                 self.finished = true;
-                if self.browse.is_some()
+                if (self.browse.is_some() || self.media.is_some())
                     && (self.document.is_some()
                         || self.if_version.is_none()
                         || value["version"].as_str() != self.if_version.as_deref())
                 {
                     return Some(ReadOutcome::Failed {
                         code: "invalid".into(),
-                        error: "Unexpected folder version".into(),
+                        error: "Unexpected document version".into(),
                     });
                 }
                 Some(ReadOutcome::Unchanged)
@@ -289,8 +333,13 @@ impl DocumentRead {
             if let Some(request) = &self.html_assets {
                 message["htmlAssets"] = json!(request);
             }
-            if self.media.is_some() {
-                message["media"] = json!(true);
+            if let Some(part) = &self.media {
+                if !part.download {
+                    message["media"] = json!(true);
+                }
+                if let Some(length) = part.range_bytes {
+                    message["rangeBytes"] = json!(length);
+                }
             }
             if self.picture > 0 {
                 message["picture"] = json!(self.picture);
@@ -316,11 +365,11 @@ impl DocumentRead {
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
             .filter(|n| {
-                *n <= if self.media.is_some() {
-                    splitty_core::mux::VIEWER_MEDIA_LIMIT
-                } else {
-                    MAX_DOCUMENT_BYTES
-                }
+                *n as u64
+                    <= self
+                        .media
+                        .as_ref()
+                        .map_or(MAX_DOCUMENT_BYTES as u64, MediaPosition::max_file_size)
             })
             .ok_or_else(|| invalid("document exceeds limit"))?;
         let offset = value["offset"]
@@ -352,7 +401,7 @@ impl DocumentRead {
         if self.document.is_none() {
             if offset != origin
                 || self.media.as_ref().is_some_and(|p| {
-                    p.offset > 0 && (p.version.as_deref() != Some(version) || p.size != size)
+                    p.version.is_some() && (p.version.as_deref() != Some(version) || p.size != size)
                 })
             {
                 return Err(invalid("document changed during read"));
@@ -392,7 +441,12 @@ impl DocumentRead {
             .checked_add(bytes.len())
             .filter(|end| *end <= size)
             .ok_or_else(|| invalid("document chunk exceeds declared size"))?;
-        if bytes.len() > MAX_CHUNK_BYTES || eof != (end == size) || (!eof && bytes.is_empty()) {
+        let requested = self.media.as_ref().and_then(|part| part.range_bytes);
+        if bytes.len() > MAX_CHUNK_BYTES
+            || eof != (end == size)
+            || requested.is_some_and(|limit| bytes.len() != limit.min(size - offset))
+            || (!eof && bytes.is_empty() && requested != Some(0))
+        {
             return Err(invalid("inconsistent document chunk"));
         }
         document.bytes.extend_from_slice(&bytes);
@@ -453,6 +507,42 @@ mod tests {
     }
 
     #[test]
+    fn range_metadata_and_seeks_are_bounded_even_at_zero() {
+        let budget = ConnectionBudget::default();
+        let size = 800 * MAX_CHUNK_BYTES;
+        let mut info = read(&budget);
+        info.media = Some(MediaPosition::inspect(true));
+        assert!(info
+            .consume(&chunk(0, size, "f-v", b"", false), &budget)
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .is_empty());
+        for (at, ver, data, ok) in [
+            (0, "f-v", &b"ab"[..], true),
+            (0, "f-new", b"ab", false),
+            (size - 8, "f-v", b"abc", false),
+            (size - 8, "f-v", b"ab", true),
+            (size - 8, "f-v", b"", false),
+        ] {
+            let mut r = read(&budget);
+            r.media = Some(MediaPosition {
+                offset: at,
+                version: Some("f-v".into()),
+                size,
+                range_bytes: Some(2),
+                ..Default::default()
+            });
+            assert_eq!(
+                r.consume(&chunk(at, size, ver, data, false), &budget)
+                    .is_ok(),
+                ok
+            );
+            assert!(budget.used() < 2 * MAX_CHUNK_BYTES);
+        }
+    }
+
+    #[test]
     fn media_is_opt_in_and_versioned() {
         let budget = ConnectionBudget::default();
         let mut pending = read(&budget);
@@ -469,6 +559,7 @@ mod tests {
             offset: 6,
             version: Some("v1".into()),
             size,
+            ..Default::default()
         });
         assert!(pending
             .consume(&chunk(6, size, "v2", b"data", false), &budget)

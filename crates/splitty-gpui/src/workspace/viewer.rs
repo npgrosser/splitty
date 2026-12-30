@@ -11,6 +11,7 @@ mod notes;
 mod page;
 mod pictures;
 mod preview;
+mod ranges;
 mod running;
 mod selection;
 mod syntax;
@@ -36,7 +37,7 @@ const SOURCE_LINE: f32 = 18.;
 
 enum Shown {
     Pdf(preview::PdfPage),
-    Media(Option<Arc<str>>),
+    Media(usize),
     /// Rendered Markdown, with its source lines for the other view.
     Markdown {
         view: Entity<TextViewState>,
@@ -54,6 +55,7 @@ pub(super) struct ViewerPane {
     folder_rejected: bool,
     /// Raw bytes of the version in view, including encodings lost on display.
     original: Option<Arc<[u8]>>,
+    download: Option<folder::Download>,
     source: SourceToken,
     /// The record's revision the last read was asked for.
     revision: u64,
@@ -81,7 +83,6 @@ pub(super) struct ViewerPane {
     /// The syntax colors of the source lines, once they are worked out.
     syntax: Option<Arc<Vec<syntax::LineSpans>>>,
     syntax_task: Option<gpui::Task<()>>,
-    player: Option<preview::Player>,
     /// The longest source line: it gives the source view its width.
     widest: usize,
     /// The pending read of the selection the rendered view has painted.
@@ -133,8 +134,14 @@ impl ViewerPane {
     fn rejoin(&mut self, source: SourceToken) {
         self.revoke_html();
         self.source = source;
+        self.download = None;
         self.folder_rejected = false;
-        self.player = None;
+        if matches!(self.shown, Some(Shown::Media(_))) {
+            self.running = None;
+            self.shown = None;
+            self.choice = Default::default();
+            self.version = None;
+        }
         self.reading = false;
         self.last_read = None;
         self.asked = None;
@@ -148,6 +155,7 @@ impl ViewerPane {
             folder: None,
             folder_rejected: false,
             original: None,
+            download: None,
             revision: 0,
             version: None,
             shown: None,
@@ -169,7 +177,6 @@ impl ViewerPane {
             _view_events: None,
             syntax: None,
             syntax_task: None,
-            player: None,
             widest: 0,
             passage_task: None,
             reply_to: None,
@@ -557,6 +564,7 @@ impl Workspace {
                             key,
                             source,
                             record.revision,
+                            model.ranges_supported(),
                             record
                                 .source
                                 .files()
@@ -603,7 +611,7 @@ impl Workspace {
             self.refresh_viewer_notes(key, cx);
         }
         let now = cx.background_executor().now();
-        for (key, source, revision, media, file, others) in due {
+        for (key, source, revision, ranged, media, file, others) in due {
             let entry = self
                 .viewers
                 .entry(key.clone())
@@ -614,7 +622,14 @@ impl Workspace {
             }
             if let Some(folder) = entry.folder.as_mut() {
                 if visible {
-                    folder.send_pending(&key, source, entry.version.as_deref(), &self.commands, cx);
+                    folder.send_pending(
+                        &key,
+                        source,
+                        entry.version.as_deref(),
+                        ranged,
+                        &self.commands,
+                        cx,
+                    );
                 }
                 continue;
             }
@@ -659,7 +674,11 @@ impl Workspace {
             let command = Command::ReadViewer {
                 browse: None,
                 html_assets: assets.clone(),
-                media: media.then(Default::default),
+                media: media.then(|| {
+                    Box::new(splitty_client_core::document::MediaPosition::inspect(
+                        ranged,
+                    ))
+                }),
                 pane: key.pane_id().to_owned(),
                 picture,
                 // A newer record is read whatever version the file has.
@@ -681,6 +700,9 @@ impl Workspace {
                 entry.pictures.asked = picture;
                 if ahead.is_none() {
                     if revision != entry.revision {
+                        if matches!(entry.shown, Some(Shown::Media(_))) {
+                            entry.clear_preview(cx);
+                        }
                         entry.folder_rejected = false;
                     }
                     entry.revision = revision;
@@ -732,6 +754,10 @@ impl Workspace {
                 }
                 let (name, document) = match entry.accept_folder(id, result, cx) {
                     Some(folder::Reply::Document(name, document)) => (name, document),
+                    Some(folder::Reply::Recording(name, size, version)) => {
+                        entry.show_recording(name, size, version);
+                        return cx.notify();
+                    }
                     Some(folder::Reply::OpenFile(path)) => {
                         self.open_folder_file(&key, path, false, cx);
                         return self.sync_viewers(cx);
@@ -795,9 +821,6 @@ impl Workspace {
             entry.trust_folder = None;
         }
         entry.name = name;
-        if !matches!(content, ViewerContent::Media { .. }) {
-            entry.player = None;
-        }
         if matches!(
             content,
             ViewerContent::Document { .. } | ViewerContent::Media { .. }
@@ -811,66 +834,10 @@ impl Workspace {
                 size,
                 chunk,
             } => {
-                let Some(mime) = entry
-                    .name
-                    .as_deref()
-                    .and_then(splitty_client_core::workspace::viewer_media_type)
-                else {
-                    return;
-                };
                 if offset == 0 {
-                    entry.original = None;
-                    entry.player = None;
-                    entry.running = None;
-                    entry.show_source = false;
-                    entry.failure = None;
-                    entry.text = None;
-                    entry.html = false;
-                    entry.syntax_task = None;
-                    entry.shown = Some(Shown::Media(None));
-                    entry.version = None;
-                    if !crate::web_view::WebView::is_available() {
-                        entry.version = Some(chunk.version().to_owned());
-                        return cx.notify();
+                    if let Some(name) = entry.name.clone() {
+                        entry.show_recording(name, size, chunk.version().into());
                     }
-                    entry.player = Some(preview::Player::new(mime, size, chunk.version()));
-                }
-                let Some(player) = entry
-                    .player
-                    .as_mut()
-                    .filter(|p| p.accepts(offset, size, chunk.version()))
-                else {
-                    return;
-                };
-                player.append(chunk.bytes());
-                let next = offset + chunk.bytes().len();
-                if next < size {
-                    let position = splitty_client_core::document::MediaPosition {
-                        offset: next,
-                        size,
-                        version: Some(chunk.version().into()),
-                    };
-                    let command = Command::ReadViewer {
-                        browse: None,
-                        html_assets: None,
-                        media: Some(position),
-                        pane: key.pane_id().to_owned(),
-                        picture: 0,
-                        if_version: None,
-                    };
-                    entry.reading = self
-                        .commands
-                        .try_send(WorkerCommand::new(entry.source, command))
-                        .is_ok();
-                    entry.last_read = Some(cx.background_executor().now());
-                    if !entry.reading {
-                        entry.player = None;
-                        entry.failure = Some("The host is busy. Try again.".into());
-                    }
-                } else if let Some(player) = entry.player.take() {
-                    entry.version = Some(chunk.version().to_owned());
-                    entry.shown = Some(Shown::Media(Some(player.finish())));
-                    entry.choice.decided = None;
                 }
                 return cx.notify();
             }
@@ -879,6 +846,10 @@ impl Workspace {
             // again like a file that may have changed.
             ViewerContent::Failed { code, .. }
                 if code == "busy" && entry.pictures.place().is_some() => {}
+            // A metadata poll shares the host's read slots with the player.
+            ViewerContent::Failed { code, .. }
+                if matches!(code.as_str(), "busy" | "not_sent")
+                    && matches!(entry.shown, Some(Shown::Media(_))) => {}
             ViewerContent::Failed { code, error } => {
                 entry.original = None;
                 if code == "not_a_file"
@@ -906,6 +877,10 @@ impl Workspace {
                     }
                 }
                 entry.pictures.release(in_view, cx);
+                if matches!(entry.shown, Some(Shown::Media(_))) {
+                    entry.running = None;
+                    entry.choice = Default::default();
+                }
                 entry.assets = Default::default();
                 entry.diff = None;
                 entry.shown = None;
@@ -913,7 +888,7 @@ impl Workspace {
                 entry.text = None;
                 entry.failure = Some(match code.as_str() {
                     "too_large" if entry.name.as_deref().and_then(splitty_client_core::workspace::viewer_media_type).is_some() =>
-                        "This recording exceeds the host's preview limit (96 MiB on current hosts, 8 MiB on older hosts).".into(),
+                        "This host limits playback to 96 MiB or 8 MiB. Update Splitty on the host for streaming.".into(),
                     "too_large" => "This file is larger than 8 MiB and is not shown.".into(),
                     "not_a_file" if !can_browse => "This is not a regular file. Update Splitty on this machine to browse folders.".into(),
                     "not_a_file" if entry.folder_rejected => "This is not a regular file or folder.".into(),
@@ -1011,10 +986,6 @@ impl Workspace {
                 }));
                 if matches!(entry.shown, Some(Shown::Pdf(_))) {
                     entry.turn_pdf(&key, 0, cx)
-                }
-                if matches!(entry.shown, Some(Shown::Media(_))) {
-                    entry.running = None;
-                    entry.show_source = false;
                 }
                 if let Some(Shown::Image(image)) = &entry.shown {
                     entry.pictures.keep(in_view, version, image.clone(), cx);
@@ -1294,6 +1265,7 @@ impl Workspace {
                         ),
                 )
             })
+            .children(self.download_progress(&key, cx))
             .children(self.save_copy_button(&key, false, cx))
             .children(self.pdf_controls(&key, cx))
             .children(self.render_picture_place(&key, cx))
@@ -1406,10 +1378,7 @@ impl Workspace {
                     notice("Playback needs a system web view on Windows or macOS.".into())
                         .into_any_element()
                 }
-                (Some(Shown::Media(_)), None) => match &entry.player {
-                    Some(player) => notice(player.progress().into()).into_any_element(),
-                    None => reading(),
-                },
+                (Some(Shown::Media(_)), None) => reading(),
                 (Some(Shown::Binary(size)), None) => notice(
                     format!(
                         "This document is not text and is not shown ({}).",
@@ -1545,15 +1514,15 @@ impl Workspace {
                     .into_any_element(),
             },
         };
+        let body = match stage {
+            running::Stage::Loading(view) => self.render_behind(view, body),
+            _ => body,
+        };
         if let Some(entry) = entry {
             if let Some(folder) = &entry.folder {
                 return self.render_folder(&key, folder, body, cx);
             }
         }
-        let body = match stage {
-            running::Stage::Loading(view) => self.render_behind(view, body),
-            _ => body,
-        };
         div()
             .size_full()
             .flex()

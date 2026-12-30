@@ -17,6 +17,7 @@ thread_local! {
 
 /// A document or a page in the engine.
 pub(crate) struct Document {
+    pub(crate) player: RefCell<Option<media::Player>>,
     /// What the engine was given of it, from its first version on. Of a page
     /// that is its address.
     pub versions: RefCell<Vec<String>>,
@@ -58,6 +59,10 @@ impl Document {
     fn give(&self, content: &Content) {
         let mut versions = self.versions.borrow_mut();
         match content {
+            Content::Player(player) => {
+                self.player.replace(Some(player.clone()));
+                versions.push(player.page().to_string());
+            }
             Content::Document(document) => {
                 if versions.last().map(String::as_str) != Some(&**document) {
                     versions.push(document.to_string());
@@ -106,13 +111,14 @@ pub(super) fn open(
         }
         let document = Rc::new(Document {
             versions: RefCell::default(),
+            player: RefCell::default(),
             site: RefCell::default(),
             steps: RefCell::default(),
             look: Cell::new(look),
             reports,
         });
         // A page is given again once it has its place in the window.
-        if matches!(content, Content::Document(_)) {
+        if matches!(content, Content::Document(_) | Content::Player(_)) {
             document.give(&content);
         }
         OPEN.with_borrow_mut(|open| open.push(document.clone()));

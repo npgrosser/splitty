@@ -72,6 +72,14 @@ pub(super) fn headers() -> [(&'static str, &'static str); 6] {
     ]
 }
 
+/// Only built-in playback markup receives a same-origin media resource.
+/// Its scripts cannot make arbitrary requests or load host-supplied HTML.
+pub(super) fn player_headers() -> [(&'static str, &'static str); 6] {
+    let mut fields = headers();
+    fields[1] = ("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin");
+    fields
+}
+
 /// Whether the document may be loaded from this address. A document can give
 /// itself any address below its own, and is loaded there `again`: in place, or
 /// on a way back. Any other way there is a link to something that does not
@@ -148,6 +156,13 @@ mod tests {
         for (name, value) in headers() {
             assert!(!name.contains(['\r', '\n']) && !value.contains(['\r', '\n']));
         }
+    }
+
+    #[test]
+    fn only_a_builtin_player_can_read_its_media_resource() {
+        assert!(super::player_headers()[1].1.contains("media-src 'self'"));
+        assert!(!headers()[1].1.contains("media-src 'self'"));
+        assert!(headers()[1].1.contains("media-src data: blob:"));
     }
 
     #[test]

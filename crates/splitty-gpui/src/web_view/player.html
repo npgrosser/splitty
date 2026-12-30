@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+:root { color-scheme: dark; font: 13px system-ui; background: #101114; color: #eee }
+body { margin: 0; height: 100vh; display: grid; place-items: center }
+main { width: 100%; text-align: center }
+video { width: 100%; height: 100vh; vertical-align: middle }
+audio { width: min(90%,560px) }
+canvas { display: block; margin: auto; width: min(90%,560px); height: min(26vh,88px) }
+button { color: inherit; background: #292b30; border: 1px solid #474950; padding: 10px 18px; border-radius: 20px; font: inherit; cursor: pointer }
+button:hover { background: #393c42 }
+button:focus-visible { outline: 2px solid #86caba }
+small { display: block; margin-top: 10px; color: #a3a6af }
+</style>
+<main>
+<section><button type="button">▶ &nbsp;Play MEDIA_TAG</button><small>FILE_SIZE</small></section>
+<MEDIA_TAG hidden controls playsinline preload="none" controlslist="nodownload noremoteplayback" disablepictureinpicture></MEDIA_TAG>
+<p hidden>Playback failed. Check the connection and the recording’s format.</p>
+</main>
+<script>
+const media = document.querySelector('MEDIA_TAG');
+const error = document.querySelector('p');
+const section = document.querySelector('section');
+const button = document.querySelector('button');
+const fail = () => {
+    error.hidden = false;
+    media.hidden = true;
+    section.hidden = false;
+    button.textContent = 'Try again';
+};
+media.addEventListener('error', fail);
+button.addEventListener('click', event => {
+    if (!event.isTrusted || section.hidden) return;
+    error.hidden = true;
+    section.hidden = true;
+    media.hidden = false;
+    media.src = 'media';
+    media.play().catch(fail);
+    if (media.tagName !== 'AUDIO' || !window.AudioContext || document.querySelector('canvas')) return;
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 256;
+    context.createMediaElementSource(media).connect(analyser);
+    analyser.connect(context.destination);
+    context.resume();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1120;
+    canvas.height = 176;
+    media.before(canvas);
+    const ctx = canvas.getContext('2d');
+    const bars = new Uint8Array(analyser.frequencyBinCount);
+    let frame;
+    function draw() {
+        analyser.getByteFrequencyData(bars);
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        ctx.fillStyle = '#86caba';
+        bars.forEach((value,i) => {
+            const h = Math.max(4,value*.63);
+            ctx.fillRect(8+i*8.6,88-h/2,5,h)
+        });
+        if (!media.paused) frame=requestAnimationFrame(draw);
+    }
+    media.addEventListener('playing', () => { cancelAnimationFrame(frame); draw() });
+});
+</script>

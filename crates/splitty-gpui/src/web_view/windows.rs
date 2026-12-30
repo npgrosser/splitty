@@ -180,7 +180,7 @@ enum Shows {
 impl Shows {
     fn engine(content: &Content) -> &'static Engine {
         match content {
-            Content::Document(_) => &document::ENGINE,
+            Content::Document(_) | Content::Player(_) => &document::ENGINE,
             Content::Page(_) => &page::ENGINE,
         }
     }
@@ -401,7 +401,7 @@ pub(super) fn open(
         let engine = Shows::engine(&content);
         let environment = environment(engine).await.map_err(explain)?;
         let profile = match &content {
-            Content::Document(_) => None,
+            Content::Document(_) | Content::Player(_) => None,
             Content::Page(site) => {
                 Some(uuid::Uuid::from_bytes(site.store_id()).simple().to_string())
             }
@@ -444,8 +444,14 @@ impl Shown {
             composition: composition.cast()?,
             shows: match content {
                 Content::Document(document) => {
-                    Shows::Document(Rc::new(Served::new(document, environment, reports)))
+                    Shows::Document(Rc::new(Served::new(document, None, environment, reports)))
                 }
+                Content::Player(player) => Shows::Document(Rc::new(Served::new(
+                    player.page(),
+                    Some(player),
+                    environment,
+                    reports,
+                ))),
                 Content::Page(site) => Shows::Page(Rc::new(Visit::new(site, reports))),
             },
             host: RefCell::default(),
