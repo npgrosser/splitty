@@ -196,6 +196,16 @@ impl DocumentRead {
         match MessageType::of(value) {
             MessageType::ViewerUnchanged => {
                 self.finished = true;
+                if self.browse.is_some()
+                    && (self.document.is_some()
+                        || self.if_version.is_none()
+                        || value["version"].as_str() != self.if_version.as_deref())
+                {
+                    return Some(ReadOutcome::Failed {
+                        code: "invalid".into(),
+                        error: "Unexpected folder version".into(),
+                    });
+                }
                 Some(ReadOutcome::Unchanged)
             }
             MessageType::ViewerFailed => {

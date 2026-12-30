@@ -1634,13 +1634,21 @@ fn revoke_stays_available_during_a_rewrite_or_read_error() {
 }
 
 fn folder_read(viewer: &mut Viewer<'_>) -> splitty_client_core::document::FolderRead {
+    folder_request(viewer).0
+}
+
+fn folder_request(
+    viewer: &mut Viewer<'_>,
+) -> (splitty_client_core::document::FolderRead, Option<String>) {
     std::iter::from_fn(|| viewer.sent.try_recv().ok())
         .find_map(|command| {
             if let Command::ReadViewer {
-                browse: Some(read), ..
+                browse: Some(read),
+                if_version,
+                ..
             } = command.kind()
             {
-                Some(read.clone())
+                Some((read.clone(), if_version.clone()))
             } else {
                 None
             }
@@ -1649,30 +1657,40 @@ fn folder_read(viewer: &mut Viewer<'_>) -> splitty_client_core::document::Folder
 }
 
 fn open_folder(viewer: &mut Viewer<'_>) {
-    use splitty_client_core::document::folders::{Entry, Kind, Listing};
-    use splitty_client_core::native_workspace::FolderData;
     viewer.read(ViewerContent::Failed {
         code: "not_a_file".into(),
         error: String::new(),
     });
     let initial = folder_read(viewer);
     assert_eq!(initial.target.path().as_deref(), Some("/srv"));
-    let entries = [
-        ("src", Kind::Folder),
-        (".env", Kind::File),
-        ("a.md", Kind::File),
-        ("b.html", Kind::File),
-    ]
-    .into_iter()
-    .map(|(name, kind)| Entry {
-        name: name.into(),
-        kind,
-        size: 21,
-        link: false,
-    })
-    .collect();
+    listed(viewer, initial, &["src", ".env", "a.md", "b.html"]);
+    assert!(viewer.is_shown("folder-row-src"));
+    assert!(!viewer.is_shown("folder-row-.env"));
+}
+
+fn listed(
+    viewer: &mut Viewer<'_>,
+    read: splitty_client_core::document::FolderRead,
+    names: &[&str],
+) {
+    use splitty_client_core::document::folders::{Entry, Kind, Listing};
+    use splitty_client_core::native_workspace::FolderData;
+    assert!(read.target.name.is_none());
+    let entries = names
+        .iter()
+        .map(|&name| Entry {
+            name: name.into(),
+            kind: if name == "src" {
+                Kind::Folder
+            } else {
+                Kind::File
+            },
+            size: 21,
+            link: false,
+        })
+        .collect();
     viewer.read(ViewerContent::Folder {
-        id: initial.id,
+        id: read.id,
         result: Ok(FolderData::Listing(
             Listing {
                 entries,
@@ -1681,8 +1699,257 @@ fn open_folder(viewer: &mut Viewer<'_>) {
             .into(),
         )),
     });
-    assert!(viewer.is_shown("folder-row-src"));
-    assert!(!viewer.is_shown("folder-row-.env"));
+}
+
+fn preview_file(v: &mut Viewer<'_>, bytes: &[u8]) {
+    use splitty_client_core::{document::Document, native_workspace::FolderData};
+    v.click("folder-row-b.html");
+    let file = folder_read(v);
+    v.read(ViewerContent::Folder {
+        id: file.id,
+        result: Ok(FolderData::Preview(
+            Document::ui_test_chunk("f-test", bytes).into(),
+        )),
+    });
+    assert!(v.is_shown("viewer-save-copy"));
+}
+
+#[test]
+fn folder_navigation_keeps_the_original_file_separate_from_a_namesake() {
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        preview_file(v, b"notes");
+        v.click("folder-row-src");
+        let next = folder_read(v);
+        assert_eq!(next.target.directory, "/srv/src");
+        assert!(v.is_shown("folder-preview"));
+        for key in ["enter", "right"] {
+            assert!(!v
+                .press(key)
+                .iter()
+                .any(|cmd| matches!(cmd.kind(), Command::OpenFile { .. })));
+        }
+        listed(v, next, &["b.html"]);
+        assert!(!v
+            .press("right")
+            .iter()
+            .any(|cmd| matches!(cmd.kind(), Command::OpenFile { .. })));
+        assert!(v.is_shown("viewer-save-copy"));
+        v.click("folder-terminal");
+        assert!(std::iter::from_fn(|| v.sent.try_recv().ok())
+            .any(|command| matches!(command.kind(),
+            Command::TabInFolder { directory, .. } if directory == "/srv/src")));
+        v.click("folder-open");
+        assert!(std::iter::from_fn(|| v.sent.try_recv().ok())
+            .any(|command| matches!(command.kind(),
+            Command::OpenFile { new_tab:true, path, .. } if path == "/srv/b.html")));
+        v.click("folder-row-b.html");
+        assert_eq!(
+            folder_read(v).target.path().as_deref(),
+            Some("/srv/src/b.html")
+        );
+        assert!(!v.is_shown("viewer-save-copy"));
+    });
+}
+
+#[test]
+fn folder_refresh_keeps_the_last_copy_after_deletion() {
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        preview_file(v, b"rescue\r\n");
+        v.click("folder-refresh");
+        let listing = folder_read(v);
+        assert!(v.is_shown("viewer-save-copy"));
+        listed(v, listing, &["a.md"]);
+        let check = folder_read(v);
+        assert_eq!(check.target.path().as_deref(), Some("/srv/b.html"));
+        v.read(ViewerContent::Folder {
+            id: check.id,
+            result: Err("not_found".into()),
+        });
+        assert!(v.is_shown("folder-stale"));
+        v.click("viewer-save-copy");
+        let local = tempfile::tempdir().unwrap();
+        let copy = local.path().join("rescue.html");
+        v.window.simulate_new_path_selection(|_| Some(copy.clone()));
+        v.draw();
+        assert_eq!(std::fs::read(copy).unwrap(), b"rescue\r\n");
+        v.click("folder-refresh");
+        let listing = folder_read(v);
+        listed(v, listing, &["b.html"]);
+        let restored = folder_read(v);
+        v.read(ViewerContent::Folder {
+            id: restored.id,
+            result: Ok(splitty_client_core::native_workspace::FolderData::Unchanged),
+        });
+        assert!(!v.is_shown("folder-stale") && v.is_shown("viewer-save-copy"));
+        v.press("escape");
+        assert!(!v.is_shown("folder-preview"));
+    });
+}
+
+#[test]
+fn folder_refresh_preserves_position_and_selection_and_replaces_changed_bytes() {
+    use splitty_client_core::{document::Document, native_workspace::FolderData};
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        let text = "read here\n".repeat(300);
+        preview_file(v, text.as_bytes());
+        let primary = v.window.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd"
+            } else {
+                "ctrl"
+            }
+        });
+        v.press(&format!("{primary}-a"));
+        let scroll = v.window.update(|_, cx| {
+            v.view
+                .read(cx)
+                .viewers
+                .values()
+                .next()
+                .unwrap()
+                .scroll
+                .clone()
+        });
+        scroll.scroll_to_item(122, gpui_kit::ScrollStrategy::Center);
+        v.draw();
+        let row = v
+            .window
+            .debug_bounds("source-text-122")
+            .expect("scrolled to the chosen line");
+        assert!(!v.is_shown("source-text-0"));
+        v.click("folder-refresh");
+        let (listing, version) = folder_request(v);
+        assert!(version.is_none());
+        listed(v, listing, &["src", "added", "a.md", "b.html"]);
+        let (check, version) = folder_request(v);
+        assert_eq!(version.as_deref(), Some("f-test"));
+        v.read(ViewerContent::Folder {
+            id: check.id,
+            result: Ok(FolderData::Unchanged),
+        });
+        assert_eq!(v.window.debug_bounds("source-text-122"), Some(row));
+        v.press(&format!("{primary}-c"));
+        assert_eq!(
+            v.window
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(text.as_str())
+        );
+        v.window.simulate_keystrokes("f5");
+        v.draw();
+        let listing = folder_read(v);
+        listed(v, listing, &["b.html"]);
+        let check = folder_read(v);
+        v.read(ViewerContent::Folder {
+            id: check.id,
+            result: Ok(FolderData::Preview(
+                Document::ui_test_chunk("f-updated", b"second revision").into(),
+            )),
+        });
+        v.window.update(|_, cx| {
+            let item = v.view.read(cx).viewers.values().next().unwrap();
+            assert_eq!(item.original.as_deref(), Some(&b"second revision"[..]));
+            assert!(!item.html && item.running.is_none());
+        });
+    });
+}
+
+fn enter_location(v: &mut Viewer<'_>, keys: &str) -> splitty_client_core::document::FolderRead {
+    let location = v.window.update(|_, cx| {
+        if cx.platform_info().is_mac() {
+            "cmd-l"
+        } else {
+            "ctrl-l"
+        }
+    });
+    v.press(location);
+    v.window.simulate_keystrokes(keys);
+    v.draw();
+    folder_read(v)
+}
+
+#[test]
+fn folder_location_restores_an_interrupted_listing() {
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        v.click("folder-row-src");
+        let interrupted = folder_read(v);
+        let probe = enter_location(v, "a enter");
+        assert_eq!(probe.target.directory, "/srv/src/a");
+        v.read(ViewerContent::Folder {
+            id: probe.id,
+            result: Err("not_a_file".into()),
+        });
+        let retry = folder_read(v);
+        assert_ne!(retry.id, interrupted.id);
+        assert_eq!(retry.target.directory, "/srv/src");
+        listed(v, interrupted, &["late"]);
+        listed(v, retry, &["a"]);
+        assert!(v.is_shown("folder-row-a") && !v.is_shown("folder-row-late"));
+    });
+}
+
+#[test]
+fn folder_location_filter_and_history_preserve_the_preview_until_escape() {
+    with_trusted_viewer("/srv", |v| {
+        open_folder(v);
+        preview_file(v, b"notes");
+        v.click("folder-filter");
+        v.window.simulate_keystrokes("s r c");
+        v.draw();
+        assert!(!v.is_shown("folder-row-b.html") && v.is_shown("viewer-save-copy"));
+        v.press("escape");
+        let next = enter_location(v, "s r c enter");
+        assert_eq!(next.target.directory, "/srv/src");
+        listed(v, next, &["b.html"]);
+        assert!(v.is_shown("viewer-save-copy"));
+        v.click("folder-refresh");
+        let listing = folder_read(v);
+        listed(v, listing, &["b.html"]);
+        let check = folder_read(v);
+        assert_eq!(check.target.path().as_deref(), Some("/srv/b.html"));
+        v.click("folder-back");
+        let first = folder_read(v);
+        assert_eq!(first.target.directory, "/srv");
+        v.click("folder-close");
+        v.read(ViewerContent::Folder {
+            id: check.id,
+            result: Err("not_found".into()),
+        });
+        listed(v, first, &["b.html"]);
+        assert!(v.is_shown("folder-row-b.html"));
+        assert!(!v.is_shown("folder-preview") && !v.is_shown("viewer-save-copy"));
+    });
+}
+
+#[test]
+fn folder_preview_and_list_share_a_narrow_pane() {
+    use gpui_kit::{px, size};
+    with_trusted_viewer("/srv", |v| {
+        v.window.simulate_resize(size(px(750.), px(700.)));
+        v.draw();
+        open_folder(v);
+        preview_file(v, b"notes");
+        assert!(v.is_shown("folder-switch"));
+        let missing = enter_location(v, "x enter");
+        v.read(ViewerContent::Folder {
+            id: missing.id,
+            result: Err("not_found".into()),
+        });
+        assert!(v.is_shown("folder-row-src"));
+        v.click("folder-row-src");
+        let list = folder_read(v);
+        listed(v, list, &["a.md"]);
+        assert!(v.is_shown("folder-row-a.md"));
+        v.click("folder-switch");
+        assert!(v.is_shown("viewer-save-copy"));
+        v.press("escape");
+        assert!(v.is_shown("folder-row-a.md") && !v.is_shown("folder-switch"));
+    });
 }
 
 #[test]

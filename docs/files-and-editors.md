@@ -34,13 +34,20 @@ report a working directory, the explorer starts at `/`. Opening a directory
 path in a viewer also shows the explorer. The command `splitty open` still
 sends directory arguments to the configured external editor.
 
-- Click a folder to enter it. Click a file for a preview, or use the arrow
-  keys to skim files. In a narrow split the preview takes the full width.
-  Escape closes it. Double-click a file or choose **Open in tab** to keep it.
+- Click a folder or enter its path in the location bar. A file preview stays
+  open as you browse or filter, even in another folder with a file of the
+  same name. The path above the preview identifies the open file.
+- Click another file or use the arrow keys to change the preview. In a narrow
+  split use the list or file button to switch views. Escape closes the preview.
+  Double-click a file or choose **Open in tab** to keep it in a separate tab.
 - Use the search button to filter the current list and the eye to include
   hidden names. Backspace goes to the parent folder. Alt+Left and Alt+Right
-  move through history. Refresh with F5. A partial list means the scan
-  reached a limit (at most 2,048 entries) or skipped unsupported names.
+  move through history. A partial list means the scan reached a limit
+  (at most 2,048 entries) or skipped unsupported names.
+- F5 refreshes the list and checks the open file at its original path. If
+  the file has changed, the new content appears in place. If it disappeared
+  or is unreadable, a warning marks the last loaded copy. You can still
+  save it before closing the preview or selecting another file.
 - **Open in terminal** starts a new terminal tab in the displayed folder on
   the same host. Navigation and previews are private to the window. Reopening
   the workspace starts at the original folder.

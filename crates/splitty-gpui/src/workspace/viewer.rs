@@ -614,7 +614,7 @@ impl Workspace {
             }
             if let Some(folder) = entry.folder.as_mut() {
                 if visible {
-                    folder.send_pending(&key, source, &self.commands, cx);
+                    folder.send_pending(&key, source, entry.version.as_deref(), &self.commands, cx);
                 }
                 continue;
             }
@@ -730,15 +730,24 @@ impl Workspace {
                 if revision != Some(entry.revision) {
                     return;
                 }
-                let Some((name, content)) = entry.accept_folder(id, result, cx) else {
-                    return;
+                let (name, document) = match entry.accept_folder(id, result, cx) {
+                    Some(folder::Reply::Document(name, document)) => (name, document),
+                    Some(folder::Reply::OpenFile(path)) => {
+                        self.open_folder_file(&key, path, false, cx);
+                        return self.sync_viewers(cx);
+                    }
+                    Some(folder::Reply::Handled) => return self.sync_viewers(cx),
+                    None => return,
                 };
                 described = Some(Described {
                     name,
                     file: true,
                     markdown_text: false,
                 });
-                content
+                ViewerContent::Document {
+                    version: document.version().to_owned(),
+                    bytes: Arc::from(document.bytes()),
+                }
             }
             _ if entry.folder.is_some() => return,
             other => other,
@@ -1061,7 +1070,6 @@ impl Workspace {
             }
             if let Some(folder) = &mut entry.folder {
                 folder.refresh();
-                entry.clear_preview(cx);
             }
             entry.failure = None;
             entry.folder_rejected = false;

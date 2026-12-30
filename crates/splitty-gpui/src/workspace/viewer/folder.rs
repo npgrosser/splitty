@@ -16,6 +16,22 @@ struct Filter {
     _subscription: Subscription,
 }
 
+/// The preview belongs to a path, even when that path has no row in the
+/// current listing. Only a different file or an explicit close replaces it.
+struct Preview {
+    target: Browse,
+    regular: bool,
+    needs_read: bool,
+    error: Option<&'static str>,
+    list_in_front: bool,
+}
+
+pub(super) enum Reply {
+    Handled,
+    Document(String, Arc<splitty_client_core::document::Document>),
+    OpenFile(String),
+}
+
 pub(super) struct Folder {
     directory: String,
     back: VecDeque<String>,
@@ -23,6 +39,7 @@ pub(super) struct Folder {
     listing: Option<Arc<Listing>>,
     visible: Vec<usize>,
     selected: Option<usize>,
+    preview: Option<Preview>,
     hidden: bool,
     filter: Option<Filter>,
     scroll: UniformListScrollHandle,
@@ -44,6 +61,7 @@ enum Action {
     Filter,
     ClosePreview,
     Terminal,
+    SwitchView,
     Open,
 }
 
@@ -66,6 +84,7 @@ impl Folder {
             listing: None,
             visible: vec![],
             selected: None,
+            preview: None,
             hidden: false,
             filter: None,
             scroll: UniformListScrollHandle::new(),
@@ -83,42 +102,82 @@ impl Folder {
     }
 
     fn previewing(&self) -> bool {
-        self.selected().is_some_and(|e| e.kind != ItemKind::Folder)
+        self.preview.is_some()
     }
 
-    fn request(&mut self, name: Option<String>) {
-        self.error = None;
+    fn request(&mut self, target: Browse) {
         self.sent = None;
         self.retry_at = None;
-        self.pending = Some(FolderRead::new(Browse {
-            directory: self.directory.clone(),
-            name,
-        }));
+        self.pending = Some(FolderRead::new(target));
+    }
+
+    // One read per pane. A listing superseding a pending file must arrange
+    // to read it again after the list, with a new request ID.
+    fn list(&mut self, directory: String) {
+        self.error = None;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.target.name.is_some())
+        {
+            if let Some(preview) = &mut self.preview {
+                preview.needs_read = true;
+            }
+        }
+        self.request(Browse {
+            directory,
+            name: None,
+        });
     }
 
     pub(super) fn refresh(&mut self) {
-        self.listing = None;
-        self.visible.clear();
-        self.selected = None;
-        self.scroll = UniformListScrollHandle::new();
-        self.request(None);
+        if let Some(preview) = &mut self.preview {
+            preview.needs_read = preview.regular;
+        }
+        self.list(self.directory.clone());
     }
 
     fn navigate(&mut self, directory: String) {
-        if self.directory == directory {
-            return;
+        if self.directory != directory {
+            self.visit(directory);
         }
+        self.list(self.directory.clone());
+    }
+
+    fn visit(&mut self, directory: String) {
         self.forward.clear();
         if self.back.len() >= 64 {
             self.back.pop_front();
         }
         self.back
             .push_back(std::mem::replace(&mut self.directory, directory));
-        self.filter = None;
-        self.refresh();
+        self.reset_list();
     }
 
-    fn refilter(&mut self, cx: &App) {
+    fn reset_list(&mut self) {
+        self.filter = None;
+        self.listing = None;
+        self.visible.clear();
+        self.selected = None;
+        self.scroll = UniformListScrollHandle::new();
+        if let Some(preview) = &mut self.preview {
+            preview.list_in_front = true;
+        }
+    }
+
+    fn install(&mut self, listing: Arc<Listing>, cx: &App) {
+        // Preserve the row by name when a new entry changes its index.
+        self.selected = self.selected().and_then(|old| {
+            listing
+                .entries
+                .iter()
+                .position(|item| item.name == old.name && item.kind == old.kind)
+        });
+        self.listing = Some(listing);
+        self.refilter(cx, false);
+    }
+
+    fn refilter(&mut self, cx: &App, reset_scroll: bool) {
         self.visible.clear();
         let Some(listing) = &self.listing else { return };
         let term = self
@@ -132,40 +191,98 @@ impl Folder {
                     && (term.is_empty() || entry.name.to_lowercase().contains(&term)))
                 .then_some(i)
             }));
-        self.scroll = UniformListScrollHandle::new();
-        if let Some(position) = self.visible.iter().position(|&i| Some(i) == self.selected) {
-            self.scroll.scroll_to_item(position, ScrollStrategy::Center);
-        } else {
-            self.deselect();
+        self.selected = self
+            .selected
+            .filter(|i| self.visible.contains(i))
+            .or_else(|| {
+                let preview = self.preview.as_ref()?;
+                if self.directory != preview.target.directory {
+                    return None;
+                }
+                let name = preview.target.name.as_deref()?;
+                self.visible.iter().copied().find(|&index| {
+                    let item = &listing.entries[index];
+                    item.kind == ItemKind::File && item.name == name
+                })
+            });
+        if reset_scroll {
+            self.scroll = UniformListScrollHandle::new();
+            if let Some(position) = self.visible.iter().position(|&i| Some(i) == self.selected) {
+                self.scroll.scroll_to_item(position, ScrollStrategy::Center);
+            }
         }
     }
 
-    fn deselect(&mut self) {
+    fn close_preview(&mut self) {
+        self.preview = None;
         self.selected = None;
-        self.pending = None;
-        self.error = None;
-        self.sent = None;
-        self.retry_at = None;
+        // Escape while refreshing must leave the listing request alive.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.target.name.is_some())
+        {
+            self.pending = None;
+            self.sent = None;
+            self.retry_at = None;
+        }
+    }
+
+    // Probing a typed location can supersede the first listing. Resume it
+    // if the probe leaves us in the current folder.
+    fn resume_listing(&mut self) {
+        if self.listing.is_none() {
+            self.list(self.directory.clone());
+        }
+    }
+
+    fn fail_pending(&mut self, error: &'static str) {
+        if let Some(read) = self.pending.take() {
+            self.failed(&read.target, error);
+        }
+    }
+
+    fn failed(&mut self, target: &Browse, error: &'static str) {
+        if target.name.is_some() {
+            if let Some(preview) = &mut self.preview {
+                preview.error = Some(error);
+            }
+        } else {
+            if target.directory != self.directory {
+                self.resume_listing();
+                if let Some(preview) = &mut self.preview {
+                    preview.list_in_front = true;
+                }
+            }
+            self.error = Some(error);
+        }
     }
 
     pub(super) fn send_pending(
         &mut self,
         key: &PaneKey,
         source: SourceToken,
+        version: Option<&str>,
         commands: &Commands,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(read) = self.pending.as_ref() else {
-            return;
-        };
+        if self.pending.is_none() {
+            let Some(preview) = self.preview.as_mut().filter(|p| p.needs_read) else {
+                return;
+            };
+            preview.needs_read = false;
+            let target = preview.target.clone();
+            self.request(target);
+        }
+        let read = self.pending.as_ref().expect("pending read");
+        let file = read.target.name.is_some();
         let now = cx.background_executor().now();
         if self.retry_at.is_some_and(|at| now < at) {
             return;
         }
         if let Some(at) = self.sent {
             if now.saturating_duration_since(at) >= ANSWER_TIMEOUT {
-                self.pending = None;
-                self.error = Some("The host did not answer. Try again.");
+                self.fail_pending("The host did not answer. Try again.");
                 cx.notify();
             }
             return;
@@ -176,7 +293,7 @@ impl Folder {
             media: None,
             pane: key.pane_id().into(),
             picture: 0,
-            if_version: None,
+            if_version: version.filter(|_| file).map(str::to_owned),
         };
         if commands
             .try_send(WorkerCommand::new(source, command))
@@ -184,8 +301,7 @@ impl Folder {
         {
             self.sent = Some(now);
         } else {
-            self.pending = None;
-            self.error = Some("The host is busy. Try again.");
+            self.fail_pending("The host is busy. Try again.");
         }
         cx.notify();
     }
@@ -197,59 +313,75 @@ impl ViewerPane {
         id: Uuid,
         result: Result<FolderData, String>,
         cx: &mut Context<Workspace>,
-    ) -> Option<(String, ViewerContent)> {
+    ) -> Option<Reply> {
         let folder = self.folder.as_mut()?;
         if folder.pending.as_ref()?.id != id {
             return None;
         }
         let target = folder.pending.take()?.target;
         folder.sent = None;
+        let file = target.name.is_some();
+        let typed = !file && target.directory != folder.directory;
         match result {
-            Ok(FolderData::Listing(list)) if target.name.is_none() => {
-                folder.listing = Some(list);
-                folder.refilter(cx);
+            Ok(FolderData::Listing(list)) if !file => {
+                if typed {
+                    folder.visit(target.directory);
+                }
+                folder.install(list, cx);
             }
-            Ok(FolderData::Preview(document)) if target.name.is_some() => {
-                return Some((
-                    target.path()?,
-                    ViewerContent::Document {
-                        version: document.version().to_owned(),
-                        bytes: Arc::from(document.bytes()),
-                    },
-                ));
+            Ok(FolderData::Preview(document)) if file => {
+                folder.preview.as_mut()?.error = None;
+                return Some(Reply::Document(target.path()?, document));
             }
-            Err(code) if code == "busy" && target.name.is_some() && folder.retry_at.is_none() => {
+            Ok(FolderData::Unchanged) if file && self.original.is_some() => {
+                folder.preview.as_mut()?.error = None;
+            }
+            Err(code) if code == "busy" && file && folder.retry_at.is_none() => {
                 folder.pending = Some(FolderRead::new(target));
                 folder.retry_at = Some(cx.background_executor().now() + REREAD);
             }
-            Err(code) => {
-                if code == "not_a_file" && folder.listing.is_none() && folder.back.is_empty() {
-                    self.folder = None;
-                    self.folder_rejected = true;
-                    self.failure = Some("This is not a regular file or folder.".into());
-                    self.last_read = Some(cx.background_executor().now());
-                } else {
-                    folder.error = Some(match code.as_str() {
-                        "too_large" => "Over 8 MiB. Use splitty download in a terminal to save it.",
-                        "not_found" => "This item no longer exists. Refresh the folder.",
-                        "changed" => "The file changed during the read. Try again.",
-                        "busy" | "not_sent" => "The host is busy. Try again.",
-                        "not_a_file" => {
-                            "This item is no longer a file or folder. Refresh the folder."
-                        }
-                        "invalid" => "The host returned an invalid response.",
-                        _ => "Couldn’t read this item. Check its permissions.",
-                    });
-                }
+            // The location field accepts both files and folders. Only a
+            // submitted path can fall back to a normal file open.
+            Err(code) if typed && code == "not_a_file" => {
+                folder.resume_listing();
+                return Some(Reply::OpenFile(target.directory));
             }
-            _ => folder.error = Some("Unexpected folder response."),
+            Err(code)
+                if code == "not_a_file"
+                    && !file
+                    && folder.listing.is_none()
+                    && folder.preview.is_none()
+                    && folder.back.is_empty()
+                    && folder.forward.is_empty() =>
+            {
+                self.folder = None;
+                self.folder_rejected = true;
+                self.failure = Some("This is not a regular file or folder.".into());
+                self.last_read = Some(cx.background_executor().now());
+            }
+            Err(code) => {
+                let error = match code.as_str() {
+                    "too_large" => "Over 8 MiB. Use splitty download in a terminal to save it.",
+                    "not_found" if file => "File moved or deleted.",
+                    "not_found" if typed => "Entered path not found.",
+                    "not_found" => "Folder not found.",
+                    "changed" => "The file changed during the read. Try again.",
+                    "busy" | "not_sent" => "The host is busy. Try again.",
+                    "not_a_file" => "This item is no longer a file or folder.",
+                    "invalid" => "The host returned an invalid response.",
+                    _ => "Couldn’t read this item. Check its permissions.",
+                };
+                folder.failed(&target, error);
+            }
+            _ => folder.failed(&target, "Unexpected folder response."),
         }
         cx.notify();
-        None
+        Some(Reply::Handled)
     }
 
     pub(super) fn clear_preview(&mut self, cx: &mut App) {
         self.pictures.forget(cx);
+        self.name = None;
         self.shown = None;
         self.original = None;
         self.version = None;
@@ -307,6 +439,54 @@ impl Workspace {
         .then(|| (model.screen_key(screen), source))
     }
 
+    pub(super) fn folder_location(
+        &mut self,
+        key: &PaneKey,
+        path: String,
+        directory: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder_owner(key).is_none() {
+            return;
+        }
+        let Some(folder) = self.viewers.get_mut(key).and_then(|v| v.folder.as_mut()) else {
+            return;
+        };
+        if path == folder.directory {
+            folder.refresh();
+        } else if directory {
+            folder.navigate(path);
+        } else {
+            // Probe first so an ordinary file path does not enter history.
+            folder.list(path);
+        }
+        self.sync_viewers(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_folder_file(
+        &mut self,
+        key: &PaneKey,
+        path: String,
+        new_tab: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((screen, source)) = self.folder_owner(key) else {
+            return;
+        };
+        self.presence.wrote();
+        self.send_captured(
+            source,
+            Command::OpenFile {
+                new_tab,
+                screen: screen.screen_id().to_owned(),
+                pane: key.pane_id().to_owned(),
+                path,
+            },
+            cx,
+        );
+    }
+
     fn folder_row(
         &mut self,
         key: &PaneKey,
@@ -337,18 +517,43 @@ impl Workspace {
             return;
         };
         let (kind, name) = (item.kind, item.name.clone());
-        folder.deselect();
-        if kind == ItemKind::Folder && enter {
-            folder.navigate(path);
+        if kind == ItemKind::Folder {
+            if enter {
+                folder.navigate(path);
+            } else {
+                folder.selected = Some(index);
+                if let Some(preview) = &mut folder.preview {
+                    preview.list_in_front = true;
+                }
+            }
         } else {
+            let target = Browse {
+                directory: folder.directory.clone(),
+                name: Some(name),
+            };
+            let regular = kind == ItemKind::File;
+            let same = folder
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.target == target && p.regular == regular);
+            let warning = folder
+                .preview
+                .as_ref()
+                .filter(|_| same)
+                .and_then(|p| p.error);
+            folder.close_preview();
             folder.selected = Some(index);
-            match kind {
-                ItemKind::File => folder.request(Some(name)),
-                ItemKind::Other => folder.error = Some("Only regular files can be previewed."),
-                ItemKind::Folder => {}
+            folder.preview = Some(Preview {
+                target,
+                regular,
+                needs_read: regular,
+                list_in_front: false,
+                error: warning.or((!regular).then_some("Only regular files can be previewed.")),
+            });
+            if !same {
+                entry.clear_preview(cx);
             }
         }
-        entry.clear_preview(cx);
         self.sync_viewers(cx);
         cx.notify();
     }
@@ -373,28 +578,20 @@ impl Workspace {
         };
         match action {
             Action::Open => {
-                let Some(item) = folder.selected() else {
+                let Some(preview) = folder.preview.as_ref().filter(|p| p.regular) else {
                     return;
                 };
-                let Some(path) = child(&folder.directory, &item.name) else {
+                if preview.error.is_some() && entry.original.is_some() {
                     return;
-                };
-                match item.kind {
-                    ItemKind::Folder => folder.navigate(path),
-                    ItemKind::File => {
-                        self.presence.wrote();
-                        return self.send_captured(
-                            source,
-                            Command::OpenFile {
-                                new_tab: true,
-                                screen: screen.screen_id().to_owned(),
-                                pane: key.pane_id().to_owned(),
-                                path,
-                            },
-                            cx,
-                        );
-                    }
-                    ItemKind::Other => return,
+                }
+                if let Some(path) = preview.target.path() {
+                    self.open_folder_file(key, path, true, cx);
+                }
+                return;
+            }
+            Action::SwitchView => {
+                if let Some(preview) = &mut folder.preview {
+                    preview.list_in_front = !preview.list_in_front;
                 }
             }
             Action::Terminal => {
@@ -428,8 +625,8 @@ impl Workspace {
                         .back
                         .push_back(std::mem::replace(&mut folder.directory, next));
                 }
-                folder.filter = None;
-                folder.refresh();
+                folder.reset_list();
+                folder.list(folder.directory.clone());
             }
             Action::Up => {
                 let Some(next) = parent(&folder.directory) else {
@@ -438,13 +635,19 @@ impl Workspace {
                 folder.navigate(next.to_owned());
             }
             Action::Refresh => folder.refresh(),
-            Action::ClosePreview => folder.deselect(),
+            Action::ClosePreview => {
+                folder.close_preview();
+                entry.clear_preview(cx);
+            }
             Action::Hidden => {
                 folder.hidden = !folder.hidden;
-                folder.refilter(cx);
+                folder.refilter(cx, true);
             }
             Action::Filter => {
                 if folder.filter.take().is_none() {
+                    if let Some(preview) = &mut folder.preview {
+                        preview.list_in_front = true;
+                    }
                     let input =
                         cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
                     let pane = key.clone();
@@ -458,10 +661,7 @@ impl Workspace {
                             if let Some(entry) = this.viewers.get_mut(&pane) {
                                 if let Some(folder) = &mut entry.folder {
                                     if folder.filter.as_ref().is_some_and(|f| &f.input == field) {
-                                        folder.refilter(cx);
-                                        if !folder.previewing() {
-                                            entry.clear_preview(cx);
-                                        }
+                                        folder.refilter(cx, true);
                                         cx.notify();
                                     }
                                 }
@@ -474,11 +674,8 @@ impl Workspace {
                         _subscription: subscription,
                     });
                 }
-                folder.refilter(cx);
+                folder.refilter(cx, true);
             }
-        }
-        if !folder.previewing() {
-            entry.clear_preview(cx);
         }
         self.sync_viewers(cx);
         cx.notify();
@@ -544,7 +741,16 @@ impl Workspace {
                     self.folder_row(pane, folder.visible[0], true, window, cx);
                     return true;
                 }
-                "enter" | "right" => Action::Open,
+                "enter" | "right"
+                    if folder
+                        .selected()
+                        .is_some_and(|item| item.kind == ItemKind::Folder) =>
+                {
+                    let index = folder.selected.expect("selected folder");
+                    self.folder_row(pane, index, true, window, cx);
+                    return true;
+                }
+                "enter" | "right" if folder.selected().is_some() => Action::Open,
                 "escape" if folder.previewing() => Action::ClosePreview,
                 "backspace" | "left" => Action::Up,
                 "f5" => Action::Refresh,

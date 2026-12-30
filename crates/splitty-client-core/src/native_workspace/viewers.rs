@@ -98,6 +98,7 @@ enum Ask {
 pub enum FolderData {
     Listing(Arc<crate::document::folders::Listing>),
     Preview(Arc<crate::Document>),
+    Unchanged,
 }
 
 fn folder_data(
@@ -116,6 +117,7 @@ fn folder_data(
                 .ok_or_else(|| "invalid".into())
         }
         ReadOutcome::Failed { code, .. } => Err(code),
+        ReadOutcome::Unchanged if target.name.is_some() => Ok(FolderData::Unchanged),
         ReadOutcome::Unchanged => Err("invalid".into()),
     }
 }

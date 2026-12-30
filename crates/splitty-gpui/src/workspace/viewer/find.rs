@@ -207,7 +207,8 @@ impl Workspace {
         let anchor = self
             .folder_path(&bar.key)
             .map(|path| format!("{}/", path.trim_end_matches('/')));
-        let value = if anchor.is_some() && value.ends_with('/') {
+        let directory = anchor.is_some() && value.ends_with('/');
+        let value = if directory {
             format!("{value}.")
         } else {
             value
@@ -237,7 +238,10 @@ impl Workspace {
             }
             return;
         }
-        if *base != path {
+        if anchor.is_some() {
+            let key = bar.key.clone();
+            self.folder_location(&key, path, directory, cx);
+        } else if *base != path {
             let cmd = Command::OpenFile {
                 new_tab: false,
                 screen,

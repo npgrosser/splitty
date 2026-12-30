@@ -4085,6 +4085,73 @@ mod tests {
             assert_eq!(model.slot_for(&initial), model.slot_for(&next));
             anchor = next;
         }
+        // A refresh uses the original preview path and the version that
+        // actually arrived over the pane's connection.
+        use crate::native_workspace::{FolderData, ViewerContent};
+        async fn preview(
+            shown: &mut ShownWindow,
+            pane: &str,
+            directory: &str,
+            if_version: Option<String>,
+        ) -> Result<FolderData, String> {
+            let read = crate::document::FolderRead::new(crate::document::Browse {
+                directory: directory.into(),
+                name: Some("notes".into()),
+            });
+            let id = read.id;
+            let kind = CommandKind::ReadViewer {
+                pane: pane.into(),
+                picture: 0,
+                browse: Some(read),
+                if_version,
+                html_assets: None,
+                media: None,
+            };
+            let mut effects = shown
+                .source
+                .command(&mut shown.window, Command::new(shown.token, kind))
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    for update in effects.updates.drain(..) {
+                        if let Update::Viewer(update) = update {
+                            if let ViewerContent::Folder { id: reply, result } = update.content {
+                                assert_eq!(id, reply);
+                                return result;
+                            }
+                        }
+                    }
+                    let event = shown.source.client.next_event().await.unwrap().unwrap();
+                    effects = shown
+                        .source
+                        .event(&mut shown.window, Box::new(event))
+                        .unwrap();
+                }
+            })
+            .await
+            .unwrap()
+        }
+        let notes = path.join("notes");
+        let folder = path.to_str().unwrap();
+        std::fs::write(&notes, b"one").unwrap();
+        let Ok(FolderData::Preview(first)) = preview(&mut shown, &anchor, folder, None).await
+        else {
+            panic!("expected file contents")
+        };
+        let version = Some(first.version().to_owned());
+        assert!(matches!(
+            preview(&mut shown, &anchor, folder, version.clone()).await,
+            Ok(FolderData::Unchanged)
+        ));
+        std::fs::write(&notes, b"second").unwrap();
+        assert!(
+            matches!(preview(&mut shown, &anchor, folder, version.clone()).await, Ok(FolderData::Preview(doc)) if doc.bytes() == b"second")
+        );
+        std::fs::remove_file(&notes).unwrap();
+        assert!(
+            matches!(preview(&mut shown, &anchor, folder, version).await, Err(code) if code == "not_found")
+        );
+
         let kind = CommandKind::TabInFolder {
             screen: shown.screen.clone(),
             pane: anchor,

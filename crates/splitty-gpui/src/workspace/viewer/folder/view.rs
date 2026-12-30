@@ -25,7 +25,8 @@ fn action_button(key: &PaneKey, action: Action, cx: &mut Context<Workspace>) -> 
         Action::Back => ("back", IconName::ArrowLeft, "Back"),
         Action::Forward => ("forward", IconName::ArrowRight, "Forward"),
         Action::Up => ("up", IconName::ArrowUp, "Parent folder"),
-        Action::Refresh => ("refresh", IconName::RefreshCw, "Refresh folder"),
+        Action::Refresh => ("refresh", IconName::RefreshCw, "Refresh folder and preview"),
+        Action::SwitchView => ("switch", IconName::List, "Switch between file and folder"),
         Action::Filter => ("filter", IconName::Search, "Filter files"),
         Action::Hidden => ("hidden", IconName::Eye, "Show hidden files"),
         Action::Terminal => ("terminal", IconName::Terminal, "Open in terminal"),
@@ -223,10 +224,13 @@ impl Workspace {
         let width = bounds.map_or(600., |b| {
             f32::from(b.size.width) / colors.zoom.window_scale()
         });
-        let preview = folder.previewing();
         let compact = width < 400.;
-        let sidebar = preview && !compact;
-        let show_list = !preview || !compact;
+        let preview = folder
+            .preview
+            .as_ref()
+            .filter(|p| !compact || !p.list_in_front);
+        let sidebar = preview.is_some() && !compact;
+        let show_list = preview.is_none() || !compact;
         let bar = || {
             div()
                 .flex()
@@ -251,6 +255,12 @@ impl Workspace {
                 )
             })
             .child(action_button(key, Action::Up, cx).disabled(parent(&folder.directory).is_none()))
+            .when(compact && folder.previewing(), |bar| {
+                bar.child(
+                    action_button(key, Action::SwitchView, cx)
+                        .when(show_list, |button| button.icon(IconName::FileText)),
+                )
+            })
             .when_some(remote, |bar, host| {
                 bar.child(
                     div()
@@ -313,25 +323,50 @@ impl Workspace {
                 })
                 .when(!sidebar, |list| list.flex_1())
                 .child(options)
+                .when_some(
+                    folder.error.filter(|_| !folder.visible.is_empty()),
+                    |list, message| {
+                        list.child(
+                            div()
+                                .flex_none()
+                                .p_2()
+                                .text_color(cx.theme().warning)
+                                .child(message),
+                        )
+                    },
+                )
                 .child(self.folder_rows(key, folder, sidebar, cx));
             row = row.child(list);
         }
-        if let Some(selected) = folder.selected().filter(|_| preview) {
+        if let Some(file) = preview {
+            let path = file.target.path().expect("validated preview path");
+            let cached = self
+                .viewers
+                .get(key)
+                .is_some_and(|entry| entry.original.is_some());
+            let stale = file.error.filter(|_| cached);
             let detail = bar()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .id(SharedString::from(format!("preview-path-{key}")))
+                        .debug_selector(|| "folder-preview-path".into())
                         .truncate()
+                        .text_ellipsis_start()
                         .text_color(rgb(colors.text))
-                        .child(selected.name.clone()),
+                        .child(path.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                .build(window, cx)
+                        }),
                 )
                 .children(self.pdf_controls(key, cx))
                 .children(self.save_copy_button(key, width >= 620., cx))
                 .child(
                     action_button(key, Action::Open, cx)
                         .when(width >= 500., |b| b.label("Open in tab"))
-                        .disabled(selected.kind != ItemKind::File),
+                        .disabled(!file.regular || stale.is_some()),
                 )
                 .child(action_button(key, Action::ClosePreview, cx));
             let preview = div()
@@ -343,8 +378,21 @@ impl Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(detail)
+                .when_some(stale, |view, error| {
+                    view.child(
+                        div()
+                            .debug_selector(|| "folder-stale".into())
+                            .flex_none()
+                            .px_2()
+                            .py_1()
+                            .text_size(chrome_rems(11.))
+                            .bg(cx.theme().warning.opacity(0.13))
+                            .text_color(rgb(colors.text))
+                            .child(format!("{error} Showing the last loaded copy.")),
+                    )
+                })
                 .child(div().flex_1().min_h_0().overflow_hidden().child(
-                    if let Some(error) = folder.error {
+                    if let Some(error) = file.error.filter(|_| !cached) {
                         div()
                             .p_3()
                             .text_color(rgb(colors.secondary))

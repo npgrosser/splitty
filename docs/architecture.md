@@ -1469,8 +1469,12 @@ the ordinary file limits and version checks. The user can navigate up to
 the service root. The initial directory is a starting point, with the same
 access as other viewer paths.
 
-The window owns folder history, filter, selection and preview. It matches
-a reply to the source connection, pane revision and selection request.
+The window keeps the preview path separate from folder history, filter and
+row selection. It matches a reply to the source connection, pane revision
+and request. A pane has one pending read, so refresh lists the directory
+first and then revalidates the preview with `ifVersion` at its original
+path. An unchanged reply keeps the document view. On read failure, the
+window marks the last complete copy as stale and keeps it available to save.
 Navigation leaves the shared viewer record intact. Only an explicit open
 creates a standalone viewer or a terminal with a structured working directory.
 Saving captures the complete file bytes when the dialog opens and publishes
