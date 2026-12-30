@@ -46,8 +46,20 @@ struct Message {
     /// Something did not fit. What follows would leave a hole.
     full: bool,
     ended: bool,
-    /// When the last piece arrived, in milliseconds of the wall clock.
+    /// When the text last advanced, in milliseconds of the wall clock.
     last: i64,
+    #[serde(skip)]
+    replay: Replay,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Replay {
+    #[default]
+    Live,
+    /// Kept for comparison until this item appears on the new Codex stream.
+    Retained,
+    /// Bytes of the retained text seen again so far.
+    Matching(usize),
 }
 
 impl Message {
@@ -61,7 +73,40 @@ impl Message {
             full: false,
             ended: false,
             last: now(),
+            replay: Replay::Live,
         }
+    }
+
+    fn retained(&self) -> bool {
+        matches!(self.replay, Replay::Retained)
+    }
+
+    /// A rejoined Codex stream can start with the answer we kept while
+    /// the chat rested. Receiving its prefix again says nothing about when
+    /// it was written. Only new text may advance its time against history.
+    fn resume_codex(&mut self, step: &LiveText) -> bool {
+        let LiveStep::Began(prefix) = &step.step else {
+            return false;
+        };
+        if self.turn != step.turn || self.full || self.pieces.len() != 1 {
+            return false;
+        }
+        match self.pieces.first_key_value() {
+            Some((0, known)) if known.starts_with(prefix) => {}
+            // We joined late last time. Filling in the missing beginning
+            // of the same item does not make its last words any newer.
+            Some((1, tail))
+                if !tail.is_empty() && prefix.len() <= MAX_TEXT && prefix.ends_with(tail) =>
+            {
+                self.pieces.clear();
+                self.pieces.insert(0, prefix.clone());
+                self.size = prefix.len();
+            }
+            _ => return false,
+        }
+        self.ended = false;
+        self.replay = Replay::Matching(prefix.len());
+        true
     }
 
     fn fits(&mut self, text: &str) -> bool {
@@ -81,6 +126,17 @@ impl Message {
 
     /// What an adapter sends is in order. Without a beginning it leaves a gap.
     fn append(&mut self, text: String) {
+        if let (Replay::Matching(offset), Some(known)) = (self.replay, self.pieces.get_mut(&0)) {
+            if known[offset..].starts_with(&text) {
+                self.replay = Replay::Matching(offset + text.len());
+                return;
+            }
+            // This piece extends or corrects the retained answer. The
+            // stream is authoritative from the first different piece.
+            known.truncate(offset);
+            self.size = offset;
+            self.replay = Replay::Live;
+        }
         if self.pieces.is_empty() {
             self.piece(1, text);
         } else if self.fits(&text) {
@@ -172,7 +228,7 @@ fn unrecorded(
 ) -> Vec<Writing> {
     let mut missing = Vec::new();
     for (at, message) in messages.iter().enumerate().rev() {
-        if retired.contains(&message.id) {
+        if message.retained() || retired.contains(&message.id) {
             // After a source restart, this old step can follow a newer
             // message that was absent when the old one was retired.
             continue;
@@ -273,8 +329,10 @@ impl Store {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         messages(&mut sessions, session).send_modify(|messages| {
             change(messages);
-            let excess = messages.len().saturating_sub(MAX_MESSAGES);
-            messages.drain(..excess);
+            while messages.len() > MAX_MESSAGES {
+                let oldest = messages.iter().position(Message::retained).unwrap_or(0);
+                messages.remove(oldest);
+            }
         });
     }
 
@@ -291,14 +349,27 @@ impl Store {
         });
     }
 
-    /// With `fresh`, the text takes the place of all that was there. A message
-    /// that went on without us would have a gap.
+    /// Each Codex item can reappear with its own prefix. Keep the previous
+    /// items in their original order, out of sight until they reappear.
     fn step(&self, session: &Address, text: LiveText, fresh: bool) {
         self.change(session, |messages| {
             if fresh {
-                messages.clear();
+                if session.backend() == "codex" {
+                    for message in messages.iter_mut() {
+                        message.replay = Replay::Retained;
+                    }
+                } else {
+                    messages.clear();
+                }
             }
             let message = message(messages, &text.message, text.turn.as_deref(), None);
+            if message.retained() && text.step != LiveStep::Ended {
+                if message.resume_codex(&text) {
+                    return;
+                }
+                // A delta without a beginning could otherwise leave a gap.
+                *message = Message::new(&text.message, text.turn.as_deref(), message.order);
+            }
             match text.step {
                 LiveStep::Began(text) => message.piece(0, text),
                 LiveStep::Text(text) => message.append(text),
@@ -410,7 +481,9 @@ impl Feed {
         }
         let steps = |feed: &Option<Self>| {
             let messages = feed.as_ref().map(|feed| feed.messages.borrow());
-            let last = messages.as_ref().and_then(|messages| messages.last());
+            let last = messages
+                .as_ref()
+                .and_then(|messages| messages.iter().rfind(|m| !m.retained()));
             last.map(|message| (message.id.clone(), message.ended))
         };
         let before = steps(feed);

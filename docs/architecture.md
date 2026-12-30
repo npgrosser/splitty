@@ -198,8 +198,12 @@ has superseded. A Claude text match can retire a message only once the final
 hook and every earlier piece have arrived. A shorter page cannot bring those
 messages back. If a chat missed the entire lifetime of a Codex record,
 a later reply of the same turn can hide stale live text for that read.
-A timestamp alone never retires the ID. Codex
-keeps early text events during resume until the thread identity is confirmed
+A timestamp alone never retires the ID. On rejoining a Codex stream, the host
+compares the opening text with the retained text of the same item and turn.
+Replayed bytes keep their previous time, even across piece boundaries or
+when the opening text supplies a missing beginning. New text advances the
+time. Another item with identical wording remains a separate answer.
+Codex keeps early text events during resume until the thread identity is confirmed
 and counts an item only once across overlapping pages of a turn history.
 While only text grows, the bridge
 sends `Writing` with what is new, at most ten times a second. Every connection starts

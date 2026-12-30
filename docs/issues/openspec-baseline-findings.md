@@ -8,6 +8,16 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 ## Bugs and gaps
 
+- **Resolved on 2026-12-30. Replayed live Codex text could appear below newer records.**
+  After `smooth-agent-chat`, a repeat of the same item on resume could reset its
+  time and put the answer back below 100 newer entries in the same turn.
+  `a_chat_can_miss_the_record_of_a_live_codex_answer_while_at_rest` now replays
+  the old ID and then sends a new one with the same words. Only the new one appears.
+  `a_rejoined_codex_stream_advances_only_when_the_answer_changes` covers partial
+  repeats, a missing beginning and genuine changes.
+  `each_codex_item_reconciles_its_own_text_on_rejoin` checks two items on one
+  resumed stream for duplicate or missing words. The tests simulate the replay.
+
 - **HTML resource spelling and repeats** (2026-12-29, `trusted-html-images`, `trust-html-documents`).
   An HTML entity in a filename such as `a&amp;b.png` is requested literally. Repeated
   uses share one read, but many copies of one image can exhaust the running view's

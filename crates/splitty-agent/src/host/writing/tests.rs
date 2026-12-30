@@ -198,6 +198,99 @@ fn a_text_without_a_record_leaves_with_the_next_turn_or_message() {
 }
 
 #[test]
+fn a_rejoined_codex_stream_advances_only_when_the_answer_changes() {
+    let store = Store::default();
+    let session = Address::new("codex", CLAUDE).unwrap();
+    let live = store.follow(&session);
+    let send = |step, fresh| {
+        store.step(&session, LiveText::new("m", step).in_turn(Some("t")), fresh);
+    };
+    let begin = |text: &str| send(LiveStep::Began(text.into()), true);
+    let more = |text: &str| send(LiveStep::Text(text.into()), false);
+    let mut later = recorded("later", Some("t"), "Later reply");
+    later.session = session.clone();
+    later.at = Some("2001-01-01T00:00:00Z".into());
+    let page = [later];
+    let visible = || shown(&live.borrow()[0], &page);
+
+    begin("One ");
+    more("👋 two");
+    store.change(&session, |messages| messages[0].last = 0);
+    assert_eq!(visible(), "");
+    begin("One ");
+    more("👋");
+    assert_eq!(visible(), "");
+    // Another reconnect, with different piece boundaries.
+    begin("");
+    more("One 👋 two");
+    assert_eq!(visible(), "");
+    assert_eq!(live.borrow()[0].last, 0);
+    more(" three");
+    assert_eq!(visible(), "One 👋 two three");
+
+    begin("One 👋");
+    more(" two three four");
+    assert_eq!(visible(), "One 👋 two three four");
+    begin("One ");
+    more("changed");
+    assert_eq!(visible(), "One changed");
+    begin("One changed meanwhile");
+    assert_eq!(visible(), "One changed meanwhile");
+    send(LiveStep::Text("tail".into()), true);
+    assert_eq!(visible(), "…tail");
+    // Rejoining can supply the missing beginning without adding anything
+    // after the last words the reader saw.
+    store.change(&session, |messages| messages[0].last = 0);
+    begin("From head to tail");
+    assert_eq!(visible(), "");
+    more(".");
+    assert_eq!(visible(), "From head to tail.");
+}
+
+#[test]
+fn each_codex_item_reconciles_its_own_text_on_rejoin() {
+    let store = Store::default();
+    let session = Address::new("codex", CLAUDE).unwrap();
+    let live = store.follow(&session);
+    let send = |id, step, fresh| {
+        store.step(&session, LiveText::new(id, step).in_turn(Some("t")), fresh);
+    };
+    let begin = |id, text: &str, fresh| send(id, LiveStep::Began(text.into()), fresh);
+    let more = |id, text: &str| send(id, LiveStep::Text(text.into()), false);
+    let visible = || {
+        unrecorded(&live.borrow(), &[], &mut VecDeque::new())
+            .into_iter()
+            .map(|w| w.text)
+            .collect::<Vec<_>>()
+    };
+    begin("first", "One", true);
+    begin("next", "Two ", false);
+    store.change(&session, |messages| messages[1].last = 0);
+
+    begin("first", "One", true);
+    assert_eq!(visible(), ["One"]);
+    begin("next", "", false);
+    more("next", "Two ");
+    assert_eq!(visible(), ["One", "Two "]);
+    assert_eq!(live.borrow()[1].last, 0);
+
+    begin("first", "One", true);
+    begin("next", "Two three four", false);
+    more("next", " five");
+    assert_eq!(visible(), ["One", "Two three four five"]);
+
+    begin("first", "One", true);
+    more("next", "tail");
+    assert_eq!(visible(), ["One", "tail"]);
+    assert!(live.borrow()[1].text().1);
+
+    // Replaying the older item last must not put it below the new one.
+    begin("new", "Three", true);
+    begin("first", "One", false);
+    assert_eq!(visible(), ["One", "Three"]);
+}
+
+#[test]
 fn sessions_without_a_chat_are_let_go() {
     let store = Store::default();
     let session = |backend, n| Address::new(backend, &format!("s{n}")).unwrap();
@@ -607,9 +700,18 @@ async fn a_chat_can_miss_the_record_of_a_live_codex_answer_while_at_rest() {
     let frame = chat.until(|f| f.entries.len() == PAGE).await;
     assert!(frame.entries.iter().all(|e| e.id != "first"));
     assert!(frame.writing.is_empty());
-    // The next actual message can repeat the words. It follows the records.
+    // On rejoining, Codex can send the same item again before the next
+    // one. Only the new ID is a new answer, even with identical words.
+    again.send(reply("first")).await.unwrap();
     again.send(reply("next")).await.unwrap();
-    assert_eq!(chat.writes("Progress").await.writing[0].id, "next");
+    let frame = chat
+        .until(|f| {
+            assert!(f.writing.iter().all(|w| w.id != "first"));
+            f.writing.iter().any(|w| w.id == "next")
+        })
+        .await;
+    assert_eq!(frame.writing.len(), 1);
+    assert_eq!(frame.writing[0].text, "Progress");
 }
 
 #[tokio::test(start_paused = true)]
