@@ -794,6 +794,8 @@ that area touches them.
   `umask 002` because the fixtures allowed group writes. Check the fixtures with both `002` and `077`
   and create private files and directories explicitly. Preserve the production permission checks.
 
+- `protocol::dispatcher::tests::the_probe_is_not_forwarded_and_its_answer_goes_first` in `splitty-core` ran into
+  its five seconds once in a full run under load (2026-12-31). It passed three times alone, in 2.4 s each.
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
   full run under load (2026-12-25): the job counted as exited, and its logs did not have its output yet. It did not
   fail in 136 repeats, 96 of them eight at a time. Not investigated.
