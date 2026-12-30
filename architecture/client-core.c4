@@ -196,6 +196,7 @@ model {
     client_workspace -> client_templates 'Prepare immutable drafts without duplicating library ownership'
     client_workspace -> splitty.transport.budget 'Retain charged remote catalogs, derived template plans and shared window staging permits'
     client_workspace -> splitty.remote.ssh 'Validate exact admitted host identities without rewriting them'
+    client_workspace -> splitty.remote.tunnel 'Compare observed service versions with the app for display only'
     client_workspace -> splitty.core.native_api 'Bound remote catalog decoding before typed allocation'
     native_workspace -> client_templates 'Route identified library requests and results'
     native_workspace -> splitty.core.template 'Seed isolated saved-template fixtures in runtime tests'

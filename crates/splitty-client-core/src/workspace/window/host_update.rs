@@ -344,13 +344,35 @@ mod tests {
             .unwrap();
         let id = key.source_id();
         assert_eq!(window.host(id).unwrap().daemon_version(), None);
+        assert!(window.older_backend("0.3.3").is_none());
+        assert!(!window.host(id).unwrap().daemon_older_than("0.3.3"));
         let action = window.host(id).unwrap().action_target().clone();
-        window
-            .ui_test_host_daemon_version(&action, &json!({"daemon":{"version":"0.3.2"}}))
-            .unwrap();
+        let budget = ConnectionBudget::default();
+        for (version, behind) in [
+            ("unknown", false),
+            ("0.3.3+build", false),
+            ("0.3.4", false),
+            ("v0.3.3-rc.2", true),
+            ("0.3.2", true),
+        ] {
+            let value = budget
+                .reserve(version.len(), false)
+                .unwrap()
+                .charge(version.to_owned());
+            assert!(window
+                .set_backend_version(action.local_owner().connection_id(), Ok(Arc::new(value))));
+            window
+                .ui_test_host_daemon_version(&action, &json!({"daemon":{"version":version}}))
+                .unwrap();
+            assert_eq!(window.older_backend("0.3.3"), behind.then_some(version));
+            let host = window.host(id).unwrap();
+            assert_eq!(host.daemon_older_than("0.3.3"), behind);
+            assert!(!host.is_update_available());
+        }
         assert_eq!(window.host(id).unwrap().daemon_version(), Some("0.3.2"));
         window.disconnect(id).unwrap();
         assert_eq!(window.host(id).unwrap().daemon_version(), None);
+        assert!(!window.host(id).unwrap().daemon_older_than("0.3.3"));
         window.finish_attempt(id).unwrap();
         window.retry(id).unwrap();
         assert!(

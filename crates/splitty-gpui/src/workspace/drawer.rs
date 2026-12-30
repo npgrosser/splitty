@@ -1244,7 +1244,7 @@ mod view_tests {
             assert!(window.debug_bounds("popover-handoff-unavailable").is_none());
             assert!(window.debug_bounds("popover-handoff-keep").is_none());
             window.simulate_keystrokes("escape");
-            window.update(|_, cx| cx.set_global(HandoffDesktop));
+            window.update(|_, cx| cx.set_global(HandoffDesktop::Bundled));
             open(window, &key);
             assert!(window.debug_bounds("popover-handoff-unavailable").is_some());
             assert!(window.debug_bounds("popover-handoff-keep").is_none());

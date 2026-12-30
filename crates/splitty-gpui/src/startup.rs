@@ -48,9 +48,20 @@ pub fn remember_executable() {
     expect(dead_code, reason = "a test must not start the application")
 )]
 pub fn start_again(hosts: Option<Vec<String>>) -> io::Result<()> {
+    launch(options_again(std::env::args_os().skip(1), hosts))
+}
+
+/// Open a separate desktop. Do not copy a recovery ID, host list or
+/// custom backend from the process that stays open.
+#[cfg(not(test))]
+pub fn start_fresh() -> io::Result<()> {
+    launch(vec![FRESH.into()])
+}
+
+#[cfg_attr(test, expect(dead_code, reason = "tests never start the application"))]
+fn launch(options: Vec<OsString>) -> io::Result<()> {
     let executable = EXECUTABLE.get();
     let executable = executable.ok_or_else(|| io::Error::other("its file is unknown"))?;
-    let options = options_again(std::env::args_os().skip(1), hosts);
     let is_macos = cfg!(target_os = "macos");
     let mut command = command_again(executable, options, is_macos);
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -67,10 +78,23 @@ pub fn start_again(hosts: Option<Vec<String>>) -> io::Result<()> {
             .then_some(())
             .ok_or_else(|| io::Error::other(format!("the system could not open it ({status})")));
     }
-    command.spawn().map(drop)
+    let child = command.spawn()?;
+    // A fresh desktop may close before the desktop that launched it. Reap
+    // the child without tying either desktop's lifetime to the other.
+    #[cfg(unix)]
+    let _ = std::thread::Builder::new()
+        .name("desktop-wait".into())
+        .spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+        });
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(())
 }
 
 const RECONNECT: &str = "--reconnect-host";
+const FRESH: &str = "--fresh-desktop";
 
 /// A desktop that was resumed by its identity has ended with its service. An
 /// ordinary launch takes what is left of it.
@@ -83,7 +107,7 @@ fn options_again(
     while let Some(option) = options.next() {
         if option == "--resume-desktop" || option == RECONNECT && hosts.is_some() {
             options.next();
-        } else {
+        } else if option != FRESH {
             again.push(option);
         }
     }
@@ -182,16 +206,16 @@ impl Options {
                 }
                 "--probe" => result.probe = true,
                 "--workspace-smoke" => result.workspace_smoke = true,
-                "--handoff" | "--resume-desktop" => {
+                "--handoff" | "--resume-desktop" | FRESH => {
                     anyhow::ensure!(
                         handoff.is_none(),
-                        "Specify --handoff or --resume-desktop only once"
+                        "Specify only one of --handoff, --fresh-desktop or --resume-desktop"
                     );
-                    handoff = Some(if argument == "--handoff" {
+                    handoff = Some(match argument.as_str() {
                         // Old Start menu shortcuts open the same workspace as a normal launch.
-                        DesktopHandoff::Open
-                    } else {
-                        DesktopHandoff::resume(&value(&mut arguments, &argument)?)?
+                        "--handoff" => DesktopHandoff::Open,
+                        FRESH => DesktopHandoff::Start,
+                        _ => DesktopHandoff::resume(&value(&mut arguments, &argument)?)?,
                     });
                 }
                 "--web-spike" => {
@@ -321,7 +345,14 @@ mod tests {
             "/tmp/config",
         ];
         assert!(again(&[]).is_empty());
+        assert!(again(&["--fresh-desktop"]).is_empty());
         assert_eq!(again(&target), target);
+        let fresh = [&target[..], &["--fresh-desktop"]].concat();
+        assert_eq!(
+            parse(&fresh, true).unwrap().backend.handoff(),
+            Some(DesktopHandoff::Start)
+        );
+        assert_eq!(again(&fresh), target);
         let resumed = [&target[..2], &["--resume-desktop", instance], &target[2..]];
         assert_eq!(again(&resumed.concat()), target);
         let launch = parse(&target, true).unwrap().backend.handoff();
@@ -383,6 +414,7 @@ mod tests {
                 None
             );
             for args in [
+                vec!["--fresh-desktop"],
                 vec!["--workspace-smoke"],
                 vec!["--handoff", "--workspace-smoke"],
             ] {
@@ -427,6 +459,9 @@ mod tests {
     fn handoff_rejects_ambiguous_instances_and_fixture_work_on_a_resumed_desktop() {
         let id = "0123456789abcdef0123456789abcdef";
         for args in [
+            vec!["--fresh-desktop", "--resume-desktop", id],
+            vec!["--fresh-desktop", "--handoff"],
+            vec!["--fresh-desktop", "--probe"],
             vec!["--resume-desktop"],
             vec!["--resume-desktop", ""],
             vec!["--resume-desktop", &id[1..]],

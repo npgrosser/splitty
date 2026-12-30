@@ -11,7 +11,8 @@ individual features are in the [GPUI runbook](gpui-spike.md).
 One ordinary launch starts or resumes a private helper through the sibling CLI
 or the selected WSL backend. See [Keep Screens running after quit](desktop-handoff.md).
 Only explicitly kept Screens survive quit. Remembered SSH Screens restore independently.
-Workspace smoke runs use a fresh helper and leave existing desktops alone.
+Workspace smoke runs and explicit `--fresh-desktop` launches use a fresh helper
+and leave existing desktops alone. An ordinary launch can still resume a kept one.
 
 ## Agent sessions
 
@@ -537,6 +538,13 @@ connecting, offline or closing shows none, and so does one whose version was
 missing or malformed. Versions of a host or backend are shown as bounded
 plain text. The backend's commit and the daemon version of a host whose
 connection failed as incompatible are not shown outside the update offer.
+
+The workspace compares both with the installed app using the hub's SemVer
+rules. The notices in `workspace/backend_updates.rs` work offline and stay
+visible with the drawer hidden. A local notice offers a separate desktop
+unless the WSL path was supplied explicitly. A host notice opens the current
+entry in Hosts. The hub's actual offer determines the available replacement,
+which may be older than the app. A version difference alone grants no action.
 
 ## Packages, CI and release
 

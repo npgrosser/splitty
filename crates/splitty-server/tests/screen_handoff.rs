@@ -946,6 +946,17 @@ async fn ordinary_start_reclaims_the_whole_desktop_once_without_a_daemon() {
     client.finish().await.unwrap();
     owner.quit().await.unwrap();
     wait("private pane shutdown", || !private.alive()).await;
+    // A deliberate fresh start skips even a desktop that is available now.
+    // Both kept shells must still be there for the next ordinary launch.
+    let another = sandbox.launch(&["desktop-handoff", "start"]).await.unwrap();
+    let mut separate = connect(&another).await;
+    assert_ne!(separate.ready().instance, instance);
+    assert_eq!(
+        request(&mut separate, "mux.status", json!({})).await["screens"],
+        0
+    );
+    separate.finish().await.unwrap();
+    another.quit().await.unwrap();
     // A previous crash may leave an unresponsive or dead socket first.
     let dir = sandbox.config.join("run/d").join("0".repeat(32));
     splitty_core::config::ensure_private_dir(&dir).unwrap();

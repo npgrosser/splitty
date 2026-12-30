@@ -782,7 +782,7 @@ impl Workspace {
                     title,
                     alias,
                     state,
-                    daemon_version,
+                    older_without_offer,
                     detail,
                     action,
                     ..
@@ -800,16 +800,15 @@ impl Workspace {
                         .strip_prefix("Current connection work · ")
                         .unwrap_or(&detail)
                         .replace("Last observed", "last seen");
+                    if older_without_offer {
+                        content.notes.push(detail.clone().into());
+                    }
                     content.status = Some((
                         if let Some(waiting) = waiting.clone() {
                             waiting.into()
                         } else {
                             match indicator {
-                                HostIndicator::Connected => super::hosts::state_with_version(
-                                    &state,
-                                    daemon_version.as_deref(),
-                                )
-                                .into(),
+                                HostIndicator::Connected => state.into(),
                                 HostIndicator::Connecting | HostIndicator::Reconnecting => {
                                     detail.into()
                                 }
@@ -2589,8 +2588,13 @@ mod view_tests {
                     };
                     assert_eq!(
                         status("versioned.example.test").as_deref(),
-                        Some("Connected · v0.3.2")
+                        Some("Connected · v0.3.2 · Older than app")
                     );
+                    assert!(workspace
+                        .host_content("versioned.example.test", cx)
+                        .notes
+                        .iter()
+                        .any(|note| note.contains("No update offered")));
                     assert_eq!(status("plain.example.test").as_deref(), Some("Connected"));
                 });
             });

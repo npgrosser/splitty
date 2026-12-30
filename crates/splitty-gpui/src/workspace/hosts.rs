@@ -421,7 +421,7 @@ pub(super) fn version_label(version: &str) -> String {
 }
 
 /// A host's connection state with its daemon's version, where one is known.
-pub(super) fn state_with_version(state: &str, daemon_version: Option<&str>) -> String {
+fn state_with_version(state: &str, daemon_version: Option<&str>) -> String {
     match daemon_version {
         Some(version) => format!("{state} · {version}"),
         None => state.to_owned(),
@@ -442,9 +442,9 @@ pub(super) enum HostRow {
     Host {
         target: String,
         title: String,
+        /// Connection and daemon version together, followed by any update notice.
         state: String,
-        /// The version of the daemon a connected host runs, ready to show.
-        daemon_version: Option<Box<str>>,
+        older_without_offer: bool,
         detail: String,
         action: Option<HostAction>,
         update: Option<HostActionTarget>,
@@ -1162,6 +1162,36 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Re-evaluate the current list at the click. Selecting a host starts
+    /// neither a connection nor maintenance, including after a retry.
+    pub(super) fn review_host_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let host = model
+            .hosts()
+            .find(|h| h.is_update_available())
+            .or_else(|| model.hosts().find(|h| backend_updates::older_host(h)));
+        let Some(target) = host.map(|h| h.action_target().target().to_owned()) else {
+            return;
+        };
+        if self.destination != Destination::Screens
+            || self.hosts.has_open_form()
+            || self.ports.has_open_form()
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        self.show_hosts(window, cx);
+        if self.destination != Destination::Hosts {
+            return;
+        }
+        if let Some(search) = &self.hosts.search {
+            search.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.focus_host_section(target, HostSection::Host, window, cx);
+    }
+
     /// Reveal one current host section without making a connection or changing a mapping.
     pub(super) fn show_host_group(
         &mut self,
@@ -1200,18 +1230,25 @@ impl Workspace {
                 return false;
             }
         }
-        self.hosts.selected = Some(target.target().to_owned());
+        self.focus_host_section(target.target().to_owned(), section, window, cx);
+        true
+    }
+
+    fn focus_host_section(
+        &mut self,
+        target: String,
+        section: HostSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts.selected = Some(target);
         self.hosts.section = section;
         self.hosts.unopened_only = false;
         self.hosts
             .scroll
             .scroll_to_item_strict(0, ScrollStrategy::Top);
-        self.hosts
-            .scroll
-            .scroll_to_item_strict(0, ScrollStrategy::Top);
         self.host_browser_focus.focus(window, cx);
         cx.notify();
-        true
     }
 
     pub(super) fn show_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1514,7 +1551,7 @@ impl Workspace {
                     .model
                     .as_ref()
                     .is_some_and(WindowWorkspace::backend_version_failed);
-            let state = match presentation.map(|host| host.update_state()) {
+            let connection = match presentation.map(|host| host.update_state()) {
                 Some(HostUpdateState::Closing) => "Closing for update…",
                 Some(HostUpdateState::Updating) => "Updating…",
                 Some(HostUpdateState::Unconfirmed) => "Update unconfirmed · Retry to inspect",
@@ -1526,8 +1563,18 @@ impl Workspace {
                     Some(SourceStatus::Offline) => "Offline",
                     Some(SourceStatus::Closing) => "Closing…",
                 },
+            };
+            let version = presentation
+                .and_then(|host| host.daemon_version())
+                .map(version_label);
+            let mut state = state_with_version(connection, version.as_deref());
+            let older_without_offer =
+                update.is_none() && presentation.is_some_and(backend_updates::older_host);
+            if update.is_some() {
+                state.push_str(" · Update available");
+            } else if older_without_offer {
+                state.push_str(" · Older than app");
             }
-            .to_owned();
             let mut detail = presentation
                 .and_then(|host| {
                     host.diagnostic()
@@ -1558,6 +1605,25 @@ impl Workspace {
                         "Not saved in the host list".into()
                     }
                 });
+            if older_without_offer {
+                let old_hub = self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.older_backend(backend_updates::APP));
+                let explanation = if old_hub.is_some() {
+                    "No update offered. Check again from a desktop with the current backend."
+                } else {
+                    "No update offered for this host on this connection."
+                };
+                if presentation
+                    .is_some_and(|host| host.diagnostic().is_some() || host.progress().is_some())
+                {
+                    detail.push_str(" · ");
+                    detail.push_str(explanation);
+                } else {
+                    detail = explanation.into();
+                }
+            }
             if !saved && presentation.is_some() {
                 detail = format!("Current connection work · {detail}");
             }
@@ -1613,9 +1679,7 @@ impl Workspace {
                 target: target.clone(),
                 title,
                 state,
-                daemon_version: presentation
-                    .and_then(|host| host.daemon_version())
-                    .map(|version| version_label(version).into_boxed_str()),
+                older_without_offer,
                 detail,
                 action,
                 update,
@@ -1819,7 +1883,7 @@ impl Workspace {
                 target,
                 title,
                 state,
-                daemon_version,
+                older_without_offer: _,
                 detail,
                 action,
                 update,
@@ -1896,10 +1960,7 @@ impl Workspace {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(format!(
-                            "{} · {detail}",
-                            state_with_version(state, daemon_version.as_deref())
-                        )),
+                        .child(format!("{state} · {detail}")),
                 );
                 let remembered = self.remembered_host_screens(target).len();
                 if let Some(owner) = owner.filter(|_| remembered > 0) {
@@ -3652,20 +3713,19 @@ mod tests {
                         .project_host_rows()
                         .into_iter()
                         .filter_map(|row| match row {
-                            HostRow::Host {
-                                target,
-                                daemon_version,
-                                ..
-                            } => Some((target, daemon_version)),
+                            HostRow::Host { target, state, .. } => Some((target, state)),
                             _ => None,
                         })
                         .collect();
                     assert_eq!(
                         shown,
                         [
-                            ("offline.example.test".to_owned(), None),
-                            ("plain.example.test".to_owned(), None),
-                            ("versioned.example.test".to_owned(), Some("v0.3.2".into())),
+                            ("offline.example.test".to_owned(), "Offline".to_owned()),
+                            ("plain.example.test".to_owned(), "Connected".to_owned()),
+                            (
+                                "versioned.example.test".to_owned(),
+                                "Connected · v0.3.2 · Older than app".to_owned()
+                            ),
                         ]
                     );
                 });

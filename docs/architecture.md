@@ -397,6 +397,15 @@ cleanup requires an observed successful exit, not merely a closed carrier or a
 forcibly terminated bridge. Existing released launchers retain their compatible
 owner-close API.
 
+The worker's `build.get` reply identifies the service behind the relay. The
+client model compares this version and each connected daemon's reported
+version with the app using the hub's SemVer comparison. An older version
+or an active offer leads to a notice. Only the current offer can authorize
+a host update, and the worker still verifies the plan on confirmation.
+On Windows a separate `desktop-agents` process reads local agent history
+using the executable selected for the new app. It can be newer than the
+worker that owns the terminals.
+
 The windows of the native app are views of that one client. One worker serves
 them all on its one connection per source and writes one ordered stream of
 updates; `splitty_gpui::windows` reads it and hands each update to the window
@@ -1568,7 +1577,10 @@ stable order with a bounded discovery budget, first with a claim that only a hel
 accepts whose application was lost, then with one for kept Screens. The private
 helper authorizes such a request only while it has no owner. A successful
 claim recovers the whole desktop. If no claim succeeds, the launcher creates a
-fresh helper. Recovery by ID targets only that instance. SSH Screen restoration
+fresh helper. Recovery by ID targets only that instance. The desktop's
+`--fresh-desktop` option requests `desktop-handoff start` directly for one
+launch. The version notice can start such a desktop alongside the original.
+Recovery after service loss drops that option. SSH Screen restoration
 runs independently of this choice.
 
 The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect. A change to Screen lifetime is serialized with owner departure and checked under the mux lock. A transition guard prevents new terminals entering a held Screen, moving a held terminal elsewhere or inheriting a previous grant after closure.

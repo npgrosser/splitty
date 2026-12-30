@@ -9,6 +9,14 @@ Open Splitty normally. Local terminals end when you quit unless you choose to ke
 
 If you left several independent desktops running, each launch reopens one available desktop with all of its kept Screens. An open desktop keeps its own Screens. When no desktop is available, Splitty starts a fresh workspace.
 
+## After an app update
+
+A resumed desktop keeps the backend that owns its terminals. Compare **Version** and **Local backend** in **Settings → About**. If the running backend is older, select **Older local backend** below the workspace and choose **Open new desktop**. The second desktop starts with the installed backend. The original desktop and its terminals stay open. Both desktops use the usual settings, including any automatic SSH connections.
+
+You can also run `splitty-gpui --fresh-desktop` or, on Windows, `& "$env:LOCALAPPDATA\Splitty\Splitty.exe" --fresh-desktop` in PowerShell. This skips automatic resume once. For a custom WSL launch, supply the updated executable and the other WSL options together.
+
+Finish work on the original desktop before quitting it. Kept Screens can bring its older backend back on the next ordinary launch. To retire that desktop, finish the work on those Screens too and choose **End on Quit…** for each before quitting. Restarting the separate daemon leaves the desktop backend in place.
+
 ## CLI and SSH access
 
 Use a matching CLI and daemon in the same Linux, WSL or macOS account and private configuration on a local Unix filesystem. Keeping a Screen starts the local daemon if needed. Ordinary startup, automatic resume and ending retention work without that daemon.

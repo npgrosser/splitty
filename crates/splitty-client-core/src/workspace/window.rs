@@ -158,6 +158,13 @@ impl WindowWorkspace {
     pub fn backend_version(&self) -> Option<&str> {
         self.backend_version.as_deref().map(|value| value.as_str())
     }
+    /// The running private service, only when it predates the app. A version
+    /// comparison is informational and never grants a capability.
+    pub fn older_backend(&self, app: &str) -> Option<&str> {
+        self.backend_version().filter(|version| {
+            self.service_end().is_none() && splitty_remote::tunnel::older(version, app)
+        })
+    }
     pub fn backend_version_failed(&self) -> bool {
         self.backend_version_failed
     }

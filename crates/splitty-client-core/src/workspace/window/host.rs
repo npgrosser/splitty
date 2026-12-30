@@ -92,6 +92,12 @@ impl HostPresentation {
             .filter(|_| self.status == SourceStatus::Ready)
             .map(|version| version.value.as_str())
     }
+    /// A connected daemon may trail the app even if the hub has no
+    /// replacement. Only the current offer authorizes an update.
+    pub fn daemon_older_than(&self, app: &str) -> bool {
+        self.daemon_version()
+            .is_some_and(|version| splitty_remote::tunnel::older(version, app))
+    }
     pub fn update_offer(&self) -> Option<&HostUpdateOffer> {
         self.update_offer.as_deref().map(|offer| &offer.value)
     }

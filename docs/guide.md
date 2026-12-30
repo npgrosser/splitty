@@ -108,14 +108,14 @@ More in [Files and editors](files-and-editors.md) and
 
 | Connection | Transport | Session lifetime |
 |---|---|---|
-| Desktop, local terminals | In-process service on macOS and Linux, owned child pipes to the WSL backend on Windows | End when the app quits |
+| Desktop, local terminals | Private desktop helper, in WSL on Windows | Only kept Screens survive quit |
 | Explicit local daemon | Private Unix socket | Independent of the app |
 | SSH host | SSH data channel to the host's private socket | Survive disconnects and app exit |
 
 - The server holds the layout and the terminals, so several windows can show
   the same screens and stay in sync.
-- The desktop app owns its local backend and closes its local sessions when
-  you quit. A separately started daemon runs independently, and the app offers
+- The desktop app starts or resumes its private backend. [Kept Screens](desktop-handoff.md)
+  keep their terminals and backend across app updates. A separately started daemon runs independently, and the app offers
   its screens. On an SSH host,
   Splitty runs as a daemon and keeps each session in a small keeper process,
   so sessions survive disconnects and daemon restarts or updates.
@@ -131,7 +131,7 @@ More in [Architecture](architecture.md).
 ## Security
 
 Whoever controls Splitty gets a shell with your rights. Desktop connections
-use in-process channels or owned pipes; daemons use private Unix sockets, and
+use owned pipes and private sockets. Daemons use private Unix sockets, and
 remote connections travel over SSH. The terminal service has no TCP listener.
 Owner, grant and keeper sockets use private paths and peer checks. Deliberate
 application forwards and reverse shares have separate admission rules.

@@ -15,12 +15,12 @@ flowchart LR
   subgraph computer["Your computer"]
     app["Desktop app<br/>native UI and client core"]
     local["App-owned local backend<br/>local PTYs and shells"]
-    app -->|"in-process channels / owned pipes"| local
+    app -->|"owned pipes / private socket"| local
   end
   subgraph host["SSH host"]
     remote["SSH exec bridge<br/>private socket / daemon<br/>keepers / PTYs"]
   end
-  app ==>|"SSH via the existing sshd"| remote
+  local ==>|"SSH via the existing sshd"| remote
 ```
 
 The thick edge crosses machines; the thin edge stays local. For remote screens,
@@ -32,7 +32,7 @@ the selected system SSH client.
 
 | Use | UI / client to backend | TCP listener for Splitty UI | Session lifetime |
 | --- | --- | --- | --- |
-| Desktop, local | In-process channels, or the pipes of an app-owned child process | None | Local sessions end when the app exits |
+| Desktop, local | Owned pipes to a relay, then a private socket | None | Only kept Screens survive a normal quit |
 | Separate local daemon | Private Unix client socket, for example with `splitty attach` | None | Keeper-backed sessions outlive clients and ordinary daemon restarts |
 | Desktop, Screens of a separate local daemon | The local backend's hub: native stream over the pipes of a child process, then the daemon's private client socket | None | Like those of an SSH host |
 | Desktop, SSH host | The local backend's hub: native stream over SSH exec stdin/stdout, then the host's private client socket | None; uses the existing SSH service | Host sessions survive client exit and connection loss |
@@ -43,15 +43,15 @@ shutdown, and `daemon stop --end-sessions` deliberately ends kept sessions.
 
 ## The local desktop backend
 
-The app always starts its own backend, even if a separate local daemon is
-already running. It does not take that daemon over, nor its old keepers. It lists
-the daemon's Screens and opens them when you ask, see
+The app starts or resumes a private desktop backend. A [kept Screen](desktop-handoff.md)
+can keep that backend running across an app update. A separate local daemon
+remains independent. The app lists its Screens and opens them on request. See
 [Back at the computer](remote.md#back-at-the-computer).
 
 | Platform | Local backend location | Connection |
 | --- | --- | --- |
-| Linux, macOS | Embedded in the app's process | In-process byte channels |
-| Windows | An application-owned Linux helper in the selected WSL 2 distribution (`desktop-backend --owner`) | The owned `wsl.exe` stdin/stdout pipes |
+| Linux, macOS | Private helper launched by the sibling CLI | Owned relay pipes and a private Unix socket |
+| Windows | Private helper in the selected WSL 2 distribution | Owned `wsl.exe` pipes and a private Unix socket in WSL |
 
 The app assigns each window its backend. Remote screens reach their hosts only through the local backend's hub,
 so on Windows they use WSL's `ssh`. The UI is part of the app's executable; a
@@ -121,7 +121,7 @@ until exit is observed; it does not stop the remote daemon or its keepers.
 
 | Boundary | What authorizes it |
 | --- | --- |
-| App window to local backend | The app's own in-process channel or owned child pipes |
+| App window to local backend | Owned child pipes and a private desktop socket |
 | Client to host's SSH service | System OpenSSH host-key verification and the selected user's keys/agent/configuration |
 | Host bridge to daemon | Private directory/socket permissions, OS peer UID and verified daemon instance |
 | Daemon to keeper | Private keeper endpoint and its ownership/protocol checks |

@@ -899,7 +899,7 @@ pub fn run() -> anyhow::Result<()> {
     )?;
     if help {
         println!(
-            "splitty-gpui [--resume-desktop INSTANCE] [--reconnect-host HOST]... [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nChoose Keep Running After Quit on a local Screen to keep its terminals alive. Reopen Splitty to resume them. Other local Screens end on quit.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\n--reconnect-host HOST connects that host at the start and opens the Screens that were last open there. Splitty adds it for the open hosts when it starts itself again.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
+            "splitty-gpui [--fresh-desktop | --resume-desktop INSTANCE] [--reconnect-host HOST]... [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nChoose Keep Running After Quit on a local Screen to keep its terminals alive. Reopen Splitty to resume them. Other local Screens end on quit.\n--fresh-desktop starts a separate desktop for this launch and leaves any waiting desktops available.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\n--reconnect-host HOST connects that host at the start and opens the Screens that were last open there. Splitty adds it for the open hosts when it starts itself again.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
             key_help(splitty_client_core::keymap::Platform::current())
         );
         return Ok(());
@@ -962,7 +962,16 @@ pub fn run() -> anyhow::Result<()> {
         })
         .detach();
         if handoff.is_some() {
-            cx.set_global(workspace::HandoffDesktop);
+            cx.set_global(
+                if matches!(
+                    &backend,
+                    splitty_client_core::owned_service::LocalBackend::Wsl(_)
+                ) {
+                    workspace::HandoffDesktop::ExplicitWsl
+                } else {
+                    workspace::HandoffDesktop::Bundled
+                },
+            );
         }
         cx.set_global(WindowLook {
             title_bar_style: startup_title_bar_style,

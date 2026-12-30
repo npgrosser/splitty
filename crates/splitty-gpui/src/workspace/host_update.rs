@@ -316,6 +316,7 @@ mod tests {
     use super::{
         Command, Destination, HostActionTarget, Update, WindowWorkspace, WorkerCommand, Workspace,
     };
+    use crate::workspace::{hosts::HostRow, restart, HandoffDesktop};
     use gpui_kit::{
         px, size, AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
         TestAppContext, VisualTestContext,
@@ -422,6 +423,162 @@ mod tests {
         id
     }
 
+    fn show_notices(
+        window: &mut VisualTestContext,
+        view: &Entity<Workspace>,
+        desktop: HandoffDesktop,
+    ) {
+        window.update(|window, cx| {
+            cx.set_global(desktop);
+            view.update(cx, |workspace, cx| {
+                workspace.destination = Destination::Screens;
+                workspace.drawer_visible = false;
+                // The fixture worker has already shut down.
+                workspace.stopping = Arc::new(AtomicBool::new(false));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn click_notice(window: &mut VisualTestContext, selector: &'static str) {
+        let button = window.debug_bounds(selector).expect("notice is visible");
+        window.simulate_click(button.center(), Modifiers::default());
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn review_host(
+        window: &mut VisualTestContext,
+        view: &Entity<Workspace>,
+        receiver: &mut mpsc::Receiver<WorkerCommand>,
+    ) {
+        click_notice(window, "host-version-notice");
+        window.update(|_, cx| {
+            let workspace = view.read(cx);
+            assert!(workspace.destination == Destination::Hosts);
+            assert!(workspace.hosts.update_prompt.is_none());
+        });
+        while let Ok(command) = receiver.try_recv() {
+            assert!(!matches!(
+                command.kind(),
+                Command::RequestHostUpdate { .. } | Command::ConfirmHostUpdate { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_fresh_desktop_is_explicit_and_never_ends_the_original() {
+        with_host(false, |window, view, _, _| {
+            show_notices(window, &view, HandoffDesktop::Bundled);
+            click_notice(window, "local-backend-notice");
+            let (title, detail) = window.pending_prompt().unwrap();
+            assert!(title.contains("0.2.4") && title.contains(env!("CARGO_PKG_VERSION")));
+            assert!(detail.contains("Kept"));
+            window.simulate_prompt_answer("Cancel");
+            window.run_until_parked();
+
+            for failed in [true, false] {
+                click_notice(window, "local-backend-notice");
+                restart::FRESH.with_borrow_mut(|starts| {
+                    starts.push_back(if failed {
+                        Err(std::io::Error::other("test launch error"))
+                    } else {
+                        Ok(())
+                    })
+                });
+                window.simulate_prompt_answer("Open new desktop");
+                window.run_until_parked();
+                assert!(restart::FRESH.with_borrow(|starts| starts.is_empty()));
+                window.update(|window, cx| {
+                    let workspace = view.read(cx);
+                    assert!(!restart::is_starting(cx));
+                    assert!(!workspace
+                        .stopping
+                        .load(std::sync::atomic::Ordering::Acquire));
+                    assert_eq!(
+                        workspace.model.as_ref().unwrap().backend_version(),
+                        Some("0.2.4")
+                    );
+                    if failed {
+                        assert!(workspace
+                            .handoff_notice
+                            .as_ref()
+                            .unwrap()
+                            .0
+                            .contains("test launch error"));
+                    }
+                    window.draw(cx).clear(cx);
+                });
+                assert!(window.debug_bounds("local-backend-notice").is_some());
+            }
+        });
+    }
+
+    #[test]
+    fn an_override_or_expired_local_version_cannot_start_another_desktop() {
+        with_host(false, |window, view, _, _| {
+            show_notices(window, &view, HandoffDesktop::ExplicitWsl);
+            click_notice(window, "local-backend-notice");
+            assert!(window.pending_prompt().unwrap().1.contains("custom WSL"));
+            window.simulate_prompt_answer("OK");
+            window.run_until_parked();
+
+            show_notices(window, &view, HandoffDesktop::Bundled);
+            click_notice(window, "local-backend-notice");
+            window.update(|_, cx| {
+                view.update(cx, |workspace, cx| {
+                    workspace
+                        .model
+                        .as_mut()
+                        .unwrap()
+                        .ui_test_fail_backend_version();
+                    cx.notify();
+                });
+            });
+            window.simulate_prompt_answer("Open new desktop");
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(window.debug_bounds("local-backend-notice").is_none());
+        });
+    }
+
+    #[test]
+    fn the_host_can_trail_the_app_without_an_offer_from_the_old_hub() {
+        with_host(false, |window, view, target, mut receiver| {
+            for version in [env!("CARGO_PKG_VERSION"), "0.2.4"] {
+                window.update(|_, cx| {
+                    view.update(cx, |workspace, _| {
+                        let model = workspace.model.as_mut().unwrap();
+                        model.ui_test_revoke_host_update_offer(&target).unwrap();
+                        model
+                            .ui_test_host_daemon_version(
+                                &target,
+                                &serde_json::json!({"daemon":{"version":version}}),
+                            )
+                            .unwrap();
+                    });
+                });
+                show_notices(window, &view, HandoffDesktop::Bundled);
+                if version == env!("CARGO_PKG_VERSION") {
+                    assert!(window.debug_bounds("host-version-notice").is_none());
+                }
+            }
+            review_host(window, &view, &mut receiver);
+            assert!(window.debug_bounds("host-update-update.test").is_none());
+            window.update(|_, cx| {
+                assert!(view
+                    .read(cx)
+                    .project_host_rows()
+                    .iter()
+                    .any(|row| matches!(row,
+                        HostRow::Host { state, detail, update: None, .. }
+                        if state.contains("Older than app") && detail.contains("No update offered")
+                    )));
+            });
+        });
+    }
+
     fn deliver_plan(
         window: &mut VisualTestContext,
         view: &Entity<Workspace>,
@@ -453,6 +610,17 @@ mod tests {
     #[test]
     fn ordinary_offer_requires_worker_plan_before_confirming_once() {
         with_host(false, |window, view, target, mut receiver| {
+            window.update(|_, cx| {
+                view.update(cx, |workspace, _| {
+                    let model = workspace.model.as_mut().unwrap();
+                    model.ui_test_host_daemon_version(&target, &serde_json::json!({"daemon":{"version":"0.2.3"}})).unwrap();
+                    assert!(workspace.project_host_rows().iter().any(|row| matches!(row,
+                        HostRow::Host { state, .. } if state == "Connected · v0.2.3 · Update available"
+                    )));
+                });
+            });
+            show_notices(window, &view, HandoffDesktop::Bundled);
+            review_host(window, &view, &mut receiver);
             let id = request_from_row(window, &view, &mut receiver);
             assert!(window.debug_bounds("dialog-0").is_none());
             deliver_plan(window, &view, &target, id);

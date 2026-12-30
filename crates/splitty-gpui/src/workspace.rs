@@ -4,6 +4,7 @@ mod agent;
 mod appearance_choices;
 mod arrange;
 mod autoscroll;
+mod backend_updates;
 mod chrome;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod command_tests;
@@ -413,7 +414,11 @@ struct FocusVisible(bool);
 impl Global for FocusVisible {}
 
 /// All windows belong to the same helper and share its shutdown policy.
-pub(crate) struct HandoffDesktop;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffDesktop {
+    Bundled,
+    ExplicitWsl,
+}
 impl Global for HandoffDesktop {}
 
 fn focus_visible(cx: &App) -> bool {
@@ -8415,7 +8420,15 @@ impl Render for Workspace {
         } else {
             content.into_any_element()
         };
+        let notices = self.backend_notices(reserved_width, window, cx).map(|row| {
+            if clip_covered {
+                ClipLeft::new(chrome_rems(covered_left), row).into_any_element()
+            } else {
+                row
+            }
+        });
         view.child(content_el)
+            .children(notices)
             .when(!messages.is_empty(), |view| {
                 let status_bar = div()
                     .id("workspace-status")
