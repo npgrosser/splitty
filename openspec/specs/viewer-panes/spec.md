@@ -435,6 +435,8 @@ A window MAY open a folder as a single-path file pane. On `not_a_file` with `vie
 
 Navigation, refresh and preview selection SHALL belong to the window. Only an explicit open SHALL create a viewer tab or a terminal, on the same Screen, with the displayed directory as the new terminal's working directory. Reconnection or a new revision SHALL start again at the pane's original path and discard previous requests.
 
+The open preview SHALL retain its own file path and content across navigation and filtering until dismissed or replaced. Opening the preview in a tab and saving a copy SHALL refer to that file. Refresh SHALL reread the folder and revalidate the preview at its own path. It SHALL preserve the reading position for unchanged content and show changed content in place. If the file cannot be read, the window SHALL identify the last loaded copy as stale and keep it available for explicit local saving.
+
 #### Scenario: Browsing on a host
 - **WHEN** the user opens a folder, enters a child folder and previews two files on a host
 - **THEN** one viewer pane suffices and only the latest selection is shown even if an earlier reply arrives late
@@ -447,3 +449,11 @@ Navigation, refresh and preview selection SHALL belong to the window. Only an ex
 #### Scenario: An older service
 - **WHEN** the connection lacks `viewer-folders-v1`
 - **THEN** no browse request is sent and regular file reads still work
+
+#### Scenario: Keep a document while browsing
+- **WHEN** a reader previews a file and navigates to another folder containing a file with the same name
+- **THEN** the original preview remains, the file action opens the original path and the terminal action uses the new directory
+
+#### Scenario: Refresh a missing file
+- **WHEN** a refresh cannot read the previously loaded file
+- **THEN** its last complete bytes remain available to save with a visible warning until the preview is closed, replaced or successfully revalidated

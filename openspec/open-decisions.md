@@ -8,6 +8,8 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **Folder preview KFP-1** (2026-12-30, provisional, tbd). In a narrow split, switch between the list and the retained preview at full width. Stacking the two would cost reading height. See `keep-folder-preview/design.md`.
+
 - **[Outgoing agent messages](specs/agent-session-view/spec.md) OAM-1 and OAM-2** (2026-12-30, provisional, tbd). See `show-outgoing-agent-messages/design.md`.
   - **OAM-1** Show requests without a result as unconfirmed. Requiring a receipt would hide Antigravity requests and calls in progress.
   - **OAM-2** Keep inspection in the sending chat. Open history only for an identified subagent of the same conversation. A jump to a different pane would need a way to resolve multiple terminals and stale addresses.
