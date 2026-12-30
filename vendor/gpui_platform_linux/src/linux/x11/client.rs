@@ -252,7 +252,11 @@ impl X11EventBatch {
                                 events.push(last_keymap_change_event);
                             }
 
-                            self.last_key_release = Some(event);
+                            // Another key went up before. A repeat would have
+                            // followed its release at once.
+                            if let Some(other) = self.last_key_release.replace(event) {
+                                events.push(other);
+                            }
                         }
                         Event::KeyPress(key_press) => {
                             if let Some(last_keymap_change_event) =
@@ -596,6 +600,19 @@ impl X11Connection {
                 map_notify_parts,
                 map_notify_parts,
                 &xkb::SelectEventsAux::new(),
+            ),
+        )?;
+        // The server reports no release before a repeat then. One that is read
+        // apart from its repeat, as under load, looks like a real one.
+        get_reply(
+            || "Failed to tell repeated keys from released ones",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
             ),
         )?;
 
@@ -3040,6 +3057,15 @@ mod tests {
                 matches!(events.last(), Some(Event::KeyPress(event)) if event.detail == next_key)
             );
         }
+        // Two keys that go up together are both reported.
+        let mut batch = X11EventBatch::default();
+        let mut both = [42, 43].map(|key| Event::KeyRelease(batch_key(key, 100))).into_iter();
+        let (events, _, _) = batch.read(|| Ok(both.next())).unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::KeyRelease(first), Event::KeyRelease(second)]
+                if (first.detail, second.detail) == (42, 43)
+        ));
         // A real final release cannot wait indefinitely for another key.
         let mut batch = X11EventBatch::default();
         batch.last_key_release = Some(Event::KeyRelease(batch_key(42, 100)));

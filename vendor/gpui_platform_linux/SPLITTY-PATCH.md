@@ -16,9 +16,21 @@ creation confirmation, detach/reopen and normal cleanup; see the acceptance
 record in `docs/gpui-spike.md` in the enclosing workspace. Remove the path override
 when a reviewed upstream release supplies the same guarantee and passes these checks.
 
+## Released keys on X11
+
+The keys of speech end with their release. Two local changes in
+`src/linux/x11/client.rs` make it count:
+
+- The connection asks for detectable auto-repeat, so the server sends no
+  release before each repeat. Upstream recognizes such a pair only when it reads
+  both at once. Under load it often does not, and a held key looked released.
+- In `X11EventBatch::read` a release that waits for a possible repeat is
+  reported when the release of another key follows it. Upstream drops it.
+  `event_batch_preserves_repeat_and_real_release_at_budget_boundary` covers it.
+
 ## Copied files on Wayland
 
-Second local change, in `src/linux/wayland/clipboard.rs`: a clipboard that
+Local change in `src/linux/wayland/clipboard.rs`: a clipboard that
 offers `text/uri-list` is read as `ClipboardEntry::ExternalPaths` in addition
 to its text or image. Upstream reads text or an image only, so files copied in
 a file manager arrive as their names. Splitty stores pasted files on the

@@ -575,12 +575,11 @@ Hardening candidates, not open holes.
   `Prompts::show` (`askpass.rs`) does not ask again while the question is listed. Let the answer wait for a
   place in the queue. Check with a full queue: close the dialog, free the queue, expect one
   `AnswerSshPrompt`.
-- **X11 can drop a key release** (found on 2026-12-24 in the review of `update-gpui-kit`, reproduced on the
-  event batch alone). GPUI holds a release back to recognize key repeats, and a release of another key
-  right after it takes its place (`X11EventBatch::read`,
-  `vendor/gpui_platform_linux/src/linux/x11/client.rs`, as upstream). In the same way a keymap change can
-  come after an event that followed it. No effect today: the app handles no key releases. It matters once
-  the terminal reports them.
+- **Fixed (2026-12-30): X11 dropped a key release** (found on 2026-12-24 in the review of `update-gpui-kit`).
+  GPUI holds a release back to recognize key repeats, and a release of another key right after it took its
+  place (`X11EventBatch::read`, `vendor/gpui_platform_linux/src/linux/x11/client.rs`, as upstream). A key
+  that ends a recording with its release needs it. Still open there: a keymap change can come after an event
+  that followed it, which has no effect today.
 - **Fixed (2026-12-25): a review asked for before the viewer had read its file said that the document
   changed.** The window recorded the version a wait was seen at (`refresh_viewer_notes`,
   `crates/splitty-gpui/src/workspace/viewer/notes.rs`) before its first read, so that read counted as a
