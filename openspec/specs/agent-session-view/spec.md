@@ -84,6 +84,26 @@ SHALL NOT authorize session association, transcript access or delivery.
 - **WHEN** a recognized agent appears in an attached local terminal before the first visit to the overview
 - **THEN** the terminal offers the switch directly without requiring a launcher or prior chat visit
 
+### Requirement: Agent inbox in each window
+
+For the recognized terminals attached to a window, the desktop SHALL distinguish outstanding requests and unseen outcomes from ordinary activity. A live program report takes precedence. Without one, the window MAY infer a new outcome from the same live conversation changing from working to ready or failed. Initial readiness alone SHALL NOT count. Seeing the pane follows the window's existing rules for program marks. Looking at the overview SHALL NOT acknowledge an outcome or answer a request.
+
+#### Scenario: An agent needs input
+- **WHEN** a terminal reports a block while its conversation still says it is working
+- **THEN** the request takes priority and stays outstanding after a visit until the block ends
+
+#### Scenario: A turn finishes out of sight
+- **WHEN** an agent reports completion or failure, or a working conversation becomes ready without a program report, in a hidden tab
+- **THEN** the outcome stays new through a visit to the overview and clears when the pane is seen
+
+#### Scenario: Idle conversation replaces a working one
+- **WHEN** the conversation or foreground process changes while the last known conversation was working
+- **THEN** the idle state of the replacement alone produces no new outcome
+
+#### Scenario: Navigate without replying
+- **WHEN** the user chooses a request or result with the keyboard
+- **THEN** the desktop navigates only to the same current agent terminal and sends no input
+
 ### Requirement: One-shot local agent tabs
 For local Linux, macOS and WSL terminals the desktop SHALL offer installed Claude Code, Codex and Antigravity launchers advertised by the local service. A launch SHALL create one interactive terminal tab and open its session view using the usual binding rules. A permission bypass SHALL require a separate expert gesture and explicit confirmation for each launch.
 
