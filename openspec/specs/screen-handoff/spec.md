@@ -20,6 +20,8 @@ In every ordinary desktop an in-pane keep request SHALL transfer the entire elig
 ### Requirement: Brokered access and return
 Only handed Screens SHALL be available through the handoff broker, also while a desktop waits for an application. A daemon restart SHALL recover their live references without respawning commands. After desktop exit a new desktop SHALL be able to resume the same helper automatically on ordinary launch, or by explicit identity for recovery. An ordinary launch SHALL get a desktop that waits for its lost application (see Desktop without its application) before one that was left with kept Screens. A desktop SHALL NOT displace a connected owner or merge separate live workspaces. Returning a Screen to a live desktop SHALL remove its daemon access before acknowledgement. A stale connection SHALL NOT acquire another Screen with a reused identity.
 
+The native desktop SHALL surface a local service reported by `build.get` with lower SemVer precedence than the app. It SHALL distinguish the running version from the app version and explain the lifetime of existing terminals. An explicit fresh start (`--fresh-desktop`) SHALL bypass automatic resume for that launch only. Starting another desktop this way SHALL leave every current desktop, retained Screen and independent daemon in place. Failure to launch SHALL leave the current application usable. An explicit backend override SHALL NOT be described as the app's bundled backend.
+
 #### Scenario: Reconnect and return
 - **WHEN** the daemon restarts, a second desktop resumes the helper and takes back a Screen
 - **THEN** the Screen disappears from the daemon catalog and ends with the new desktop
@@ -43,6 +45,22 @@ Only handed Screens SHALL be available through the handoff broker, also while a 
 #### Scenario: Private terminal
 - **WHEN** an attachment names an untransferred terminal
 - **THEN** the broker refuses access without exposing its contents
+
+#### Scenario: An older desktop after an upgrade
+- **WHEN** an app resumes a private desktop running an earlier release and a fresh desktop is requested
+- **THEN** the app identifies both versions and opens a separate desktop using the normal installation for this app without closing or moving any existing terminal
+
+#### Scenario: A fresh start fails
+- **WHEN** the application cannot start the fresh desktop
+- **THEN** it reports the failure and the original desktop remains available
+
+#### Scenario: An ordinary launch after a fresh start
+- **WHEN** a private desktop is waiting with a kept Screen and a fresh start is followed by an ordinary start
+- **THEN** only the ordinary start resumes the waiting desktop
+
+#### Scenario: No evidence of an older local service
+- **WHEN** the reported version is absent, invalid, newer or equal in precedence to the app
+- **THEN** the desktop gives no warning that the local service is older
 
 ### Requirement: Desktop handoff menu
 The desktop SHALL show the confirmed retention state for its local Screens. The desktop SHALL use `desktopHandoff.get` and `desktopHandoff.update` only on its local main connection. A mutation SHALL identify the Screen by ID, revision and a session on it. It SHALL refuse stale selections and SHALL leave the previous lifetime intact on rejection.

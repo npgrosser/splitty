@@ -8,6 +8,10 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Host updates](specs/remote-screens/spec.md#requirement-host-update) and [local desktop versions](specs/screen-handoff/spec.md#requirement-brokered-access-and-return) SBU-1 and SBU-2** (2026-12-30, provisional, tbd). See `show-backend-updates/design.md`.
+  - **SBU-1** Compare running services with the installed app. Checking a release feed would need network access and would say little about the replacement available to a host.
+  - **SBU-2** Offer a fresh desktop alongside an older one. Replacing the private service in place would end its terminals, even on kept Screens.
+
 - **Folder preview KFP-1** (2026-12-30, provisional, tbd). In a narrow split, switch between the list and the retained preview at full width. Stacking the two would cost reading height. See `keep-folder-preview/design.md`.
 
 - **Viewer media SVM-1** (2026-12-30, provisional, tbd). Read up to 1 MiB per range. Keep the 512 MiB transfer limit on explicit downloads, allowing larger recordings to play without a full download. See `stream-viewer-media/design.md`.

@@ -245,9 +245,11 @@ An authorized native main host connection SHALL support an explicit update inten
 
 The intent SHALL apply to one connection attempt and be consumed before a potentially mutating command; reconnect and ambiguous completion SHALL NOT replay it. Successful replacement SHALL report update progress and require a fresh handshake for the intended native daemon. A daemon already running the intended version SHALL remain running. Migration offers SHALL be structured metadata rather than inferred from message text; blocked legacy migration SHALL use `migration_unavailable` and SHALL NOT offer an ordinary update that cannot succeed.
 
-The hub SHALL report ordinary update availability only when the daemon version has lower SemVer precedence than its own version, accepting one optional `v` prefix, comparing numeric prerelease identifiers numerically and ignoring build metadata; an invalid version SHALL NOT authorize a replacement. Unknown versions SHALL not imply an available update. Availability SHALL also require the verified instance, session preservation and matching replacement required by the shared replacement plan; for a connection that uses the daemon's own server (see `remote-hosts`, Server Installation) the replacement counts as matching when the client carries a server for the host, since a confirmed update installs it before it replaces the daemon. The window SHALL use this metadata, including the keeper behavior, rather than comparing versions itself. This metadata SHALL never bypass the replacement checks above.
+The hub SHALL report ordinary update availability only when the daemon version has lower SemVer precedence than its own version, accepting one optional `v` prefix, comparing numeric prerelease identifiers numerically and ignoring build metadata; an invalid version SHALL NOT authorize a replacement. Unknown versions SHALL not imply an available update. Availability SHALL also require the verified instance, session preservation and matching replacement required by the shared replacement plan; for a connection that uses the daemon's own server (see `remote-hosts`, Server Installation) the replacement counts as matching when the client carries a server for the host, since a confirmed update installs it before it replaces the daemon. The window SHALL determine update eligibility solely from this metadata, including the keeper behavior. This metadata SHALL never bypass the replacement checks above.
 
 The `update` metadata in `remote.ready` and in an `incompatible` `remote.error` SHALL be the whole plan for an ordinary update: `available`, `keepsSessions`, and `toVersion` when available. An available update SHALL keep every session of the host, so it ends no screen and no pane; the connection drops for a moment. A window SHALL offer an ordinary update only when `available` and `keepsSessions` are both true, SHALL name `toVersion` as the version the host gets, and SHALL NOT count or name screens or panes that end. With a hub that sends no `toVersion` the window SHALL name its local server's version instead.
+
+The native desktop SHALL surface current host update offers outside host management. It SHALL also identify a connected daemon whose reported version has lower SemVer precedence than the app, even without an offer. This comparison SHALL be informational only and SHALL follow the same rules for version syntax and precedence as the hub. A notice SHALL belong to the current connection attempt. Inspecting it SHALL NOT initiate maintenance.
 
 #### Scenario: Update a compatible older host
 - **WHEN** a user confirms updating an older native daemon with keepers and a matching replacement
@@ -293,6 +295,18 @@ The `update` metadata in `remote.ready` and in an `incompatible` `remote.error` 
 #### Scenario: Update offered without an install
 - **WHEN** a client that carries a server for the host connects to an older compatible daemon with its own server
 - **THEN** `remote.ready` reports the update as available with the client's version as `toVersion`, and nothing was uploaded
+
+#### Scenario: The host and the hub are both behind the app
+- **WHEN** the connected daemon has the same version as an older local service and no update is offered
+- **THEN** the desktop identifies the older host and explains that this connection has no update available
+
+#### Scenario: The replacement trails the app
+- **WHEN** an older hub offers a host update to its own version and the user inspects the notice
+- **THEN** the desktop offers that replacement version and sends no update intent before confirmation
+
+#### Scenario: The connection changes
+- **WHEN** the attempt with the older daemon ends and the replacement attempt reports no version or update
+- **THEN** the older daemon notice and the previous offer are gone
 
 ### Requirement: Port Forwards Through The Hub
 The server SHALL offer forwards from a local port to a port of a host:
