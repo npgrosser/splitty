@@ -83,7 +83,7 @@ impl Workspace {
     }
 
     /// The seen pane with the focus: what arrives for it is read at once.
-    fn watched_notification_pane(&self) -> Option<PaneKey> {
+    pub(super) fn watched_notification_pane(&self) -> Option<PaneKey> {
         if !self.notification_window_active
             || !self.notification_window_visible
             || self.destination != Destination::Screens
@@ -124,7 +124,8 @@ impl Workspace {
     /// Mark what a pane holds as read and its `done` or failed record as seen.
     fn see_pane(&mut self, pane: &PaneKey) -> bool {
         let read = self.notifications.mark_read(pane);
-        read | self.see_program_status(pane)
+        let reported = self.see_program_status(pane);
+        read | reported | self.see_agent_outcome(pane, reported)
     }
 
     pub(super) fn apply_notification_settings(

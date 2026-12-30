@@ -6961,6 +6961,11 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
         });
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.update(|window, cx| window.draw(cx).clear(cx));
+        // A newly discovered idle terminal belongs only to All.
+        assert!(window.debug_bounds("agents-empty").is_some());
+        assert!(window.debug_bounds("agents-jump").is_none());
+        click(window, "agents-all");
+        window.update(|window, cx| window.draw(cx).clear(cx));
         click(window, "agents-jump");
         let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
         assert!(commands
@@ -6973,6 +6978,82 @@ fn agents_menu_jumps_to_an_unlinked_hidden_tab_without_opening_a_chat() {
                 .values()
                 .all(|v| !v.show_agent && v.agent.is_none()));
         });
+    });
+}
+
+#[test]
+fn agents_menu_prioritizes_requests_and_never_types_the_jump_key() {
+    use serde_json::json;
+    with_view(|window, view| {
+        let panes = ["p0", "p1", "p2", "p3"];
+        let mut model = model(tabs(&panes, "p0"), no_floats(), &panes, "p0");
+        let source = model.lifecycle_token().source_id();
+        for (ix, state) in ["working", "done", "blocked", "idle"].iter().enumerate() {
+            let session = format!("s{ix}");
+            model
+                .ui_test_attach(source, &session, 40 + u32::try_from(ix).unwrap())
+                .unwrap();
+            let mut record = json!({"state":state,"updatedAt":1});
+            if *state == "blocked" {
+                record["kind"] = json!("question");
+            }
+            assert!(model
+                .ui_test_program_status(
+                    source,
+                    &json!({
+                        "type":"program_status.changed","id":format!("e{ix}"),"timestamp":1,
+                        "screenId":"work","paneId":panes[ix],"sessionId":session,"status":record
+                    })
+                )
+                .unwrap());
+        }
+        let mut receiver = setup(window, &view, model);
+        update(window, &view, |w, _, cx| {
+            w.drawer_visible = true;
+            w.fixture_running(&panes, false, cx);
+        });
+        let overview = if is_mac(window) { "cmd-alt-a" } else { "alt-a" };
+        let open = |window: &mut VisualTestContext,
+                    receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            assert!(inputs(&press(window, receiver, overview)).is_empty());
+            pass(window, 0);
+            assert!(window.debug_bounds("agents-overview").is_some());
+        };
+        open(window, &mut receiver);
+        let first = window.debug_bounds("agents-selected").unwrap();
+        assert!(inputs(&press(window, &mut receiver, "down")).is_empty());
+        let next = window.debug_bounds("agents-selected").unwrap();
+        assert!(first.origin.y < next.origin.y);
+        assert_eq!(first.size, next.size);
+        assert!(inputs(&press(window, &mut receiver, "down")).is_empty());
+        assert_eq!(window.debug_bounds("agents-selected"), Some(first));
+        for key in ["right", "left", "escape"] {
+            assert!(inputs(&press(window, &mut receiver, key)).is_empty());
+        }
+        open(window, &mut receiver);
+        // If a different conversation takes the selected tab, a stale Enter
+        // must neither select it nor default to a different pending result.
+        update(window, &view, |w, _, cx| {
+            w.fixture_conversation("other", cx)
+        });
+        let stale = press(window, &mut receiver, "enter");
+        assert!(inputs(&stale).is_empty());
+        assert!(!stale
+            .iter()
+            .any(|cmd| matches!(cmd.kind(), Command::Select { .. })));
+        assert!(window.debug_bounds("agents-overview").is_some());
+        assert!(window.debug_bounds("agents-selected").is_none());
+        assert!(inputs(&press(window, &mut receiver, "escape")).is_empty());
+        update(window, &view, |w, _, cx| {
+            w.fixture_running(&panes, false, cx)
+        });
+        open(window, &mut receiver);
+        let go = press(window, &mut receiver, "enter");
+        assert!(inputs(&go).is_empty());
+        assert!(go
+            .iter()
+            .any(|cmd| matches!(cmd.kind(), Command::Select { pane, .. } if pane == "p2")));
+        assert!(window.debug_bounds("agents-overview").is_none());
     });
 }
 

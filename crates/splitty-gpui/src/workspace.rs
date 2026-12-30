@@ -4948,6 +4948,11 @@ impl Workspace {
         let command = self
             .key_command(&event.keystroke, window, cx)
             .filter(|_| !crate::keys::types_with_alt_gr(event));
+        if self.agents.open && self.agent_overview_key(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.template_dialog.is_some() {
             // The Templates panel is a destination of the Drawer as well:
             // its own key closes it and the others' keys leave it, unless a

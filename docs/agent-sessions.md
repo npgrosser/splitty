@@ -293,10 +293,22 @@ this off. Splitty then asks for nothing and shows nothing of it.
 
 ## Agents overview
 
-**Agents** in the drawer lists the agents in all attached tabs of this window,
-including hidden tabs and other Screens. **Needs you** opens the terminal that
-waits. Other rows open the chat, and the terminal icon always opens the
-terminal. Detached processes and terminals of older services can be missing.
+**Agents** in the drawer counts requests and new outcomes in this window.
+**Inbox** puts questions, approvals and sign-ins first, followed by failures
+and finished work. Seeing the pane clears an outcome. A request stays until
+the agent moves on. Opening the list leaves both alone. Where a terminal has
+no status reports, Splitty can notice an agent finish if it saw the same
+conversation working. An idle chat on startup adds nothing.
+
+**All** also lists working and quiet agents, including hidden tabs and other
+Screens. Hover over a row for the full title and the latest available text.
+Detached processes and terminals of older services can be missing.
+
+Use **Left** and **Right** or **Tab** to switch lists, **Up** and **Down**
+to choose an agent and **Enter** to visit it. A linked conversation opens in
+Chat, where the agent can show its terminal for a question. The terminal icon
+or **Shift+Enter** goes straight to the terminal. An unlinked agent always
+opens in its terminal. **Escape** closes the list. No jump answers a question.
 
 ## Start and leave in Chat
 

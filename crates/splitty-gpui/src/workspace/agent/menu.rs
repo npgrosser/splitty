@@ -1,5 +1,9 @@
 //! Window-local navigation. Process hints never become native session links.
+mod inbox;
+mod overview;
 use super::*;
+use inbox::{Activity, Known};
+use overview::{Jump, Overview};
 use splitty_client_core::workspace::{ProgramState, ProgramStatus};
 use tokio::sync::watch;
 use worker::{Facts, Index, Query, Row, Tab};
@@ -16,11 +20,12 @@ struct PendingChat {
 pub(in crate::workspace) struct Agents {
     pub(in crate::workspace) open: bool,
     revealed_drawer: bool,
+    overview: Overview,
     pending: Vec<PendingChat>,
     sources: HashMap<SourceToken, Subscription>,
     /// The agents that the window shows, by the route of their terminal. They
     /// outlast the connection to their host.
-    known: HashMap<String, Row>,
+    known: HashMap<String, Known>,
     /// Text of terminals whose session needs a comparison, by route.
     screens: HashMap<String, (std::time::Instant, Option<String>)>,
 }
@@ -62,15 +67,6 @@ fn strip_state(
             (status(s), chat::status_color(s, cx))
         }
     })
-}
-
-fn group(row: &Row) -> u8 {
-    match row.session.as_ref() {
-        Some(s) if waiting(s) => 0,
-        Some(s) if s.state.status == Status::Busy => 1,
-        Some(_) => 2,
-        None => 3,
-    }
 }
 
 impl Workspace {
@@ -393,8 +389,12 @@ impl Workspace {
         if open {
             Helper::try_again(cx);
         }
+        let opening = open && !self.agents.open;
         self.agents.open = open;
         self.sync_agents(cx);
+        if opening {
+            self.show_all_agents(false, cx);
+        }
         cx.notify();
     }
 
@@ -417,17 +417,23 @@ impl Workspace {
     /// The agent of this terminal, also while its host is away and until it
     /// knows as much again.
     fn known_agent_row(&self, view: &PaneView) -> Option<&Row> {
-        self.agents.known.get(&view.agent_route)
+        self.agents.known.get(&view.agent_route).map(|k| &k.row)
     }
 
-    /// How many agents there are, and how many of them need somebody. A loss
+    /// How many agents there are, and how many belong in the inbox. A loss
     /// that nobody is told about changes neither.
     pub(super) fn agent_numbers(&self) -> (usize, usize) {
         let views = self.panes.values();
         let views = views.filter(|v| !self.is_told_away(v.route.source_token().source_id()));
-        let known = views.filter_map(|view| self.known_agent_row(view));
-        let groups: Vec<_> = known.map(group).collect();
-        (groups.len(), groups.iter().filter(|g| **g == 0).count())
+        let mut count = 0;
+        let mut attention = 0;
+        for view in views {
+            if let Some(known) = self.agents.known.get(&view.agent_route) {
+                count += 1;
+                attention += usize::from(self.agent_activity(view, known).in_inbox());
+            }
+        }
+        (count, attention)
     }
 
     /// Take over what a host says about the agents of its terminals. The first
@@ -438,13 +444,24 @@ impl Workspace {
         };
         let index = sub.index.clone();
         let sure = sub.settled && index.ready;
+        let watched = self.watched_notification_pane();
         let views = self.panes.values();
         for view in views.filter(|view| view.route.source_token() == source) {
+            let report = self
+                .model_for_source(source.source_id())
+                .and_then(|model| model.session_program_status(view.route.session_id()))
+                .map(ProgramStatus::state);
             let known = &mut self.agents.known;
             let route = &view.agent_route;
             match index.rows.iter().find(|row| row.tab.route == *route) {
-                Some(row) if sure || !known.get(route).is_some_and(|k| says_less(row, k)) => {
-                    known.insert(route.clone(), row.clone());
+                Some(row) if sure || !known.get(route).is_some_and(|k| says_less(row, &k.row)) => {
+                    let observed = Known::observe(
+                        row,
+                        known.get(route),
+                        watched.as_ref() == Some(&view.route.pane_key()),
+                        report,
+                    );
+                    known.insert(route.clone(), observed);
                 }
                 None if sure => {
                     known.remove(route);
@@ -565,6 +582,15 @@ impl Workspace {
         if self.agent_tab(view, cx)?.1 != *tab {
             return None;
         }
+        self.agent_location(origin, route)
+    }
+
+    fn agent_location(
+        &self,
+        origin: &SourceWorkspace,
+        route: &TerminalToken,
+    ) -> Option<(ScreenKey, TerminalToken, String, String)> {
+        let model = self.model.as_ref()?;
         let key = origin.screen_key(origin.screen_for(route.pane_id())?);
         let opened = model.opened();
         let (i, screen) = opened.iter().enumerate().find(|(_, s)| s.key() == &key)?;
@@ -586,19 +612,19 @@ impl Workspace {
             Some(target) => format!("{} · {}", hosts::display(target), hosts::display(&label)),
             None => hosts::display(&label),
         };
+        let (_, title) = drawer::split_title_icon(title);
         Some((key, route.clone(), label, hosts::display(title)))
     }
 
     fn jump_agent(
         &mut self,
-        source: SourceToken,
-        tab: &Tab,
-        destination: Option<&Address>,
+        target: &Jump,
         terminal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((screen, route, _, _)) = self.current_agent_row(source, tab, cx) else {
+        let source = target.source;
+        let Some((screen, route, _, _)) = self.current_agent_row(source, &target.tab, cx) else {
             return;
         };
         let Some(subscription) = self.agents.sources.get(&source) else {
@@ -608,7 +634,7 @@ impl Workspace {
             .index
             .rows
             .iter()
-            .find(|r| &r.tab == tab && r.session.as_ref().map(|s| &s.address) == destination)
+            .find(|r| target.matches(source, r))
         else {
             return;
         };
@@ -652,26 +678,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = self.agents.open;
-        let failed = self.agents.sources.values().any(|s| s.index.failed);
-        let loading = self
-            .agents
-            .sources
-            .values()
-            .any(|s| !s.index.ready && !s.index.failed);
-        let mut rows = self
-            .agents
-            .sources
-            .iter()
-            .flat_map(|(&source, sub)| sub.index.rows.iter().map(move |row| (source, row)))
-            .filter_map(|(source, r)| {
-                let (_, _, screen, title) = self.current_agent_row(source, &r.tab, cx)?;
-                Some((source, r, screen, title))
-            })
-            .collect::<Vec<_>>();
-        rows.sort_by_cached_key(|(_, r, _, _)| {
-            (group(r), std::cmp::Reverse(timestamp(r.at.as_deref())))
-        });
-        let (count, waits) = self.agent_numbers();
+        let (_, attention) = self.agent_numbers();
         let trigger = self
             .drawer_nav_item(
                 "drawer-agents",
@@ -679,226 +686,20 @@ impl Workspace {
                     icon: IconName::Bot,
                     label: "Agents",
                     active: open,
-                    shortcut: (count > 0)
-                        .then(|| {
-                            SharedString::from(if waits > 0 {
-                                format!("{waits} waiting")
-                            } else {
-                                count.to_string()
-                            })
-                        })
+                    shortcut: (attention > 0)
+                        .then(|| SharedString::from(attention.to_string()))
                         .or_else(|| drawer::nav_shortcut(KeyCommand::Agents, cx)),
                 },
                 window,
                 cx,
             )
-            .accessibility_label("Agent terminals")
+            .accessibility_label(format!("Agents, {attention} in inbox"))
             .selected(open)
             .debug_selector(|| "drawer-agents".into());
         let weak = cx.entity().downgrade();
         let owner = self.lifecycle_token();
         let content = if open {
-            let muted = cx.theme().muted_foreground;
-            let mut list = div()
-                .id("agents-list")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .min_h_0()
-                .overflow_y_scroll();
-            if failed {
-                list = list.child(
-                    div()
-                        .px_2()
-                        .text_sm()
-                        .text_color(cx.theme().warning)
-                        .child("Agent status unavailable"),
-                );
-            }
-            if rows.is_empty() {
-                let text = if loading {
-                    "Looking for agents…".to_owned()
-                } else {
-                    agent_tooltip(
-                        "Start Claude Code, Codex or Antigravity in any terminal",
-                        cx,
-                    )
-                };
-                list = list.child(div().p_3().text_sm().text_color(muted).child(text));
-            }
-            let mut section = None;
-            for (source, row, screen, title) in rows {
-                let kind = group(row);
-                let (heading, color) = match kind {
-                    0 => ("Needs you", cx.theme().warning),
-                    1 => ("Working", cx.theme().info),
-                    2 => ("Recent", cx.theme().success),
-                    _ => ("Other", muted),
-                };
-                if section != Some(kind) {
-                    section = Some(kind);
-                    list = list.child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
-                    );
-                }
-                let tab = row.tab.clone();
-                let address = row.session.as_ref().map(|s| s.address.clone());
-                let terminal = kind == 3;
-                let tip = if terminal {
-                    "Open terminal"
-                } else {
-                    "Open chat"
-                };
-                let title = format!("{screen}  /  {title}");
-                let detail = match (&row.session, row.shown) {
-                    (Some(s), _) => status(s),
-                    (None, Some(Shown::List)) => "Session list".to_owned(),
-                    (None, Some(Shown::New)) => "New conversation".to_owned(),
-                    (None, _) => "Open".to_owned(),
-                };
-                let time = timestamp(row.at.as_deref()).and_then(|t| {
-                    if t.date() == worker::local_time(OffsetDateTime::now_utc()).date() {
-                        t.format(format_description!("[hour]:[minute]")).ok()
-                    } else {
-                        t.format(format_description!("[day] [month repr:short]"))
-                            .ok()
-                    }
-                });
-                let agent = chat::backend_name(&row.backend);
-                let mut body = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .size(chrome_rems(7.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(color),
-                            )
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(agent))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if kind == 0 { color } else { muted })
-                                    .child(detail),
-                            )
-                            .when_some(time, |d, t| {
-                                d.child(div().text_xs().text_color(muted).child(t))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(title.clone()),
-                    );
-                if let Some(preview) = row.preview.as_ref() {
-                    body = body.child(div().truncate().child(preview.clone()));
-                }
-                let primary = Button::new(SharedString::from(format!("agents-row-{}", tab.route)))
-                    .debug_selector(|| "agents-jump".into())
-                    .ghost()
-                    .flex_1()
-                    .min_w_0()
-                    .h(chrome_rems(if row.preview.is_some() { 82. } else { 60. }))
-                    .px_2()
-                    .accessibility_label(format!("{tip} · {agent} · {title}"))
-                    .tooltip(tip)
-                    .child(body)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.jump_agent(source, &tab, address.as_ref(), terminal, window, cx);
-                    }));
-                let tab = row.tab.clone();
-                let address = row.session.as_ref().map(|s| s.address.clone());
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap_1()
-                        .child(primary)
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "agents-terminal-{}",
-                                tab.route
-                            )))
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Terminal))
-                            .accessibility_label("Open terminal")
-                            .tooltip("Open terminal")
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.jump_agent(
-                                        source,
-                                        &tab,
-                                        address.as_ref(),
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                        ),
-                );
-            }
-            div()
-                .debug_selector(|| "agents-overview".into())
-                .flex()
-                .flex_col()
-                .p_2()
-                .w(chrome_rems(390.))
-                .max_w(window.viewport_size().width - px(24.))
-                .max_h(window.viewport_size().height * 0.68)
-                .rounded_xl()
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
-                .shadow_lg()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .px_2()
-                        .py_2()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(Icon::new(IconName::Bot).size(chrome_rems(17.)))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Agents"))
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_xs()
-                                .text_color(muted)
-                                .child("This window"),
-                        ),
-                )
-                .child(list)
+            self.agent_overview(window, cx)
         } else {
             div()
         };
