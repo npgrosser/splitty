@@ -547,6 +547,23 @@ impl SourceRuntime {
                 }
                 return Ok(out);
             }
+            CommandKind::ReadChanges {
+                pane,
+                read,
+                if_version,
+            } => {
+                if self.viewer_known(window, pane) {
+                    self.viewers.read_changes(
+                        &self.client,
+                        self.owner,
+                        pane,
+                        read.clone(),
+                        if_version.as_deref(),
+                        &mut out.updates,
+                    );
+                }
+                return Ok(out);
+            }
             CommandKind::ReadViewer {
                 browse,
                 html_assets,
@@ -1399,6 +1416,7 @@ impl SourceRuntime {
             | CommandKind::AnswerEditorRequest { .. }
             | CommandKind::ResizePane { .. }
             | CommandKind::ReadViewer { .. }
+            | CommandKind::ReadChanges { .. }
             | CommandKind::AnchorViewer { .. }
             | CommandKind::ReviewViewer { .. }
             | CommandKind::TakeOverSize { .. }
@@ -1480,6 +1498,7 @@ impl SourceRuntime {
                     workspace.set_diffs_supported(offered(capability::VIEWER_DIFFS));
                     workspace.set_folders_supported(offered(capability::VIEWER_FOLDERS));
                     workspace.set_ranges_supported(offered(capability::VIEWER_RANGES));
+                    workspace.set_changes_supported(offered(capability::VIEWER_CHANGES));
                     workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
@@ -4161,6 +4180,112 @@ mod tests {
         assert!(
             matches!(preview(&mut shown, &anchor, folder, version).await, Err(code) if code == "not_found")
         );
+
+        // What changed since the last commit is read beside the document: no
+        // read of the pane ends another of a different kind.
+        assert!(shown.window.source(id).unwrap().changes_supported());
+        use crate::document::{changes, Browse, ChangesRead, FolderRead};
+        use crate::native_workspace::ChangesData;
+        let repository = path.join("repository");
+        std::fs::create_dir(&repository).unwrap();
+        std::fs::write(repository.join("tracked"), b"one\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            let mut git = std::process::Command::new("git");
+            git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&repository);
+            assert!(git.args(args).status().unwrap().success());
+        }
+        std::fs::write(repository.join("tracked"), b"two\n").unwrap();
+        let target = |name: Option<&str>| Browse {
+            directory: repository.to_str().unwrap().into(),
+            name: name.map(str::to_owned),
+        };
+        let changes_of = |name, if_version| CommandKind::ReadChanges {
+            pane: anchor.clone(),
+            read: ChangesRead::new(Some(target(name)), None),
+            if_version,
+        };
+        send(&mut shown, changes_of(None, None));
+        send(&mut shown, changes_of(Some("tracked"), None));
+        send(
+            &mut shown,
+            CommandKind::ReadViewer {
+                pane: anchor.clone(),
+                picture: 0,
+                if_version: None,
+                html_assets: None,
+                media: None,
+                browse: Some(FolderRead::new(target(Some("tracked")))),
+            },
+        );
+        async fn answers(shown: &mut ShownWindow, count: usize) -> Vec<ViewerContent> {
+            let mut found = Vec::new();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while found.len() < count {
+                    let event = shown.source.client.next_event().await.unwrap().unwrap();
+                    let effects = shown
+                        .source
+                        .event(&mut shown.window, Box::new(event))
+                        .unwrap();
+                    found.extend(
+                        effects
+                            .updates
+                            .into_iter()
+                            .filter_map(|update| match update {
+                                Update::Viewer(update) => Some(update.content),
+                                _ => None,
+                            }),
+                    );
+                }
+            })
+            .await
+            .unwrap();
+            found
+        }
+        let (mut listed, mut known, mut read) = (false, None, false);
+        for content in answers(&mut shown, 3).await {
+            match content {
+                ViewerContent::Changes { result, .. } => match result.unwrap() {
+                    ChangesData::Folder(list) => {
+                        assert_eq!(list.entries.len(), 1);
+                        assert_eq!(list.entries[0].path, "tracked");
+                        listed = true;
+                    }
+                    ChangesData::File { version, change } => {
+                        assert_eq!(change.status, changes::Status::Modified);
+                        assert!(change.patch.unwrap().contains("-one\n+two\n"));
+                        known = Some(version);
+                    }
+                    ChangesData::Unchanged => panic!("nothing was known"),
+                },
+                ViewerContent::Folder { result, .. } => {
+                    read = matches!(result, Ok(FolderData::Preview(doc)) if doc.bytes() == b"two\n")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(listed && known.is_some() && read);
+        send(&mut shown, changes_of(Some("tracked"), known));
+        assert!(matches!(
+            answers(&mut shown, 1).await.as_slice(),
+            [ViewerContent::Changes {
+                result: Ok(ChangesData::Unchanged),
+                ..
+            }]
+        ));
 
         // Engine replies and a new listing can arrive in either order.
         assert!(shown.window.source(id).unwrap().ranges_supported());

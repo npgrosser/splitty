@@ -27,6 +27,7 @@ pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
             html_assets: Some(_),
             ..
         } => Some(capability::VIEWER_HTML_ASSETS),
+        CommandKind::ReadChanges { .. } => Some(capability::VIEWER_CHANGES),
         CommandKind::OpenDiff { .. } => Some(capability::VIEWER_DIFFS),
         CommandKind::ManagePortCatalog { .. } => Some(capability::PORT_CATALOG),
         CommandKind::MoveGroup { .. } => Some(capability::LAYOUT_ARRANGE),

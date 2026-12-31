@@ -2830,8 +2830,31 @@ export type ViewerFolder = {
   entries: { name: string; kind: "folder" | "file" | "other"; size: number; link: boolean }[];
   incomplete: boolean;
 };
+// viewer-changes-v1. The working tree against the last commit, staged and
+// unstaged changes together. Each answer is one JSON document in ordinary
+// chunks. The version of a file's answer is g-<stamp>-<digest>, that of a
+// folder's g-<digest>. While the stamp holds, ifVersion is answered without
+// running Git. Two of these reads run per connection, beside the four others.
+export type ViewerChangeStatus = "unchanged" | "modified" | "new" | "deleted" | "conflicted";
+export type ViewerFileChange = {
+  status: ViewerChangeStatus;
+  /** A unified patch of this file alone. Absent for unchanged and new files
+   * and above 2 MiB. Renames are a deleted and a new file. */
+  patch?: string;
+};
+/** At most 2,048 files and 384 KiB of names, relative to the folder. A path
+ * ending in a slash is an untracked repository of its own. */
+export type ViewerFolderChanges = {
+  entries: { path: string; status: Exclude<ViewerChangeStatus, "unchanged"> }[];
+  incomplete: boolean;
+};
 export type ViewerClientMessage = {
   type: "viewer.read";
+  /** viewer-changes-v1, only on a pane of one file or folder. Compare that
+   * file, or with browse the folder or child it names. Repeat on each chunk.
+   * documentVersion is the file version the reader shows; another one fails
+   * with changed. No picture > 0, media, rangeBytes or htmlAssets. */
+  changes?: { documentVersion?: string };
   /** viewer-folders-v1, only on a pane naming one directory. List this
    * absolute directory or preview one plain child as a regular file up to
    * 8 MiB without rangeBytes. Repeat on each chunk. No picture > 0
@@ -2872,7 +2895,7 @@ export type ViewerServerMessage =
   | {
       type: "viewer.failed";
       requestId: string;
-      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "git_timeout" | "revision" | "diff_too_large";
+      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large";
       error: string;
     };
 // Transient, connection-bound, no generic event ID. A malformed read is

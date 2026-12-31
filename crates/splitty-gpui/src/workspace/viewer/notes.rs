@@ -386,7 +386,7 @@ impl Workspace {
     ) -> Option<annotations::AnnotationTarget> {
         let entry = self.viewers.get(key)?;
         let text = entry.text.as_ref()?;
-        let range = match (&entry.shown, entry.show_source, entry.lines) {
+        let range = match (&entry.shown, entry.in_source(), entry.lines) {
             (Some(Shown::Markdown { .. }), false, _) if entry.html => {
                 return entry.passage.clone();
             }
@@ -548,7 +548,7 @@ impl Workspace {
             return;
         };
         let mut unplaced = None;
-        let passage = match (&entry.shown, &entry.text, entry.show_source) {
+        let passage = match (&entry.shown, &entry.text, entry.in_source()) {
             (Some(Shown::Markdown { view, .. }), Some(text), false) if entry.html => {
                 let view = view.read(cx);
                 let selected = view.selected_text();
@@ -616,6 +616,9 @@ impl Workspace {
                     _ => None,
                 })
         });
+        if entry.shows_changes() && line.is_none_or(|line| entry.reveal_changed(line)) {
+            return cx.notify();
+        }
         let lines_shown = matches!(entry.shown, Some(Shown::Text(_)))
             || (entry.show_source && matches!(entry.shown, Some(Shown::Markdown { .. })));
         if let (Some(diff), Some(line), false) = (&mut entry.diff, line, entry.show_source) {

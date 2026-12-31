@@ -2,6 +2,7 @@
 use crate::connection::{identifier, invalid, Client, Event};
 use base64::Engine as _;
 use serde_json::{json, Value};
+pub use splitty_core::protocol::changes;
 pub use splitty_core::protocol::folders::{self, Browse};
 pub use splitty_core::protocol::html_assets::{self, Request as HtmlAssets};
 use splitty_core::protocol::message_type::MessageType;
@@ -95,8 +96,34 @@ impl FolderRead {
     }
 }
 
+/// What a pane's file or the files below its folder changed since the last
+/// commit. The ID stays local and tells late answers apart.
+#[derive(Clone, Debug)]
+pub struct ChangesRead {
+    pub id: Uuid,
+    /// A folder, or one of its files. Without it the pane's own file.
+    pub target: Option<Browse>,
+    /// The version of the file that is shown.
+    pub document: Option<String>,
+}
+
+impl ChangesRead {
+    pub fn new(target: Option<Browse>, document: Option<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            target,
+            document,
+        }
+    }
+
+    fn is_folder(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.name.is_none())
+    }
+}
+
 /// One pending read. A new connection needs a new read, even for the same pane.
 pub struct DocumentRead {
+    pub(crate) changes: Option<ChangesRead>,
     pub(crate) browse: Option<FolderRead>,
     pub(crate) html_assets: Option<HtmlAssets>,
     pub(crate) media: Option<MediaPosition>,
@@ -186,6 +213,7 @@ impl Client {
             .reserve(if browse.is_some() { 5120 } else { 1024 }, false)
             .map_err(io::Error::other)?;
         let read = DocumentRead {
+            changes: None,
             browse,
             html_assets,
             media,
@@ -193,6 +221,46 @@ impl Client {
             request_id: Uuid::new_v4().to_string(),
             pane_id: pane_id.into(),
             picture,
+            document: None,
+            size: 0,
+            finished: false,
+            if_version: if_version.map(str::to_owned),
+            _lease: lease,
+        };
+        read.send(self)?;
+        Ok(read)
+    }
+
+    pub(crate) fn read_changes(
+        &self,
+        pane_id: &str,
+        changes: ChangesRead,
+        if_version: Option<&str>,
+    ) -> io::Result<DocumentRead> {
+        identifier(pane_id)?;
+        let too_long = |version: &str| version.is_empty() || version.len() > 256;
+        if changes.target.as_ref().is_some_and(|t| t.path().is_none())
+            || changes.is_folder() && changes.document.is_some()
+            || changes.document.as_deref().is_some_and(too_long)
+            || if_version.is_some_and(too_long)
+        {
+            return Err(invalid("invalid changes request"));
+        }
+        let lease = self
+            .sender()
+            .context()
+            .budget
+            .reserve(5120, false)
+            .map_err(io::Error::other)?;
+        let read = DocumentRead {
+            changes: Some(changes),
+            browse: None,
+            html_assets: None,
+            media: None,
+            connection_id: self.connection_id(),
+            request_id: Uuid::new_v4().to_string(),
+            pane_id: pane_id.into(),
+            picture: 0,
             document: None,
             size: 0,
             finished: false,
@@ -240,7 +308,7 @@ impl DocumentRead {
         match MessageType::of(value) {
             MessageType::ViewerUnchanged => {
                 self.finished = true;
-                if (self.browse.is_some() || self.media.is_some())
+                if (self.browse.is_some() || self.media.is_some() || self.changes.is_some())
                     && (self.document.is_some()
                         || self.if_version.is_none()
                         || value["version"].as_str() != self.if_version.as_deref())
@@ -317,9 +385,14 @@ impl DocumentRead {
                 + request.root.len()
                 + request.sources.iter().map(String::len).sum::<usize>()
         });
+        let target = match (&self.browse, &self.changes) {
+            (Some(read), _) => Some(&read.target),
+            (_, Some(read)) => read.target.as_ref(),
+            _ => None,
+        };
         let request_size = request_size
-            + self.browse.as_ref().map_or(0, |b| {
-                b.target.directory.len() + b.target.name.as_ref().map_or(0, String::len)
+            + target.map_or(0, |target| {
+                target.directory.len() + target.name.as_ref().map_or(0, String::len)
             });
         client.command(request_size, || {
             let mut message = json!({"type":"viewer.read", "requestId":self.request_id,
@@ -327,8 +400,13 @@ impl DocumentRead {
             if let Some(known) = if_version {
                 message["ifVersion"] = json!(known);
             }
-            if let Some(read) = &self.browse {
-                message["browse"] = json!(read.target);
+            if let Some(target) = target {
+                message["browse"] = json!(target);
+            }
+            if let Some(read) = &self.changes {
+                message["changes"] = json!(changes::Request {
+                    document_version: read.document.clone(),
+                });
             }
             if let Some(request) = &self.html_assets {
                 message["htmlAssets"] = json!(request);
@@ -387,6 +465,9 @@ impl DocumentRead {
         let eof = value["eof"]
             .as_bool()
             .ok_or_else(|| invalid("missing document end flag"))?;
+        if self.changes.is_some() && !version.starts_with("g-") {
+            return Err(invalid("invalid changes response"));
+        }
         if let Some(read) = &self.browse {
             let valid = if read.target.name.is_some() {
                 version.starts_with("f-")
@@ -466,6 +547,7 @@ mod tests {
 
     fn read(budget: &ConnectionBudget) -> DocumentRead {
         DocumentRead {
+            changes: None,
             browse: None,
             html_assets: None,
             media: None,

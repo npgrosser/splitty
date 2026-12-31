@@ -11,6 +11,7 @@
 //! pane's record when the message arrives, so that the connection's earlier
 //! operations are in it, and share the reads in flight.
 mod assets;
+mod changes;
 mod folders;
 mod git;
 use std::io;
@@ -47,6 +48,9 @@ pub const MAX_REPLY_BYTES: usize = splitty_core::mux::ANNOTATION_TEXT_LIMIT;
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
 /// Reads of one connection in flight at once; `busy` beyond.
 const MAX_IN_FLIGHT: usize = 4;
+/// Comparisons with the last commit, counted apart: Git can take seconds, and
+/// a document must not wait for it. A folder and its open file fit.
+const MAX_COMPARISONS: usize = 2;
 /// The longest `requestId` a read may carry.
 const MAX_REQUEST_ID: usize = 128;
 
@@ -58,6 +62,8 @@ pub enum Code {
     NotFound,
     NotAFile,
     Git,
+    /// The file or folder is in no Git working tree.
+    NotARepository,
     Revision,
     GitTimeout,
     DiffTooLarge,
@@ -74,6 +80,7 @@ impl Code {
             Code::UnknownPane => "No viewer pane has this ID",
             Code::NotFound => "The file does not exist",
             Code::Git => "Could not read Git changes. Check that Git is installed and this is a working tree.",
+            Code::NotARepository => "This is in no Git working tree.",
             Code::Revision => "Git could not resolve the requested commit.",
             Code::GitTimeout => "The comparison took longer than ten seconds.",
             Code::DiffTooLarge => "The comparison exceeds 8 MiB total or 2 MiB for one file.",
@@ -107,6 +114,7 @@ struct ReadRequest {
     picture: usize,
     browse: Option<Browse>,
     html_assets: Option<splitty_core::protocol::html_assets::Request>,
+    changes: Option<splitty_core::protocol::changes::Request>,
     at: Position,
 }
 
@@ -125,6 +133,7 @@ impl ReadRequest {
             range_bytes: Option<u64>,
             browse: Option<Browse>,
             html_assets: Option<splitty_core::protocol::html_assets::Request>,
+            changes: Option<splitty_core::protocol::changes::Request>,
             offset: u64,
             #[serde(default)]
             version: Option<String>,
@@ -150,7 +159,12 @@ impl ReadRequest {
                                 .as_ref()
                                 .is_none_or(|target| target.name.is_some())
                             && !(read.version.is_some() && read.if_version.is_some())
-                    }) =>
+                    })
+                    && (read.changes.is_none()
+                        || read.picture == 0
+                            && !read.media
+                            && read.range_bytes.is_none()
+                            && read.html_assets.is_none()) =>
             {
                 Ok(Self {
                     request_id: read.request_id,
@@ -158,6 +172,7 @@ impl ReadRequest {
                     picture: read.picture,
                     browse: read.browse,
                     html_assets: read.html_assets,
+                    changes: read.changes,
                     at: Position {
                         media: read.media,
                         range_bytes: read.range_bytes,
@@ -246,6 +261,7 @@ pub(super) struct Reads {
     store: Arc<Store>,
     sender: Arc<ClientSender>,
     in_flight: Arc<Semaphore>,
+    comparing: Arc<Semaphore>,
 }
 
 impl Reads {
@@ -254,6 +270,7 @@ impl Reads {
             store,
             sender,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            comparing: Arc::new(Semaphore::new(MAX_COMPARISONS)),
         }
     }
 
@@ -266,7 +283,11 @@ impl Reads {
                 return send(&self.sender, &request_id, Answer::Failed(Code::Invalid))
             }
         };
-        let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+        let slots = match request.changes {
+            Some(_) => &self.comparing,
+            None => &self.in_flight,
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
             return send(
                 &self.sender,
                 &request.request_id,
@@ -282,6 +303,7 @@ impl Reads {
                 picture,
                 browse,
                 html_assets,
+                changes,
                 at,
             } = request;
             let budget = sender.context().budget;
@@ -292,6 +314,19 @@ impl Reads {
                         && !matches!(source, ViewerSource::File { more, .. } if more.is_empty()) =>
                 {
                     Answer::Failed(Code::Invalid)
+                }
+                Some(source) if changes.is_some() => {
+                    let request = changes.expect("changes read");
+                    match source {
+                        ViewerSource::File { path, more } if more.is_empty() => {
+                            tokio::task::spawn_blocking(move || {
+                                changes::read(&path, browse.as_ref(), &request, &at, &budget)
+                            })
+                            .await
+                            .unwrap_or(Answer::Failed(Code::Unreadable))
+                        }
+                        _ => Answer::Failed(Code::Invalid),
+                    }
                 }
                 Some(source) if browse.is_some() => {
                     let request = browse.expect("folder request");
@@ -898,6 +933,22 @@ mod tests {
         }
         ask("bad");
         assert_eq!(answer(&mut rx).await["code"], "revision");
+        // The changes of a file and of a folder take the same care.
+        let (changes, mut answers) = super::tests::reads(store_showing(&[("d", self::file(root))]));
+        for (name, words) in [
+            (json!("example"), "-base\\n+working"),
+            (Value::Null, "another"),
+        ] {
+            let mut browse = json!({"directory": root});
+            if name.is_string() {
+                browse["name"] = name;
+            }
+            changes.read(
+                &json!({"requestId":"r","paneId":"d","offset":0,"changes":{},"browse":browse}),
+            );
+            let text = String::from_utf8(decoded(&answer(&mut answers).await)).unwrap();
+            assert!(text.contains(words), "{text}");
+        }
         assert!(!root.join("unexpected").exists());
         assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
         std::fs::write(&file, "x".repeat(1_100_000)).unwrap();
@@ -920,6 +971,259 @@ mod tests {
         std::fs::write(&file, "z".repeat(1_100_000)).unwrap();
         ask("work");
         assert_eq!(answer(&mut rx).await["code"], "diff_too_large");
+    }
+
+    /// viewer-panes, Changes Since The Last Commit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_since_the_last_commit_cover_a_file_and_its_folder() {
+        use splitty_core::protocol::changes::{FileChange, FolderChanges, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .env_clear()
+                .env("PATH", "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let done = |args: &[&str]| assert!(git(args).status.success(), "{args:?}");
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        done(&["init", "-q", "-b", "main"]);
+        write("src/a [1].rs", "one\ntwo\nthree\n");
+        write("src/deep/gone", "last\n");
+        write("kept", "kept\n");
+        write("both", "base\n");
+        write("huge", &"x".repeat(1_100_000));
+        write(".gitignore", "ignored\n");
+        done(&["add", "."]);
+        done(&["commit", "-qm", "base"]);
+
+        let store = store_showing(&[
+            ("d", file(&root)),
+            ("f", file(&root.join("src/a [1].rs"))),
+            ("out", file(dir.path())),
+        ]);
+        std::fs::create_dir(root.join("src/.git")).unwrap();
+        let (reads, mut rx) = reads(store);
+        let folder = |below: &str| json!({"directory": root.join(below)});
+        let child = |below: &str, name: &str| json!({"directory": root.join(below), "name": name});
+        let ask = |pane: &str, browse: Option<Value>, changes: Value| {
+            let mut request = json!({"requestId":"g","paneId":pane,"offset":0,"changes":changes});
+            if let Some(browse) = browse {
+                request["browse"] = browse;
+            }
+            request
+        };
+        macro_rules! answer_to {
+            ($request:expr) => {{
+                reads.read(&$request);
+                answer(&mut rx).await
+            }};
+        }
+        macro_rules! file_change {
+            ($request:expr) => {{
+                let answer = answer_to!($request);
+                assert_eq!(answer["type"], "viewer.chunk", "{answer}");
+                serde_json::from_slice::<FileChange>(&decoded(&answer)).unwrap()
+            }};
+        }
+        macro_rules! listed {
+            ($below:expr) => {{
+                let answer = answer_to!(ask("d", Some(folder($below)), json!({})));
+                let list: FolderChanges = serde_json::from_slice(&decoded(&answer)).unwrap();
+                assert!(list.valid_for(root.join($below).to_str().unwrap()));
+                assert!(!list.incomplete);
+                (list.entries.into_iter())
+                    .map(|entry| (entry.path, entry.status))
+                    .collect::<Vec<_>>()
+            }};
+        }
+        assert!(listed!("").is_empty());
+        let clean = file_change!(ask("f", None, json!({})));
+        assert_eq!((clean.status, clean.patch), (Status::Unchanged, None));
+
+        // Staged and unstaged edits are one comparison with the commit. A
+        // name with a pattern in it selects that file alone.
+        write("src/a [1].rs", "one\nTWO\nthree\n");
+        done(&["add", "."]);
+        write("src/a [1].rs", "one\nTWO\nthree\nfour\n");
+        write("src/a 1.rs", "new\n");
+        std::fs::remove_dir_all(root.join("src/deep")).unwrap();
+        write("ignored", "x");
+        write("private\nname", "x");
+        std::fs::remove_file(root.join("private\nname")).unwrap();
+        write("staged", "x");
+        done(&["add", "staged"]);
+        done(&["rm", "-q", "--cached", "kept"]);
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        assert_eq!(
+            listed!(""),
+            [
+                ("kept".to_owned(), Status::New),
+                ("src/a 1.rs".to_owned(), Status::New),
+                ("src/a [1].rs".to_owned(), Status::Modified),
+                ("src/deep/gone".to_owned(), Status::Deleted),
+                ("staged".to_owned(), Status::New),
+            ]
+        );
+        assert_eq!(
+            listed!("src"),
+            [
+                ("a 1.rs".to_owned(), Status::New),
+                ("a [1].rs".to_owned(), Status::Modified),
+                ("deep/gone".to_owned(), Status::Deleted),
+            ]
+        );
+        let changed = file_change!(ask("f", None, json!({})));
+        assert_eq!(changed.status, Status::Modified);
+        let patch = changed.patch.unwrap();
+        assert!(patch.contains("-two\n+TWO\n three\n+four\n"), "{patch}");
+        assert_eq!(patch.matches("diff --git").count(), 1);
+        for (browse, status, words) in [
+            (child("src", "a [1].rs"), Status::Modified, Some("+four")),
+            (child("src/deep", "gone"), Status::Deleted, Some("-last")),
+            (child("src", "a 1.rs"), Status::New, None),
+            (child("", "staged"), Status::New, None),
+            (child("", "kept"), Status::New, None),
+            (child("", "ignored"), Status::Unchanged, None),
+        ] {
+            let found = file_change!(ask("d", Some(browse.clone()), json!({})));
+            assert_eq!(found.status, status, "{browse}");
+            assert_eq!(found.patch.is_some(), words.is_some(), "{browse}");
+            assert!(words.is_none_or(|words| found.patch.unwrap().contains(words)));
+        }
+
+        // A repeated question is answered from what decides the result. The
+        // working tree, the index and a commit all change it.
+        let known = |answer: &Value| {
+            let mut request = ask("f", None, json!({}));
+            request["ifVersion"] = answer["version"].clone();
+            request
+        };
+        let mut last = answer_to!(ask("f", None, json!({})));
+        assert!(last["version"].as_str().unwrap().starts_with("g-"));
+        assert_eq!(answer_to!(known(&last))["type"], "viewer.unchanged");
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+        done(&["commit", "-qam", "next"]);
+        last = answer_to!(known(&last));
+        let committed: FileChange = serde_json::from_slice(&decoded(&last)).unwrap();
+        assert_eq!(committed.status, Status::Unchanged);
+        write("src/a [1].rs", "other\n");
+        assert_eq!(answer_to!(known(&last))["type"], "viewer.chunk");
+
+        // The answer is about the version shown, or none.
+        let shown = answer_to!(json!({"requestId":"r","paneId":"f","offset":0}));
+        let at_version = json!({"documentVersion": shown["version"]});
+        assert!(file_change!(ask("f", None, at_version.clone()))
+            .patch
+            .is_some());
+        write("src/a [1].rs", "and another\n");
+        assert_eq!(answer_to!(ask("f", None, at_version))["code"], "changed");
+
+        // What Git would print beyond the limit is named without its patch.
+        write("huge", &"y".repeat(1_100_000));
+        let huge = file_change!(ask("d", Some(child("", "huge")), json!({})));
+        assert_eq!((huge.status, huge.patch), (Status::Modified, None));
+        write("huge", &"x".repeat(1_100_000));
+
+        // A merge with conflicts.
+        write("src/a [1].rs", "main\n");
+        done(&["commit", "-qam", "main"]);
+        done(&["checkout", "-qb", "side", "HEAD~1"]);
+        write("both", "side\n");
+        done(&["commit", "-qam", "side"]);
+        done(&["checkout", "-q", "main"]);
+        write("both", "main\n");
+        done(&["commit", "-qam", "both"]);
+        assert!(!git(&["merge", "side"]).status.success());
+        assert!(listed!("").contains(&("both".to_owned(), Status::Conflicted)));
+        let conflict = file_change!(ask("d", Some(child("", "both")), json!({})));
+        assert_eq!(conflict.status, Status::Conflicted);
+        assert!(conflict.patch.unwrap().contains("+<<<<<<<"));
+        // Still unresolved, though the working tree is as committed.
+        done(&["checkout", "-q", "--ours", "both"]);
+        let ours = file_change!(ask("d", Some(child("", "both")), json!({})));
+        assert_eq!((ours.status, ours.patch), (Status::Conflicted, None));
+        done(&["add", "both"]);
+        done(&["commit", "-qm", "merged"]);
+
+        // Only the executable bit.
+        let last = answer_to!(ask("f", None, json!({})));
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join("src/a [1].rs");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = file_change!(known(&last));
+        assert_eq!(mode.status, Status::Modified);
+        assert!(mode.patch.unwrap().contains("new mode 100755"));
+        done(&["commit", "-qam", "mode"]);
+
+        // Taken out of the index and ignored, the file itself is still there.
+        write("tree", "a file\n");
+        std::fs::remove_file(root.join("tree")).unwrap();
+        std::fs::create_dir(root.join("tree")).unwrap();
+        write("tree/nested", "nested\n");
+        write("local", "local\n");
+        done(&["add", "."]);
+        done(&["commit", "-qm", "local"]);
+        done(&["rm", "-q", "--cached", "local"]);
+        write(".gitignore", "ignored\nlocal\n");
+        done(&["commit", "-qm", "ignore", ".gitignore"]);
+        // A folder that a file has replaced.
+        std::fs::remove_dir_all(root.join("tree")).unwrap();
+        write("tree", "now a file\n");
+        assert_eq!(
+            listed!(""),
+            [
+                ("tree".to_owned(), Status::New),
+                ("tree/nested".to_owned(), Status::Deleted),
+            ]
+        );
+        let local = file_change!(ask("d", Some(child("", "local")), json!({})));
+        assert_eq!(local.status, Status::Unchanged);
+        let nested = file_change!(ask("d", Some(child("tree", "nested")), json!({})));
+        assert_eq!(nested.status, Status::Deleted);
+        assert!(nested.patch.unwrap().contains("-nested"));
+
+        for (request, code) in [
+            (ask("d", Some(child("", "nothing")), json!({})), "not_found"),
+            (
+                ask("f", Some(child("src", "a 1.rs")), json!({})),
+                "not_a_file",
+            ),
+            (ask("d", None, json!({})), "not_a_file"),
+            (
+                ask("d", Some(folder("")), json!({"documentVersion": "f-1"})),
+                "invalid",
+            ),
+            (ask("d", Some(folder("")), json!({"other": 1})), "invalid"),
+            (
+                ask("out", Some(json!({"directory": dir.path()})), json!({})),
+                "not_a_repository",
+            ),
+        ] {
+            assert_eq!(answer_to!(request.clone())["code"], code, "{request}");
+        }
+        for (field, value) in [
+            ("media", json!(true)),
+            ("rangeBytes", json!(0)),
+            ("picture", json!(1)),
+        ] {
+            let mut request = ask("f", None, json!({}));
+            request[field] = value;
+            assert_eq!(answer_to!(request)["code"], "invalid", "{field}");
+        }
     }
 
     #[cfg(unix)]
@@ -1409,9 +1713,22 @@ mod tests {
         let busy = answer(&mut rx).await;
         assert_eq!(busy["code"], "busy", "{busy}");
         assert_eq!(busy["requestId"], "r5");
+        // Comparisons have places of their own, in both directions.
+        let mut changes = read.clone();
+        changes["changes"] = json!({});
+        reads.read(&changes);
+        assert_ne!(answer(&mut rx).await["code"], "busy");
         drop(in_flight);
+        let comparing = reads
+            .comparing
+            .clone()
+            .try_acquire_many_owned(u32::try_from(MAX_COMPARISONS).expect("permits"))
+            .expect("two comparisons");
+        reads.read(&changes);
+        assert_eq!(answer(&mut rx).await["code"], "busy");
         reads.read(&read);
         assert_eq!(answer(&mut rx).await["type"], "viewer.chunk");
+        drop(comparing);
     }
 
     /// A connection without room for a chunk's bytes is answered `busy`, and

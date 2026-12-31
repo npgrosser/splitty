@@ -2,9 +2,15 @@
 //! --no-ext-diff and --no-textconv alone would still allow clean filters.
 //! Use a private index. Accept only literal repository format and worktree
 //! settings. Includes, hooks, attributes from info/, remotes and helpers stay out.
-use super::{files, Code, MAX_FILE_BYTES};
+use super::{file_version, files, Code, MAX_FILE_BYTES};
+use sha2::{Digest, Sha256};
 use splitty_core::mux::diff::Comparison;
+use splitty_core::protocol::changes::{
+    locate, Changed, FileChange, FolderChanges, Status, MAX_CHANGES,
+};
+use splitty_core::protocol::folders::MAX_NAMES;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -13,7 +19,13 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
 
 const PER_FILE: usize = 2 * 1024 * 1024;
+/// The most output of one status or of one file's patch. What a status has
+/// beyond it is left out.
+pub(super) const OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 static RUNNING: Semaphore = Semaphore::const_new(4);
+/// Files and folders shown against the last commit, apart from the
+/// comparisons that somebody has opened.
+static MARKING: Semaphore = Semaphore::const_new(4);
 
 struct Repository {
     root: PathBuf,
@@ -87,15 +99,22 @@ fn small_file(path: &Path) -> Result<String, Code> {
     String::from_utf8(bytes).map_err(|_| Code::Git)
 }
 
-impl Repository {
-    #[cfg(unix)]
-    fn open(directory: &str) -> Result<Self, Code> {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let cwd = fs::canonicalize(directory).map_err(|_| Code::Git)?;
-        let root = cwd
-            .ancestors()
-            .find(|p| p.join(".git").exists())
-            .ok_or(Code::Git)?;
+/// Where the repository of a directory keeps what a comparison reads.
+struct Layout {
+    root: PathBuf,
+    git: PathBuf,
+    common: PathBuf,
+}
+
+impl Layout {
+    /// The repository around `directory`, a canonical path.
+    fn find(directory: &Path) -> Result<Option<Self>, Code> {
+        // Like Git, pass over a folder that only has the name.
+        let is_repository = |dot: PathBuf| dot.is_file() || dot.join("HEAD").exists();
+        let mut around = directory.ancestors();
+        let Some(root) = around.find(|path| is_repository(path.join(".git"))) else {
+            return Ok(None);
+        };
         let dot = root.join(".git");
         let git = if dot.is_dir() {
             dot
@@ -108,6 +127,56 @@ impl Repository {
         } else {
             git.clone()
         };
+        Ok(Some(Self {
+            root: root.to_owned(),
+            git,
+            common,
+        }))
+    }
+
+    /// Changes with whatever decides how `file` compares with the last
+    /// commit, so a repeated question can be answered without running Git.
+    fn stamp(&self, file: &Path) -> Result<String, Code> {
+        let mut hash = Sha256::new();
+        let mut note = |path: &Path| {
+            if let Ok(meta) = fs::metadata(path) {
+                hash.update(file_version(&meta));
+                // Git compares the executable bit, which leaves the rest as it is.
+                #[cfg(unix)]
+                hash.update(std::os::unix::fs::MetadataExt::mode(&meta).to_le_bytes());
+            }
+            hash.update([0]);
+        };
+        note(file);
+        for path in ["packed-refs", "config", "info/exclude"] {
+            note(&self.common.join(path));
+        }
+        note(&self.git.join("index"));
+        for folder in file.ancestors().skip(1) {
+            note(&folder.join(".gitignore"));
+            note(&folder.join(".gitattributes"));
+            if folder == self.root {
+                break;
+            }
+        }
+        let head = small_file(&self.git.join("HEAD"))?;
+        hash.update(&head);
+        if let Some(name) = head.trim_end().strip_prefix("ref: refs/") {
+            if !name.starts_with('/') && !name.split('/').any(|part| part == "..") {
+                // Absent when the branch is packed or has no commit yet.
+                let commit = small_file(&self.common.join("refs").join(name));
+                hash.update(commit.unwrap_or_default());
+            }
+        }
+        Ok(hex::encode(&hash.finalize()[..16]))
+    }
+}
+
+impl Repository {
+    #[cfg(unix)]
+    fn open(layout: Layout) -> Result<Self, Code> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let Layout { root, git, common } = layout;
         let private = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
@@ -135,7 +204,7 @@ impl Repository {
             return Err(Code::Git);
         }
         Ok(Self {
-            root: root.to_owned(),
+            root,
             private,
             config,
             objects,
@@ -144,7 +213,7 @@ impl Repository {
 
     // Desktop services on Windows run inside WSL.
     #[cfg(not(unix))]
-    fn open(_: &str) -> Result<Self, Code> {
+    fn open(_: Layout) -> Result<Self, Code> {
         Err(Code::Git)
     }
 
@@ -158,6 +227,19 @@ impl Repository {
         limit: u64,
         input: Stdio,
     ) -> Result<Vec<u8>, Code> {
+        match self.run_up_to(args, limit, input).await? {
+            (data, true) => Ok(data),
+            _ => Err(Code::DiffTooLarge),
+        }
+    }
+
+    /// The first `limit` bytes of the output, and whether that is all of it.
+    async fn run_up_to(
+        &self,
+        args: &[&str],
+        limit: u64,
+        input: Stdio,
+    ) -> Result<(Vec<u8>, bool), Code> {
         let mut child = Command::new("git")
             .current_dir(&self.root)
             .env_clear()
@@ -200,15 +282,17 @@ impl Repository {
             .await
             .map_err(|_| Code::Git)?;
         if data.len() as u64 > limit {
-            return Err(Code::DiffTooLarge);
+            // Dropping the child ends it.
+            data.truncate(usize::try_from(limit).map_err(|_| Code::Git)?);
+            return Ok((data, false));
         }
         if !child.wait().await.is_ok_and(|s| s.success()) {
             return Err(Code::Git);
         }
-        Ok(data)
+        Ok((data, true))
     }
 
-    async fn compare(&self, diff: &Comparison) -> Result<Vec<u8>, Code> {
+    async fn configure(&self) -> Result<(), Code> {
         if let Some(config) = &self.config {
             let input = Stdio::from(config.try_clone().map_err(|_| Code::Git)?);
             let bytes = self
@@ -221,6 +305,11 @@ impl Repository {
             fs::write(self.private.path().join("config"), safe_config(&bytes))
                 .map_err(|_| Code::Git)?;
         }
+        Ok(())
+    }
+
+    async fn compare(&self, diff: &Comparison) -> Result<Vec<u8>, Code> {
+        self.configure().await?;
         let mut args = vec![
             "diff",
             "--no-color",
@@ -277,6 +366,237 @@ impl Repository {
         }
         Ok(patch)
     }
+
+    /// The paths at and below `path` that differ from the last commit, and
+    /// whether that is all of them. Renames are a deleted and a new file.
+    async fn status(&self, path: &str) -> Result<(Vec<(Status, String)>, bool), Code> {
+        // With another ref storage HEAD is a placeholder, and every file
+        // would pass for a new one.
+        if small_file(&self.private.path().join("HEAD"))?.contains("refs/heads/.invalid") {
+            return Err(Code::Git);
+        }
+        self.configure().await?;
+        let args = [
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+            "--",
+            path,
+        ];
+        let (data, mut whole) = self.run_up_to(&args, OUTPUT_BYTES, Stdio::null()).await?;
+        let mut found = Vec::new();
+        // What follows the last terminator is empty, or cut off by the limit.
+        let end = data.iter().rposition(|b| *b == 0).unwrap_or(0);
+        for record in data[..end].split(|b| *b == 0) {
+            let Some((state, name)) = record.split_first_chunk::<3>() else {
+                continue;
+            };
+            let Some(status) = status_of(state[0], state[1]) else {
+                continue;
+            };
+            let Ok(name) = std::str::from_utf8(name) else {
+                whole = false;
+                continue;
+            };
+            // Taken out of the index only. Git names the file once more as
+            // untracked, unless it is ignored now.
+            let is_kept = || {
+                let meta = fs::symlink_metadata(self.root.join(name));
+                meta.is_ok_and(|meta| !meta.is_dir())
+            };
+            if status == Status::Deleted && is_kept() {
+                continue;
+            }
+            found.push((status, name.to_owned()));
+        }
+        Ok((found, whole))
+    }
+
+    async fn file_change(&self, path: &str) -> Result<Option<FileChange>, Code> {
+        let (found, _) = self.status(path).await?;
+        let Some((status, _)) = found.into_iter().find(|(_, name)| name == path) else {
+            return Ok(None);
+        };
+        if status == Status::New {
+            return Ok(Some(FileChange {
+                status,
+                patch: None,
+            }));
+        }
+        let args = [
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+            "--submodule=short",
+            "HEAD",
+            "--",
+            path,
+        ];
+        let patch = match self.run(&args, OUTPUT_BYTES).await {
+            Ok(patch) => Some(String::from_utf8_lossy(&patch).into_owned()),
+            Err(Code::DiffTooLarge) => None,
+            Err(code) => return Err(code),
+        };
+        // What is staged can be undone in the working tree. A conflict stays
+        // one until it is resolved, whatever the file holds.
+        let patch = patch.filter(|patch| !patch.is_empty() || status != Status::Conflicted);
+        Ok((patch.as_deref() != Some("")).then_some(FileChange { status, patch }))
+    }
+}
+
+/// The two columns of `git status`: the index against the last commit, and
+/// the working tree against the index.
+fn status_of(index: u8, tree: u8) -> Option<Status> {
+    Some(match (index, tree) {
+        (b'?', _) => Status::New,
+        (b'!', _) | (b'A', b'D') => return None,
+        (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => Status::Conflicted,
+        (b'D', _) | (_, b'D') => Status::Deleted,
+        (b'A', _) | (_, b'A') => Status::New,
+        _ => Status::Modified,
+    })
+}
+
+/// Follows links like the read of the document does. What no longer exists
+/// is placed below the nearest folder that does.
+fn real_path(path: &Path) -> Result<PathBuf, Code> {
+    for parent in path.ancestors() {
+        match fs::canonicalize(parent) {
+            Ok(real) => {
+                let rest = path.strip_prefix(parent).map_err(|_| Code::Unreadable)?;
+                // An empty rest would leave a slash at the end.
+                return Ok(if rest.as_os_str().is_empty() {
+                    real
+                } else {
+                    real.join(rest)
+                });
+            }
+            Err(error) if is_absent(&error) => {}
+            Err(_) => return Err(Code::Unreadable),
+        }
+    }
+    Err(Code::NotFound)
+}
+
+/// Also below what is no folder any more.
+fn is_absent(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+fn wait<T>(work: impl std::future::Future<Output = Result<T, Code>>) -> Result<T, Code> {
+    tokio::runtime::Handle::current().block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), work)
+            .await
+            .map_err(|_| Code::GitTimeout)?
+    })
+}
+
+/// How a file differs from the last commit, unless `known` still holds. With
+/// the version of the document shown, the answer is about that version.
+pub(super) fn file_change(
+    path: &str,
+    document: Option<&str>,
+    known: Option<&str>,
+) -> Result<Option<(String, FileChange)>, Code> {
+    let path = real_path(Path::new(path))?;
+    let version = || match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(Some(file_version(&meta))),
+        Ok(_) => Err(Code::NotAFile),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(_) => Err(Code::Unreadable),
+    };
+    let before = version()?;
+    if document.is_some() && document != before.as_deref() {
+        return Err(Code::Changed);
+    }
+    let parent = path.parent().ok_or(Code::NotARepository)?;
+    let layout = Layout::find(parent)?.ok_or(Code::NotARepository)?;
+    let stamp = layout.stamp(&path)?;
+    if known == Some(stamp.as_str()) {
+        return Ok(None);
+    }
+    let name = path
+        .strip_prefix(&layout.root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or(Code::Unreadable)?;
+    let _permit = MARKING.try_acquire().map_err(|_| Code::Busy)?;
+    let repo = Repository::open(layout)?;
+    let change = wait(repo.file_change(name))?;
+    if version()? != before {
+        return Err(Code::Changed);
+    }
+    let change = match change {
+        Some(change) => change,
+        None if before.is_none() => return Err(Code::NotFound),
+        None => FileChange {
+            status: Status::Unchanged,
+            patch: None,
+        },
+    };
+    Ok(Some((stamp, change)))
+}
+
+/// The files below a folder that differ from the last commit.
+pub(super) fn folder_changes(directory: &str) -> Result<FolderChanges, Code> {
+    let path = fs::canonicalize(directory).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Code::NotFound,
+        _ => Code::Unreadable,
+    })?;
+    if !path.is_dir() {
+        return Err(Code::NotAFile);
+    }
+    let layout = Layout::find(&path)?.ok_or(Code::NotARepository)?;
+    let below = path
+        .strip_prefix(&layout.root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or(Code::Unreadable)?
+        .to_owned();
+    let _permit = MARKING.try_acquire().map_err(|_| Code::Busy)?;
+    let repo = Repository::open(layout)?;
+    let (found, whole) = wait(repo.status(if below.is_empty() { "." } else { &below }))?;
+    let mut entries = BTreeMap::new();
+    let mut incomplete = !whole;
+    let mut left = MAX_NAMES;
+    for (status, name) in found {
+        let name = if below.is_empty() {
+            Some(name.as_str())
+        } else {
+            name.strip_prefix(&below).and_then(|n| n.strip_prefix('/'))
+        };
+        // The folder itself is named when it is a repository of its own that
+        // this one does not track.
+        let Some(name) = name.filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if locate(directory, name).is_none()
+            || name.len() > left
+            || (entries.len() == MAX_CHANGES && !entries.contains_key(name))
+        {
+            incomplete = true;
+            continue;
+        }
+        if entries.insert(name.to_owned(), status).is_none() {
+            left -= name.len();
+        }
+    }
+    Ok(FolderChanges {
+        entries: entries
+            .into_iter()
+            .map(|(path, status)| Changed { path, status })
+            .collect(),
+        incomplete,
+    })
 }
 
 /// Called from the blocking viewer worker, also for anchors and reviews.
@@ -285,10 +605,7 @@ pub(super) fn read(diff: &Comparison) -> Result<Vec<u8>, Code> {
         return Err(Code::Invalid);
     }
     let _permit = RUNNING.try_acquire().map_err(|_| Code::Busy)?;
-    let repo = Repository::open(&diff.directory)?;
-    tokio::runtime::Handle::current().block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), repo.compare(diff))
-            .await
-            .map_err(|_| Code::GitTimeout)?
-    })
+    let directory = fs::canonicalize(&diff.directory).map_err(|_| Code::Git)?;
+    let repo = Repository::open(Layout::find(&directory)?.ok_or(Code::Git)?)?;
+    wait(repo.compare(diff))
 }

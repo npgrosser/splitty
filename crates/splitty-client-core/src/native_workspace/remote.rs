@@ -766,6 +766,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::SetMaximized { .. }
                 | CommandKind::Minimize { .. }
                 | CommandKind::ReadViewer { .. }
+                | CommandKind::ReadChanges { .. }
                 | CommandKind::AnchorViewer { .. }
                 | CommandKind::ReviewViewer { .. }
                 | CommandKind::OpenTextViewer { .. }

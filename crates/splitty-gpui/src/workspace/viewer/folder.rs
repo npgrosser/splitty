@@ -7,10 +7,13 @@ mod view;
 use super::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use splitty_client_core::document::{
-    folders::{child, Entry, Kind as ItemKind, Listing},
+    folders::{Entry, Kind as ItemKind, Listing},
     Browse, FolderRead,
 };
-use splitty_client_core::native_workspace::FolderData;
+use splitty_client_core::native_workspace::{ChangesData, FolderData};
+
+use super::changes::{row_target, sign, ChangedFiles};
+use splitty_client_core::document::changes::{Mark, Status};
 
 struct Filter {
     input: Entity<InputState>,
@@ -26,6 +29,8 @@ struct Preview {
     needs_read: bool,
     error: Option<&'static str>,
     list_in_front: bool,
+    /// Only the last commit has this file.
+    deleted: bool,
 }
 
 pub(super) enum Reply {
@@ -52,10 +57,14 @@ pub(super) struct Folder {
     /// Retry this selection once after the earlier reads have had time to finish.
     retry_at: Option<Instant>,
     error: Option<&'static str>,
+    pub(super) changed: ChangedFiles,
+    /// The list holds the changed files at any depth instead of the entries.
+    only_changed: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
+    Changed,
     Back,
     Forward,
     Up,
@@ -95,13 +104,79 @@ impl Folder {
             sent: None,
             retry_at: None,
             error: None,
+            changed: Default::default(),
+            only_changed: false,
         };
         folder.refresh();
         folder
     }
 
+    /// The rows to choose from.
+    fn items(&self) -> Option<&Arc<Listing>> {
+        if self.only_changed {
+            self.changed.rows.as_ref()
+        } else {
+            self.listing.as_ref()
+        }
+    }
+
     fn selected(&self) -> Option<&Entry> {
-        self.listing.as_ref()?.entries.get(self.selected?)
+        self.items()?.entries.get(self.selected?)
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn chosen_name(&self) -> Option<&str> {
+        Some(&self.selected()?.name)
+    }
+
+    pub(super) fn directory(&self) -> &str {
+        &self.directory
+    }
+
+    pub(super) fn shows_deleted(&self) -> bool {
+        self.preview.as_ref().is_some_and(|preview| preview.deleted)
+    }
+
+    /// Whether the preview is the file as it is, and not a last copy of it.
+    pub(super) fn has_current_preview(&self) -> bool {
+        let preview = self.preview.as_ref();
+        preview.is_some_and(|it| it.deleted || it.regular && it.error.is_none())
+    }
+
+    /// The previewed file, once its text has been read.
+    pub(super) fn compared(&self) -> Option<Browse> {
+        let preview = self.preview.as_ref()?;
+        let is_reading = preview.needs_read
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|read| read.target.name.is_some());
+        (preview.deleted || !is_reading).then(|| preview.target.clone())
+    }
+
+    pub(super) fn reread_preview(&mut self) {
+        if let Some(preview) = &mut self.preview {
+            preview.needs_read = preview.regular;
+        }
+    }
+
+    /// The changes of the folder have arrived. The chosen file stays chosen
+    /// when others come before it.
+    pub(super) fn take_changes(
+        &mut self,
+        result: Result<ChangesData, String>,
+        now: Instant,
+        cx: &App,
+    ) {
+        let chosen = self.selected().map(|item| item.name.clone());
+        self.changed.accept(result, now);
+        if self.only_changed {
+            self.selected = chosen.and_then(|name| {
+                let entries = &self.items()?.entries;
+                entries.iter().position(|item| item.name == name)
+            });
+            self.refilter(cx, false);
+        }
     }
 
     pub(super) fn recording_target(&self) -> Option<Browse> {
@@ -163,6 +238,7 @@ impl Folder {
 
     fn reset_list(&mut self) {
         self.filter = None;
+        self.changed = Default::default();
         self.listing = None;
         self.visible.clear();
         self.selected = None;
@@ -174,12 +250,14 @@ impl Folder {
 
     fn install(&mut self, listing: Arc<Listing>, cx: &App) {
         // Preserve the row by name when a new entry changes its index.
-        self.selected = self.selected().and_then(|old| {
-            listing
-                .entries
-                .iter()
-                .position(|item| item.name == old.name && item.kind == old.kind)
-        });
+        if !self.only_changed {
+            self.selected = self.selected().and_then(|old| {
+                listing
+                    .entries
+                    .iter()
+                    .position(|item| item.name == old.name && item.kind == old.kind)
+            });
+        }
         // An oversized file has no document to supply its current download size.
         if let Some(preview) = self
             .preview
@@ -194,12 +272,16 @@ impl Folder {
             }
         }
         self.listing = Some(listing);
+        self.changed.want();
         self.refilter(cx, false);
     }
 
     fn refilter(&mut self, cx: &App, reset_scroll: bool) {
         self.visible.clear();
-        let Some(listing) = &self.listing else { return };
+        let Some(listing) = self.items().cloned() else {
+            self.selected = None;
+            return;
+        };
         let term = self
             .filter
             .as_ref()
@@ -207,7 +289,7 @@ impl Folder {
             .unwrap_or_default();
         self.visible
             .extend(listing.entries.iter().enumerate().filter_map(|(i, entry)| {
-                ((self.hidden || !entry.name.starts_with('.'))
+                ((self.hidden || self.only_changed || !entry.name.starts_with('.'))
                     && (term.is_empty() || entry.name.to_lowercase().contains(&term)))
                 .then_some(i)
             }));
@@ -215,14 +297,11 @@ impl Folder {
             .selected
             .filter(|i| self.visible.contains(i))
             .or_else(|| {
-                let preview = self.preview.as_ref()?;
-                if self.directory != preview.target.directory {
-                    return None;
-                }
-                let name = preview.target.name.as_deref()?;
+                let target = &self.preview.as_ref()?.target;
                 self.visible.iter().copied().find(|&index| {
                     let item = &listing.entries[index];
-                    item.kind == ItemKind::File && item.name == name
+                    item.kind == ItemKind::File
+                        && row_target(&self.directory, &item.name).as_ref() == Some(target)
                 })
             });
         if reset_scroll {
@@ -379,6 +458,8 @@ impl ViewerPane {
                     && (self.original.is_some() || matches!(self.shown, Some(Shown::Media(_)))) =>
             {
                 folder.preview.as_mut()?.error = None;
+                // The repository can have changed all the same.
+                self.changes.recheck();
             }
             Err(code) if code == "busy" && file && folder.retry_at.is_none() => {
                 folder.pending = Some(FolderRead::new(target));
@@ -441,6 +522,7 @@ impl ViewerPane {
         self.scroll = UniformListScrollHandle::new();
         self.failure = None;
         self.show_source = false;
+        self.changes.reset();
         self._view_events = None;
     }
 }
@@ -552,17 +634,19 @@ impl Workspace {
         let Some(folder) = entry.folder.as_mut() else {
             return;
         };
-        let Some(item) = folder
-            .listing
-            .as_ref()
-            .and_then(|list| list.entries.get(index))
-        else {
+        let Some(item) = folder.items().and_then(|list| list.entries.get(index)) else {
             return;
         };
-        let Some(path) = child(&folder.directory, &item.name) else {
+        let Some(target) = row_target(&folder.directory, &item.name) else {
             return;
         };
-        let (kind, name, size) = (item.kind, item.name.clone(), item.size);
+        let Some(path) = target.path() else {
+            return;
+        };
+        let (kind, size) = (item.kind, item.size);
+        let mark = folder.changed.mark(index, &item.name, folder.only_changed);
+        // The folder itself knows better which files it has.
+        let deleted = folder.only_changed && mark == Some(Mark::Is(Status::Deleted));
         if kind == ItemKind::Folder {
             if enter {
                 folder.navigate(path);
@@ -573,11 +657,7 @@ impl Workspace {
                 }
             }
         } else {
-            let target = Browse {
-                directory: folder.directory.clone(),
-                name: Some(name),
-            };
-            let regular = kind == ItemKind::File;
+            let regular = kind == ItemKind::File && !deleted;
             let same = folder
                 .preview
                 .as_ref()
@@ -595,11 +675,17 @@ impl Workspace {
                 size,
                 needs_read: regular,
                 list_in_front: false,
-                error: warning.or((!regular).then_some("Only regular files can be previewed.")),
+                deleted,
+                error: warning
+                    .or((!regular && !deleted).then_some("Only regular files can be previewed.")),
             });
             if !same {
                 entry.clear_preview(cx);
+            } else if deleted {
+                entry.changes.recheck();
             }
+            // There is nothing else to see of it.
+            entry.show_changes |= deleted;
         }
         self.sync_viewers(cx);
         cx.notify();
@@ -681,7 +767,19 @@ impl Workspace {
                 };
                 folder.navigate(next.to_owned());
             }
-            Action::Refresh => folder.refresh(),
+            Action::Refresh => {
+                folder.refresh();
+                if folder.shows_deleted() {
+                    entry.changes.recheck();
+                }
+            }
+            Action::Changed => {
+                folder.only_changed = !folder.only_changed;
+                // Whoever goes through the changed files wants the changes.
+                entry.show_changes = folder.only_changed || folder.shows_deleted();
+                folder.selected = None;
+                folder.refilter(cx, true);
+            }
             Action::ClosePreview => {
                 folder.close_preview();
                 entry.clear_preview(cx);

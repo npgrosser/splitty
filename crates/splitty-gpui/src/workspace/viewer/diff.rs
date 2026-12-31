@@ -46,11 +46,13 @@ pub(super) struct View {
     pub(super) patch: Arc<Patch>,
     pub(super) side: Side,
     file: usize,
-    split: bool,
+    pub(super) split: bool,
     listing: bool,
     visible: Arc<Vec<Row>>,
     columns: Vec<usize>,
     scroll: UniformListScrollHandle,
+    /// Rows of the only file that are not shown.
+    left_out: Vec<usize>,
 }
 
 impl View {
@@ -90,6 +92,7 @@ impl View {
             visible: Arc::new(visible),
             side: Side::New,
             listing: patch.files.len() > 1 && previous.is_none_or(|p| p.listing),
+            left_out: Vec::new(),
             patch: Arc::new(patch),
             scroll: previous
                 .filter(|p| p.file == file)
@@ -99,12 +102,59 @@ impl View {
     }
 
     fn select(&mut self, file: usize) {
-        let Some(next) = self.patch.files.get(file) else {
+        self.file = file;
+        self.lay_out();
+        self.scroll = UniformListScrollHandle::new();
+    }
+
+    fn lay_out(&mut self) {
+        let Some(file) = self.patch.files.get(self.file) else {
             return;
         };
-        self.file = file;
-        self.visible = Arc::new(rows(next, self.split));
-        self.scroll = UniformListScrollHandle::new();
+        let mut rows = rows(file, self.split);
+        rows.retain(|row| !matches!(row, Row::Full(at) if self.left_out.contains(at)));
+        self.visible = Arc::new(rows);
+    }
+
+    /// Leaves out the headers that name the file, where it is known anyway.
+    pub(super) fn leave_out_names(&mut self, text: &str) {
+        const NAMES: [&str; 4] = ["diff --git ", "index ", "--- ", "+++ "];
+        self.left_out = text
+            .lines()
+            .take_while(|line| !line.starts_with("@@"))
+            .enumerate()
+            .filter(|(_, line)| NAMES.iter().any(|name| line.starts_with(name)))
+            .map(|(at, _)| at)
+            .collect();
+        self.lay_out();
+    }
+
+    pub(super) fn set_split(&mut self, split: bool) {
+        if self.split != split {
+            self.split = split;
+            self.select(self.file);
+        }
+    }
+
+    /// The added and the removed lines.
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let files = &self.patch.files;
+        files.iter().fold((0, 0), |(added, removed), file| {
+            (added + file.added, removed + file.removed)
+        })
+    }
+
+    /// Shows a line of the new version, if it is in the patch.
+    pub(super) fn reveal_new(&mut self, line: u32) -> bool {
+        let found = self.patch.files.iter().find_map(|file| {
+            let row = file.rows.iter().position(|n| n.new == line)?;
+            Some(file.first + row)
+        });
+        if let Some(index) = found.filter(|_| line > 0) {
+            self.reveal(index);
+            return true;
+        }
+        false
     }
 
     pub(super) fn reveal(&mut self, index: usize) {
@@ -139,6 +189,21 @@ impl Workspace {
             return;
         };
         let Some(diff) = entry.diff.as_mut() else {
+            // The comments are on the file itself. The changes only lead to
+            // its lines.
+            let line = entry.changes.patch().and_then(|patch| {
+                let file = patch.view.patch.files.first()?;
+                let numbers = file.rows.get(index.checked_sub(file.first)?)?;
+                usize::try_from(numbers.new).ok()?.checked_sub(1)
+            });
+            let leads = entry.folder.is_none() && entry.has_changed_lines();
+            if let Some(line) = line.filter(|_| leads) {
+                let open = !entry.notes_open;
+                self.viewer_choose_line(key, line, extend, cx);
+                if open {
+                    self.toggle_viewer_notes(key, window, cx);
+                }
+            }
             return;
         };
         if let Some((a, b)) = entry.lines {
@@ -156,14 +221,17 @@ impl Workspace {
         }
     }
 
+    /// The patch that is the pane's document, or `changes` of its document.
+    /// The numbers of the latter lead to the lines of the document.
     pub(super) fn render_diff(
         &self,
         key: &PaneKey,
         entry: &ViewerPane,
+        view: &View,
         lines: &Arc<Vec<SharedString>>,
+        changes: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let view = entry.diff.as_ref().expect("parsed patch");
         let Some(file) = view.patch.files.get(view.file) else {
             return div()
                 .p_4()
@@ -250,7 +318,7 @@ impl Workspace {
             .min_h_0()
             .text_size(chrome_rems(SOURCE_TEXT))
             .text_color(cx.theme().foreground)
-            .child(header);
+            .when(!changes, |stack| stack.child(header));
         if view.listing {
             let owner = cx.entity().downgrade();
             let pane = key.clone();
@@ -336,6 +404,10 @@ impl Workspace {
         let selected = entry.lines;
         let side = view.side;
         let marked = self.viewer_marked_lines(key);
+        // Changes of an earlier version stay in view until the next ones come,
+        // but their numbers are no lines of the document any more.
+        let is_current = !changes || entry.has_changed_lines();
+        let commented = is_current && (!changes || entry.folder.is_none());
         let width = (if view.split { 2. } else { 1. })
             * (view.columns[active] as f32 * SOURCE_TEXT * 0.63 + 12.)
             + 108.;
@@ -380,10 +452,21 @@ impl Workspace {
                             (_, 0) => Some(theme.danger),
                             _ => None,
                         };
-                        let chosen = selected.is_some_and(|(a, b)| (a..=b).contains(&index))
+                        // The line that comments on this row are on, from 1.
+                        let number = if changes {
+                            n.new
+                        } else {
+                            u32::try_from(index + 1).unwrap_or_default()
+                        };
+                        let place = (number as usize).checked_sub(1);
+                        let side = if changes { Side::New } else { side };
+                        let chosen = selected
+                            .zip(place.filter(|_| is_current))
+                            .is_some_and(|((a, b), at)| (a..=b).contains(&at))
                             && column.is_none_or(|c| c == side);
-                        let number = u32::try_from(index + 1).unwrap_or_default();
-                        let mark = marked.iter().any(|(a, b)| (*a..=*b).contains(&number));
+                        let mark =
+                            is_current && marked.iter().any(|(a, b)| (*a..=*b).contains(&number));
+                        let leads = commented && place.is_some();
                         if chosen {
                             cell = cell.bg(theme.primary.opacity(0.24));
                         } else if let Some(color) = color {
@@ -411,20 +494,26 @@ impl Workspace {
                                                 .debug_selector(move || {
                                                     format!("diff-{s:?}-{index}")
                                                 })
-                                                .hover(move |style| style.bg(hover))
                                                 .child(value.to_string())
-                                                .on_click(cx.listener(
-                                                    move |this, event: &ClickEvent, window, cx| {
-                                                        this.choose_diff_line(
-                                                            &key,
-                                                            index,
-                                                            s,
-                                                            event.modifiers().shift,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                )),
+                                                .when(leads, |number| {
+                                                    number
+                                                        .hover(move |style| style.bg(hover))
+                                                        .on_click(cx.listener(
+                                                            move |this,
+                                                                  event: &ClickEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                this.choose_diff_line(
+                                                                    &key,
+                                                                    index,
+                                                                    s,
+                                                                    event.modifiers().shift,
+                                                                    window,
+                                                                    cx,
+                                                                )
+                                                            },
+                                                        ))
+                                                }),
                                         )
                                     }),
                             );

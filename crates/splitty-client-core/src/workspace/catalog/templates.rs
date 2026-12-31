@@ -181,6 +181,14 @@ impl SourceWorkspace {
     pub fn ranges_supported(&self) -> bool {
         self.ranges_supported
     }
+    /// Whether this connection's service compares files with the last commit
+    /// (`viewer-changes-v1`).
+    pub fn changes_supported(&self) -> bool {
+        self.changes_supported
+    }
+    pub(crate) fn set_changes_supported(&mut self, value: bool) {
+        self.changes_supported = value;
+    }
     pub(crate) fn set_ranges_supported(&mut self, value: bool) {
         self.ranges_supported = value;
     }

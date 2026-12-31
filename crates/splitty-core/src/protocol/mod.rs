@@ -15,6 +15,7 @@
 //! connections show (`sizing`).
 
 pub mod capability;
+pub mod changes;
 pub mod dispatcher;
 pub mod folders;
 pub mod html_assets;

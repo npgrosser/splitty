@@ -166,3 +166,14 @@ fn only_the_negotiated_folder_read_can_carry_a_directory() {
         ]
     ));
 }
+
+#[test]
+fn a_comparison_with_the_last_commit_is_only_asked_of_a_service_that_offers_it() {
+    let read = CommandKind::ReadChanges {
+        pane: "p".into(),
+        read: crate::document::ChangesRead::new(None, None),
+        if_version: None,
+    };
+    assert!(!admits(&read, &[capability::VIEWER_FOLDERS.into()]));
+    assert!(admits(&read, &[capability::VIEWER_CHANGES.into()]));
+}

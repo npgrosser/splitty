@@ -28,6 +28,7 @@ fn action_button(key: &PaneKey, action: Action, cx: &mut Context<Workspace>) -> 
         Action::Refresh => ("refresh", IconName::RefreshCw, "Refresh folder and preview"),
         Action::SwitchView => ("switch", IconName::List, "Switch between file and folder"),
         Action::Filter => ("filter", IconName::Search, "Filter files"),
+        Action::Changed => ("changed", IconName::GitCompare, "Show only changed files"),
         Action::Hidden => ("hidden", IconName::Eye, "Show hidden files"),
         Action::Terminal => ("terminal", IconName::Terminal, "Open in terminal"),
         Action::ClosePreview => ("close", IconName::X, "Close preview"),
@@ -55,10 +56,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = &self.appearance;
-        let idle = if folder.pending.is_some() && folder.listing.is_none() {
+        let error = folder
+            .changed
+            .error
+            .filter(|_| folder.only_changed)
+            .or(folder.error);
+        let compares = folder.listing.is_none() || !folder.changed.is_read();
+        let idle = if folder.only_changed && compares {
+            "Comparing with the last commit…"
+        } else if folder.pending.is_some() && folder.listing.is_none() {
             "Reading folder…"
         } else if folder.filter.is_some() {
             "No matching files"
+        } else if folder.only_changed && folder.changed.count().is_none() {
+            "This folder is in no Git repository"
+        } else if folder.only_changed {
+            "No changes since the last commit"
         } else if folder
             .listing
             .as_ref()
@@ -74,7 +87,7 @@ impl Workspace {
                 .min_h_0()
                 .p_3()
                 .text_color(rgb(colors.secondary))
-                .child(folder.error.unwrap_or(idle))
+                .child(error.unwrap_or(idle))
                 .into_any_element();
         }
         let weak = cx.weak_entity();
@@ -88,9 +101,11 @@ impl Workspace {
                     else {
                         return vec![];
                     };
-                    let Some(listing) = &folder.listing else {
+                    let Some(listing) = folder.items() else {
                         return vec![];
                     };
+                    let listed = folder.only_changed;
+                    let has_marks = folder.changed.count().is_some_and(|count| count > 0);
                     range
                         .filter_map(|position| {
                             let index = *folder.visible.get(position)?;
@@ -101,8 +116,35 @@ impl Workspace {
                             let key = pane.clone();
                             let name = item.name.clone();
                             let selector = name.clone();
-                            let tooltip = name.clone();
+                            let sign = folder
+                                .changed
+                                .mark(index, &name, listed)
+                                .map(|mark| sign(mark, colors));
+                            let tooltip = match sign {
+                                Some((_, _, says)) => format!("{name} ({says})"),
+                                None => name.clone(),
+                            };
+                            // A changed file further down: its name, then where it is.
+                            let (parents, label) = match name.rsplit_once('/') {
+                                Some((parents, label)) => (Some(parents.to_owned()), label),
+                                None => (None, name.as_str()),
+                            };
+                            let label = label.to_owned();
                             let owner = Arc::downgrade(listing);
+                            // The sizes stay in line beside the marks.
+                            let mut slot = has_marks.then(|| {
+                                div()
+                                    .flex_none()
+                                    .w(chrome_rems(12.))
+                                    .text_center()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(chrome_rems(11.))
+                                    .when_some(sign, |slot, (letter, color, _)| {
+                                        slot.debug_selector(move || format!("folder-sign-{letter}"))
+                                            .text_color(rgb(color))
+                                            .child(letter)
+                                    })
+                            });
                             Some(
                                 div()
                                     .id(SharedString::from(format!("item-{pane}-{name}")))
@@ -131,7 +173,34 @@ impl Workspace {
                                             colors.secondary
                                         }),
                                     ))
-                                    .child(div().flex_1().min_w_0().truncate().child(name))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .when_some(
+                                                        sign.filter(|_| !is_dir),
+                                                        |name, (_, color, _)| {
+                                                            name.text_color(rgb(color))
+                                                        },
+                                                    )
+                                                    .child(label),
+                                            )
+                                            .children(parents.map(|parents| {
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_color(rgb(colors.muted))
+                                                    .child(parents)
+                                            })),
+                                    )
                                     .when(item.link, |row| {
                                         row.child(
                                             Icon::new(IconName::Link)
@@ -140,13 +209,13 @@ impl Workspace {
                                         )
                                     })
                                     .when(is_dir, |row| {
-                                        row.child(
+                                        row.children(slot.take()).child(
                                             Icon::new(IconName::ChevronRight)
                                                 .xsmall()
                                                 .text_color(rgb(colors.muted)),
                                         )
                                     })
-                                    .when(!sidebar && !is_dir, |row| {
+                                    .when(!sidebar && !is_dir && !listed, |row| {
                                         row.child(
                                             div()
                                                 .flex_none()
@@ -159,6 +228,7 @@ impl Workspace {
                                                 }),
                                         )
                                     })
+                                    .when(!is_dir, |row| row.children(slot))
                                     .tooltip(move |window, cx| {
                                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                                             .build(window, cx)
@@ -169,7 +239,7 @@ impl Workspace {
                                                 .viewers
                                                 .get(&key)
                                                 .and_then(|v| v.folder.as_ref())
-                                                .and_then(|f| f.listing.as_ref())
+                                                .and_then(|f| f.items())
                                             else {
                                                 return;
                                             };
@@ -233,6 +303,7 @@ impl Workspace {
         &self,
         key: &PaneKey,
         folder: &Folder,
+        front: Option<&'static str>,
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -298,8 +369,17 @@ impl Workspace {
         let mut row = div().flex().flex_1().min_h_0().min_w_0().items_stretch();
         if show_list {
             let count = folder.visible.len();
-            let partial = folder.listing.as_ref().is_some_and(|l| l.incomplete);
-            let summary = if partial {
+            let changed = &folder.changed;
+            let partial = if folder.only_changed {
+                changed.is_partial()
+            } else {
+                folder.listing.as_ref().is_some_and(|l| l.incomplete)
+            };
+            let summary = if folder.only_changed && count == 1 && !partial {
+                "1 changed file".into()
+            } else if folder.only_changed && !partial {
+                format!("{count} changed files")
+            } else if partial {
                 format!("{count} shown · Partial list")
             } else if count == 1 {
                 "1 item".into()
@@ -320,7 +400,22 @@ impl Workspace {
                             |field| field.child(summary),
                         ),
                 )
-                .child(action_button(key, Action::Hidden, cx).selected(folder.hidden))
+                // Nothing to offer outside a repository.
+                .when(
+                    folder.only_changed || changed.count().is_some() || changed.error.is_some(),
+                    |bar| {
+                        let count = changed.count().filter(|count| *count > 0);
+                        bar.child(
+                            action_button(key, Action::Changed, cx)
+                                .when_some(changed.error, |button, error| button.tooltip(error))
+                                .when_some(count, |button, count| button.label(count.to_string()))
+                                .selected(folder.only_changed),
+                        )
+                    },
+                )
+                .when(!folder.only_changed, |bar| {
+                    bar.child(action_button(key, Action::Hidden, cx).selected(folder.hidden))
+                })
                 .child(action_button(key, Action::Filter, cx).selected(folder.filter.is_some()));
             let list = div()
                 .flex()
@@ -393,6 +488,10 @@ impl Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(detail)
+                .children(
+                    self.mode_controls(key, front, cx)
+                        .map(|controls| bar().h(chrome_rems(26.)).justify_end().child(controls)),
+                )
                 .when_some(stale, |view, error| {
                     view.child(
                         div()
@@ -407,7 +506,13 @@ impl Workspace {
                     )
                 })
                 .child(div().flex_1().min_h_0().overflow_hidden().child(
-                    if let Some(error) = file.error.filter(|_| !cached) {
+                    if file.deleted && !self.viewers.get(key).is_some_and(|e| e.in_source()) {
+                        div()
+                            .p_3()
+                            .text_color(rgb(colors.secondary))
+                            .child("This file is deleted, and its last version cannot be shown.")
+                            .into_any_element()
+                    } else if let Some(error) = file.error.filter(|_| !cached) {
                         div()
                             .p_3()
                             .text_color(rgb(colors.secondary))

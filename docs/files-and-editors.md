@@ -44,7 +44,12 @@ sends directory arguments to the configured external editor.
   hidden names. Backspace goes to the parent folder. Alt+Left and Alt+Right
   move through history. A partial list means the scan reached a limit
   (at most 2,048 entries) or skipped unsupported names.
-- F5 refreshes the list and checks the open file at its original path. If
+- In a Git repository a letter marks what differs from the last commit: **M**
+  modified, **N** new, **!** a merge conflict. A dot marks folders that hold
+  such files. The button with the number of changed files lists only these,
+  from all subfolders and with deleted ones (**D**). There, a file opens with
+  its diff.
+- F5 refreshes the list and the marks and checks the open file at its original path. If
   the file has changed, the new content appears in place. If it disappeared
   or is unreadable, a warning marks the last loaded copy. You can still
   save it before closing the preview or selecting another file.
@@ -138,6 +143,19 @@ It is the page itself, loaded from its server, so its hot reload works as in a b
 The page gets nothing of Splitty: no files except those that you pick for it, no terminals, no camera, microphone, location or notifications. Links that ask for a window open in your browser, and files are not saved. Logins last, in a store of its own for each host, and are not those of your browser. On Windows the browser's developer tools are in the page's context menu; on macOS use those of Safari. A page's `alert`, `confirm` and `prompt` do not appear on macOS, and a file input opens no dialog there.
 
 On Linux the pane shows the address and opens it in your browser.
+
+## Changes since the last commit
+
+A file in a Git repository shows what you have not committed yet, whether or
+not it is staged. In the source, a green bar marks added lines, a blue one
+changed lines, and a red dash the place of removed ones. Click a mark to see
+what was there before.
+
+**Diff** beside **Source** shows the changes of this file alone, unified or
+side by side. In a file's own tab, click a line number there to comment on that
+line of the file. The marks follow edits and commits within a few seconds. A
+renamed file counts as deleted and new, and ignored files have no marks. Hosts
+need a current Splitty daemon and Git.
 
 ## Review changes
 

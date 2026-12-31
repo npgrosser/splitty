@@ -70,6 +70,7 @@ impl Workspace {
             return false;
         };
         let shown = match entry.shown {
+            _ if entry.shows_changes() && !finding => false,
             Some(Shown::Text(_)) => true,
             Some(Shown::Markdown { .. }) => entry.show_source || finding,
             _ => false,

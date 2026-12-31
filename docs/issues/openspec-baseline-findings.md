@@ -678,6 +678,11 @@ Hardening candidates, not open holes.
   navigation reaches the server at all. The engine may let it wait for the first request for the same address,
   or the test may change the server's answer before the first request is through.
 
+- A changed submodule appears as a file in the explorer's list of changed files (2026-12-31, `show-file-changes`).
+  Choosing it says that the item is no longer a file or folder. The ordinary listing opens it. Impact: one more
+  step to reach it. Next check: commit in a submodule, list the changed files of its parent and choose the row.
+  The service could end such a path with a slash, as it does for an untracked repository.
+
 ## Stale documentation
 
 - **`README.md` has no screenshots** (2026-11-15, `remove-browser-access`): the earlier ones showed the
@@ -924,6 +929,9 @@ that area touches them.
   verification, the reverse test again lost the SSH classification (the test program could
   not start, reporting entity not found). It passed alone and the same test binary passed
   all 152 tests with four threads.
+  On 2026-12-31 it failed the same way in a full run at a load of 40 and passed in the next one.
+  There `control::tests::automatic_and_explicit_requests_keep_saved_ports_and_remember_nothing`
+  and `a_forward_whose_ssh_ends_is_rebuilt_on_its_port` failed. All 437 server tests passed with six threads.
   On 2026-12-20 during `polish-agent-conversations`, the reverse test again
   reported a missing executable. Five isolated retries, all 152 tests in
   sequence and the subsequent four-thread workspace run of this crate passed.

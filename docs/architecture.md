@@ -1519,6 +1519,26 @@ creates a standalone viewer or a terminal with a structured working directory.
 Saving captures the complete file bytes when the dialog opens and publishes
 a new local file without replacing an existing entry.
 
+With `viewer-changes-v1` a `viewer.read` carrying `changes` compares the
+pane's file, or the folder or child that `browse` names, with the last
+commit. The service (`client_session/viewer/changes.rs`, `git.rs`) uses the
+private Git directory of comparisons. `git status` decides the status, and a
+modified, deleted or conflicted file adds its own patch. The version of a
+file's answer starts with a digest of the metadata that decides it: the file,
+the index, the configuration, the ignore and attribute files above it, and
+the commit of `HEAD`. A question with a matching digest is answered without a
+process, so the window can ask about a shown file every five seconds. The
+question names the document version it is about, and the service refuses to
+compare any other.
+
+The client keeps these reads apart from those of the document, one for the
+folder and one for the file per pane. The window (`workspace/viewer/changes.rs`)
+derives the line marks from the patch and shows the patch with the view that
+comparison panes use. The list of changed files takes the place of the
+folder's rows, with names that lead below the folder. Folders are compared
+after each listing. Annotations made on the patch of a file are ordinary ones
+of the document.
+
 The window owns HTML trust, keyed by live source token and path. A file grant uses
 its parent as the resource root. A directory grant covers all HTML files in that
 tree. A program opening a pane supplies no trust. Without `viewer-html-assets-v1`

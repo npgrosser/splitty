@@ -162,7 +162,7 @@ impl ViewerPane {
     /// What the pane shows of its running document. One that nobody has asked
     /// for and that has never shown anything fails unseen.
     pub(super) fn stage(&self, cx: &App) -> Stage<'_> {
-        let is_away = self.show_source || self.failure.is_some();
+        let is_away = self.in_source() || self.failure.is_some();
         let running = self.running.as_ref().filter(|_| !is_away);
         let Some(running) = running.filter(|running| running.covered.is_none()) else {
             return Stage::Away;
@@ -424,7 +424,7 @@ impl Workspace {
             return;
         };
         let is_next = entry.running.is_none()
-            && !entry.show_source
+            && !entry.in_source()
             && entry.failure.is_none()
             && name.as_ref().is_some_and(|name| {
                 entry.runnable(name).is_some()
@@ -561,6 +561,7 @@ impl Workspace {
             running.covered = None;
         }
         entry.show_source = false;
+        entry.show_changes = false;
         entry.notes_open = false;
         if is_covered || self.run(key, true, window, cx) {
             // Whoever wants to see it wants to use it.

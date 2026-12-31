@@ -733,6 +733,7 @@ mod tests {
             "viewer-html-assets-v1",
             "viewer-folders-v1",
             "viewer-ranges-v1",
+            "viewer-changes-v1",
             "tab-group-transfer-v1",
             "port-catalog-v1",
             "terminal-state-v1",

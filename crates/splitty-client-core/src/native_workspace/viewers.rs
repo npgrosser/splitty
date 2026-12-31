@@ -123,9 +123,51 @@ fn folder_data(
     }
 }
 
+/// What a file or a folder changed since the last commit.
+#[derive(Clone, Debug)]
+pub enum ChangesData {
+    Folder(Arc<crate::document::changes::FolderChanges>),
+    File {
+        version: String,
+        change: crate::document::changes::FileChange,
+    },
+    /// The answer named by the read still holds.
+    Unchanged,
+}
+
+fn changes_data(
+    target: Option<&crate::document::Browse>,
+    outcome: ReadOutcome,
+) -> Result<ChangesData, String> {
+    use crate::document::changes::FolderChanges;
+    let document = match outcome {
+        ReadOutcome::Document(document) => document,
+        ReadOutcome::Failed { code, .. } => return Err(code),
+        ReadOutcome::Unchanged => return Ok(ChangesData::Unchanged),
+    };
+    let folder = target.filter(|target| target.name.is_none());
+    match folder {
+        Some(target) => serde_json::from_slice::<FolderChanges>(document.bytes())
+            .ok()
+            .filter(|changes| changes.valid_for(&target.directory))
+            .map(|changes| ChangesData::Folder(Arc::new(changes))),
+        None => serde_json::from_slice(document.bytes())
+            .ok()
+            .map(|change| ChangesData::File {
+                version: document.version().to_owned(),
+                change,
+            }),
+    }
+    .ok_or_else(|| "invalid".into())
+}
+
 /// What a read of a viewer pane's document brought.
 #[derive(Clone, Debug)]
 pub enum ViewerContent {
+    Changes {
+        id: uuid::Uuid,
+        result: Result<ChangesData, String>,
+    },
     Folder {
         id: uuid::Uuid,
         result: Result<FolderData, String>,
@@ -201,10 +243,10 @@ impl Viewers {
         self.reads.retain(|(held, _, read)| {
             match read.media.as_ref().and_then(|p| p.reply.as_ref()) {
                 Some(channel) => !channel.is_closed(),
-                None => reply.is_some() || held != pane,
+                None => reply.is_some() || read.changes.is_some() || held != pane,
             }
         });
-        let result = if self.reads.len() >= MAX_READS {
+        let result = if self.under_way(false) >= MAX_READS {
             Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "Too many documents are being read",
@@ -243,6 +285,50 @@ impl Viewers {
                         code: "not_sent".into(),
                         error: error.to_string(),
                     },
+                },
+            })),
+        }
+    }
+
+    /// Comparisons with the last commit, or all other reads. Neither takes the
+    /// other's place.
+    fn under_way(&self, changes: bool) -> usize {
+        let is_kind = |read: &DocumentRead| read.changes.is_some() == changes;
+        self.reads.iter().filter(|(.., read)| is_kind(read)).count()
+    }
+
+    /// Ask what changed since the last commit. Git may take its time, so this
+    /// runs beside the document's reads. A folder and its open file are asked
+    /// for apart; a repeated question replaces its predecessor.
+    pub(super) fn read_changes(
+        &mut self,
+        client: &Client,
+        source: SourceToken,
+        pane: &str,
+        changes: crate::document::ChangesRead,
+        if_version: Option<&str>,
+        out: &mut Vec<Update>,
+    ) {
+        let id = changes.id;
+        let of_folder = |read: &crate::document::ChangesRead| {
+            read.target.as_ref().is_some_and(|t| t.name.is_none())
+        };
+        let kind = of_folder(&changes);
+        self.reads.retain(|(held, _, read)| {
+            held != pane || read.changes.as_ref().map(of_folder) != Some(kind)
+        });
+        let read = (self.under_way(true) < MAX_READS)
+            .then(|| client.read_changes(pane, changes, if_version).ok())
+            .flatten();
+        match read {
+            Some(read) => self.reads.push((pane.to_owned(), 0, read)),
+            None => out.push(Update::Viewer(ViewerUpdate {
+                source,
+                pane: pane.to_owned(),
+                picture: 0,
+                content: ViewerContent::Changes {
+                    id,
+                    result: Err("not_sent".into()),
                 },
             })),
         }
@@ -426,7 +512,12 @@ impl Viewers {
             source,
             pane,
             picture,
-            content: if let Some(browse) = read.browse {
+            content: if let Some(changes) = read.changes {
+                ViewerContent::Changes {
+                    id: changes.id,
+                    result: changes_data(changes.target.as_ref(), outcome),
+                }
+            } else if let Some(browse) = read.browse {
                 ViewerContent::Folder {
                     id: browse.id,
                     result: match outcome {

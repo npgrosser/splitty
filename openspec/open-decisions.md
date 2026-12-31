@@ -8,6 +8,12 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Changes since the last commit](changes/show-file-changes/design.md) SFC-1 to SFC-4** (2026-12-31, provisional, tbd)
+  - **SFC-1** Compare files and folders with the last commit. The index as base would hide what is staged.
+  - **SFC-2** Show a rename as a deleted and a new file. Finding renames needs a comparison of the whole repository for each file.
+  - **SFC-3** Compare a folder on listing and refresh and a shown file every five seconds. Polling folders would run Git over the whole tree again and again.
+  - **SFC-4** Start files from the list of changed files with their diff, others with the document and its marks.
+
 - **[Recorded chat activity](changes/show-chat-events/design.md) SCE-1** (2026-12-31, provisional, tbd) Show activity records by default. Give them a separate switch to keep subagent results available independently.
 
 - **[Subagent results](changes/show-subagent-results/design.md) SSR-1 to SSR-3** (2026-12-31, provisional, tbd)

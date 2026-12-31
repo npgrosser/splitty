@@ -2,6 +2,7 @@
 //! in place of a terminal. The document is read while its pane is shown and
 //! read again when it changes. Nothing in it is run, loaded or followed, except
 //! in a trusted HTML document, which runs apart from the window ([`running`]).
+mod changes;
 mod diff;
 pub(super) mod find;
 mod folder;
@@ -17,6 +18,7 @@ mod selection;
 mod syntax;
 use super::picture::{natural, take, take_menu, File, Shows, Take, Taken, Viewer};
 use super::*;
+use changes::Mode;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::menu::ContextMenuExt as _;
 pub(super) use page::{allow_pages_through, PagePane};
@@ -62,6 +64,9 @@ pub(super) struct ViewerPane {
     version: Option<String>,
     shown: Option<Shown>,
     diff: Option<diff::View>,
+    changes: changes::FileChanges,
+    /// The user prefers to see what has changed, where something has.
+    show_changes: bool,
     assets: trust::Assets,
     trust_folder: Option<String>,
     failure: Option<String>,
@@ -142,6 +147,7 @@ impl ViewerPane {
             self.choice = Default::default();
             self.version = None;
         }
+        self.changes.reset();
         self.reading = false;
         self.last_read = None;
         self.asked = None;
@@ -160,6 +166,8 @@ impl ViewerPane {
             version: None,
             shown: None,
             diff: None,
+            changes: Default::default(),
+            show_changes: false,
             assets: Default::default(),
             trust_folder: None,
             failure: None,
@@ -611,6 +619,7 @@ impl Workspace {
             self.refresh_viewer_notes(key, cx);
         }
         let now = cx.background_executor().now();
+        let shown: Vec<_> = due.iter().map(|due| due.0.clone()).collect();
         for (key, source, revision, ranged, media, file, others) in due {
             let entry = self
                 .viewers
@@ -711,6 +720,9 @@ impl Workspace {
                 cx.notify();
             }
         }
+        for key in shown.iter().filter(|_| visible) {
+            self.ask_changes(key, cx);
+        }
     }
 
     pub(super) fn viewer_update(&mut self, update: ViewerUpdate, cx: &mut Context<Self>) {
@@ -748,6 +760,13 @@ impl Workspace {
             return;
         };
         let content = match update.content {
+            ViewerContent::Changes { id, result } => {
+                if entry.accept_changes(id, result, cx) {
+                    self.sync_viewers(cx);
+                    cx.notify();
+                }
+                return;
+            }
             ViewerContent::Folder { id, result } => {
                 if revision != Some(entry.revision) {
                     return;
@@ -819,6 +838,7 @@ impl Workspace {
         let name = described.as_ref().map(|it| it.name.clone());
         if entry.name != name {
             entry.trust_folder = None;
+            entry.changes.reset();
         }
         entry.name = name;
         if matches!(
@@ -828,7 +848,9 @@ impl Workspace {
             entry.folder_rejected = false;
         }
         match content {
-            ViewerContent::Folder { .. } | ViewerContent::HtmlAssets { .. } => unreachable!(),
+            ViewerContent::Folder { .. }
+            | ViewerContent::Changes { .. }
+            | ViewerContent::HtmlAssets { .. } => unreachable!(),
             ViewerContent::Media {
                 offset,
                 size,
@@ -883,6 +905,7 @@ impl Workspace {
                 }
                 entry.assets = Default::default();
                 entry.diff = None;
+                entry.changes.reset();
                 entry.shown = None;
                 entry.version = None;
                 entry.text = None;
@@ -984,6 +1007,9 @@ impl Workspace {
                         }
                     }
                 }));
+                if entry.text.is_none() {
+                    entry.changes.reset();
+                }
                 if matches!(entry.shown, Some(Shown::Pdf(_))) {
                     entry.turn_pdf(&key, 0, cx)
                 }
@@ -1050,15 +1076,6 @@ impl Workspace {
         self.sync_viewers(cx);
     }
 
-    fn viewer_toggle_source(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.viewers.get_mut(key) {
-            entry.show_source = !entry.show_source;
-            // The click has taken the keyboard from whoever had it.
-            self.focus_current(window, cx);
-            cx.notify();
-        }
-    }
-
     fn render_source_lines(
         &self,
         key: &PaneKey,
@@ -1101,6 +1118,7 @@ impl Workspace {
                 view.update(cx, |this, cx| {
                     let chosen = this.viewer_lines(&key);
                     let marked = this.viewer_marked_lines(&key);
+                    let changed = this.viewers.get(&key).and_then(|e| e.line_marks());
                     range
                         .map(|index| {
                             let line = u32::try_from(index + 1).unwrap_or(u32::MAX);
@@ -1123,6 +1141,12 @@ impl Workspace {
                                 .items_center()
                                 .whitespace_nowrap()
                                 .when(is_chosen, |row| row.bg(rgba(chosen_bg)))
+                                .child(this.change_strip(
+                                    &key,
+                                    index,
+                                    changed.as_ref().and_then(|m| m.get(&index).copied()),
+                                    cx,
+                                ))
                                 .child(
                                     // Choosing a number chooses its line to comment on.
                                     div()
@@ -1237,9 +1261,15 @@ impl Workspace {
         let has_rendering =
             entry.is_some_and(|entry| matches!(entry.shown, Some(Shown::Markdown { .. })));
         let has_diff = entry.is_some_and(|e| e.diff.is_some());
-        let rendered = runs && entry.is_some_and(|e| e.html) || has_rendering || has_diff;
-        let show_source =
-            entry.is_some_and(|entry| entry.show_source) || self.find_strip_open(&key);
+        let front = if runs && entry.is_some_and(|e| e.html) {
+            Some("Page")
+        } else if has_rendering {
+            Some("Rendered")
+        } else {
+            has_diff.then_some("Diff")
+        };
+        let mode = self.viewer_mode(&key);
+        let show_source = mode != Mode::Document;
         let mut header = div()
             .flex()
             .flex_none()
@@ -1270,31 +1300,8 @@ impl Workspace {
             .children(self.pdf_controls(&key, cx))
             .children(self.render_picture_place(&key, cx))
             .children(self.trust_button(&key, cx))
-            .children(self.render_run_toggle(&key, cx));
-        if rendered {
-            let toggle_key = key.clone();
-            header = header.child(
-                div()
-                    .id(SharedString::from(format!("viewer-mode-{key}")))
-                    .debug_selector(|| "viewer-mode".into())
-                    .flex_none()
-                    .px(chrome_rems(6.))
-                    .py(chrome_rems(2.))
-                    .rounded(chrome_rems(colors.corner(4.)))
-                    .cursor_pointer()
-                    .text_color(rgb(colors.secondary))
-                    .hover(|style| style.bg(rgba(colors.hover_overlay)))
-                    .child(match (show_source, runs) {
-                        (false, _) => "Source",
-                        (true, true) => "Page",
-                        (true, false) if has_diff => "Diff",
-                        (true, false) => "Rendered",
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.viewer_toggle_source(&toggle_key, window, cx)
-                    })),
-            );
-        }
+            .children(self.render_run_toggle(&key, cx))
+            .children(self.mode_controls(&key, front, cx));
         {
             let notes_key = key.clone();
             let open = self.viewer_open_notes(&key);
@@ -1343,6 +1350,13 @@ impl Workspace {
         let stage = entry.map_or(running::Stage::Away, |entry| entry.stage(cx));
         let body: AnyElement = match entry {
             None => reading(),
+            Some(entry) if entry.awaits_changes() && mode != Mode::Source => reading(),
+            Some(entry)
+                if mode == Mode::Changes
+                    && let Some(patch) = entry.changes.patch() =>
+            {
+                self.render_diff(&key, entry, &patch.view, &patch.lines, true, cx)
+            }
             Some(_) if let running::Stage::Shown(view) = stage => {
                 self.render_running(&key, view, cx)
             }
@@ -1440,8 +1454,10 @@ impl Workspace {
                         }
                     })
                     .into_any_element(),
-                (Some(Shown::Text(lines)), None) if has_diff && !show_source => {
-                    self.render_diff(&key, entry, lines, cx)
+                (Some(Shown::Text(lines)), None)
+                    if !show_source && let Some(view) = &entry.diff =>
+                {
+                    self.render_diff(&key, entry, view, lines, false, cx)
                 }
                 (Some(Shown::Text(lines)), None) => self.render_source_lines(
                     &key,
@@ -1520,7 +1536,7 @@ impl Workspace {
         };
         if let Some(entry) = entry {
             if let Some(folder) = &entry.folder {
-                return self.render_folder(&key, folder, body, cx);
+                return self.render_folder(&key, folder, front, body, cx);
             }
         }
         div()

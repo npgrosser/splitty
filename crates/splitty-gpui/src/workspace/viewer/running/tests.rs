@@ -1,4 +1,5 @@
 //! Running documents in a window, in an engine that only notes what it is told.
+mod changes;
 use super::super::{Shown, RENDER_LIMIT, REREAD};
 use super::{Stage, LIMIT, LONG_SETTLED, SETTLED};
 use crate::web_view::{
@@ -492,14 +493,17 @@ fn a_document_that_is_to_be_commented_on_starts_rendered() {
     }
     // Nor does it start under somebody who writes a comment or reads its
     // source, and only the source gives way to it later.
-    for (reads, runs) in [("viewer-notes-toggle", false), ("viewer-mode", true)] {
+    for (reads, back, runs) in [
+        ("viewer-notes-toggle", "viewer-notes-toggle", false),
+        ("viewer-mode-source", "viewer-mode-document", true),
+    ] {
         with_trusted_viewer("/srv/page.html", |viewer| {
             viewer.runs_html(false);
             viewer.arrive("1", "<p>one");
             viewer.click(reads);
             viewer.runs_html(true);
             assert!(Document::all().is_empty(), "{reads}");
-            viewer.click(reads);
+            viewer.click(back);
             assert_eq!(Document::all().len(), usize::from(runs), "{reads}");
         });
     }
@@ -840,9 +844,9 @@ fn an_html_document_runs_when_asked_and_follows_its_file() {
         assert_eq!(*document.versions.borrow(), ["<p>one", "<p>two"]);
 
         // The source in its place leaves it running.
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-source");
         assert!(!viewer.types_into_document());
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-document");
         assert!(viewer.types_into_document() && Document::all().len() == 1);
 
         viewer.click("viewer-run");
@@ -856,14 +860,14 @@ fn a_document_too_large_to_render_still_runs() {
         let text = "<!-- a library -->\n".repeat(RENDER_LIMIT / 16);
         viewer.arrive("1", &text);
         assert!(
-            !viewer.is_shown("viewer-mode"),
+            !viewer.is_shown("viewer-mode-source"),
             "its source is all there is"
         );
         assert_eq!(*viewer.run().versions.borrow(), [text]);
         // While it runs there is a way to its source and back.
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-source");
         assert!(!viewer.types_into_document());
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-document");
         assert!(viewer.types_into_document());
     });
 }
@@ -925,16 +929,16 @@ fn a_running_document_has_the_keyboard_while_its_pane_is_focused() {
         // Nor does it get it while its source is shown.
         viewer.click("viewer-run");
         viewer.click("viewer-run");
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-source");
         Document::all()[0].show();
         viewer.draw();
         assert!(!viewer.types_into_document());
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-document");
         assert!(viewer.types_into_document());
         viewer.press_modded("shift-left");
 
         // So does the pane's bar.
-        for button in ["viewer-mode", "viewer-mode", "viewer-run"] {
+        for button in ["viewer-mode-source", "viewer-mode-document", "viewer-run"] {
             viewer.click(button);
             assert!(viewer.types_into_terminal(), "{button}");
         }
@@ -947,12 +951,12 @@ fn the_keyboard_comes_back_with_the_document() {
         viewer.arrive("1", "<p>one");
         let document = viewer.run();
         // Its source, or a file that is gone, in its place.
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-source");
         assert!(!viewer.types_into_document() && viewer.goes_to_terminal_and_back());
-        viewer.click("viewer-mode");
+        viewer.click("viewer-mode-document");
         assert!(viewer.types_into_document());
         viewer.read_missing();
-        assert!(!viewer.is_shown("viewer-mode"));
+        assert!(!viewer.is_shown("viewer-mode-source"));
         assert!(!viewer.types_into_document() && viewer.goes_to_terminal_and_back());
         viewer.arrive("2", "<p>two");
         assert!(viewer.types_into_document());

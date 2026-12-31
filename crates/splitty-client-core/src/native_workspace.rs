@@ -68,8 +68,8 @@ use std::{
 };
 use tokio::sync::mpsc;
 pub use viewers::{
-    AnnotationOp, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent, ViewerReviewed,
-    ViewerUpdate,
+    AnnotationOp, ChangesData, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent,
+    ViewerReviewed, ViewerUpdate,
 };
 
 /// One immutable intent captured on its assigned source connection.
@@ -268,6 +268,13 @@ pub enum CommandKind {
         media: Option<Box<crate::document::MediaPosition>>,
         pane: String,
         picture: usize,
+        if_version: Option<String>,
+    },
+    /// Ask what the pane's file or folder changed since the last commit,
+    /// unless the answer still is `if_version`.
+    ReadChanges {
+        pane: String,
+        read: crate::document::ChangesRead,
         if_version: Option<String>,
     },
     /// Ask the pane's server for the anchors of its annotations.
@@ -738,6 +745,7 @@ fn outdated_command(
         | CommandKind::Visible { .. }
         | CommandKind::Focus { .. }
         | CommandKind::ReadViewer { .. }
+        | CommandKind::ReadChanges { .. }
         | CommandKind::AnchorViewer { .. } => None,
         _ => Some(rejected_command(source, command, reason)),
     }
