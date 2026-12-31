@@ -1,8 +1,7 @@
 # Install
 
-Every release has the desktop app for these systems; the commands below
-install the latest one. The files themselves are on the
-[latest release](https://github.com/npgrosser/splitty/releases/latest) page.
+Download Splitty from the [latest release](https://github.com/npgrosser/splitty/releases/latest)
+or follow the command-line instructions for your system.
 
 | System | How |
 |---|---|
@@ -21,11 +20,25 @@ not code-signed.
 
 ## Windows
 
-Windows 10 or 11 on x64. Local terminals run in WSL 2 (Ubuntu or Debian): the
-app uses the default distribution and installs its backend there. Without a
-distribution, install one first with `wsl --install` and restart.
+Splitty requires Windows 10 or 11 (x64) and WSL 2 with Ubuntu or Debian.
+It installs its backend in your default WSL distribution. If you haven't
+[set up WSL](https://learn.microsoft.com/en-us/windows/wsl/install) yet,
+run `wsl --install` as administrator, restart Windows and finish setting up Ubuntu.
 
-In PowerShell:
+1. Open the [latest release](https://github.com/npgrosser/splitty/releases/latest).
+2. Under **Assets**, download the file ending in `_x64-setup.exe`.
+3. Double-click the installer and follow the prompts.
+
+> [!IMPORTANT]
+> The Splitty installer and app are unsigned. If Microsoft Defender SmartScreen
+> shows **Windows protected your PC**, select **More info → Run anyway** only
+> if you trust the download and it came from the official release page above.
+> On Windows 11, **Smart App Control** may block the installer or the app
+> entirely. If it does, there's no **Run anyway** option. Installing via
+> PowerShell uses the same installer and won't resolve this block.
+
+<details>
+<summary>Install with PowerShell</summary>
 
 ```powershell
 $release = Invoke-RestMethod https://api.github.com/repos/npgrosser/splitty/releases/latest
@@ -34,12 +47,24 @@ Invoke-WebRequest $setup.browser_download_url -OutFile "$env:TEMP\$($setup.name)
 Start-Process "$env:TEMP\$($setup.name)"
 ```
 
-To update, run the same commands: the installer replaces an installed earlier
-version. To remove Splitty, use "Installed apps" in the Windows settings.
+</details>
+
+To update, run the latest installer. It replaces the previous version.
+To uninstall Splitty, open **Installed apps** in Windows Settings.
 
 ## macOS
 
-Apple silicon and Intel. In a terminal:
+1. Open the [latest release](https://github.com/npgrosser/splitty/releases/latest).
+   Under **Assets**, download the file ending in `_aarch64.dmg` for **Apple silicon**
+   or `_x64.dmg` for **Intel**. Check **Apple menu → About This Mac** if unsure.
+2. Open the disk image and drag **Splitty** into **Applications**.
+3. Open **Splitty** from **Applications**. If macOS can't verify the developer
+   and you trust the download, go to **System Settings → Privacy & Security**,
+   scroll down to Splitty and click [**Open Anyway**](https://support.apple.com/en-us/102445).
+   Confirm with **Open**.
+
+<details>
+<summary>Install with Terminal</summary>
 
 ```bash
 arch=$(uname -m | sed 's/arm64/aarch64/; s/x86_64/x64/')
@@ -51,11 +76,12 @@ hdiutil detach /Volumes/splitty-install
 xattr -dr com.apple.quarantine /Applications/Splitty.app
 ```
 
-The last line clears the quarantine flag, which macOS sets on apps that are
-not signed by a registered developer; run it also after dragging the app from
-a disk image the browser downloaded. To update, move the old
-`/Applications/Splitty.app` to the Trash and run the commands again; to remove
-Splitty, move it to the Trash.
+The last command clears the quarantine flag. Only run it if you trust the download.
+
+</details>
+
+To uninstall Splitty, quit the app and move it from **Applications** to the
+Trash. To update, remove the old app this way, then install the latest version.
 
 ## Debian, Ubuntu
 

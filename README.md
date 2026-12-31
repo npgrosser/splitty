@@ -11,6 +11,13 @@
   </picture>
 </a>
 
+## Features
+
+- [**Workspace**](docs/guide.md) — Screens, tabs, split panes, layout templates
+- [**Remote development**](docs/remote.md) — Persistent SSH sessions, port forwarding, file transfers
+- [**Coding agents**](docs/agent-sessions.md) — Terminal and chat views, agent inbox, background jobs
+- [**Files and reviews**](docs/files-and-editors.md) — File explorer, document previews, Git diffs, inline comments
+
 ## Install
 
 | Platform | Package and requirements |
@@ -21,6 +28,10 @@
 | [Fedora / openSUSE](docs/install.md#fedora-opensuse) | `.rpm` for x86_64 |
 | [Other Linux](docs/install.md#any-other-linux) | `.tar.gz` for x86_64 with glibc 2.35+ |
 | [Nix / NixOS](docs/install.md#nix) | Flake for x86_64 Linux |
+
+Windows and macOS builds are unsigned. [Windows Smart App Control](docs/install.md#windows)
+may block Splitty. On [macOS](docs/install.md#macos), you may need to approve
+the first launch in **System Settings → Privacy & Security**.
 
 The standalone Linux installer downloads the latest release, checks its
 SHA-256 and installs it under `~/.local`.
