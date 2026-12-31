@@ -13,6 +13,8 @@ node_modules/
 !.claude/skills/release/
 .claude/skills/release/*
 !.claude/skills/release/SKILL.md
+.agents/skills/.openspec-target
+.agents/skills/openspec-*/
 .worktrees/
 
 # OpenSpec: archived changes stay local; openspec/specs/ is the record
