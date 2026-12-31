@@ -310,7 +310,7 @@ With `agents.showSubagentResults` enabled (the default), a chat SHALL show avail
 
 The conversation SHALL distinguish a busy turn, a confirmed background wait, a terminal interaction and an idle agent. It SHALL show delivery availability independently and only identify goals as active with current positive evidence for the selected session.
 
-With `agents.showChatEvents` enabled (the default), a conversation SHALL place available, dated native background command results, unsuccessful turns, explicit tool decisions, context compactions and review transitions among its recent messages. The private frame MAY include these records in `chat_events`. A historical record SHALL grant no authority, create no prompt and convey no current state. The desktop SHALL keep these records independent of subagent result visibility.
+With `agents.showChatEvents` enabled (the default), a conversation SHALL place available, dated native background command results, unsuccessful turns, context compactions and review transitions among its recent messages. The private frame MAY include these records and individual tool decisions in `chat_events`. The desktop SHALL omit individual tool decisions from the timeline. A historical record SHALL grant no authority, create no prompt and convey no current state. The desktop SHALL keep these records independent of subagent result visibility.
 
 #### Scenario: An agent returns while its children run
 - **WHEN** the selected agent is idle and a child is busy
@@ -329,8 +329,8 @@ With `agents.showChatEvents` enabled (the default), a conversation SHALL place a
 - **THEN** its dated outcome stays in the corresponding gap on refresh without including command text, paths or output
 
 #### Scenario: A decision accompanies a tool result
-- **WHEN** the provider records a personal approval or refusal with the result
-- **THEN** the reader can distinguish the recorded decision from an automatic rule without inferring the time a prompt opened
+- **WHEN** the host reports an approval, refusal or declined command alongside a tool call
+- **THEN** the tool stays in its group with its usual details and the decision adds no separate event
 
 #### Scenario: A change of course
 - **WHEN** a turn ends unsuccessfully, context is compacted or review mode changes and the provider records a timestamp
