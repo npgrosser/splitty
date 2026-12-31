@@ -77,8 +77,9 @@ the current child's identity and parent again before opening its history.
 A missing worker, a quiet process and a completed tool call prove no outcome.
 The same native reads can return explicit activity records with their own
 timestamps. The two optional lists share bounds, ordering and retention.
-A reported tool decision is dated with the result carrying it. A failed
-command alone does not establish a failed turn.
+The desktop excludes individual tool decisions from the timeline before
+grouping tools. A dated background result can arrive well after its launch.
+A failed command alone does not establish a failed turn.
 
 **Input.** The desktop reads the active screen of its own emulator
 (`terminal_engine/screen.rs`) and looks for the CLI's input line

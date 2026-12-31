@@ -1164,7 +1164,7 @@ impl Panel {
             && (text_changed
                 || self.frame.entries != next.entries
                 || steps_changed
-                || (self.show_chat_events && self.frame.chat_events != next.chat_events)
+                || self.chat_events_changed(&next)
                 || (self.show_subagent_results
                     && self.frame.subagent_results != next.subagent_results)
                 || self.frame.thumbnails.len() != next.thumbnails.len())

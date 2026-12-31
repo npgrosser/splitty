@@ -1939,7 +1939,7 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::AgentsOpenInChat => "Show the chat when an agent starts in a terminal",
         SettingsField::AgentsShowLimits => "Show in the chat how much of the subscription is used",
         SettingsField::AgentsShowSubagentResults => "Show a line in the chat when a subagent finishes, fails or stops",
-        SettingsField::AgentsShowChatEvents => "Show background commands, tool decisions and changes during a conversation",
+        SettingsField::AgentsShowChatEvents => "Show background results, interrupted or failed turns, context compaction and reviews",
         SettingsField::RunHtml => {
             "Show them with their scripts, cut off from network and files. Off: rendered, until you run one"
         }

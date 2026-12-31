@@ -27,8 +27,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 - **A start on an overloaded Windows machine can end at "native handshake timed out"** (2026-12-24, seen
   once). The window then shows "Splitty could not start" and "Starting the backend in 'Ubuntu'". Memory and
   swap were full and the load was 47 on 16 cores; WSL's own bridge had timed out shortly before. 50 watched
-  starts at a load of 20 to 28 had no failure. Not investigated. The handshake has five seconds
+  starts at a load of 20 to 28 had no failure. The handshake has five seconds
   (`HANDSHAKE_TIMEOUT` in `crates/splitty-transport/src/wire.rs`).
+  On 2026-12-31 (`keep-tool-decisions-in-tools`), two of five Windows workspace smoke runs
+  timed out before the first pane. Three passed all 22 stages. A separate call through
+  `wsl.exe` to print the backend version returned `Wsl/Service/WSAETIMEDOUT` after 58 seconds
+  between two successes under one second. Compare the time to start a trivial WSL command
+  with the time to the first backend frame under load and at idle.
 
 - **Ctrl+C during a flood of output shows late on a slow link** (2026-12-24,
   `slow-viewer-catches-up`). At 1 MB/s the prompt appears after about 5 s: up to 2 MiB are on their way

@@ -6482,7 +6482,8 @@ fn outgoing_messages_keep_their_place_and_disclosure_when_the_result_arrives() {
 fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
     use super::chrome::view_tests::click;
     use agentctl_protocol::{
-        Activity, ActivityKind, ActivityStatus, Address, Outcome, SubagentResult,
+        Activity, ActivityKind, ActivityStatus, Address, ChatEvent, ChatEventKind, Outcome,
+        SubagentResult,
     };
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
@@ -6508,7 +6509,7 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
                             frame.entries.truncate(2);
                             frame.entries[0].at = Some("2026-01-02T18:00:00Z".into());
                             frame.entries[1].at = Some("2026-01-02T18:04:00Z".into());
-                            let tool = |id: &str, minute| {
+                            let tool = |id: &str, time: &str| {
                                 let mut tool = Activity::new(
                                     id,
                                     frame.address().unwrap().clone(),
@@ -6516,16 +6517,27 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
                                     ActivityStatus::Started,
                                     "Read",
                                 );
-                                tool.at = Some(format!("2026-01-02T18:0{minute}:00Z"));
+                                tool.at = Some(format!("2026-01-02T18:{time}Z"));
                                 tool
                             };
-                            frame.tools = vec![tool("before", 1), tool("after", 3)];
+                            frame.tools = vec![
+                                tool("before", "01:00"),
+                                tool("second", "01:20"),
+                                tool("after", "03:00"),
+                            ];
                             frame.subagent_results = vec![result("one", Outcome::Completed)];
-                            frame.chat_events = vec![agentctl_protocol::ChatEvent {
-                                id: "compact".into(),
-                                at: "2026-01-02T18:01:30Z".into(),
-                                kind: agentctl_protocol::ChatEventKind::Compaction,
-                            }];
+                            frame.chat_events = vec![
+                                ChatEvent {
+                                    id: "declined".into(),
+                                    at: "2026-01-02T18:01:10Z".into(),
+                                    kind: ChatEventKind::CommandDeclined,
+                                },
+                                ChatEvent {
+                                    id: "compact".into(),
+                                    at: "2026-01-02T18:01:30Z".into(),
+                                    kind: ChatEventKind::Compaction,
+                                },
+                            ];
                         },
                         window,
                         cx,
@@ -6540,7 +6552,14 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
             assert!(y("agent-result-one") < y("agent-tools-after"));
             assert!(y("agent-tools-after") < y("agent-copy-answer"));
             assert!(window.debug_bounds("agent-result-open").is_none());
+            assert!(window.debug_bounds("agent-event-declined").is_none());
+            assert!(window.debug_bounds("agent-tools-second").is_none());
         }
+        click(window, "agent-tools-before");
+        draw(window);
+        assert!(window.debug_bounds("agent-inspect-before").is_some());
+        assert!(window.debug_bounds("agent-inspect-second").is_some());
+        click(window, "agent-tools-before");
         for (show, events) in [(false, true), (true, false), (false, false), (true, true)] {
             update(window, &view, |workspace, _, cx| {
                 workspace.tab_prefs.show_subagent_results = show;

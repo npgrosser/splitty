@@ -238,16 +238,19 @@ the lines in all chats, turn off **Settings → Agents → Subagent results**.
 **Settings → Agents → Chat events** controls the other short lines. Both
 settings start on. Which events appear depends on what the agent dates.
 
-- Claude Code reports the outcome of background commands, interruptions,
-  context compaction, one-time tool approvals and explicit refusals. The time
-  of a decision is when it was recorded with the tool result. Permanent
-  approvals can apply to later calls, so the chat leaves them out.
-  A command can have a short description and a failed command can show its
-  exit code. Bursts of successful commands fold like subagent results.
-- Codex can show failed and interrupted turns, declined commands, context
-  compaction and the start and end of review mode.
+- Claude Code reports the outcome of background commands, interruptions
+  and context compaction. A background command can finish several messages
+  after the tool that launched it. Its result can include a short description
+  and, on failure, an exit code. Bursts of successful commands fold like
+  subagent results.
+- Codex can show failed and interrupted turns, context compaction and the
+  start and end of review mode.
 - OpenCode supplies failed and interrupted turns. Antigravity currently
   supplies no dated events for these lines.
+
+Tool approvals, refusals and declined commands add no separate line.
+Expand the tool group to see the available details. Live permission prompts
+still appear in the terminal.
 
 The chat leaves these lines out of message searches and prompt lists.
 Current task lists and process samples have no history to replay.

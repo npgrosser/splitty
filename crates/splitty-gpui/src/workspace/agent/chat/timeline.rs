@@ -66,16 +66,18 @@ impl<'a> Event<'a> {
     }
 }
 
-fn visible(kind: &Kind) -> bool {
-    match kind {
-        Kind::Unknown => false,
+// Only conversation events can split a group of tools or move the reader.
+// Hosts can also send decisions about individual calls in the same list.
+fn visible_events(frame: &Frame) -> impl Iterator<Item = &ChatEvent> {
+    frame.chat_events.iter().filter(|event| match event.kind {
+        Kind::Permission { .. } | Kind::CommandDeclined | Kind::Unknown => false,
         Kind::Turn { outcome, .. } => matches!(outcome, Outcome::Failed | Outcome::Interrupted),
         Kind::Background { outcome, .. } => matches!(
             outcome,
             Outcome::Completed | Outcome::Failed | Outcome::Interrupted
         ),
-        _ => true,
-    }
+        Kind::Compaction | Kind::ReviewStarted | Kind::ReviewEnded => true,
+    })
 }
 
 pub(super) fn slots<'a>(
@@ -124,10 +126,8 @@ pub(super) fn slots<'a>(
         }
     }
     if activity {
-        for event in &frame.chat_events {
-            if visible(&event.kind) {
-                add(&event.at, Record::Activity(event));
-            }
+        for event in visible_events(frame) {
+            add(&event.at, Record::Activity(event));
         }
         for gap in &mut gaps {
             gap.events.sort_by_key(|event| event.at);
@@ -251,19 +251,20 @@ impl<'a> Event<'a> {
                 Kind::Turn {
                     outcome: result, ..
                 } => outcome("Turn", *result),
-                Kind::Permission { granted: true } => plain("Tool", "approved", theme.success),
-                Kind::Permission { granted: false } => plain("Tool", "declined", theme.warning),
-                Kind::CommandDeclined => plain("Command", "declined", theme.warning),
                 Kind::Compaction => plain("Context", "compacted", theme.muted_foreground),
                 Kind::ReviewStarted => plain("Review", "started", theme.info),
                 Kind::ReviewEnded => plain("Review", "ended", theme.info),
-                Kind::Unknown => plain("", "", theme.muted_foreground),
+                _ => plain("", "", theme.muted_foreground),
             },
         }
     }
 }
 
 impl Panel {
+    pub(in crate::workspace::agent) fn chat_events_changed(&self, next: &Frame) -> bool {
+        self.show_chat_events && visible_events(&self.frame).ne(visible_events(next))
+    }
+
     /// Keep a tool group together up to the next recorded outcome. A tool
     /// without its own clock stays in its native order.
     pub(super) fn steps(&self, gap: &Gap, mut viewed: &[&Entry], cx: &mut Context<Self>) -> Div {
@@ -357,15 +358,6 @@ impl Panel {
         if let Some(detail) = &detail {
             tip.push_str(&format!(" · {detail}"));
         }
-        if matches!(
-            event.record,
-            Record::Activity(ChatEvent {
-                kind: Kind::Permission { .. },
-                ..
-            })
-        ) {
-            tip.push_str(" · Recorded with the tool result");
-        }
         if opens {
             tip.push_str(" · Open subagent history");
         }
@@ -423,6 +415,32 @@ mod tests {
         elapsed, slots, timestamp, Address, AuthorKind, ConversationRole, Entry, Frame, Outcome,
         SubagentResult,
     };
+
+    #[test]
+    fn only_review_transitions_surround_a_tool_decision() {
+        use agentctl_protocol::{ChatEvent, ChatEventKind as Kind};
+
+        let frame = Frame {
+            chat_events: [
+                ("start", Kind::ReviewStarted),
+                ("approved", Kind::Permission { granted: true }),
+                ("refused", Kind::Permission { granted: false }),
+                ("declined", Kind::CommandDeclined),
+                ("end", Kind::ReviewEnded),
+            ]
+            .into_iter()
+            .map(|(id, kind)| ChatEvent {
+                id: id.into(),
+                at: "2026-02-01T10:13:59Z".into(),
+                kind,
+            })
+            .collect(),
+            ..Frame::default()
+        };
+        let shown = slots(&frame, &[], false, true);
+        let ids: Vec<_> = shown[0].events.iter().map(|event| event.id()).collect();
+        assert_eq!(ids, ["start", "end"]);
+    }
 
     #[test]
     fn subagent_results_follow_prompts_and_precede_simultaneous_answers() {
