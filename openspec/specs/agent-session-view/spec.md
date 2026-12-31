@@ -308,11 +308,15 @@ The conversation SHALL offer agent-specific completion without executing command
 
 ### Requirement: Read conversation content without side effects
 
-The conversation SHALL allow copying a selected passage and reading structured responses without opening embedded resources.
+The conversation SHALL allow copying a selected passage and reading structured responses without opening embedded resources. The chat SHALL display, copy and search the answers in recognized Codex question replies without transport metadata. Unrecognized text SHALL remain intact. Delivery checks SHALL use the original record.
 
 #### Scenario: Read a formatted response
 - **WHEN** a response contains a table or markup with external resources
 - **THEN** its content remains readable and selectable with no automatic resource requests
+
+#### Scenario: A recorded reply contains several answers
+- **WHEN** a Codex reply identifies several questions and their answers
+- **THEN** each answer stays with its question and the internal identifiers are absent from the readable text
 
 ### Requirement: Revalidate a retained conversation on return
 
@@ -435,11 +439,15 @@ With `agents.enabled` off, the app SHALL ask no host for agents, close open chat
 
 ### Requirement: The active goal is in sight
 
-While the CLI reports a goal of the shown session as active, the view SHALL say so next to the composer and show its text on request. A goal that is met, paused or cleared SHALL NOT appear.
+While the CLI reports a goal of the shown session as active, the view SHALL say so next to the composer and show its text on request. A goal that is met, paused or cleared SHALL NOT appear. Chat SHALL distinguish a reported Codex Persistent mode from a saved goal and explain how to start a task in that mode when composing `/goal`. Neither the command nor the mode alone establishes a goal.
 
 #### Scenario: A goal is met
 - **WHEN** the CLI records that the goal is met
 - **THEN** the goal leaves the view
+
+#### Scenario: Persistent is enabled without an active goal
+- **WHEN** the current Codex conversation reports Persistent mode without an active goal
+- **THEN** chat indicates the mode alone and drops the indication when the report ceases to be current
 
 ### Requirement: Waiting messages can be taken back
 
