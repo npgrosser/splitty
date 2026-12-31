@@ -5843,6 +5843,18 @@ fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
         assert!(window.debug_bounds("agent-call").is_some());
         assert!(window.debug_bounds(button).is_none());
         assert!(keys(&mut receiver).is_empty());
+        // Codex shows the cursor on the selected option only for free text.
+        click(window, "agent-terminal");
+        let other = "\x1b[2J\x1b[H• Queued follow-up inputs\r\n\r\n  Which option?\r\n\r\n    1. Yes\r\n  › 2. \x1b7Other\r\n\r\n  enter submit   ^] skip   shift+→ main prompt\x1b8";
+        feed(window, other);
+        pass(window, 200);
+        assert!(window.debug_bounds("agent-call").is_some());
+        window.simulate_keystrokes("x");
+        assert_eq!(keys(&mut receiver), [b"x"]);
+        feed(window, &other.replace("\x1b7Other", "x\x1b7"));
+        pass(window, 200);
+        window.simulate_keystrokes("enter");
+        assert_eq!(keys(&mut receiver), [b"\r"]);
         cli.dialog = None;
         cli.paint(window, &terminal);
         pass(window, 200);

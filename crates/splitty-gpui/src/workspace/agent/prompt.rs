@@ -508,8 +508,23 @@ fn join<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a String>) -> Strin
     draft.trim_end().to_owned()
 }
 
+/// Codex shows both the marker and the cursor on a free-text choice. Its
+/// submit and skip hints stay in the footer even when the answer wraps or
+/// the question scrolls out of sight. A narrow pane can split the hints.
+fn answer_footer(below: &[String]) -> bool {
+    let footer = below
+        .rsplit(String::is_empty)
+        .find(|block| !block.is_empty());
+    footer.is_some_and(|rows| {
+        rows.iter()
+            .flat_map(|row| row.split_whitespace())
+            .take(4)
+            .eq(["enter", "submit", "^]", "skip"])
+    })
+}
+
 /// A marker with an indented continuation, possibly to the right of a list
-/// that ends in `│`. Codex hides the cursor everywhere else.
+/// that ends in `│`.
 fn indented(screen: &Screen, marker: char) -> Option<Prompt> {
     let (col, row) = (usize::from(screen.cursor.0), usize::from(screen.cursor.1));
     if !screen.cursor_visible || row >= screen.rows.len() {
@@ -551,6 +566,9 @@ fn indented(screen: &Screen, marker: char) -> Option<Prompt> {
     // Empty lines belong to the text while the cursor is still below.
     let below = (row + 1..rows.len()).take_while(|y| !blank(*y, at) && continues(*y, at));
     let last = below.last().unwrap_or(row);
+    if answer_footer(&rows[last + 1..]) {
+        return None;
+    }
     // Codex has a line of its own below, or arrows at the right edge once the
     // text takes all of the screen. A shell's prompt has neither.
     let arrow = |y: usize, sign| rows[y].strip_suffix(sign).filter(|r| r.ends_with("  "));
@@ -1193,6 +1211,34 @@ mod tests {
             false,
         );
         assert_eq!(draft("codex", &codex), None);
+    }
+
+    #[test]
+    fn a_codex_answer_is_not_the_main_editor() {
+        let rows = [
+            "  Choose a colour?",
+            "    1. Red",
+            "  › 2. A shade of",
+            "       blue",
+            "",
+            "  enter submit",
+            "  ^] skip   option 2/2",
+            "  shift+→ main prompt",
+            "  shift+← next question",
+            "",
+        ];
+        assert_eq!(draft("codex", &screen(&rows, (11, 3), true)), None);
+        // With little height the hints follow the answer without a gap.
+        let compact = [
+            "  › 2. A shade of",
+            "       blue",
+            "  enter submit   ^] skip   option 2/2   shift+→ main prompt",
+        ];
+        assert_eq!(draft("codex", &screen(&compact, (8, 0), true)), None);
+
+        // A numbered draft and a quoted footer are still ordinary input.
+        let rows = ["› 2. Other", "", "  enter submit   ^] skip", "", "  ready"];
+        assert!(find("codex", &screen(&rows, (10, 0), true)).is_some());
     }
 
     #[test]
