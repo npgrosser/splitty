@@ -181,6 +181,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open the dialog where the shown Screen is saved.
+    pub(super) fn save_shown_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.template_dialog.is_none() {
+            self.toggle_templates(window, cx);
+        }
+        if self.template_dialog.is_some() {
+            self.template_extract(window, cx);
+        }
+    }
+
     pub(super) fn dismiss_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.template_dialog.take().is_some() {
             self.focus_current(window, cx);
@@ -1535,7 +1545,7 @@ mod tests {
     #[test]
     fn a_local_screen_is_extracted_on_its_session_connection() {
         use crate::workspace::chrome::view_tests::with_view;
-        use crate::workspace::{Command, Destination};
+        use crate::workspace::{Command, Destination, KeyCommand};
         use splitty_client_core::workspace::WindowWorkspace;
         use tokio::sync::mpsc;
 
@@ -1549,7 +1559,7 @@ mod tests {
                     workspace.commands = sender.into();
                     workspace.destination = Destination::Screens;
                     workspace.reconcile(model, window, cx);
-                    workspace.toggle_templates(window, cx);
+                    workspace.run_command(KeyCommand::SaveTemplate, window, cx);
                 });
             });
             // Opening the dialog asks the library for its list; take it as
@@ -1559,10 +1569,9 @@ mod tests {
                 listed |= matches!(command.kind(), Command::TemplateApi { .. });
             }
             assert!(listed);
-            window.update(|window, cx| {
+            window.update(|_, cx| {
                 view.update(cx, |workspace, cx| {
                     workspace.template_dialog.as_mut().unwrap().pending = None;
-                    workspace.template_extract(window, cx);
                     workspace.template_extract_submit(cx);
                 });
             });

@@ -150,6 +150,7 @@ receives those keys.
 | Scroll to Bottom | `terminal.scroll-bottom` | `Shift+End` | `⇧End` |
 | Copy Working Directory | `terminal.copy-directory` | none | none |
 | Open Selection in Viewer | `terminal.open-viewer` | none | none |
+| Review Changes | `terminal.review-changes` | none | none |
 
 ### Voice
 
@@ -166,6 +167,7 @@ receives those keys.
 | Agents Overview | `view.agents` | `Alt+A` | `⌥⌘A` |
 | Hosts and Ports | `view.hosts` | `Alt+H` | `⇧⌘H` |
 | Templates… | `view.templates` | `Alt+P` | `⌘P` |
+| Save Screen as Template… | `template.save` | none | none |
 | Settings | `view.settings` | `Ctrl+,` | `⌘,` |
 | Command Palette | `view.palette` | `Alt+Shift+P` | `⇧⌘P` |
 | Keyboard Shortcuts | `view.keyboard` | `Alt+Shift+K` | `⇧⌘K` |
@@ -179,6 +181,9 @@ receives those keys.
 | Zoom Out | `zoom.out` | `Ctrl+-` | `⌘-` |
 | Reset Zoom | `zoom.reset` | `Ctrl+0` | `⌘0` |
 | Toggle Full Screen | `window.fullscreen` | `F11` | `⌃⌘F` |
+| Maximize Window | `window.maximize` | none | none |
+| Minimize Window | `window.minimize` | none | none |
+| Restore Window | `window.restore` | none | none |
 | New Window | `window.new` | `Ctrl+Shift+N` | `⌘N` |
 | Close Window | `window.close` | none | none |
 | Quit | `window.quit` | none | `⌘Q` |

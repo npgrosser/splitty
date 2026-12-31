@@ -472,6 +472,9 @@ fn works_off_screens(command: KeyCommand) -> bool {
             | KeyCommand::ConnectHost
             | KeyCommand::FocusDrawer
             | KeyCommand::ToggleFullScreen
+            | KeyCommand::MaximizeWindow
+            | KeyCommand::MinimizeWindow
+            | KeyCommand::RestoreWindow
             | KeyCommand::Quit
     )
 }
@@ -5268,6 +5271,7 @@ impl Workspace {
             }
             KeyCommand::CopyWorkingDirectory => self.copy_working_directory(cx),
             KeyCommand::OpenSelectionInViewer => self.open_selection_in_viewer(cx),
+            KeyCommand::ReviewChanges => self.review_focused_changes(cx),
             KeyCommand::Dictate => self.toggle_dictation(window, cx),
             KeyCommand::ToggleDrawer => self.toggle_drawer_overlay(cx),
             KeyCommand::FocusDrawer => self.focus_drawer(window, cx),
@@ -5275,6 +5279,10 @@ impl Workspace {
             KeyCommand::Templates => {
                 self.wheel_navigation.reset();
                 self.toggle_templates(window, cx)
+            }
+            KeyCommand::SaveTemplate => {
+                self.wheel_navigation.reset();
+                self.save_shown_screen(window, cx)
             }
             KeyCommand::Settings => self.show_settings(window, cx),
             KeyCommand::CommandPalette => self.toggle_palette(window, cx),
@@ -5284,6 +5292,9 @@ impl Workspace {
             KeyCommand::ZoomOut => self.submit_zoom(ZoomAction::Out, window, cx),
             KeyCommand::ZoomReset => self.submit_zoom(ZoomAction::Reset, window, cx),
             KeyCommand::ToggleFullScreen => self.toggle_fullscreen(window),
+            KeyCommand::MaximizeWindow => self.maximize_window(true, window, cx),
+            KeyCommand::MinimizeWindow => window.minimize_window(),
+            KeyCommand::RestoreWindow => self.maximize_window(false, window, cx),
             KeyCommand::NewWindow => self.new_window(cx),
             KeyCommand::CloseWindow => self.request_window_close(window, cx),
             KeyCommand::Quit => self.quit(window, cx),

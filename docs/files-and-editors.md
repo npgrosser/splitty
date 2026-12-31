@@ -163,7 +163,8 @@ Open a unified diff or a Git patch like any other file with `splitty open fix.di
 `splitty open fix.patch`. Use `splitty review fix.patch` to wait for a verdict.
 The paths in the patch are labels. Splitty never applies the patch or reads the files it names.
 
-In a Git working tree choose **Review Changes** in the terminal menu, or run one of these commands.
+In a Git working tree choose **Review Changes** in the terminal menu or the command palette, or run
+one of these commands.
 
 | Command | Comparison |
 | --- | --- |

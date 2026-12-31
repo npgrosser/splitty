@@ -4,6 +4,9 @@
 use super::*;
 use crate::terminal::{LocalAction, ScrollStep};
 
+/// A window that leaves the full screen has its old size so soon after it.
+const SHRINKS: Duration = Duration::from_millis(400);
+
 impl Workspace {
     /// The terminal of the focused pane of the shown Screen.
     pub(crate) fn focused_terminal(&self) -> Option<Entity<Terminal>> {
@@ -410,6 +413,38 @@ impl Workspace {
         );
     }
 
+    /// Show what Git knows as changed in the focused pane's folder.
+    pub(super) fn review_focused_changes(&mut self, cx: &mut Context<Self>) {
+        let target = self.focused_pane_action();
+        if let Some((target, screen)) = target.zip(self.current_screen_key()) {
+            self.review_changes(target.source_token(), &screen, &target.pane_id, cx);
+        }
+    }
+
+    /// The same for a pane of the shown Screen. False without a folder.
+    pub(super) fn review_changes(
+        &mut self,
+        source: SourceToken,
+        screen: &ScreenKey,
+        pane: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let model = self.selected_model();
+        let Some(directory) = model.and_then(|model| transfer::pane_cwd(model, pane)) else {
+            self.status = "The working directory is not known".into();
+            cx.notify();
+            return false;
+        };
+        let review = Command::OpenDiff {
+            screen: screen.screen_id().to_owned(),
+            pane: pane.to_owned(),
+            directory,
+        };
+        self.presence.wrote();
+        self.send_captured(source, review, cx);
+        true
+    }
+
     /// Open the Connect panel, centered under the top of the window.
     pub(super) fn connect_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
@@ -433,6 +468,29 @@ impl Workspace {
     /// Enter or leave the window's full screen state.
     pub(super) fn toggle_fullscreen(&mut self, window: &mut Window) {
         window.toggle_fullscreen();
+    }
+
+    /// Maximize the window or give it its normal size, whichever it has now.
+    pub(super) fn maximize_window(
+        &mut self,
+        maximized: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settle = move |window: &mut Window| {
+            if window.is_maximized() != maximized {
+                window.zoom_window();
+            }
+        };
+        if !window.is_fullscreen() {
+            return settle(window);
+        }
+        window.toggle_fullscreen();
+        let resized = window.spawn(cx, async move |cx| {
+            cx.background_executor().timer(SHRINKS).await;
+            let _ = cx.update(|window, _| settle(window));
+        });
+        resized.detach();
     }
 
     /// Close the application for all its windows, after the assessment.

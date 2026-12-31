@@ -63,7 +63,8 @@ fields and terminals. That needs a key for OpenAI. See [Voice](voice.md).
 ## Templates
 
 **Templates** (Mod+P) opens the library of saved layouts. Saving the current
-screen shows its extracted layout and lets you choose which commands to keep.
+screen, there or with the command **Save Screen as Template…**, shows its
+extracted layout and lets you choose which commands to keep.
 Loading a template creates a new screen or replaces the current one.
 Replacing ends that screen's terminals, also with **Layout only**; use **Run
 displayed commands** only after reading the exact command list.

@@ -286,6 +286,23 @@ fn move_screen_down_places_it_after_its_neighbor() {
 }
 
 #[test]
+fn a_window_in_full_screen_can_be_restored() {
+    with_view(|window, view| {
+        let model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");
+        let _receiver = setup(window, &view, model);
+        let mut fills = |command| {
+            update(window, &view, |workspace, window, cx| {
+                workspace.run_command(command, window, cx);
+                window.is_fullscreen()
+            })
+        };
+        assert!(fills(super::KeyCommand::ToggleFullScreen));
+        assert!(!fills(super::KeyCommand::RestoreWindow));
+        assert!(!fills(super::KeyCommand::RestoreWindow));
+    });
+}
+
+#[test]
 fn a_tab_moves_one_place_and_stops_at_the_ends() {
     with_view(|window, view| {
         let model = model(

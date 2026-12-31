@@ -319,6 +319,13 @@ const TABLE: &[Row] = &[
         &[],
         None,
     ),
+    (
+        "terminal.review-changes",
+        "Review Changes",
+        "Terminal",
+        &[],
+        None,
+    ),
     ("voice.dictate", "Dictate", "Voice", &["mod+shift+s"], None),
     (
         "drawer.toggle",
@@ -343,6 +350,13 @@ const TABLE: &[Row] = &[
         Some(&["cmd+shift+h"]),
     ),
     ("view.templates", "Templates…", "View", &["mod+p"], None),
+    (
+        "template.save",
+        "Save Screen as Template…",
+        "View",
+        &[],
+        None,
+    ),
     (
         "view.settings",
         "Settings",
@@ -393,6 +407,9 @@ const TABLE: &[Row] = &[
         &["f11"],
         Some(&["ctrl+cmd+f"]),
     ),
+    ("window.maximize", "Maximize Window", "Window", &[], None),
+    ("window.minimize", "Minimize Window", "Window", &[], None),
+    ("window.restore", "Restore Window", "Window", &[], None),
     (
         "window.new",
         "New Window",

@@ -972,7 +972,12 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.inner.hwnd).as_bool() {
-                ShowWindowAsync(self.inner.hwnd, SW_MAXIMIZE).ok().log_err();
+                // It is a toggle, as on the other platforms.
+                let size = match self.state.is_maximized() {
+                    true => SW_RESTORE,
+                    false => SW_MAXIMIZE,
+                };
+                ShowWindowAsync(self.inner.hwnd, size).ok().log_err();
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
                 self.state.initial_placement.set(Some(status));

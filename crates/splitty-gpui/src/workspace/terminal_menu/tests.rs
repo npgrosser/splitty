@@ -6,6 +6,7 @@ use crate::workspace::{
 use gpui_kit::{
     ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext,
 };
+use splitty_client_core::keymap::Command as KeyCommand;
 use splitty_client_core::workspace::{Axis, CloseTarget, WindowWorkspace};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -476,7 +477,6 @@ fn body_menu_supports_scratchpad_cwd_and_move_to_screen() {
             Command::TransferPane { source, .. } if source.pane_id == "p1"
         )));
 
-        // Hovering between "Open Folder in" and "Move to Screen" keeps only one submenu open.
         window.update(|window, cx| {
             view.update(cx, |workspace, cx| {
                 let source = workspace.model.as_ref().unwrap().lifecycle_token();
@@ -506,6 +506,20 @@ fn body_menu_supports_scratchpad_cwd_and_move_to_screen() {
             });
             window.draw(cx).clear(cx);
         });
+        // The command takes the folder of the focused pane, as the menu does.
+        window.update(|window, cx| {
+            view.update(cx, |workspace, cx| {
+                workspace.run_command(KeyCommand::ReviewChanges, window, cx);
+            });
+        });
+        let sent: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(
+            command.kind(),
+            Command::OpenDiff { pane, directory, .. }
+                if pane == "p1" && directory == "/home/demo/project"
+        )));
+
+        // Hovering between "Open Folder in" and "Move to Screen" keeps only one submenu open.
         right_click(window, &clicked, Modifiers::default());
         let open_editor_center = window
             .debug_bounds("terminal-context-open-folder")

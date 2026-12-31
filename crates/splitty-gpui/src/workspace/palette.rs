@@ -25,11 +25,15 @@ fn listed(command: KeyCommand) -> bool {
     command != KeyCommand::CommandPalette
 }
 
-/// Opens another window of the application or moves something to one.
+/// Opens another window of the application, moves something to one or changes
+/// the size of this one.
 fn needs_windows(command: KeyCommand) -> bool {
     matches!(
         command,
         KeyCommand::NewWindow
+            | KeyCommand::MaximizeWindow
+            | KeyCommand::MinimizeWindow
+            | KeyCommand::RestoreWindow
             | KeyCommand::MoveScreenToNewWindow
             | KeyCommand::MoveScreenToNextWindow
             | KeyCommand::MoveScreenGroupToNewWindow

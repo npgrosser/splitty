@@ -90,6 +90,8 @@ pub enum Command {
     ScrollBottom,
     CopyWorkingDirectory,
     OpenSelectionInViewer,
+    /// What Git knows as changed in the folder of the focused pane.
+    ReviewChanges,
     /// Write what is spoken where the keyboard is.
     Dictate,
     ToggleDrawer,
@@ -97,6 +99,8 @@ pub enum Command {
     Agents,
     Hosts,
     Templates,
+    /// Keep the layout of the shown Screen in the library.
+    SaveTemplate,
     Settings,
     CommandPalette,
     KeyboardShortcuts,
@@ -105,6 +109,10 @@ pub enum Command {
     ZoomOut,
     ZoomReset,
     ToggleFullScreen,
+    MaximizeWindow,
+    MinimizeWindow,
+    /// Give the window its normal size, also from the full screen.
+    RestoreWindow,
     /// Another window of the application, with a new local Screen.
     NewWindow,
     /// Close the window; its Screens go to another window while there is one.
@@ -165,6 +173,7 @@ impl Command {
             ScrollBottom,
             CopyWorkingDirectory,
             OpenSelectionInViewer,
+            ReviewChanges,
         ]);
         // The app for Android has no speech.
         if !cfg!(target_os = "android") {
@@ -176,6 +185,7 @@ impl Command {
             Agents,
             Hosts,
             Templates,
+            SaveTemplate,
             Settings,
             CommandPalette,
             KeyboardShortcuts,
@@ -184,6 +194,9 @@ impl Command {
             ZoomOut,
             ZoomReset,
             ToggleFullScreen,
+            MaximizeWindow,
+            MinimizeWindow,
+            RestoreWindow,
             NewWindow,
             CloseWindow,
             Quit,
@@ -246,12 +259,14 @@ impl Command {
             ScrollBottom => "terminal.scroll-bottom",
             CopyWorkingDirectory => "terminal.copy-directory",
             OpenSelectionInViewer => "terminal.open-viewer",
+            ReviewChanges => "terminal.review-changes",
             Dictate => "voice.dictate",
             ToggleDrawer => "drawer.toggle",
             FocusDrawer => "drawer.focus",
             Agents => "view.agents",
             Hosts => "view.hosts",
             Templates => "view.templates",
+            SaveTemplate => "template.save",
             Settings => "view.settings",
             CommandPalette => "view.palette",
             KeyboardShortcuts => "view.keyboard",
@@ -260,6 +275,9 @@ impl Command {
             ZoomOut => "zoom.out",
             ZoomReset => "zoom.reset",
             ToggleFullScreen => "window.fullscreen",
+            MaximizeWindow => "window.maximize",
+            MinimizeWindow => "window.minimize",
+            RestoreWindow => "window.restore",
             NewWindow => "window.new",
             CloseWindow => "window.close",
             Quit => "window.quit",
@@ -327,12 +345,14 @@ impl Command {
             ScrollBottom => "Scroll to Bottom",
             CopyWorkingDirectory => "Copy Working Directory",
             OpenSelectionInViewer => "Open Selection in Viewer",
+            ReviewChanges => "Review Changes",
             Dictate => "Dictate",
             ToggleDrawer => "Toggle Drawer",
             FocusDrawer => "Focus Drawer",
             Agents => "Agents Overview",
             Hosts => "Hosts and Ports",
             Templates => "Templates…",
+            SaveTemplate => "Save Screen as Template…",
             Settings => "Settings",
             CommandPalette => "Command Palette",
             KeyboardShortcuts => "Keyboard Shortcuts",
@@ -341,6 +361,9 @@ impl Command {
             ZoomOut => "Zoom Out",
             ZoomReset => "Reset Zoom",
             ToggleFullScreen => "Toggle Full Screen",
+            MaximizeWindow => "Maximize Window",
+            MinimizeWindow => "Minimize Window",
+            RestoreWindow => "Restore Window",
             NewWindow => "New Window",
             CloseWindow => "Close Window",
             Quit => "Quit",
@@ -378,13 +401,13 @@ impl Command {
             | ScrollTop
             | ScrollBottom
             | CopyWorkingDirectory
-            | OpenSelectionInViewer => Category::Terminal,
+            | OpenSelectionInViewer
+            | ReviewChanges => Category::Terminal,
             Dictate => Category::Voice,
-            ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | Settings | CommandPalette
-            | KeyboardShortcuts | ConnectHost => Category::View,
-            ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | NewWindow | CloseWindow | Quit => {
-                Category::Window
-            }
+            ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | SaveTemplate | Settings
+            | CommandPalette | KeyboardShortcuts | ConnectHost => Category::View,
+            ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | MaximizeWindow | MinimizeWindow
+            | RestoreWindow | NewWindow | CloseWindow | Quit => Category::Window,
         }
     }
 }
@@ -426,7 +449,12 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | RestoreMinimized
         | CopyWorkingDirectory
         | OpenSelectionInViewer
-        | ConnectHost => Vec::new(),
+        | ReviewChanges
+        | SaveTemplate
+        | ConnectHost
+        | MaximizeWindow
+        | MinimizeWindow
+        | RestoreWindow => Vec::new(),
         NewTab => with("t"),
         NewTabWithProfile => with("shift+t"),
         CloseTab => with("w"),

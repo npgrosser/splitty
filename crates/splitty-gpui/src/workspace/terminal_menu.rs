@@ -433,7 +433,7 @@ impl Workspace {
                 action: TerminalMenuAction::ReviewChanges,
                 label: "Review Changes",
                 detail: None,
-                shortcut: None,
+                shortcut: key(KeyCommand::ReviewChanges),
                 enabled: live,
                 danger: false,
                 separator_before: true,
@@ -883,24 +883,8 @@ impl Workspace {
             }
             TerminalMenuAction::ReviewChanges => {
                 self.focus_current(window, cx);
-                let pane = target.route.pane_id();
-                let Some(source) = target.authority else {
-                    return;
-                };
-                if let Some(directory) = self
-                    .selected_model()
-                    .and_then(|m| transfer::pane_cwd(m, pane))
-                {
-                    self.presence.wrote();
-                    self.send_captured(
-                        source,
-                        Command::OpenDiff {
-                            screen: target.screen.screen_id().into(),
-                            pane: pane.into(),
-                            directory,
-                        },
-                        cx,
-                    );
+                if let Some(source) = target.authority {
+                    self.review_changes(source, &target.screen, target.route.pane_id(), cx);
                 }
             }
             TerminalMenuAction::OpenSelection => {
