@@ -547,6 +547,7 @@ impl Workspace {
             let route = route.clone();
             let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
             panel.compact = narrow;
+            panel.show_subagent_results = self.tab_prefs.show_subagent_results;
             panel.unpack(moved, window, cx);
             panel
         });
@@ -582,7 +583,7 @@ impl Workspace {
             }
         });
         self.rest_agents(cx);
-        self.follow_limits(cx);
+        self.sync_chat_settings(cx);
         self.sync_agents(cx);
         cx.notify();
     }
@@ -707,6 +708,7 @@ pub(super) struct Panel {
     goal_open: bool,
     todos_open: bool,
     limits: chat::limits::Watch,
+    show_subagent_results: bool,
     /// The background shell whose output is on display.
     shell: Option<chat::activity::OpenShell>,
     /// Running while the end of the agent has to prove itself.
@@ -895,6 +897,7 @@ impl Panel {
             goal_open: false,
             todos_open: false,
             limits: Default::default(),
+            show_subagent_results: true,
             shell: None,
             ending: None,
             settings: Default::default(),
@@ -1138,6 +1141,8 @@ impl Panel {
             && (text_changed
                 || self.frame.entries != next.entries
                 || steps_changed
+                || (self.show_subagent_results
+                    && self.frame.subagent_results != next.subagent_results)
                 || self.frame.thumbnails.len() != next.thumbnails.len())
         {
             self.scroll.scroll_to_bottom();

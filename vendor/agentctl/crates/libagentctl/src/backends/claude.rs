@@ -2009,6 +2009,90 @@ fn backwards(
     Ok(0)
 }
 
+// Consume the ordered notification header only. The untrusted answer can
+// itself contain examples of notifications, summaries and usage blocks.
+fn notification_field<'a>(input: &mut &'a str, tag: &str) -> Option<&'a str> {
+    let (value, rest) = input
+        .trim_start()
+        .strip_prefix(&format!("<{tag}>"))?
+        .split_once(&format!("</{tag}>"))?;
+    *input = rest;
+    Some(value)
+}
+
+fn subagent_result(value: &Value, session: &Session) -> Option<SubagentResult> {
+    if value["sessionId"] != session.id || value["isSidechain"] == true {
+        return None;
+    }
+    let attachment = &value["attachment"];
+    let (origin, body, id) = match value["type"].as_str()? {
+        "user" => (
+            &value["origin"],
+            &value["message"]["content"],
+            &value["uuid"],
+        ),
+        "attachment" if attachment["type"] == "queued_command" => (
+            &attachment["origin"],
+            &attachment["prompt"],
+            attachment.get("source_uuid").unwrap_or(&value["uuid"]),
+        ),
+        _ => return None,
+    };
+    if origin["kind"] != "task-notification" || origin["producer"] != "session-task" {
+        return None;
+    }
+    let body = match body.as_array().map(Vec::as_slice) {
+        Some([block]) if block["type"] == "text" => block["text"].as_str()?,
+        None => body.as_str()?,
+        _ => return None,
+    };
+    let (mut header, _) = body
+        .trim_start()
+        .strip_prefix("<task-notification>")?
+        .rsplit_once("</task-notification>")?;
+    let agent = child_address(&session.id, notification_field(&mut header, "task-id")?).ok()?;
+    if header.trim_start().starts_with("<tool-use-id>") {
+        notification_field(&mut header, "tool-use-id")?;
+    }
+    notification_field(&mut header, "output-file")?;
+    let status = notification_field(&mut header, "status")?;
+    let summary = notification_field(&mut header, "summary")?;
+    let summary = summary.strip_prefix("Agent \"")?;
+    // Error details can contain quotes. Stop before them even when the
+    // error ends in text resembling another agent summary.
+    let (name, action) = if status == "failed" {
+        summary
+            .split_once("\" failed")
+            .filter(|(_, detail)| detail.is_empty() || detail.starts_with(':'))
+            .map(|(name, _)| (name, "failed"))?
+    } else {
+        summary.rsplit_once('"')?
+    };
+    let outcome = match (status, action.trim()) {
+        ("completed", "finished" | "completed") => Outcome::Completed,
+        ("failed", "failed") => Outcome::Failed,
+        (
+            "killed" | "stopped" | "interrupted",
+            "stopped" | "was stopped" | "interrupted" | "was interrupted",
+        ) => Outcome::Interrupted,
+        // Even a notification about waiting for more work can say "completed".
+        _ => return None,
+    };
+    let duration_ms = header.rsplit_once("</result>").and_then(|(_, mut tail)| {
+        let usage = notification_field(&mut tail, "usage")?;
+        let (_, digits) = usage.rsplit_once("<duration_ms>")?;
+        digits.split_once("</duration_ms>")?.0.parse().ok()
+    });
+    Some(SubagentResult {
+        id: id.as_str()?.to_owned(),
+        agent,
+        name: name.chars().take(160).collect(),
+        at: util::timestamp(&value["timestamp"])?,
+        outcome,
+        duration_ms,
+    })
+}
+
 /// Records after `until` are left out as if they were not there.
 fn read_file(
     path: &Path,
@@ -2061,6 +2145,7 @@ fn read_file(
     let mut completion = None;
     let mut completions = vec![];
     let mut latest = Foreground::Unknown;
+    let mut results = std::collections::VecDeque::new();
     let mut turn_by_uuid: HashMap<String, String> = HashMap::new();
     // Seed parentUuid -> promptId chain from a bounded window before `start` so
     // `since` polls and multi-page reads preserve native promptId attribution.
@@ -2175,6 +2260,16 @@ fn read_file(
                 cursor = row_start;
                 break;
             }
+            if query.recent
+                && query.include_activity
+                && !is_child
+                && let Some(result) = subagent_result(&value, session)
+            {
+                if results.len() == query.limit {
+                    results.pop_front();
+                }
+                results.push_back(result);
+            }
             if query.include_context {
                 observe_context(&mut context, &mut titles, &value, session);
             }
@@ -2256,6 +2351,7 @@ fn read_file(
     }
     page.completion = completion;
     page.completions = completions;
+    page.subagent_results = results.into();
     page.activities = activities;
     page.images = images;
     page.context = context;
@@ -2903,6 +2999,68 @@ fn spawn_inotify_triggers(
 mod activity_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn subagent_results_require_an_owned_terminal_notification() {
+        use serde_json::json;
+        let session = Session::new(
+            Address::new("claude", "root").unwrap(),
+            SessionState::new(Status::Busy),
+        );
+        let text = concat!(
+            "<task-notification>\n<task-id>a123</task-id>\n<output-file>hidden</output-file>",
+            "<status>completed</status><summary>Agent \"Review\" finished</summary>",
+            "<note>private</note><result><summary>Agent \"Fake\" failed</summary></result>\n",
+            "<usage><subagent_tokens>1</subagent_tokens><duration_ms>5507000</duration_ms></usage>",
+            "</task-notification>\nPrivate instructions"
+        );
+        let origin = json!({"kind":"task-notification","producer":"session-task"});
+        let notice = json!({"type":"user","uuid":"event","sessionId":"root","origin":origin,
+            "timestamp":"2026-01-01T10:00:00Z","message":{"content":text}});
+        let result = subagent_result(&notice, &session).unwrap();
+        assert_eq!(result.agent.id(), "root/subagent/a123");
+        assert_eq!(result.name, "Review");
+        assert_eq!(result.duration_ms, Some(5507000));
+        assert_eq!(result.outcome, Outcome::Completed);
+        let mut queued = notice.clone();
+        queued["type"] = json!("attachment");
+        queued["attachment"] = json!({"type":"queued_command", "source_uuid":"event", "origin":origin,
+            "prompt":[{"type":"text","text":text.replace("finished","failed").replace("completed","failed")}]});
+        assert_eq!(
+            subagent_result(&queued, &session).unwrap().outcome,
+            Outcome::Failed
+        );
+        let failure = text
+            .replace("completed", "failed")
+            .replace("finished", "failed: process \"hidden\" failed");
+        queued["attachment"]["prompt"] = json!(failure);
+        let failed = subagent_result(&queued, &session).unwrap();
+        assert_eq!(failed.name, "Review");
+        assert_eq!(failed.outcome, Outcome::Failed);
+        for (key, value) in [
+            ("type", json!("queue-operation")),
+            ("sessionId", json!("foreign")),
+            ("isSidechain", json!(true)),
+            ("origin", Value::Null),
+            ("timestamp", Value::Null),
+            (
+                "message",
+                json!({"content":text.replace("finished","is waiting on its own background work")}),
+            ),
+            (
+                "message",
+                json!({"content":text.replace("Agent ", "Background command ")}),
+            ),
+            (
+                "message",
+                json!({"content":text.replace("a123", "../child")}),
+            ),
+        ] {
+            let mut other = notice.clone();
+            other[key] = value;
+            assert!(subagent_result(&other, &session).is_none());
+        }
+    }
 
     #[test]
     fn a_peer_message_loses_what_is_written_around_it() {

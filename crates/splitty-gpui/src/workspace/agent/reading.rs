@@ -243,6 +243,23 @@ pub(super) fn keep(shown: &Frame, next: &mut Arc<Frame>) {
         return;
     }
     let next = Arc::make_mut(next);
+    // Keep outcomes between the messages that remain on screen. Inside
+    // the new page the current snapshot alone decides what to show.
+    if from < gone && !shown.subagent_results.is_empty() {
+        let start = timestamp(shown.entries[from].at.as_deref());
+        let end = timestamp(next.entries[0].at.as_deref());
+        if let (Some(start), Some(end)) = (start, end) {
+            let results = &mut next.subagent_results;
+            let current: HashSet<_> = results.iter().map(|r| r.id.clone()).collect();
+            let earlier = shown.subagent_results.iter().filter(|r| {
+                !current.contains(&r.id)
+                    && timestamp(Some(&r.at)).is_some_and(|at| (start..end).contains(&at))
+            });
+            results.extend(earlier.cloned());
+            results.sort_by_cached_key(|r| timestamp(Some(&r.at)));
+            results.drain(..results.len().saturating_sub(KEPT));
+        }
+    }
     next.entries
         .splice(0..0, shown.entries[from..gone].iter().cloned());
     for step in &steps {
@@ -370,7 +387,30 @@ mod tests {
             keep(shown, &mut next);
             next
         };
-        let shown = frame(0..4, 0..4);
+        let mut shown = frame(0..4, 0..4);
+        let initial = Arc::make_mut(&mut shown);
+        initial.entries[0].at = Some("2026-01-02T18:00:00Z".into());
+        initial
+            .subagent_results
+            .push(agentctl_protocol::SubagentResult {
+                id: "one".into(),
+                name: "Review".into(),
+                at: "2026-01-02T18:01:00Z".into(),
+                agent: Address::new("claude", "one/subagent/a1").unwrap(),
+                outcome: agentctl_protocol::Outcome::Completed,
+                duration_ms: None,
+            });
+        let mut moving = frame(2..6, 3..6);
+        Arc::make_mut(&mut moving).entries[0].at = Some("2026-01-02T18:02:00Z".into());
+        let kept = after(&shown, moving.clone());
+        assert_eq!(kept.subagent_results, shown.subagent_results);
+        Arc::make_mut(&mut moving)
+            .subagent_results
+            .clone_from(&shown.subagent_results);
+        assert_eq!(after(&kept, moving).subagent_results.len(), 1);
+        assert!(after(&shown, frame(8..12, 8..12))
+            .subagent_results
+            .is_empty());
         let next = after(&shown, frame(2..6, 3..6));
         assert_eq!(names(&next), names(&frame(0..6, 0..6)));
         // Again, and with a page of tools alone.

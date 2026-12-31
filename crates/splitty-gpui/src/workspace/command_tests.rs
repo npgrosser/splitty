@@ -6321,6 +6321,100 @@ fn outgoing_messages_keep_their_place_and_disclosure_when_the_result_arrives() {
 }
 
 #[test]
+fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
+    use super::chrome::view_tests::click;
+    use agentctl_protocol::{
+        Activity, ActivityKind, ActivityStatus, Address, Outcome, SubagentResult,
+    };
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let draw = |window: &mut VisualTestContext| {
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let result = |id: &str, outcome| SubagentResult {
+            id: id.into(),
+            name: "Review".into(),
+            agent: Address::new("claude", "test/subagent/a1").unwrap(),
+            at: "2026-01-02T18:02:00Z".into(),
+            outcome,
+            duration_ms: Some(5507000),
+        };
+        for _ in 0..2 {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.frame_fixture(
+                        |frame| {
+                            frame.entries.truncate(2);
+                            frame.entries[0].at = Some("2026-01-02T18:00:00Z".into());
+                            frame.entries[1].at = Some("2026-01-02T18:04:00Z".into());
+                            let tool = |id: &str, minute| {
+                                let mut tool = Activity::new(
+                                    id,
+                                    frame.address().unwrap().clone(),
+                                    ActivityKind::ToolCall,
+                                    ActivityStatus::Started,
+                                    "Read",
+                                );
+                                tool.at = Some(format!("2026-01-02T18:0{minute}:00Z"));
+                                tool
+                            };
+                            frame.tools = vec![tool("before", 1), tool("after", 3)];
+                            frame.subagent_results = vec![result("one", Outcome::Completed)];
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            });
+            draw(window);
+            let mut y = |selector| window.debug_bounds(selector).expect(selector).center().y;
+            assert!(y("agent-copy-first") < y("agent-tools-before"));
+            assert!(y("agent-tools-before") < y("agent-result-one"));
+            assert!(y("agent-result-one") < y("agent-tools-after"));
+            assert!(y("agent-tools-after") < y("agent-copy-answer"));
+            assert!(window.debug_bounds("agent-result-open").is_none());
+        }
+        for show in [false, true] {
+            update(window, &view, |workspace, _, cx| {
+                workspace.tab_prefs.show_subagent_results = show;
+                workspace.sync_chat_settings(cx);
+            });
+            draw(window);
+            assert_eq!(window.debug_bounds("agent-result-one").is_some(), show);
+            assert!(window.debug_bounds("agent-tools-before").is_some());
+            assert!(window.debug_bounds("agent-copy-answer").is_some());
+        }
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        frame.subagent_results.extend([
+                            result("two", Outcome::Completed),
+                            result("three", Outcome::Completed),
+                            result("error", Outcome::Failed),
+                            result("stopped", Outcome::Interrupted),
+                        ]);
+                    },
+                    window,
+                    cx,
+                )
+            });
+        });
+        draw(window);
+        assert!(window.debug_bounds("agent-result-one").is_none());
+        assert!(window.debug_bounds("agent-result-error").is_some());
+        assert!(window.debug_bounds("agent-result-stopped").is_some());
+        click(window, "agent-results-group");
+        draw(window);
+        assert!(window.debug_bounds("agent-result-one").is_some());
+        assert!(window.debug_bounds("agent-result-three").is_some());
+    });
+}
+
+#[test]
 fn a_subagent_opens_in_the_chat_and_takes_no_message() {
     use super::agent::TestRequest;
     use super::chrome::view_tests::click;
@@ -6369,6 +6463,18 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
                         frame.sessions.truncate(2);
                         frame.sessions.push(other);
                         frame.sessions[1].can_read = readable;
+                        frame.subagent_results = vec![agentctl_protocol::SubagentResult {
+                            id: "run".into(),
+                            name: "Review".into(),
+                            at: "2026-01-02T18:00:00Z".into(),
+                            outcome: agentctl_protocol::Outcome::Completed,
+                            duration_ms: None,
+                            agent: if id == "b1" {
+                                address("other/subagent/b1")
+                            } else {
+                                address(&format!("test/subagent/{id}"))
+                            },
+                        }];
                         frame.tools = vec![Activity::new(
                             "outgoing",
                             main.clone(),
@@ -6400,6 +6506,11 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
                 has_link,
                 "{id}"
             );
+            assert_eq!(
+                window.debug_bounds("agent-result-open").is_some(),
+                has_link,
+                "{id}"
+            );
         }
         click(window, "agent-recipient");
         assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
@@ -6415,6 +6526,15 @@ fn a_subagent_opens_in_the_chat_and_takes_no_message() {
         show(window, &main);
         window.update(|window, cx| panel.update(cx, |p, cx| p.focus_draft(window, cx)));
         assert!(inputs(&press(window, &mut receiver, "d r a f t")).is_empty());
+
+        click(window, "agent-result-run");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&child));
+        show(window, &child);
+        assert!(window.debug_bounds("agent-composer").is_none());
+        click(window, "agent-subagent-back");
+        assert_eq!(chosen(&mut requests).as_ref(), Some(&main));
+        show(window, &main);
+        window.update(|_, cx| assert_eq!(panel.read(cx).draft_text(cx), "draft"));
 
         click(window, "agent-subagent-chip");
         assert_eq!(chosen(&mut requests).as_ref(), Some(&child));

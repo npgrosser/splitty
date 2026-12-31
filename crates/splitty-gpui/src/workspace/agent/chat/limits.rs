@@ -49,13 +49,17 @@ impl Watch {
 }
 
 impl Workspace {
-    /// Tell each chat whether the user sees it.
-    pub(in crate::workspace) fn follow_limits(&self, cx: &mut Context<Self>) {
+    /// Apply the display preferences and request limits only for visible chats.
+    pub(in crate::workspace) fn sync_chat_settings(&self, cx: &mut Context<Self>) {
         let on = self.tab_prefs.agent_limits;
         for (pane, view) in &self.panes {
             let Some(panel) = &view.agent else { continue };
             let sight = on && view.show_agent && self.view_watch.seen(pane);
             panel.update(cx, |panel, cx| {
+                if panel.show_subagent_results != self.tab_prefs.show_subagent_results {
+                    panel.show_subagent_results = self.tab_prefs.show_subagent_results;
+                    cx.notify();
+                }
                 if std::mem::replace(&mut panel.limits.on, on) != on {
                     cx.notify();
                 }
@@ -478,7 +482,7 @@ mod view_tests {
     fn allow(window: &mut VisualTestContext, view: &Entity<Workspace>, on: bool) {
         update(window, view, |workspace, _, cx| {
             workspace.tab_prefs.agent_limits = on;
-            workspace.follow_limits(cx);
+            workspace.sync_chat_settings(cx);
         });
         pass(window, 0);
     }

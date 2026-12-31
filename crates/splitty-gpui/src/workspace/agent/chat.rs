@@ -7,6 +7,7 @@ mod files;
 pub(super) mod limits;
 mod reading;
 mod records;
+mod results;
 mod settings;
 pub(super) use settings::Settings;
 mod text;
@@ -178,15 +179,17 @@ fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec
                 })
                 .or_else(|| frame.entries.iter().rposition(same_turn).map(|i| i + 1))
         } else {
-            at.and_then(|a| {
-                times.iter().enumerate().position(|(i, t)| {
-                    t.is_some_and(|b| b > a || (b == a && !frame.entries[i].is_user_input()))
-                })
-            })
+            at.and_then(|at| slot_at(frame, times, at))
         };
         slots[index.unwrap_or(tail)].push(tool);
     }
     slots
+}
+
+fn slot_at(frame: &Frame, times: &[Option<OffsetDateTime>], at: OffsetDateTime) -> Option<usize> {
+    times.iter().enumerate().position(|(i, t)| {
+        t.is_some_and(|b| b > at || (b == at && !frame.entries[i].is_user_input()))
+    })
 }
 
 /// A picture that a tool returned to the agent. Adapters give it this text.
@@ -1328,7 +1331,13 @@ impl Panel {
             .saved()
             .map(|e| timestamp(e.at.as_deref()))
             .collect::<Vec<_>>();
-        let slots = tool_slots(&self.frame, &times[earlier.len()..]);
+        let recent_times = &times[earlier.len()..];
+        let slots = tool_slots(&self.frame, recent_times);
+        let results = results::slots(
+            &self.frame,
+            recent_times,
+            self.show_subagent_results && !filtered,
+        );
         let mut previous = None;
         // A drag redraws the window with every move of the mouse and passes
         // over all caches, and a pane that changes its width wraps all text
@@ -1341,13 +1350,13 @@ impl Panel {
         let keeps = keeps.flatten();
         let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
-        let mut empty = true;
+        let mut empty = results.is_empty();
         let n = times.len();
         if !filtered && self.frame.earlier {
             shown.push(String::new());
             list = list.child(self.page_button(false, cx));
         }
-        let (mut steps, mut viewed) = (Vec::new(), Vec::new());
+        let (mut steps, mut viewed, mut outcomes) = (Vec::new(), Vec::new(), Vec::new());
         if self.searching {
             for w in self.frame.writing.iter().rev().filter(|w| show(&w.id)) {
                 let entry = writing::entry(w, s);
@@ -1379,6 +1388,9 @@ impl Panel {
             }
             if let Some(i) = recent.filter(|_| !filtered) {
                 steps.extend(slots[i].iter().copied());
+                if let Some(events) = results.get(i) {
+                    outcomes.extend_from_slice(events);
+                }
             }
             if aside(e) {
                 // What belongs to it appears with the next message.
@@ -1394,6 +1406,7 @@ impl Panel {
                 previous = times[i].map(|t| t.date()).or(previous);
                 steps.clear();
                 viewed.clear();
+                outcomes.clear();
                 list = list.child(div().flex_none().h(height));
                 self.partial.set(true);
                 continue;
@@ -1405,10 +1418,11 @@ impl Panel {
                     previous = Some(date);
                 }
             }
-            if !steps.is_empty() || !viewed.is_empty() {
-                item = item.child(self.tools(&steps, &viewed, cx));
+            if !steps.is_empty() || !viewed.is_empty() || !outcomes.is_empty() {
+                item = item.child(self.steps(&steps, &viewed, &outcomes, cx));
                 steps.clear();
                 viewed.clear();
+                outcomes.clear();
             }
             let row = centered(item.child(self.message(e, s, times[i], cx)));
             list = list.child(match &keeps {
@@ -1444,9 +1458,12 @@ impl Panel {
         }
         if !filtered {
             steps.extend(slots[self.frame.entries.len()].iter().copied());
+            if let Some(events) = results.last() {
+                outcomes.extend_from_slice(events);
+            }
             let mut item = column();
-            if !steps.is_empty() || !viewed.is_empty() {
-                item = item.child(self.tools(&steps, &viewed, cx));
+            if !steps.is_empty() || !viewed.is_empty() || !outcomes.is_empty() {
+                item = item.child(self.steps(&steps, &viewed, &outcomes, cx));
                 if self.frame.writing.is_empty() {
                     list = list.child(centered(std::mem::replace(&mut item, column())));
                 }

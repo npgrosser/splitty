@@ -100,3 +100,8 @@ The adapters can invoke an installed Node shim without modifying the parent
 environment or loading shell profiles.
 The typed clipboard image filter also recognizes the app’s own Darwin
 temporary folder. The host still checks each private file before decoding.
+
+Preserve the local subagent results on recent activity reads for Claude
+task notifications and Codex subagent events. OpenCode also carries the
+latest dated child execution result in memory through session watches.
+These observations exclude answers and are separate from v1 turn completion.

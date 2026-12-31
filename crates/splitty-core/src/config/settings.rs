@@ -355,6 +355,8 @@ pub struct AgentSettings {
     pub open_in_chat: bool,
     /// The chat asks for the usage limits of the subscription and shows them.
     pub show_limits: bool,
+    /// Show recorded outcomes of subagent runs in the chat.
+    pub show_subagent_results: bool,
 }
 impl Default for AgentSettings {
     fn default() -> Self {
@@ -362,6 +364,7 @@ impl Default for AgentSettings {
             enabled: true,
             open_in_chat: true,
             show_limits: true,
+            show_subagent_results: true,
         }
     }
 }
@@ -1638,6 +1641,7 @@ mod tests {
         // One with the section and without the limits shows them.
         fs::write(&path, "[agents]\nopen_in_chat = false\n").unwrap();
         assert!(load_from(&path).agents.show_limits);
+        assert!(load_from(&path).agents.show_subagent_results);
         // Who has the chat off keeps it off.
         assert!(!load_from(&path).agents.open_in_chat);
 
@@ -1647,10 +1651,19 @@ mod tests {
         assert!(update_at(&path, partial).unwrap().agents.open_in_chat);
         let partial = serde_json::json!({"agents": {"showLimits": false}});
         assert!(!update_at(&path, partial).unwrap().agents.show_limits);
+        let partial = serde_json::json!({"agents": {"showSubagentResults": false}});
+        assert!(
+            !update_at(&path, partial)
+                .unwrap()
+                .agents
+                .show_subagent_results
+        );
+        assert!(!load_from(&path).agents.show_subagent_results);
         assert!(!load_from(&path).agents.enabled);
         let toml = fs::read_to_string(&path).unwrap();
         assert!(toml.contains("open_in_chat = true"), "{toml}");
         assert!(toml.contains("show_limits = false"), "{toml}");
+        assert!(toml.contains("show_subagent_results = false"), "{toml}");
     }
 
     #[test]

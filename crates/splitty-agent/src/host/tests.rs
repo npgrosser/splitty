@@ -480,6 +480,53 @@ fn pair_calls_only_in_the_same_turn_and_hide_reasoning() {
     assert_eq!(paired[0].name, "Read");
 }
 
+#[test]
+fn subagent_results_only_take_dated_direct_children_and_bound_the_page() {
+    let parent = session("opencode", "ses_parent");
+    let mut child = session("opencode", "ses_child");
+    child.parent = Some(parent.address.clone());
+    child.state.source = Some(StateSource::Direct);
+    child.last_completion = Some(Completion::new(
+        None,
+        Outcome::Interrupted,
+        Some("2026-01-01T10:00:00Z".into()),
+    ));
+    let mut sibling = child.clone();
+    sibling.parent = Some(Address::new("opencode", "ses_other").unwrap());
+    sibling.id = "ses_otherchild".into();
+    sibling.address = Address::new("opencode", &sibling.id).unwrap();
+    let mut frame = Frame {
+        suggestion: Some(parent.address.clone()),
+        sessions: vec![parent, sibling, child],
+        ..Frame::default()
+    };
+    let results = subagent_results(&frame, vec![]);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].outcome, Outcome::Interrupted);
+    assert_eq!(results[0].agent.id(), "ses_child");
+    frame.sessions[2].state.stale = Some(true);
+    assert!(subagent_results(&frame, vec![]).is_empty());
+    let events = (0..=PAGE)
+        .map(|i| SubagentResult {
+            id: i.to_string(),
+            ..results[0].clone()
+        })
+        .collect();
+    let recent = subagent_results(&frame, events);
+    assert_eq!(recent.len(), PAGE);
+    assert_eq!(recent[0].id, "1");
+    frame.earlier = true;
+    let mut entry = Entry::new(
+        "prompt",
+        frame.address().unwrap().clone(),
+        Author::new(AuthorKind::Unknown, false),
+        "Hello",
+    );
+    entry.at = Some("2026-01-01T11:00:01+01:00".into());
+    frame.entries.push(entry);
+    assert!(subagent_results(&frame, recent).is_empty());
+}
+
 #[tokio::test]
 async fn claude_native_transcript_without_a_live_service() {
     let Some(terminal) = Foreground::start("claude", false) else {
@@ -503,6 +550,9 @@ async fn claude_native_transcript_without_a_live_service() {
     old.pid = Some(pid);
     let next = session("claude", "729ba819-79e1-4ac4-a08b-42859a11e99b");
     let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}});
+    let result = json!({"type":"user","uuid":"event","sessionId":old.id,
+        "timestamp":"2026-01-01T10:00:00Z","origin":{"kind":"task-notification","producer":"session-task"},
+        "message":{"role":"user","content":"<task-notification><task-id>a123</task-id><output-file>hidden</output-file><status>completed</status><summary>Agent \"Review\" finished</summary><result>private</result></task-notification>"}});
     let records = [
         json!({"type":"user","uuid":"p","permissionMode":"plan","sessionId":old.id,"promptId":"one","imagePasteIds":[31,32],"message":{"role":"user","content":[{"type":"text","text":"Hello [Image #31] and [Image #32]"},image,image]}}),
         json!({"type":"user","uuid":"echo","sessionId":old.id,"promptId":"one","parentUuid":"p","isMeta":true,"turnCompanion":true,"message":{"role":"user","content":[{"type":"text","text":"[Image: source: /test/first.png]"},{"type":"text","text":"[Image: source: /test/second.png]"}]}}),
@@ -511,6 +561,8 @@ async fn claude_native_transcript_without_a_live_service() {
         json!({"type":"assistant","uuid":"output","sessionId":old.id,"message":{"role":"assistant","content":[image]}}),
         json!({"type":"assistant","uuid":"r","effort":"medium","perTurnEffort":"high","sessionId":old.id,"message":{"model":"demo","usage":{"input_tokens":2,"cache_read_input_tokens":9,"cache_creation_input_tokens":3},"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Done"},{"type":"image","source":{"type":"url","url":"file:///tmp/secret"}}]}}),
         json!({"type":"assistant","uuid":"resumed","sessionId":old.id,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}}),
+        result.clone(),
+        result,
         json!({"type":"continued-in","sessionId":old.id,"continuedInSessionId":next.id}),
     ];
     let data = records
@@ -531,6 +583,10 @@ async fn claude_native_transcript_without_a_live_service() {
     assert_eq!(observed.effort.as_deref(), Some("high"));
     assert_eq!(observed.permissions.as_deref(), Some("plan"));
     assert_eq!(observed.window, None);
+    assert_eq!(frame.subagent_results.len(), 1);
+    assert_eq!(frame.subagent_results[0].name, "Review");
+    let wire = serde_json::to_string(&frame.subagent_results).unwrap();
+    assert!(!wire.contains("hidden") && !wire.contains("private"));
     assert_eq!(frame.entries.len(), 4);
     assert!(frame.entries[0].is_user_input());
     assert!(frame.entries[1..].iter().all(|e| !e.is_user_input()));
@@ -569,6 +625,7 @@ async fn claude_native_transcript_without_a_live_service() {
     let observed = frame.context.as_ref().unwrap();
     assert_eq!(observed.effort.as_deref(), Some("max"));
     assert_eq!(observed.model.as_deref(), Some("Demo 2"));
+    assert!(frame.subagent_results.is_empty());
     // Preserve literal examples even when the path looks identical to the
     // CLI's image bookkeeping. Context added by the CLI is no message.
     let mut literal = records[1].clone();
@@ -1147,6 +1204,33 @@ async fn a_history_ends_where_the_session_left_its_origin() {
     assert_eq!(read(C).await.0, "q");
 }
 
+#[tokio::test]
+async fn an_opencode_subagent_finishes_without_changing_parent_history() {
+    let fake = FakeBackend::new("opencode");
+    let parent = session("opencode", "ses_parent");
+    fake.upsert(parent.clone());
+    let mut child = session("opencode", "ses_child");
+    child.parent = Some(parent.address.clone());
+    child.state.source = Some(StateSource::Direct);
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let mut last = Frame::default();
+    let mut revision = None;
+    let mut shelf = images::Shelf::default();
+    for outcome in [None, Some(Outcome::Completed), Some(Outcome::Failed), None] {
+        child.last_completion = outcome
+            .map(|outcome| Completion::new(None, outcome, Some("2026-01-01T10:00:00Z".into())));
+        let mut frame = Frame {
+            sessions: vec![parent.clone(), child.clone()],
+            target: Some(Target::manual(parent.address.clone())),
+            ..Frame::default()
+        };
+        refresh_history(&host, &mut frame, &last, false, &mut revision, &mut shelf).await;
+        assert_eq!(frame.subagent_results.first().map(|r| r.outcome), outcome);
+        assert_eq!(fake.reads(), 1);
+        last = frame;
+    }
+}
+
 /// Some histories have no figures about their usage, however often one asks.
 #[tokio::test]
 async fn open_details_read_an_unchanged_history_once() {
@@ -1164,6 +1248,17 @@ async fn open_details_read_an_unchanged_history_once() {
             ..Frame::default()
         };
         refresh_history(&host, &mut frame, &last, true, &mut revision, &mut shelf).await;
+        if round == 0 {
+            frame.subagent_results.push(SubagentResult {
+                id: "1".into(),
+                name: "Review".into(),
+                agent: Address::new("fake", "child").unwrap(),
+                outcome: Outcome::Completed,
+                at: "2026-01-01T10:00:00Z".into(),
+                duration_ms: None,
+            });
+        }
+        assert_eq!(frame.subagent_results.len(), usize::from(round < 3));
         assert_eq!(
             (frame.problem.as_deref(), frame.usage.as_deref()),
             (None, None)

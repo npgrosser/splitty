@@ -324,6 +324,9 @@ pub struct Frame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writing: Vec<Writing>,
     pub tools: Vec<Activity>,
+    /// Dated child outcomes, separate from text, tool counts and receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagent_results: Vec<SubagentResult>,
     pub usage: Option<String>,
     pub delivery: Vec<DeliveryRow>,
     pub problem: Option<String>,

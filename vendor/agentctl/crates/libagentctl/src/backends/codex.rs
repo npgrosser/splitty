@@ -1650,6 +1650,37 @@ fn tool_images(item: &Value) -> impl Iterator<Item = &Value> {
         })
 }
 
+fn subagent_result(item: &Value, session: &Session) -> Option<SubagentResult> {
+    if item["type"] != "subAgentActivity" {
+        return None;
+    }
+    let outcome = match item["kind"].as_str()? {
+        "completed" => Outcome::Completed,
+        "interrupted" => Outcome::Interrupted,
+        _ => return None,
+    };
+    let agent = Address::new("codex", item["agentThreadId"].as_str()?).ok()?;
+    util::native_id(&agent, "codex").ok()?;
+    if agent == session.address {
+        return None;
+    }
+    Some(SubagentResult {
+        id: item["id"].as_str()?.to_owned(),
+        name: item["agentPath"]
+            .as_str()?
+            .rsplit('/')
+            .next()?
+            .chars()
+            .take(160)
+            .collect(),
+        agent,
+        at: util::timestamp(&item["completedAtMs"])
+            .or_else(|| util::timestamp(&item["startedAtMs"]))?,
+        outcome,
+        duration_ms: None,
+    })
+}
+
 fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<ReadPage> {
     if query.limit == 0 || query.limit > 1000 {
         return Err(Error::invalid(
@@ -1772,6 +1803,15 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
     );
     page.activities = selected.activities;
     page.earlier = selected.earlier;
+    if query.recent && query.include_activity {
+        page.subagent_results = items[start..selected.end]
+            .iter()
+            .rev()
+            .filter_map(|native| subagent_result(native.item, session))
+            .take(query.limit)
+            .collect();
+        page.subagent_results.reverse();
+    }
     if query.include_images {
         for native in &items {
             let item = native.item;
@@ -1891,6 +1931,45 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
 #[cfg(test)]
 mod context_tests {
     use super::*;
+
+    #[test]
+    fn subagent_results_keep_distinct_native_runs_and_ignore_sends_and_waits() {
+        let session = Session::new(
+            Address::new("codex", "parent").unwrap(),
+            SessionState::new(Status::Busy),
+        );
+        let child = "019a5f00-1111-7222-8333-444455556666";
+        let rows = ["interrupted", "interacted", "completed", "started"]
+            .into_iter()
+            .map(|kind| {
+                json!({"turnId":"t","startedAtMs":1700000000000_i64, "item":{
+                "type":"subAgentActivity","id":kind,"kind":kind,
+                "agentThreadId":child,"agentPath":"/root/review"}})
+            })
+            .collect();
+        let thread = json!({"turns":assemble(rows, &json!([])).unwrap()});
+        let mut query = ReadQuery::default();
+        query.recent = true;
+        assert!(
+            read_history(&thread, &session, &query)
+                .unwrap()
+                .subagent_results
+                .is_empty()
+        );
+        query.include_activity = true;
+        let page = read_history(&thread, &session, &query).unwrap();
+        assert!(page.entries.is_empty() && page.activities.is_empty());
+        let results = page.subagent_results;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].name, "review");
+        assert_eq!(results[0].agent.id(), child);
+        assert_eq!(results[0].outcome, Outcome::Completed);
+        assert_eq!(results[1].outcome, Outcome::Interrupted);
+        assert!(results[1].duration_ms.is_none());
+        let wait = json!({"type":"collabAgentToolCall","kind":"completed","agentsStates":{child:{"status":"completed"}}});
+        assert!(subagent_result(&wait, &session).is_none());
+    }
+
     #[tokio::test]
     async fn model_selection_checks_the_live_provider_and_never_retries_a_lost_reply() {
         const ID: &str = "019a5f00-1111-7222-8333-444455556666";

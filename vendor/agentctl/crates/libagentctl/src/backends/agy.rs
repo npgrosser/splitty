@@ -1197,6 +1197,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_done_planner_step_does_not_establish_a_subagent_result() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "44ccc99d-3001-4ad3-8800-000000000001";
+        let dir = root
+            .path()
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&dir).unwrap();
+        let entry = serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL",
+            "status":"DONE","content":"Done","created_at":"2026-01-01T10:00:00Z"});
+        fs::write(dir.join("transcript.jsonl"), format!("{entry}\n")).unwrap();
+        let session = Session::new(
+            Address::new("agy", id).unwrap(),
+            SessionState::new(Status::Idle),
+        );
+        let mut query = ReadQuery::default();
+        query.recent = true;
+        query.include_activity = true;
+        let page = read_transcript(root.path(), &session, &query).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.subagent_results.is_empty());
+    }
+
+    #[test]
     fn lock_table_names_the_one_owner_of_a_whole_file_write_lock() {
         let owners = lock_owners(
             "1: FLOCK  ADVISORY  WRITE 100 08:20:7 0 EOF\n\

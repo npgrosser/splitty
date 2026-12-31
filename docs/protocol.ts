@@ -2135,6 +2135,9 @@ interface RemoteSilent {
  * when there was only activity. An older host that omits the field must
  * never receive this input. Replies are matched by number and discarded
  * when the reader has left the conversation. They do not update a Frame.
+ * A Frame may carry `subagent_results` (HostAgentSubagentResult[], up to 100)
+ * in event order for the selected recent conversation. Older hosts and full
+ * packets can omit them. These records grant no access to the child.
  * `writing` in HostAgentFacts announces that the desktop shows the text of an
  * answer that the history lacks. The host then sends it in `writing` of a Frame
  * (HostAgentWriting) and, while only this text changes, in Writing.
@@ -2151,6 +2154,15 @@ interface HostAgentFacts {
   /** The desktop shows `writing`. */
   writing?: boolean;
 }
+interface HostAgentSubagentResult {
+  id: string; // Native event within this conversation
+  agent: string; // Exact agentctl address
+  name: string;
+  at: string; // RFC 3339
+  outcome: "completed" | "failed" | "interrupted";
+  duration_ms?: number;
+}
+
 /** A message that an agent is writing. A Frame lists them after its entries. */
 interface HostAgentWriting {
   id: string;
@@ -2718,6 +2730,10 @@ interface LocalEditorFolder {
 // (boolean, default true). PATCH false persists an opt-out. The on-disk TOML
 // key is terminal.allow_osc52_write. This permits writes only, never OSC 52 reads.
 
+
+// GET/PATCH /api/home/settings includes agents.showSubagentResults (boolean,
+// default true). It persists as show_subagent_results under [agents] and
+// controls the local display of results in both local and remote chats.
 
 // Settings API: GET/PATCH /api/home/settings includes drawer.pinned (boolean,
 // default false), persisted as pinned under [drawer] in config.toml. Clients

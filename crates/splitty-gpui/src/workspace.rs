@@ -349,6 +349,7 @@ pub(crate) struct TabPrefs {
     /// Ask for usage limits and show them in the chat. Not before the settings
     /// are there.
     agent_limits: bool,
+    show_subagent_results: bool,
 }
 impl Default for TabPrefs {
     fn default() -> Self {
@@ -361,6 +362,7 @@ impl Default for TabPrefs {
             agents: true,
             agent_chat: None,
             agent_limits: false,
+            show_subagent_results: true,
         }
     }
 }
@@ -400,6 +402,10 @@ impl TabPrefs {
                 splitty_client_core::settings::SettingsField::AgentsOpenInChat,
                 false,
             )),
+            show_subagent_results: on(
+                splitty_client_core::settings::SettingsField::AgentsShowSubagentResults,
+                true,
+            ),
             agent_limits: on(
                 splitty_client_core::settings::SettingsField::AgentsShowLimits,
                 true,
@@ -2403,7 +2409,7 @@ impl Workspace {
         if agents != self.tab_prefs.agents {
             self.agents_switched(cx);
         }
-        self.follow_limits(cx);
+        self.sync_chat_settings(cx);
         self.editor_prefs = snapshot.editors().clone();
         self.confirmed_appearance = Some(snapshot.clone());
         self.appearance_generation = snapshot.generation();

@@ -85,6 +85,9 @@ pub struct Session {
     /// Explicit native successor session when a transition replaced this ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_in: Option<Address>,
+    /// Local observation for a direct child. Outside the agentctl v1 wire.
+    #[serde(skip)]
+    pub last_completion: Option<Completion>,
     /// Backend extensions, outside compatibility guarantees.
     pub ext: Object,
 }
@@ -108,6 +111,7 @@ impl Session {
             can_read: false,
             receive_mode: None,
             continued_in: None,
+            last_completion: None,
             ext: Object::new(),
         }
     }
@@ -242,6 +246,25 @@ impl Completion {
             completed_at,
         }
     }
+}
+
+/// A dated native result of work delegated in the selected conversation.
+/// Used by Splitty's private frame only. Contains no answer or tool payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentResult {
+    /// Native event identity within the conversation, distinct from the child.
+    pub id: String,
+    /// Exact child identity. Availability and parentage must be checked separately.
+    pub agent: Address,
+    /// Display label only.
+    pub name: String,
+    /// UTC RFC 3339 event time.
+    pub at: String,
+    /// Result of this run.
+    pub outcome: Outcome,
+    /// Elapsed time reported by the provider for this run, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// Tool activity or the presence of native reasoning, separate from text entries.

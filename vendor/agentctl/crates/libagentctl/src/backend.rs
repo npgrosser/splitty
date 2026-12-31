@@ -442,6 +442,8 @@ pub struct ReadPage {
     /// All native turn completions observed within this page's scanned range,
     /// in chronological order, when the backend exposes per-turn history.
     pub completions: Vec<TurnCompletion>,
+    /// Dated child outcomes reported in the recent activity window.
+    pub subagent_results: Vec<SubagentResult>,
     /// Optional native activity separate from conversation text.
     pub activities: Vec<Activity>,
     /// Native images for opt-in local views.
@@ -466,6 +468,7 @@ impl ReadPage {
             earlier: None,
             completion: None,
             completions: vec![],
+            subagent_results: vec![],
             activities: vec![],
             images: NativeImages::default(),
             context: NativeContext::default(),

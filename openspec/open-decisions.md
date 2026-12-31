@@ -8,6 +8,11 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Subagent results](changes/show-subagent-results/design.md) SSR-1 to SSR-3** (2026-12-31, provisional, tbd)
+  - **SSR-1** Show outcomes by default with an opt-out under Agents. An opt-in would hide why an agent returned to earlier work.
+  - **SSR-2** Use results available with the recent conversation. A complete log needs more history reads or its own store.
+  - **SSR-3** Fold three or more consecutive successes within one minute to save space. Individual failures and interruptions remain visible.
+
 - **[Host updates](specs/remote-screens/spec.md#requirement-host-update) and [local desktop versions](specs/screen-handoff/spec.md#requirement-brokered-access-and-return) SBU-1 and SBU-2** (2026-12-30, provisional, tbd). See `show-backend-updates/design.md`.
   - **SBU-1** Compare running services with the installed app. Checking a release feed would need network access and would say little about the replacement available to a host.
   - **SBU-2** Offer a fresh desktop alongside an older one. Replacing the private service in place would end its terminals, even on kept Screens.

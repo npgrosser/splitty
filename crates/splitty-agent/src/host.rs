@@ -413,6 +413,87 @@ fn age(s: &Session, page: &ReadPage, launched: Option<i64>) -> Option<Age> {
     (created.is_some() || records < PAGE).then_some(Age::Own)
 }
 
+fn subagent_results(frame: &Frame, mut results: Vec<SubagentResult>) -> Vec<SubagentResult> {
+    let Some(parent) = frame.address() else {
+        return vec![];
+    };
+    if parent.backend() == "opencode" {
+        for child in &frame.sessions {
+            if child.backend != "opencode"
+                || child.parent.as_ref() != Some(parent)
+                || child.state.source != Some(StateSource::Direct)
+                || child.state.stale == Some(true)
+            {
+                continue;
+            }
+            if let Some(Completion {
+                completed_at: Some(at),
+                outcome,
+                ..
+            }) = &child.last_completion
+            {
+                results.push(SubagentResult {
+                    id: format!("{}@{at}", child.id),
+                    agent: child.address.clone(),
+                    name: child
+                        .name
+                        .as_ref()
+                        .or(child.agent_role.as_ref())
+                        .unwrap_or(&child.id)
+                        .clone(),
+                    at: at.clone(),
+                    outcome: *outcome,
+                    duration_ms: None,
+                });
+            }
+        }
+    }
+    if results.is_empty() {
+        return results;
+    }
+    let first = frame
+        .earlier
+        .then(|| {
+            frame
+                .entries
+                .iter()
+                .map(|e| &e.at)
+                .chain(frame.tools.iter().map(|a| &a.at))
+                .flatten()
+                .filter_map(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+                .min()
+        })
+        .flatten();
+    let mut seen = BTreeSet::new();
+    let mut dated = Vec::new();
+    for mut result in results {
+        let Ok(at) = OffsetDateTime::parse(&result.at, &Rfc3339) else {
+            continue;
+        };
+        if first.is_some_and(|start| at < start)
+            || result.agent.backend() != parent.backend()
+            || &result.agent == parent
+            || result.id.is_empty()
+            || result.id.len() > 320
+            || result.id.chars().any(char::is_control)
+        {
+            continue;
+        }
+        result.name = result
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        if !result.name.trim().is_empty() && seen.insert(result.id.clone()) {
+            dated.push((at, result));
+        }
+    }
+    dated.sort_by_key(|(at, _)| *at);
+    let skip = dated.len().saturating_sub(PAGE);
+    dated.into_iter().skip(skip).map(|(_, r)| r).collect()
+}
+
 async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut images::Shelf) {
     let Some(s) = frame.selected().cloned() else {
         return;
@@ -479,6 +560,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
             media = text.images;
         }
     }
+    frame.subagent_results = subagent_results(frame, page.subagent_results);
     let items = media.into_numbered_items();
     let carrier = host.carrier;
     if !items.is_empty() {
@@ -582,6 +664,13 @@ async fn refresh_history(
         frame.entries.clone_from(&last.entries);
         frame.earlier = last.earlier;
         frame.tools.clone_from(&last.tools);
+        // The OpenCode revision belongs to the parent log. A child can
+        // finish between two identical revisions of that log.
+        if frame.address().is_some_and(|s| s.backend() == "opencode") {
+            frame.subagent_results = subagent_results(frame, Vec::new());
+        } else {
+            frame.subagent_results.clone_from(&last.subagent_results);
+        }
         frame.tool_inputs.clone_from(&last.tool_inputs);
         frame.usage.clone_from(&last.usage);
         frame.context.clone_from(&last.context);
@@ -870,6 +959,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         early.writing.clone_from(&last.writing);
                         early.thumbnails.clone_from(&last.thumbnails);
                         early.tools.clone_from(&last.tools);
+                        early.subagent_results.clone_from(&last.subagent_results);
                         early.tool_inputs.clone_from(&last.tool_inputs);
                         early.delivery.clone_from(&last.delivery);
                     }
