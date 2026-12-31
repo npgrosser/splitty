@@ -814,7 +814,8 @@ fn narrow(width: Pixels, window: &Window) -> bool {
 
 // Match the tolerance used to follow new messages at fractional scales.
 fn at_chat_end(scroll: &ScrollHandle) -> bool {
-    scroll.max_offset().y + scroll.offset().y <= px(3.)
+    // A wheel event can push the offset past the top until the next layout.
+    scroll.max_offset().y + scroll.offset().y.min(Pixels::ZERO) <= px(3.)
 }
 
 impl Panel {

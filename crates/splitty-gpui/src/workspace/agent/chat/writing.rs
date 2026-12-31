@@ -119,7 +119,9 @@ mod view_tests {
     use crate::workspace::command_tests::{attached_model, open_chat, pass, setup, Cli};
     use agentctl_protocol::{Activity, ActivityKind, ActivityStatus};
     use gpui_kit::{base::TextSelection, point, px, size, Modifiers, MouseButton};
-    use gpui_kit::{Bounds, Pixels, VisualTestContext};
+    use gpui_kit::{
+        Bounds, Pixels, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext,
+    };
 
     fn host(
         window: &mut VisualTestContext,
@@ -170,7 +172,7 @@ mod view_tests {
             let mut receiver = setup(window, &view, attached_model());
             let mut cli = Cli::default();
             let (panel, _, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
-            window.simulate_resize(size(px(700.), px(600.)));
+            window.simulate_resize(size(px(700.), px(1000.)));
             let at_end =
                 |window: &mut VisualTestContext| window.update(|_, cx| panel.read(cx).at_end());
             let offset = |window: &mut VisualTestContext| {
@@ -188,6 +190,18 @@ mod view_tests {
             });
             writes(window, &panel, "Some words\n");
             let short = body(window, "agent-body-w");
+            // Check before layout clamps the wheel offset on a short history.
+            window.update(|window, cx| {
+                assert_eq!(panel.read(cx).scroll.max_offset().y, px(0.));
+                let up = ScrollEvent {
+                    position: short.center(),
+                    delta: ScrollDelta::Lines(point(0., 3.)),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::Scroll(up), cx);
+                assert!(panel.read(cx).at_end(), "Latest must stay disabled");
+            });
             // Longer than what a message in the history shows at first.
             let lines = |n: usize| "One more line of the answer.\n\n".repeat(n);
             let long = format!("Some words\n\n{}", lines(80));
