@@ -173,6 +173,8 @@ Chat SHALL summarize available tool activity, retain paired input and output and
 
 For recognizable outgoing messages in the displayed conversation's recent tool activity, Chat SHALL identify the destination and let the reader inspect the available message text. This includes direct literal `agentctl send` and `agentctl ask` invocations, Claude Code `SendMessage` calls and Codex messages to existing agents. The view SHALL distinguish an observed request, a failed call, a queued message and evidence of successful submission. Neither a request alone nor a mention in text establishes a send. Inspecting a message SHALL NOT read a referenced file, change the input route or fetch another conversation automatically.
 
+When Codex records a message from another thread in the receiving conversation, Chat SHALL include it in recent and older history as a peer message with its source and body. It SHALL NOT count as a local prompt or confirm delivery of one. Text alone SHALL NOT establish peer authorship.
+
 #### Scenario: Tool result arrives
 - **WHEN** a native result matches a call
 - **THEN** the user can inspect both available details without exposing reasoning
@@ -197,6 +199,14 @@ For recognizable outgoing messages in the displayed conversation's recent tool a
 - **WHEN** the recipient identifies a readable subagent of the displayed conversation
 - **THEN** the reader can open its history on request under the same rules as for an incoming subagent message
 - **AND** a name or an address of another session cannot redirect the terminal
+
+#### Scenario: Another Codex thread sends a message
+- **WHEN** a native incoming message has the same body as a pending prompt
+- **THEN** the reader can identify its source and read the message while the pending prompt still awaits its own record
+
+#### Scenario: A tool prints a copy of the message
+- **WHEN** an ordinary tool result or user message includes an example of a native message
+- **THEN** it creates no peer message
 
 ### Requirement: Independent discovery
 
