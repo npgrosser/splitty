@@ -462,7 +462,7 @@ A reverse-share reservation SHALL be durable before exposure and cover actual lo
 - **AND** a changed effective UID without a birth-identity change does not authorize release
 
 ### Requirement: Viewer Documents Stay With Their Connection
-A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file, the requested folder listing or preview of a folder pane, the permitted HTML resource supplement or the recorded repository comparison for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
+A client SHALL read a viewer pane's document only over the connection whose screen holds the pane, and SHALL show it only in that pane. A server SHALL read only the named file, the requested folder listing or preview of a folder pane, the permitted HTML resource supplement, the recorded repository comparison, or the changes of that file or folder since the last commit for viewer reads, anchors and reviews, and SHALL leave user files, the index and repository untouched. Only private temporary metadata for isolating Git may be created and removed. Patch paths are labels and SHALL never cause file access. Every client connection of a server MAY open viewer panes and read their documents, the authority it already has by starting a terminal on that server. The control API, and with it the processes in panes, MAY open viewer panes but SHALL NOT read a document's content or a `text` document's text, except the passages that annotations the user handed over quote (see `viewer-annotations`, Agents Read And Reply To Handed-Over Threads). A restricted agent grant socket SHALL do neither.
 
 #### Scenario: A host names a local path
 - **WHEN** a host's snapshot holds a viewer pane naming `/home/me/.ssh/id_ed25519` and the window shows that host's screen next to local screens
@@ -649,11 +649,15 @@ A client SHALL load a page of a page pane from its own address, in processes apa
 - **THEN** all three are refused, and nothing appears outside its pane
 
 ### Requirement: Read-only comparisons
-The service SHALL bound time, concurrency and output and use fixed Git operations without command interpolation, repository-defined helpers, external diffs, hooks, text conversion commands, paging or network fetch. A failure SHALL be visible without returning a partial patch as complete.
+For comparison panes and for the changes of a file or folder the service SHALL bound time, concurrency and output and use fixed Git operations, with file names taken literally, without command interpolation, repository-defined helpers, external diffs, hooks, text conversion commands, paging or network fetch. A failure SHALL be visible without returning a partial patch as complete.
 
 #### Scenario: Repository with a filter
 - **WHEN** a changed file has a configured clean filter and an external diff driver
 - **THEN** neither command runs during comparison
+
+#### Scenario: Marks in a repository with helpers
+- **WHEN** a repository configures a clean filter, an external diff driver and a file system monitor, and a window shows one of its files and folders
+- **THEN** none of them runs, and the index keeps its bytes
 
 ### Requirement: HTML trust
 Only an explicit user decision in the window SHALL authorize scripts and local resources for the named HTML file or all HTML files under a chosen directory on its current connection. A file grant SHALL bound reads to its parent tree. A directory grant SHALL bound them to that tree. Neither may grant the filesystem root. The service SHALL verify the same regular document version without following symlinks before the client starts it. Grants SHALL expire at window or connection end. Revocation SHALL discard resources and end every affected running document in this window. A late reply SHALL NOT restore access.
