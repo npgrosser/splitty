@@ -8,66 +8,6 @@ struct Choice<'a> {
     source: &'static str,
 }
 
-pub(super) fn builtin(backend: &str) -> &'static [(&'static str, &'static str)] {
-    match backend {
-        "claude" => &[
-            ("/model", "Choose the model for this conversation"),
-            ("/effort", "Adjust reasoning effort"),
-            ("/context", "Inspect context usage"),
-            ("/tasks", "Inspect background shells and subagents"),
-            ("/goal", "Inspect or set a goal"),
-            ("/permissions", "Review tool permissions"),
-            ("/skills", "Browse available skills"),
-            ("/resume", "Resume a conversation"),
-            ("/plan", "Switch to planning"),
-            ("/compact", "Summarize earlier messages"),
-            ("/usage", "Check account usage"),
-            ("/help", "Browse Claude Code commands"),
-        ],
-        "codex" => &[
-            ("/model", "Choose model and reasoning effort"),
-            ("/status", "Show session, context and limits"),
-            ("/goal", "Inspect or set the current goal"),
-            ("/agents", "Inspect subagents"),
-            ("/ps", "Inspect background terminals"),
-            ("/permissions", "Review sandbox and approval settings"),
-            ("/skills", "Browse available skills"),
-            ("/resume", "Resume a thread"),
-            ("/plan", "Switch to planning"),
-            ("/review", "Review changes"),
-            ("/diff", "Inspect workspace changes"),
-            ("/compact", "Summarize earlier messages"),
-            ("/new", "Start a new thread"),
-        ],
-        "agy" => &[
-            (
-                "/model",
-                "Choose a model · a model name changes the default",
-            ),
-            ("/effort", "Adjust reasoning effort"),
-            ("/goal", "Inspect or set a goal"),
-            ("/context", "Inspect context usage"),
-            ("/agents", "Inspect agents"),
-            ("/permissions", "Review tool permissions"),
-            ("/resume", "Resume a conversation"),
-            ("/plan", "Switch to planning"),
-            ("/compact", "Summarize earlier messages"),
-            ("/usage", "Inspect usage"),
-            ("/diff", "Inspect workspace changes"),
-        ],
-        "opencode" => &[
-            ("/models", "Choose a model"),
-            ("/agents", "Choose an agent"),
-            ("/sessions", "Browse sessions"),
-            ("/new", "Start a new session"),
-            ("/editor", "Edit in your configured editor"),
-            ("/undo", "Undo the previous change"),
-            ("/redo", "Reapply an undone change"),
-        ],
-        _ => &[],
-    }
-}
-
 fn choices<'a>(frame: &'a Frame, cli: &str, query: &str) -> Vec<Choice<'a>> {
     if !query.starts_with(['/', '$']) || query.len() > 96 || query.contains(char::is_control) {
         return vec![];
@@ -76,8 +16,11 @@ fn choices<'a>(frame: &'a Frame, cli: &str, query: &str) -> Vec<Choice<'a>> {
         if value.contains(char::is_whitespace) {
             return vec![];
         }
+        let Some(setting) = provider::get(cli).setting(command) else {
+            return vec![];
+        };
         let mut args = vec![];
-        if command == "/model" && cli == "codex" {
+        if setting.catalog {
             if let Some(list) = &frame.models {
                 args.extend(
                     list.choices
@@ -90,31 +33,26 @@ fn choices<'a>(frame: &'a Frame, cli: &str, query: &str) -> Vec<Choice<'a>> {
                                 })
                         })
                         .map(|m| Choice {
-                            token: format!("/model {}", m.id),
+                            token: format!("{command} {}", m.id),
                             description: &m.label,
                             source: "CLI",
                         }),
                 );
             }
         }
-        for &(name, options) in settings::native_options(cli) {
-            if name == command {
-                for arg in options.iter().filter(|arg| arg.starts_with(value)) {
-                    args.push(Choice {
-                        token: format!("{command} {arg}"),
-                        description: if command == "/effort" || arg.starts_with("--reasoning=") {
-                            "Reasoning effort"
-                        } else {
-                            "Model"
-                        },
-                        source: "CLI",
-                    });
-                }
-            }
+        for (token, _) in setting
+            .choices()
+            .filter(|(token, _)| token.starts_with(query))
+        {
+            args.push(Choice {
+                token,
+                description: setting.description,
+                source: "CLI",
+            });
         }
         return args;
     }
-    let builtins = builtin(cli);
+    let builtins = provider::get(cli).commands;
     let known = builtins.iter().map(|(token, description)| Choice {
         token: (*token).to_owned(),
         description,
@@ -160,7 +98,7 @@ fn choices<'a>(frame: &'a Frame, cli: &str, query: &str) -> Vec<Choice<'a>> {
 }
 
 fn control(cli: &str, draft: &str) -> bool {
-    if builtin(cli).is_empty() {
+    if provider::get(cli).commands.is_empty() {
         return false;
     }
     // For the shell. It works like that only at the very beginning.
@@ -216,7 +154,10 @@ impl Panel {
             draft.replace(format!("{token} "), window, cx);
             draft.focus(window, cx);
         });
-        self.dismissed = !matches!(token, "/model" | "/effort");
+        self.dismissed = !self
+            .cli()
+            .and_then(|cli| provider::get(cli).setting(token))
+            .is_some_and(provider::Setting::has_arguments);
         self.completion = 0;
         self.follow_draft_resize();
         cx.notify();
@@ -404,6 +345,18 @@ mod tests {
             choices(&frame, "codex", "/model --reasoning=h")[0].token,
             "/model --reasoning=high"
         );
+        assert_eq!(
+            choices(&frame, "codex", "/persistent")[0].token,
+            "/persistent"
+        );
+        assert_eq!(
+            choices(&frame, "claude", "/model o")[0].token,
+            "/model opus"
+        );
+        assert_eq!(choices(&frame, "agy", "/effort n")[0].token, "/effort none");
+        assert!(choices(&frame, "opencode", "/goal").is_empty());
+        assert!(choices(&frame, "claude", "/model --reasoning=h").is_empty());
+        assert!(choices(&frame, "codex", "/effort n").is_empty());
         assert!(choices(&frame, "codex", "/model --reasoning=h\n").is_empty());
         // The commands do not depend on a known conversation.
         frame.target = None;

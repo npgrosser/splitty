@@ -154,6 +154,15 @@ subagents by native parent links, goals, skills, waits and settings. Process
 samples expire independently of the history. The terminal stream never drives
 message parsing.
 
+In the desktop, `workspace::agent::chat::provider` collects each CLI's command
+list, shortcuts, settings and rules for presenting recorded messages. The
+record's address selects its provider, even when the foreground CLI has
+changed. Chat uses the same readable text for a Codex reply, its copy action
+and search ranges. Delivery checks compare the original input, allowing for
+paste boundaries added by the originating CLI. The host remains responsible
+for reading the session. A mode in its settings and an active goal are
+independent observations.
+
 The desktop recognizes outgoing messages in recent tool activity. The host
 already pairs Claude calls and results by session, turn and call ID. The
 Codex reader retains the destination and prompt of a message to one other

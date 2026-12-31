@@ -87,11 +87,7 @@ fn settings(s: &Session, info: &worker::SessionContext) -> String {
         fields.push(format!("Effort {effort}"));
     }
     if let Some(mode) = &info.permissions {
-        fields.push(if s.backend == "codex" {
-            format!("Approval {mode}")
-        } else {
-            format!("Mode {mode}")
-        });
+        fields.push(format!("{} {mode}", provider::get(&s.backend).permissions));
     }
     if let Some(mode) = &info.sandbox {
         fields.push(format!("Sandbox {mode}"));
@@ -140,16 +136,6 @@ fn fill_view(info: &worker::SessionContext, cx: &App) -> Option<Div> {
     let bar = |share| share_bar(share, cx).debug_selector(|| "agent-context".into());
     let view = row().flex_none().gap_1p5().children(share.map(bar));
     Some(view.child(caption(cx).flex_none().child(text)))
-}
-
-fn commands(backend: &str) -> &'static [&'static str] {
-    match backend {
-        "claude" => &["/tasks", "/model", "/effort", "/context", "/permissions"],
-        "codex" => &["/ps", "/agents", "/model", "/status", "/permissions"],
-        "agy" => &["/agents", "/model", "/effort", "/context", "/permissions"],
-        "opencode" => &["/agents", "/models", "/sessions"],
-        _ => &[],
-    }
 }
 
 fn section(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -1030,7 +1016,13 @@ impl Panel {
         if unknown > 0 {
             summary.push(count(unknown, "subagent", "subagents"));
         }
-        let info = self.known_context().map(|ctx| settings(s, &ctx));
+        let mut known = self.known_context();
+        let mode = known.as_mut().and_then(|ctx| {
+            let mode = provider::get(&s.backend).mode(ctx.effort.as_deref())?;
+            ctx.effort = None;
+            (current(s) && self.is_live() && !self.checks() && !self.is_silent(cx)).then_some(mode)
+        });
+        let info = known.as_ref().map(|ctx| settings(s, ctx));
         let info = info.filter(|text| !text.is_empty());
         let context = self.frame.context.as_ref();
         // The open list names them as well.
@@ -1057,6 +1049,13 @@ impl Panel {
             .child(toggle)
             .children(self.subagents_at_work(s, &agents, cx))
             .children(self.goal_toggle(s, cx))
+            .children(mode.map(|label| {
+                caption(cx)
+                    .flex_none()
+                    .debug_selector(|| "agent-session-mode".into())
+                    .text_color(cx.theme().foreground)
+                    .child(label)
+            }))
             .children(self.todo_toggle(s, cx))
             .children(chips.into_iter().flatten());
         if !summary.is_empty() {
@@ -1123,9 +1122,10 @@ impl Panel {
                 .overflow_y_scroll()
                 .child(body),
         );
-        if self.stage() == Stage::Chat && !commands(&s.backend).is_empty() {
+        let commands = provider::get(&s.backend).shortcuts;
+        if self.stage() == Stage::Chat && !commands.is_empty() {
             let mut actions = row().flex_wrap().gap_1();
-            for &cmd in commands(&s.backend) {
+            for &cmd in commands {
                 actions = actions.child(
                     Button::new(cmd)
                         .xsmall()
@@ -1148,8 +1148,8 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::{
-        children, commands, number, settings, status, work, worker, Address, Session, StateSource,
-        Status, Work,
+        children, number, settings, status, work, worker, Address, Session, StateSource, Status,
+        Work,
     };
     use agentctl_protocol::SessionState;
 
@@ -1229,7 +1229,6 @@ mod tests {
             [999, 203_930, 999_499, 999_500].map(super::tokens),
             ["999", "204k", "999k", "1.0M"]
         );
-        assert!(commands("unknown").is_empty());
     }
 }
 

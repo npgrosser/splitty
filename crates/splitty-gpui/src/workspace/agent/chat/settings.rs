@@ -29,41 +29,21 @@ fn select(catalog: &ModelCatalog, model: &str, effort: Option<&str>) -> Option<M
     })
 }
 
-pub(super) fn native_options(backend: &str) -> &'static [(&'static str, &'static [&'static str])] {
-    match backend {
-        "claude" => &[
-            ("/model", &["default", "opus", "sonnet", "haiku", "fable"]),
-            (
-                "/effort",
-                &["auto", "low", "medium", "high", "xhigh", "max"],
-            ),
-        ],
-        "agy" => &[
-            ("/model", &[]),
-            (
-                "/effort",
-                &["none", "low", "medium", "high", "xhigh", "max"],
-            ),
-        ],
-        "codex" => &[(
-            "/model",
-            &[
-                "--reasoning=low",
-                "--reasoning=medium",
-                "--reasoning=high",
-                "--reasoning=xhigh",
-            ],
-        )],
-        "opencode" => &[("/models", &[])],
-        _ => &[],
-    }
-}
-
 impl Panel {
     pub(super) fn settings_button(&self, s: &Session, cx: &mut Context<Self>) -> Button {
         let catalog = self.frame.models.as_ref();
         let model = catalog.and_then(|m| m.model.as_deref());
-        let effort = catalog.and_then(|m| m.effort.as_deref());
+        // The catalog can predate a mode switch in the terminal. The
+        // conversation reports the mode beside Activity.
+        let cli = provider::get(&s.backend);
+        let observed = self
+            .frame
+            .context
+            .as_ref()
+            .and_then(|c| c.effort.as_deref());
+        let effort = catalog
+            .and_then(|m| m.effort.as_deref())
+            .filter(|e| cli.mode(Some(e)).is_none() && cli.mode(observed).is_none());
         let label = if self.settings.applying {
             "Applying…".to_owned()
         } else if let Some(name) = model.filter(|n| !self.compact && n.chars().count() <= 22) {
@@ -290,15 +270,10 @@ impl Panel {
                 );
             }
         } else {
-            for &(command, values) in native_options(&s.backend) {
+            for setting in provider::get(&s.backend).settings {
                 let mut line = row().gap_1().flex_wrap();
-                for arg in std::iter::once("").chain(values.iter().copied()) {
-                    let text = format!("{command} {arg}").trim().to_owned();
-                    let label = if arg.is_empty() {
-                        command
-                    } else {
-                        arg.strip_prefix("--reasoning=").unwrap_or(arg)
-                    };
+                let open = (setting.command.to_owned(), setting.command);
+                for (text, label) in std::iter::once(open).chain(setting.choices()) {
                     let selector = text.clone();
                     line = line.child(
                         Button::new(SharedString::from(format!("choose-{text}")))

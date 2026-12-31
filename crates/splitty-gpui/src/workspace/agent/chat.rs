@@ -5,6 +5,7 @@ mod completion;
 pub(super) mod dispatch;
 mod files;
 pub(super) mod limits;
+mod provider;
 mod reading;
 mod records;
 mod settings;
@@ -21,52 +22,8 @@ use agentctl_protocol::Activity;
 use gpui_kit::component::input::{InlineTokenClickEvent, Paste};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use records::{record, Record};
+use std::borrow::Cow;
 use time::Date;
-
-// Only unwrap exact, paired Claude CLI paste boundaries. Never interpret
-// arbitrary tags, partial records or examples in assistant output.
-pub(super) fn claude_pastes(text: &str) -> std::borrow::Cow<'_, str> {
-    let mut clean = String::new();
-    let mut start = 0;
-    let mut offset = 0;
-    let mut pending = None;
-    for line in text.split_inclusive('\n') {
-        let marker = line.trim_end_matches(['\r', '\n']);
-        if let Some(id) = marker
-            .strip_prefix("<pasted_content id=\"")
-            .and_then(|s| s.strip_suffix("\">"))
-            .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            pending = Some((id, offset, offset + line.len()));
-        } else if let Some((id, opening, content)) = pending {
-            if marker
-                .strip_prefix("</pasted_content id=\"")
-                .and_then(|s| s.strip_suffix("\">"))
-                == Some(id)
-            {
-                clean.push_str(&text[start..opening]);
-                clean.push_str(&text[content..offset]);
-                start = offset + line.len();
-                pending = None;
-            }
-        }
-        offset += line.len();
-    }
-    if start == 0 {
-        return text.into();
-    }
-    if start == text.len() && !text.ends_with('\n') {
-        // The delimiter owns the last line break.
-        if clean.ends_with('\n') {
-            clean.pop();
-        }
-        if clean.ends_with('\r') {
-            clean.pop();
-        }
-    }
-    clean.push_str(&text[start..]);
-    clean.into()
-}
 
 fn avatar(icon: IconName, accent: Hsla) -> Div {
     row()
@@ -103,11 +60,14 @@ fn clock(time: OffsetDateTime) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
+/// The CLI can delimit a paste inside the recorded input. Display-only
+/// substitutions such as a question reply never confirm a pending draft.
+pub(super) fn recorded_input(entry: &Entry) -> Cow<'_, str> {
+    (provider::get(entry.session.backend()).input)(&entry.text)
+}
+
 pub(super) fn prompt(entry: &Entry) -> bool {
-    entry.is_user_input()
-        && entry.author.kind != AuthorKind::Peer
-        && entry.envelope.is_none()
-        && matches!(record(entry), Record::Message | Record::Prompt(_))
+    record(entry).is_prompt(entry)
 }
 
 /// Claude Code names a background session after its ID until it has a title.
@@ -207,13 +167,7 @@ fn name(s: &Session) -> &'static str {
 }
 
 pub(in crate::workspace) fn backend_name(backend: &str) -> &'static str {
-    match backend {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "agy" => "Antigravity",
-        "opencode" => "OpenCode",
-        _ => "Agent",
-    }
+    provider::get(backend).name
 }
 
 /// The least and the most lines of the draft that show.
@@ -293,7 +247,7 @@ impl Panel {
             Record::Hidden => return column(),
             Record::Message | Record::Prompt(_) | Record::From(..) | Record::FromAgent(..) => {}
         }
-        let mine = prompt(e);
+        let mine = record.is_prompt(e);
         let peer = e.author.kind == AuthorKind::Peer || e.envelope.is_some();
         let system = e.role == Some(ConversationRole::System);
         let progress = matches!(
@@ -321,11 +275,7 @@ impl Panel {
         let writing = self.frame.writing.iter().any(|w| w.id == e.id);
         let expanded = writing || self.expanded.contains(&e.id);
         let (source, sent) = self.media.message(e);
-        let source = match &record {
-            Record::Prompt(line) => line.as_str(),
-            Record::From(_, text) | Record::FromAgent(_, text) => text,
-            _ => &source,
-        };
+        let source = record.text(&source);
         let recorded = self
             .frame
             .thumbnails
@@ -334,8 +284,8 @@ impl Panel {
             .count();
         // The recorded images replace the ones kept while sending.
         let sent = if recorded > 0 { &[] } else { sent };
-        let clean = if mine && e.session.backend() == "claude" {
-            claude_pastes(source)
+        let clean = if mine {
+            (provider::get(e.session.backend()).input)(source)
         } else {
             source.into()
         };
@@ -465,7 +415,7 @@ impl Panel {
                         .find(|w| w.id == e.id)
                         .map_or(&*e.text, |w| w.text.as_str())
                 } else {
-                    &*e.text
+                    record.text(&e.text)
                 };
                 let start = current.map_or(0, |(_, range)| {
                     source.floor_char_boundary(range.start.saturating_sub(320))
@@ -1201,18 +1151,22 @@ impl Panel {
             .writing
             .iter()
             .rev()
-            .map(|w| (&w.id, w.text.as_str()));
+            .map(|w| (&w.id, w.text.as_str(), Record::Message));
         let saved = self
             .saved()
             .rev()
-            .filter(|e| !aside(e))
-            .map(|e| (&e.id, e.text.as_str()));
-        let hits = std::rc::Rc::new(
-            live.chain(saved)
-                .flat_map(|(id, text)| re.find_iter(text).map(move |m| (id.clone(), m.range())))
-                .take(10001)
-                .collect::<Vec<_>>(),
-        );
+            .filter(|e| !viewed_image(e))
+            .map(|e| (&e.id, e.text.as_str(), record(e)));
+        let mut matches = Vec::new();
+        for (id, text, record) in live.chain(saved) {
+            for found in re.find_iter(record.text(text)).take(10001 - matches.len()) {
+                matches.push((id.clone(), found.range()));
+            }
+            if matches.len() == 10001 {
+                break;
+            }
+        }
+        let hits = std::rc::Rc::new(matches);
         // Newly streamed matches precede recorded messages. Keep the same
         // occurrence selected when its message is still present.
         if let Some(previous) = self
@@ -1706,7 +1660,8 @@ impl Panel {
             cx,
         );
         let mut buttons = row().flex_none().gap_2();
-        if self.stage() == Stage::Chat && matches!(self.cli(), Some("claude" | "codex" | "agy")) {
+        if self.stage() == Stage::Chat && self.cli().is_some_and(|cli| provider::get(cli).sessions)
+        {
             buttons = buttons.child(
                 icon_button("sessions", IconName::List, "Show the sessions of this CLI")
                     .when(words > 1, |b| b.label("Sessions"))
@@ -1897,6 +1852,18 @@ impl Panel {
             let empty = self.draft.read(cx).value().trim().is_empty();
             if let Some(choices) = self.choices_view(cx) {
                 area = area.child(choices);
+            }
+            if native {
+                let hint = self
+                    .cli()
+                    .and_then(|cli| (provider::get(cli).draft_hint)(&self.draft.read(cx).value()));
+                if let Some(text) = hint {
+                    area = area.child(
+                        caption(cx)
+                            .debug_selector(|| "agent-command-hint".into())
+                            .child(text),
+                    );
+                }
             }
             let panel = cx.entity().downgrade();
             let open_marked =
@@ -2266,30 +2233,7 @@ fn lifetime(s: &Session) -> Option<(bool, &'static str)> {
     if worker::is_subagent(s) {
         return None;
     }
-    let kind = s.ext.get("kind").and_then(|v| v.as_str());
-    match (s.backend.as_str(), kind) {
-        ("claude", Some("background")) => Some((
-            true,
-            "Runs in the background service of the agent. It goes on when you close this tab or \
-             quit Splitty, and you can open it again from its session list.",
-        )),
-        ("claude", Some("interactive")) => Some((
-            false,
-            "Runs in this terminal and ends with it. /background lets it go on without.",
-        )),
-        // The service answers for the threads that it runs itself.
-        ("codex", _)
-            if s.state.source == Some(StateSource::Direct) && s.state.stale != Some(true) =>
-        {
-            Some((
-                true,
-                "Runs in the service of Codex. A reply in progress is finished when you close \
-                 this tab or quit Splitty, and you can resume the thread.",
-            ))
-        }
-        ("agy", _) => Some((false, "Runs in this terminal and ends with it.")),
-        _ => None,
-    }
+    (provider::get(&s.backend).lifetime)(s)
 }
 
 /// Only a session that outlives its tab is worth a word in the bar.
@@ -3032,7 +2976,8 @@ mod tests {
 
     #[test]
     fn native_paste_markers_and_agent_activity_are_scoped() {
-        use super::{claude_pastes, without_markers, working, Session, Status};
+        use super::{provider, without_markers, working, Session, Status};
+        let claude_pastes = provider::get("claude").input;
         let original =
             "Intro\n<pasted_content id=\"a1b2\">\nPasted\n</pasted_content id=\"a1b2\">\nEnd";
         assert_eq!(claude_pastes(original), "Intro\nPasted\nEnd");

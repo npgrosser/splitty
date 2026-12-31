@@ -121,7 +121,7 @@ impl Panel {
                 && timestamp(e.at.as_deref())
                     .zip(sent)
                     .is_none_or(|(at, sent)| at + CLOCKS >= sent)
-                && typing::clean(&chat::claude_pastes(&e.text))
+                && typing::clean(&chat::recorded_input(e))
                     .trim()
                     .replace('\t', "    ")
                     == own

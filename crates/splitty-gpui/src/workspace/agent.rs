@@ -654,7 +654,7 @@ fn settle(
                 && at.zip(sent).map_or(here, |(at, sent)| at + clocks >= sent)
                 && !p.earlier.contains(&e.id)
                 && !used.contains(&e.id)
-                && same(&chat::claude_pastes(&e.text))
+                && same(&chat::recorded_input(e))
         });
         let Some(entry) = found else { return true };
         used.insert(entry.id.clone());
@@ -2060,6 +2060,19 @@ mod tests {
                 &[entry("e", recorded, AuthorKind::Unknown)],
             );
             assert!(pending.is_empty(), "{recorded}");
+        }
+        // A displayed Codex answer and a Claude-like paste in Codex are
+        // both different inputs from the plain text of a pending draft.
+        for text in [
+            r#"<send_user_message_question_reply>[{"answer":"Yes","question":"Save?","questionItemId":"id"}]</send_user_message_question_reply>"#,
+            "<pasted_content id=\"52ae\">\nYes\n</pasted_content id=\"52ae\">",
+        ] {
+            let mut pending = vec![message("Yes", &[])];
+            let mut saved = entry("reply", text, AuthorKind::Unknown);
+            saved.session = Address::new("codex", "one").unwrap();
+            pending[0].entry.session = saved.session.clone();
+            settle(&mut pending, &mut HashSet::new(), &[saved]);
+            assert_eq!(pending.len(), 1);
         }
         // The terminal went on to another conversation. Only a record from
         // after the message can be its own.

@@ -1,12 +1,10 @@
-//! Claude Code keeps commands, their output and the wrappers around messages
-//! of other agents in the same list as messages. Tell them apart, so the chat
-//! shows what a person would see in the terminal.
+//! The conversation distinguishes ordinary messages, native records and peer envelopes.
 use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Record<'a> {
     Message,
-    /// A prompt that a command or skill expands to.
+    /// The readable form of a native user record.
     Prompt(String),
     /// Name and text of another session's message.
     From(&'a str, &'a str),
@@ -17,43 +15,22 @@ pub(super) enum Record<'a> {
     Hidden,
 }
 
-fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let (_, rest) = text.split_once(&format!("<{tag}>"))?;
-    rest.split_once(&format!("</{tag}>"))
-        .map(|(inner, _)| inner)
-}
-
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = tag.split_once(&format!(" {name}=\""))?;
-    rest.split_once('"').map(|(value, _)| value)
-}
-
-/// Drop colors and other terminal sequences.
-fn plain(text: &str) -> String {
-    let mut clean = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            clean.push(c);
-            continue;
-        }
-        if chars.next() == Some('[') {
-            chars.by_ref().find(|c| ('@'..='~').contains(c));
-        }
+impl Record<'_> {
+    pub(super) fn is_prompt(&self, entry: &Entry) -> bool {
+        entry.is_user_input()
+            && entry.author.kind != AuthorKind::Peer
+            && entry.envelope.is_none()
+            && matches!(self, Self::Message | Self::Prompt(_))
     }
-    clean.trim().to_owned()
-}
 
-fn output(parts: &[Option<&str>]) -> Record<'static> {
-    let text = parts.iter().flatten().map(|part| plain(part));
-    let text = text
-        .filter(|part| !part.is_empty() && part != "(no content)")
-        .collect::<Vec<_>>()
-        .join("\n");
-    if text.is_empty() {
-        Record::Hidden
-    } else {
-        Record::Output(text)
+    /// Search ranges and the excerpt showing them must use the same bytes.
+    pub(super) fn text<'a>(&'a self, original: &'a str) -> &'a str {
+        match self {
+            Self::Prompt(text) | Self::Command(text) | Self::Output(text) => text,
+            Self::From(_, text) | Self::FromAgent(_, text) => text,
+            Self::Message => original,
+            Self::Hidden => "",
+        }
     }
 }
 
@@ -61,61 +38,8 @@ pub(super) fn record(entry: &Entry) -> Record<'_> {
     if let Some(envelope) = &entry.envelope {
         return Record::From(&envelope.from, &entry.text);
     }
-    let text = entry.text.trim();
-    if entry.session.backend() != "claude" || !entry.is_user_input() || !text.starts_with('<') {
-        return Record::Message;
-    }
-    if entry.author.kind == AuthorKind::Peer {
-        for tag in ["cross-session-message", "agent-message"] {
-            let body = text
-                .strip_prefix(&format!("<{tag}"))
-                .and_then(|rest| rest.strip_suffix(&format!("</{tag}>")));
-            if let Some((head, body)) = body.and_then(|rest| rest.split_once('>')) {
-                // An agent of the same session is looked up by its ID.
-                let names = match tag {
-                    "agent-message" => ["from", "from-name"],
-                    _ => ["from-name", "from"],
-                };
-                let name = names.iter().find_map(|name| attribute(head, name));
-                let name = name.unwrap_or("Another agent");
-                return if tag == "agent-message" {
-                    Record::FromAgent(name, body.trim())
-                } else {
-                    Record::From(name, body.trim())
-                };
-            }
-        }
-        return Record::Message;
-    }
-    let starts = |tag: &str| text.starts_with(&format!("<{tag}>"));
-    if starts("command-name") || starts("command-message") {
-        let name = between(text, "command-name").unwrap_or_default().trim();
-        let args = between(text, "command-args").unwrap_or_default().trim();
-        if name.is_empty() {
-            return Record::Message;
-        }
-        let line = format!("{name} {args}").trim_end().to_owned();
-        return if entry.author.kind == AuthorKind::Human {
-            Record::Prompt(line)
-        } else {
-            Record::Command(line)
-        };
-    }
-    if starts("local-command-caveat") {
-        return Record::Hidden;
-    }
-    if starts("local-command-stdout") || starts("local-command-stderr") {
-        return output(&[
-            between(text, "local-command-stdout"),
-            between(text, "local-command-stderr"),
-        ]);
-    }
-    if starts("bash-input") {
-        let line = between(text, "bash-input").unwrap_or_default();
-        return Record::Command(format!("! {}", line.trim()));
-    }
-    if starts("bash-stdout") || starts("bash-stderr") {
-        return output(&[between(text, "bash-stdout"), between(text, "bash-stderr")]);
+    if entry.is_user_input() {
+        return (provider::get(entry.session.backend()).record)(entry);
     }
     Record::Message
 }
@@ -130,6 +54,61 @@ mod tests {
         let mut entry = Entry::new("e", address, Author::new(kind, false), text);
         entry.role = Some(ConversationRole::User);
         entry
+    }
+
+    #[test]
+    fn only_complete_native_codex_replies_become_readable_prompts() {
+        let reply = serde_json::json!({
+            "question": "Which theme?",
+            "answer": "Blå \"sky\"\nwith stars",
+            "questionItemId": r#"["request_user_input_async","call_1",0]"#,
+        });
+        let wrap = |json: &str| {
+            format!(
+                "<send_user_message_question_reply>\n{json}\n</send_user_message_question_reply>"
+            )
+        };
+        let one = wrap(&serde_json::json!([reply]).to_string());
+        let codex = |text: &str| entry("codex", AuthorKind::Unknown, text);
+        let first = codex(&one);
+        let view = record(&first);
+        assert!(view.is_prompt(&first));
+        assert_eq!(view.text(&first.text), "Blå \"sky\"\nwith stars");
+        let second = serde_json::json!({
+            "question": "Save it?", "answer": "Yes", "questionItemId": "id-2"
+        });
+        let both = codex(&wrap(&serde_json::json!([reply, second]).to_string()));
+        assert_eq!(
+            record(&both).text(&both.text),
+            "Which theme?\nBlå \"sky\"\nwith stars\n\nSave it?\nYes"
+        );
+        for literal in [
+            format!("Example\n{one}"),
+            format!("{one} tail"),
+            wrap("[]"),
+            wrap("[{"),
+            wrap(&serde_json::json!([reply, {"answer":"Yes"}]).to_string()),
+            wrap(
+                &serde_json::json!([{"question":"Q","answer":"","questionItemId":"id"}])
+                    .to_string(),
+            ),
+        ] {
+            assert_eq!(record(&codex(&literal)), Record::Message);
+        }
+        for backend in ["claude", "agy", "opencode"] {
+            assert_eq!(
+                record(&entry(backend, AuthorKind::Unknown, &one)),
+                Record::Message
+            );
+        }
+        for kind in [AuthorKind::Peer, AuthorKind::Human, AuthorKind::Assistant] {
+            assert_eq!(record(&entry("codex", kind, &one)), Record::Message);
+        }
+        let mut other = codex(&one);
+        other.role = Some(ConversationRole::Assistant);
+        assert_eq!(record(&other), Record::Message);
+        other.envelope = Some(agentctl_protocol::Envelope::new("msg", "sender"));
+        assert_eq!(record(&other), Record::From("sender", &one));
     }
 
     #[test]

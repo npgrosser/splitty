@@ -66,6 +66,10 @@ check the terminal or click **Stop waiting** to resume sending. Neither
 action sends your draft. In the terminal, use **Shift+Left** when Codex
 offers it.
 
+When Codex records your answer, chat shows the answer alone. For several
+questions it pairs each question with your answer. Copy and search use that
+text too. The original conversation in Codex stays intact.
+
 When the agent asks for approval, has a question or shows a picker, the live
 terminal appears inside the chat. Answer there. The composer returns
 afterwards. If you were writing when the question appeared, your words stay in
@@ -198,8 +202,15 @@ OpenCode ends with its tab too, unless it is connected to a server of its own.
 
 ## Activity and settings
 
-While a goal that you set with `/goal` is active, **Goal active** stands beside
-**Activity**. A click shows its text, and `/goal clear` ends it.
+When Claude Code or Codex reports an active goal, **Goal active** appears
+beside **Activity**. Click it to read the goal. Splitty has no active goal
+report for Antigravity or OpenCode.
+
+In Codex sessions that support **Persistent**, send `/goal` on its own,
+then send your task as a separate message. In those sessions `/goal` followed
+by task text can go through as an ordinary message. Chat shows **∞ Persistent**
+while Codex reports the mode. It can be on without a saved goal.
+Use `/persistent` to toggle it.
 
 While something on the task list of Claude Code is open, **Tasks** stands there
 too, with the number of tasks that are done. A click lists them.

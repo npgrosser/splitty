@@ -5646,6 +5646,83 @@ fn messages_that_wait_come_back_into_the_composer() {
     });
 }
 
+fn codex_thread(frame: &mut Frame) {
+    let address = agentctl_protocol::Address::new("codex", "thread").unwrap();
+    frame.foreground = Some("codex".into());
+    frame.target = Some(splitty_client_core::agent::Target::manual(address.clone()));
+    let s = &mut frame.sessions[0];
+    s.address = address.clone();
+    s.backend = "codex".into();
+    s.id = "thread".into();
+    s.state.status = agentctl_protocol::Status::Busy;
+    for entry in &mut frame.entries {
+        entry.session = address.clone();
+    }
+}
+
+#[test]
+fn codex_mode_and_the_saved_goal_follow_separate_reports() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        cli.codex = true;
+        cli.paint(window, &terminal);
+        let report = |window: &mut VisualTestContext, effort: &str, goal: bool, stale: bool| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.frame_fixture(
+                        |frame| {
+                            codex_thread(frame);
+                            frame.sessions[0].state.stale = Some(stale);
+                            frame.context.get_or_insert_default().effort = Some(effort.into());
+                            frame.active_goal = Some(goal);
+                            frame.goal = goal.then(|| "Test the export".into());
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            pass(window, 200);
+        };
+        let shown = |window: &mut VisualTestContext| {
+            (
+                window.debug_bounds("agent-session-mode").is_some(),
+                window.debug_bounds("agent-goal").is_some(),
+            )
+        };
+        report(window, "persistent", false, false);
+        assert_eq!(shown(window), (true, false));
+        report(window, "persistent", true, false);
+        assert_eq!(shown(window), (true, true));
+        report(window, "high", true, false);
+        assert_eq!(shown(window), (false, true));
+        report(window, "persistent", true, true);
+        assert_eq!(shown(window), (false, false));
+        report(window, "high", false, false);
+        click(window, "agent-show-commands");
+        window.simulate_keystrokes("g o a l tab");
+        pass(window, 50);
+        assert!(window.debug_bounds("agent-command-hint").is_some());
+        window.simulate_keystrokes("t e s t");
+        pass(window, 50);
+        assert!(window.debug_bounds("agent-command-hint").is_some());
+        assert_eq!(
+            window.update(|_, cx| panel.read(cx).draft_text(cx).to_string()),
+            "/goal test"
+        );
+        assert_eq!(shown(window), (false, false));
+        window.simulate_keystrokes("secondary-a backspace");
+        pass(window, 50);
+        assert!(window.debug_bounds("agent-command-hint").is_none());
+        assert!(
+            inputs(&std::iter::from_fn(|| receiver.try_recv().ok()).collect::<Vec<_>>()).is_empty()
+        );
+    });
+}
+
 #[test]
 fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
     use super::chrome::view_tests::click;
@@ -5657,24 +5734,7 @@ fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
         cli.paint(window, &terminal);
         window.update(|window, cx| {
             panel.update(cx, |p, cx| {
-                p.frame_fixture(
-                    |frame| {
-                        let address = agentctl_protocol::Address::new("codex", "thread").unwrap();
-                        frame.foreground = Some("codex".into());
-                        frame.target =
-                            Some(splitty_client_core::agent::Target::manual(address.clone()));
-                        let s = &mut frame.sessions[0];
-                        s.address = address.clone();
-                        s.backend = "codex".into();
-                        s.id = "thread".into();
-                        s.state.status = agentctl_protocol::Status::Busy;
-                        for entry in &mut frame.entries {
-                            entry.session = address.clone();
-                        }
-                    },
-                    window,
-                    cx,
-                );
+                p.frame_fixture(codex_thread, window, cx);
                 p.focus_draft(window, cx);
             });
         });
@@ -5745,6 +5805,46 @@ fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
             window.update(|_, cx| panel.read(cx).draft_text(cx).to_string()),
             "note"
         );
+        // A recorded answer leaves the draft alone. Copy and search only
+        // expose the answer, even when the characters span several bytes.
+        let reply = r#"<send_user_message_question_reply>
+[{"answer":"Für den Export","question":"Which scope?","questionItemId":"internal"}]
+</send_user_message_question_reply>"#;
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        let mut answer = frame.entries[0].clone();
+                        answer.id = "reply".into();
+                        answer.text = reply.into();
+                        frame.entries.push(answer);
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        pass(window, 100);
+        click(window, "agent-copy-reply");
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            "Für den Export"
+        );
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                assert_eq!(p.entries_fixture().last().unwrap().text, reply);
+                assert_eq!(p.draft_text(cx), "note");
+                assert!(p.open_find(window, cx));
+            });
+        });
+        window.simulate_keystrokes("i n t e r n a l");
+        pass(window, 100);
+        assert!(window.debug_bounds("agent-copy-reply").is_none());
+        window.simulate_keystrokes("secondary-a e x p o r t");
+        pass(window, 100);
+        assert!(window.debug_bounds("agent-copy-reply").is_some());
+        window.simulate_keystrokes("escape");
+        pass(window, 100);
         feed(window, shown);
         pass(window, 200);
         window.update(|_, cx| terminal.update(cx, |t, _| t.set_silent(true)));
