@@ -32,9 +32,12 @@ catalog and thread-scoped setter from agentctl. Only the explicit setter
 opens an experimental Codex connection to change settings. Keep its
 provider checks, isolated connection and no-retry tests when updating.
 
-Splitty uses this library for reading. Its chat types into the terminal, so
-the inbox and queue serve older desktops only. Keep these additions when
-refreshing:
+The desktop reads through this library and types into the terminal. Older
+desktops and the separate `splitty agentctl` CLI use the inbox and queue.
+Preserve the CLI's opt-in `with_exact_addresses` for all lookups including
+waits, and keep submission evidence on observation errors after an ask.
+Retain the v1 envelope so standalone readers still identify the sender.
+Keep these additions when refreshing:
 
 - `ReadQuery.recent`: the Codex adapter pages the end of a thread
   (`thread/items/list`, `thread/turns/list`, up to 600 items) and falls back to

@@ -42,6 +42,9 @@ mod tests {
             "named process, task, or category",
             "other shell commands, tests, builds, subprocesses, and agent delegation",
             "When explicitly asked to delegate through Splitty",
+            "explicit request to contact a running agent in a different tool",
+            "prefer a native or dedicated messaging tool",
+            "Only if none fits, see `splitty agentctl guide`",
             "-- codex \"$PROMPT\"",
             "-- claude -- \"$PROMPT\"",
             "-- agy --prompt-interactive \"$PROMPT\"",
@@ -76,5 +79,6 @@ mod tests {
         }
         assert!(guide.find("only when explicitly requested") < guide.find("splitty run --tab"));
         assert!(guide.find("splitty jobs --json") < guide.find("splitty run --tab"));
+        assert_eq!(guide.matches("agentctl").count(), 1);
     }
 }

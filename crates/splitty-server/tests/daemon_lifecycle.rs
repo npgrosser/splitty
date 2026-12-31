@@ -274,6 +274,41 @@ fn agent_guide_is_offline_even_with_unusable_scope_and_configuration() {
     let help = sandbox.splitty(&["agent", "--help"]);
     assert!(help.status.success());
     assert!(stdout(&help).contains("guide"));
+    assert!(stdout(&help).contains("skill"));
+    let skill = sandbox.scoped(socket, &["agent", "skill"]);
+    assert!(skill.status.success());
+    assert!(stdout(&skill).starts_with("---\nname: splitty\n"));
+    let json = sandbox.scoped(socket, &["agent", "skill", "--json"]);
+    assert!(json.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["skill"], std::str::from_utf8(&skill.stdout).unwrap());
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let guide = sandbox.scoped(socket, &["agentctl", "guide"]);
+        assert!(guide.status.success(), "{}", sandbox.describe(&guide));
+        assert!(stdout(&guide).contains("only when the user explicitly asks"));
+        assert!(stdout(&guide).contains("splitty agentctl ask"));
+        for action in ["send", "ask"] {
+            let help = sandbox.splitty(&["agentctl", action, "--help"]);
+            assert!(help.status.success());
+            assert!(stdout(&help).contains("<ADDRESS> <TEXT|--stdin|--file <FILE>>"));
+        }
+        for args in [
+            vec!["list"],
+            vec!["whoami"],
+            vec!["status", "claude:target"],
+            vec!["send", "claude:target", "--file", "missing"],
+            vec!["ask", "claude:target", "--stdin"],
+        ] {
+            let mut command = vec!["agentctl", "--json"];
+            command.extend(args);
+            let refused = sandbox.scoped(socket, &command);
+            assert_eq!(refused.status.code(), Some(2), "{command:?}");
+            let value: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+            assert_eq!(value["code"], "scope_denied", "{command:?}");
+        }
+    }
     assert!(sandbox.splitty(&["--version"]).status.success());
     assert_eq!(
         sandbox.splitty(&["agent-guide-unknown"]).status.code(),
@@ -329,6 +364,19 @@ fn agent_cli_is_discoverable_in_packaged_sessions_and_exec_clients() {
     fs::create_dir(&directory).expect("bundle directory");
     let executable = directory.join("splitty");
     fs::copy(env!("CARGO_BIN_EXE_splitty"), &executable).expect("bundled CLI");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // The only executable on PATH is the packaged splitty. Also clear
+        // all provider identity hints inherited from the invoking terminal.
+        let mut cli = Command::new(&executable);
+        cli.env_clear();
+        sandbox.isolate(&mut cli).env("PATH", &directory);
+        let output = cli.args(["agentctl", "whoami", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{}", sandbox.describe(&output));
+        let identity: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(identity["in_session"], false);
+        assert!(output.stderr.is_empty());
+    }
     let integration =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell-integration");
     for name in ["bash/splitty.bash", "zsh/.zshenv", "zsh/splitty.zsh"] {

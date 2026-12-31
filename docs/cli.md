@@ -89,6 +89,21 @@ when you want a specific process or agent session in Splitty:
 
 > Run this task in Splitty. First read `splitty agent guide`.
 
+For repeated use, `splitty agent skill` prints a ready-to-save `SKILL.md`.
+It tells the agent to read the installed guide on demand, so a saved copy
+stays useful after an upgrade. To add it to a project without overwriting an
+existing skill, choose the directory your agent reads.
+
+```sh
+dir=.agents/skills/splitty  # For Claude Code, use .claude/skills/splitty
+mkdir -p "$dir" && (set -C && splitty agent skill > "$dir/SKILL.md")
+```
+
+Both commands work offline under a job grant. They leave agent settings alone.
+`splitty agent skill --json` returns `{version, skill}`.
+
+For example, an agent can start a development server in a background tab.
+
 ```sh
 splitty run --tab --background --name backend --cwd ./backend --json -- npm run dev
 splitty jobs --json
@@ -101,6 +116,25 @@ and both you and the agent can read their output. Provision own-job access with
 `splitty agent create --name claude --json`, then launch Claude with
 `splitty agent exec <agent-id> -- claude`. See the [managed jobs guide](cli-jobs.md)
 for cursors, reconnects, permissions and daemon-versus-app lifetime.
+
+## Messages between agent tools
+
+For an explicit request to contact another tool's running session, such as
+Codex contacting Claude Code, prefer native or dedicated messaging when it fits.
+Otherwise, `splitty agentctl guide` explains the built-in fallback. Run it on
+the machine that hosts both sessions, inside WSL on Windows. The Splitty CLI
+includes these commands without a separate installation.
+
+- `list`, `whoami` and `status` identify the intended recipient and sender.
+- `send` submits once. `ask` also waits for the responding turn. Both require
+  the full address from `list`. Keep the provider's approval policy in place.
+  A queued message may still be waiting for approval.
+
+Use `splitty agentctl --help` for options. With `--json`, operation results
+and errors go to stdout. Never automatically repeat a message after
+`error.request_sent` is true or the result was lost. Live commands use
+the provider's inbox or queue and are unavailable under `SPLITTY_AGENT_SOCK`.
+The guide remains available.
 
 ## Upgrading command-line usage
 

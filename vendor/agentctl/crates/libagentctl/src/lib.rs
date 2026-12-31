@@ -215,6 +215,7 @@ impl AgentCtlBuilder {
                 interval: self.interval,
                 state_dir,
                 max_sends: maximum,
+                exact_addresses: false,
             }),
         })
     }
@@ -226,6 +227,7 @@ struct Inner {
     interval: Duration,
     state_dir: Option<PathBuf>,
     max_sends: usize,
+    exact_addresses: bool,
 }
 
 /// Cloneable facade for typed protocol operations. Clones share configuration,
@@ -235,6 +237,12 @@ pub struct AgentCtl {
     inner: Arc<Inner>,
 }
 impl AgentCtl {
+    /// Require canonical addresses throughout a request, including waits.
+    /// A vanished recipient must never resolve to a name or an ID prefix.
+    pub fn with_exact_addresses(mut self) -> Self {
+        Arc::make_mut(&mut self.inner).exact_addresses = true;
+        self
+    }
     /// Share adapters and configuration with a different sender policy.
     /// Does not change this instance or perform native I/O.
     pub fn with_sender(&self, sender: Sender) -> Self {
@@ -352,6 +360,9 @@ impl AgentCtl {
         Ok(output)
     }
     pub(crate) async fn resolve(&self, selector: &str, offline: bool) -> Result<Session> {
+        if self.inner.exact_addresses {
+            return self.resolve_exact(selector, offline).await;
+        }
         // A qualified native ID already identifies one native session. Reading
         // it must not depend on enumerating an unrelated, potentially large or
         // unavailable stored-session catalog. Names and prefixes still use the
@@ -559,7 +570,13 @@ impl AgentCtl {
     /// display name. Capabilities are checked again before the transport call.
     pub async fn send_exact(&self, input: MessageSendInput) -> Result<MessageSendOutput> {
         input.validate()?;
-        let address: Address = input.to.parse()?;
+        let session = self
+            .resolve_exact(&input.to, input.resume.unwrap_or(false))
+            .await?;
+        self.send_resolved(input, session).await
+    }
+    async fn resolve_exact(&self, selector: &str, offline: bool) -> Result<Session> {
+        let address: Address = selector.parse()?;
         let session = self
             .backend(address.backend())?
             .session(address.id())
@@ -570,13 +587,13 @@ impl AgentCtl {
                 "Backend returned a different session identity",
             ));
         }
-        if session.state.status == Status::Offline && !input.resume.unwrap_or(false) {
+        if session.state.status == Status::Offline && !offline {
             return Err(Error::new(
                 ErrorCode::SessionCannotReceive,
                 "Session is offline",
             ));
         }
-        self.send_resolved(input, session).await
+        Ok(session)
     }
     async fn send_resolved(
         &self,
@@ -723,7 +740,19 @@ impl AgentCtl {
         follow.timeout_ms = input.timeout_ms;
         follow.delivery_timeout_ms = input.delivery_timeout_ms;
         follow.fail_on_blocked = input.fail_on_blocked;
-        let report = self.follow_attempt(follow).await?;
+        // Even a fresh adapter error during observation is after submission.
+        let report = self.follow_attempt(follow).await.map_err(|error| {
+            if error.as_protocol().request_sent {
+                error
+            } else {
+                error.sent_full(
+                    sent.to.clone(),
+                    &sent.message_id,
+                    sent.cursor.clone(),
+                    sent.sent_at.clone(),
+                )
+            }
+        })?;
         if report.history == HistoryEvidence::CursorInvalid {
             return Err(Error::cursor().sent_full(
                 sent.to,

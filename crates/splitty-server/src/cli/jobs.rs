@@ -77,7 +77,7 @@ pub enum Commands {
         common: Common,
         id: String,
     },
-    /// Provision/revoke local agent grants or launch a client under one.
+    /// Print the agent guide or skill, manage grants or launch a scoped client.
     Agent {
         #[command(flatten)]
         common: Common,
@@ -89,6 +89,8 @@ pub enum Commands {
 pub enum AgentCommand {
     /// Print the built-in agent workflow guide (offline; no server required).
     Guide,
+    /// Print a SKILL.md that loads the installed guide on demand (offline).
+    Skill,
     Create {
         #[arg(long)]
         name: String,
@@ -201,7 +203,7 @@ impl Commands {
         }
     }
     pub fn is_admin(&self) -> bool {
-        matches!(self, Self::Agent { action, .. } if !matches!(action, AgentCommand::Guide))
+        matches!(self, Self::Agent { action, .. } if !matches!(action, AgentCommand::Guide | AgentCommand::Skill))
     }
 }
 pub async fn run(command: Commands) -> i32 {
@@ -239,16 +241,18 @@ pub async fn run(command: Commands) -> i32 {
     }
 }
 async fn execute(command: Commands) -> Result<(Value, i32, Option<String>), Failure> {
-    if matches!(
-        command,
-        Commands::Agent {
-            action: AgentCommand::Guide,
-            ..
-        }
-    ) {
-        let text = super::agent_guide::text();
+    if let Commands::Agent {
+        action: action @ (AgentCommand::Guide | AgentCommand::Skill),
+        ..
+    } = &command
+    {
+        let (key, text) = if matches!(action, AgentCommand::Skill) {
+            ("skill", include_str!("agent_skill.md").to_owned())
+        } else {
+            ("guide", super::agent_guide::text())
+        };
         return Ok((
-            json!({"version":env!("CARGO_PKG_VERSION"),"guide":text}),
+            json!({"version":env!("CARGO_PKG_VERSION"),(key):text}),
             0,
             Some(text),
         ));
@@ -444,7 +448,9 @@ async fn execute_at(
             .await?
         }
         Commands::Agent { action, .. } => match action {
-            AgentCommand::Guide => unreachable!("local guide is handled before server discovery"),
+            AgentCommand::Guide | AgentCommand::Skill => {
+                unreachable!("local instructions are handled before server discovery")
+            }
             AgentCommand::List => request(&server, "GET", "/api/agents", None).await?,
             AgentCommand::Create { name, screen, pane } => {
                 let (screen, pane) = if screen.is_none() && pane.is_none() {
@@ -635,14 +641,24 @@ mod tests {
         for args in [
             vec!["splitty", "agent", "guide"],
             vec!["splitty", "agent", "guide", "--json"],
+            vec!["splitty", "agent", "skill"],
+            vec!["splitty", "agent", "skill", "--json"],
         ] {
+            let key = args[2];
             let command = TestCli::try_parse_from(args).expect("guide").command;
             assert!(!command.is_admin());
             let (value, status, text) = execute(command).await.expect("offline guide");
             assert_eq!(status, 0);
             assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
-            assert_eq!(value["guide"].as_str(), text.as_deref());
+            assert_eq!(value[key].as_str(), text.as_deref());
             assert_eq!(value.as_object().expect("object").len(), 2);
+            if key == "skill" {
+                let skill = text.expect("skill");
+                assert!(skill.starts_with("---\nname: splitty\ndescription: "));
+                assert!(skill.contains("explicitly requests Splitty"));
+                assert!(skill.contains("\n---\n\nRun `splitty agent guide`"));
+                assert!(!skill.contains("agentctl"));
+            }
         }
         for args in [
             vec!["splitty", "agent", "list"],

@@ -1,5 +1,7 @@
 //! Shared bounded HTTP client for owner/scoped Unix sockets.
 mod agent_guide;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod agentctl;
 pub mod attach;
 pub mod comments;
 mod discovery;

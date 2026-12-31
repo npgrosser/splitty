@@ -184,7 +184,7 @@ The desktop recognizes outgoing messages in recent tool activity. The host
 already pairs Claude calls and results by session, turn and call ID. The
 Codex reader retains the destination and prompt of a message to one other
 thread as a tool call. Older hosts may omit it. The desktop also recognizes
-literal agentctl commands in the four providers’ shell tools. It checks the
+literal `agentctl` and `splitty agentctl` commands in the four providers’ shell tools. It checks the
 recorded result before reporting submission. Antigravity exposes only the
 request. The panel keys disclosure by call and uses the existing subagent
 reader for exact native IDs under the same root. These records never enter
@@ -1288,10 +1288,18 @@ Client-generated IDs let the window identify pending work before the server proc
 
 ## CLI Flow
 
-`splitty agent guide` is an offline CLI operation, handled before server discovery
-and allowed as local information under scoped invocation. Its versioned Markdown
-is embedded in the CLI; `--json` wraps that same text as `{version, guide}`. It does
-not read server configuration, connect to an owner socket, or inject an agent prompt.
+`splitty agent guide` and `splitty agent skill` print embedded Markdown before
+server discovery. The skill refers to the installed guide. Their JSON forms
+wrap the text as `{version, guide}` and `{version, skill}`. Both commands and
+`splitty agentctl guide` work offline, even under a scoped job grant.
+
+The CLI refuses live `splitty agentctl` operations under a grant. Otherwise it
+uses the local adapters in `vendor/agentctl` with native sender detection and
+exact session addresses throughout a send or wait. Provider inboxes and queues
+accept the messages. No Splitty service, desktop stream or PTY participates.
+The standard peer envelope and per-sender rate limit also work with standalone
+agentctl. A transport failure can leave delivery uncertain, so the CLI returns
+the available evidence without retrying.
 
 New PTYs discover an executable `splitty` in the host executable's installation
 directory (the server itself, or a sibling of the native GUI). They prepend that

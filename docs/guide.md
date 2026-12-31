@@ -70,12 +70,10 @@ displayed commands** only after reading the exact command list.
 
 ## For coding agents
 
-- **Let an agent use Splitty.** It can start dev servers, run tests or launch
-  other agents in tabs and splits beside your own terminals, where you can
-  follow and step in. Add this to your `CLAUDE.md` or `AGENTS.md`:
-
-  > Use Splitty to run commands and launch other agents in tabs and splits;
-  > first read `splitty agent guide`.
+- **Let an agent use Splitty.** Name the task and ask it to read the installed
+  guide, for example “Read `splitty agent guide` and start the dev server in
+  a Splitty tab.” For repeated use, `splitty agent skill` prints a small
+  [skill you can save in your project](cli.md#visible-background-jobs-for-agents).
 
 - **Viewer panes.** `splitty open PLAN.md` shows a file as a tab of the
   terminal, Markdown and HTML rendered, and follows its changes, so an agent

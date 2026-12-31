@@ -9,7 +9,7 @@ model {
 
 
     main = component 'main' {
-      description 'Entry point and composition root of the splitty binary (main.rs): the clap command line, daemon start/stop (--end-sessions)/restart/status and the internal daemon run with the adoption of kept sessions, the session-keeper subcommand before the runtime starts, remote-hosts, and control commands with safely rendered process metadata, including confirmed client editor requests and file downloads to a window. Dispatches desktop-handoff and handoff commands, starts the private broker with the daemon. Wires the PTY manager, dispatcher, notification engine, effect runner, store, the native service and control socket.'
+      description 'Entry point and composition root of the splitty binary (main.rs): the clap command line, daemon start/stop (--end-sessions)/restart/status and the internal daemon run with the adoption of kept sessions, the session-keeper subcommand before the runtime starts, remote-hosts, and control commands with safely rendered process metadata, including confirmed client editor requests and file downloads to a window. Dispatches desktop-handoff and handoff commands, starts the private broker with the daemon. Checks job grants before any live agentctl command. Wires the PTY manager, dispatcher, notification engine, effect runner, store, the native service and control socket.'
       metadata {
         module 'splitty'
       }
@@ -79,7 +79,7 @@ model {
     }
 
     cli = component 'cli' {
-      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
+      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide and skill export, local agentctl messaging through provider inboxes and queues, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
       metadata {
         module 'splitty_server::cli'
         spec 'cli'

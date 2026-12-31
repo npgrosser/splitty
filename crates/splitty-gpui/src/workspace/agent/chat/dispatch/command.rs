@@ -45,8 +45,10 @@ pub(super) fn parse(line: &str) -> Option<Command> {
         }
     }
     let mut words = words.into_iter().peekable();
-    if program(&words.next()?) != "agentctl" {
-        return None;
+    match program(&words.next()?) {
+        "agentctl" => {}
+        "splitty" if words.next()? == "agentctl" => {}
+        _ => return None,
     }
     let mut json = words.next_if(|w| w == "--json").is_some();
     let ask = match words.next()?.as_str() {

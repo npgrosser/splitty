@@ -94,6 +94,11 @@ Once the text is in the input field, submit it separately:
 printf '\r' | splitty input "$JOB_ID" --json
 ```
 
+For an explicit request to contact a running agent in a different tool (for
+example, Codex to Claude Code), prefer a native or dedicated messaging tool.
+Only if none fits, see `splitty agentctl guide`. This fallback is unavailable
+under `SPLITTY_AGENT_SOCK`.
+
 ## Show a file to the user
 
 From an ordinary pane (not under `SPLITTY_AGENT_SOCK`), show a plan, a report or any

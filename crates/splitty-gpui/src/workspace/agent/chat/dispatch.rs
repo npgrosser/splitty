@@ -386,7 +386,7 @@ mod tests {
             "codex",
             "Command",
             json!({
-                "command":shell_words::join(["/bin/zsh", "-lc", &line]),"output":output,"exit_code":0
+                "command":shell_words::join(["/bin/zsh", "-lc", &format!("/bin/splitty {line}")]),"output":output,"exit_code":0
             }),
         );
         let open = call(
@@ -432,6 +432,11 @@ mod tests {
         };
         for line in [
             "echo 'agentctl send codex:one example'",
+            "echo 'splitty agentctl send codex:one example'",
+            "splitty run -- agentctl send codex:one hi",
+            "splitty ./agentctl send codex:one hi",
+            "splitty agentctl send codex:one \"$MESSAGE\"",
+            "splitty agentctl guide",
             "cat README | grep 'agentctl send'",
             "agentctl read codex:one",
             "agentctl send codex:one hi; echo ok",
@@ -460,6 +465,9 @@ mod tests {
         }
         let ask = "agentctl ask codex:one --stdin";
         assert_eq!(command(ask, &output, 0).unwrap().state, State::Unconfirmed);
+        let bundled = command("splitty agentctl send codex:one --file notes", &output, 0).unwrap();
+        assert_eq!(bundled.state, State::Sent);
+        assert_eq!(bundled.body, None);
         let send = json!({"v":1,"message_id":ID,"to":"codex:one","delivery":"accepted","sent_at":"2026-01-01T00:00:00Z"});
         let line = "agentctl --json send codex:one \"abc\" --thread=notes";
         assert_eq!(
@@ -470,6 +478,12 @@ mod tests {
         let reply = json!({"v":1,"message_id":ID,"to":"codex:one","delivery":"delivered","reply":{"text":"ok","outcome":"completed","entries":[]},"cursor":"cursor"});
         assert_eq!(
             command(ask, &reply.to_string(), 0).unwrap().state,
+            State::Delivered
+        );
+        assert_eq!(
+            command(&format!("splitty {ask}"), &reply.to_string(), 0)
+                .unwrap()
+                .state,
             State::Delivered
         );
     }

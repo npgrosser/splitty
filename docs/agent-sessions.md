@@ -301,8 +301,10 @@ means the message is waiting. **Delivered** requires a delivery receipt.
 **Unconfirmed** means Splitty saw the request but cannot verify the send.
 A failed or interrupted call can still have sent a message before it stopped.
 
-This works for direct, literal `agentctl send` and `agentctl ask` commands
-in Claude Code, Codex, OpenCode and Antigravity, and for native Claude Code
+This works for direct, literal `agentctl send` and `agentctl ask` commands,
+including the [bundled commands](cli.md#messages-between-agent-tools)
+`splitty agentctl send` and `splitty agentctl ask`, in Claude Code, Codex,
+OpenCode and Antigravity, and for native Claude Code
 and Codex messages to other agents. Antigravity records only the request.
 Splitty leaves scripts in the ordinary tool list and never opens a file to
 recover a message. **Open** is available for a native recipient that matches

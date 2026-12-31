@@ -14,6 +14,10 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **SFC-3** Compare a folder on listing and refresh and a shown file every five seconds. Polling folders would run Git over the whole tree again and again.
   - **SFC-4** Start files from the list of changed files with their diff, others with the document and its marks.
 
+- **[Messaging and skill export](changes/bundle-agentctl/design.md) BA-1 and BA-2** (2026-12-31, provisional, tbd)
+  - **BA-1** Include the messaging subset in `splitty agentctl` with exact addresses and no session resume. A separate binary could shadow standalone installations and needs its own packaging.
+  - **BA-2** Print a small skill on stdout. Installing it automatically would require choosing an agent and deciding how to handle existing instructions.
+
 - **[Recorded chat activity](changes/show-chat-events/design.md) SCE-1** (2026-12-31, provisional, tbd) Show activity records by default. Give them a separate switch to keep subagent results available independently.
 
 - **[Subagent results](changes/show-subagent-results/design.md) SSR-1 to SSR-3** (2026-12-31, provisional, tbd)

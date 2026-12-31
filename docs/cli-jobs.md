@@ -10,6 +10,8 @@ For a concise, version-matched guide, run `splitty agent guide`. It works offlin
 including with an unavailable/revoked scoped socket, and makes no configuration or
 credential reads. `splitty agent guide --json` returns `{version, guide}`. It is
 local documentation, not proof that a server supports jobs or grants access.
+To give an agent a reusable entry point, [export a skill](cli.md#visible-background-jobs-for-agents)
+with `splitty agent skill`.
 
 Inside an ordinary Splitty pane:
 

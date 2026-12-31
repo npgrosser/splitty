@@ -129,6 +129,9 @@ enum Commands {
     },
     #[command(flatten)]
     JobControl(cli::jobs::Commands),
+    /// Message an existing session across agent tools when no dedicated tool fits
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Agentctl(cli::agentctl::Options),
     /// Own a desktop backend over inherited native pipes (internal)
     #[command(name = "desktop-backend", hide = true)]
     DesktopBackend {
@@ -598,6 +601,8 @@ fn run_session_keeper() -> ! {
 fn grant_command_allowed(command: &Commands) -> bool {
     match command {
         Commands::JobControl(command) => !command.is_admin(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Commands::Agentctl(options) => options.is_guide(),
         Commands::Split { .. }
         | Commands::NewScreen { .. }
         | Commands::ClosePane { .. }
@@ -659,26 +664,22 @@ async fn async_main() {
         }
     }
 
-    #[cfg(unix)]
-    let handoff_stdio = matches!(
-        cli.command,
-        Commands::DesktopHandoff { .. } | Commands::Handoff { .. }
-    );
-    #[cfg(not(unix))]
-    let handoff_stdio = false;
-    if framed_stdio
-        || handoff_stdio
-        || matches!(
-            cli.command,
-            Commands::Daemon {
-                action: DaemonAction::Run { .. }
-            } | Commands::RemoteHosts { .. }
-                | Commands::JobControl(_)
-                | Commands::Attach { .. }
-                | Commands::RemoteHandshake { .. }
-                | Commands::RemoteMigrate { .. }
-        )
-    {
+    let owns_stdout = match &cli.command {
+        #[cfg(unix)]
+        Commands::DesktopHandoff { .. } | Commands::Handoff { .. } => true,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Commands::Agentctl(_) => true,
+        Commands::Daemon {
+            action: DaemonAction::Run { .. },
+        }
+        | Commands::RemoteHosts { .. }
+        | Commands::JobControl(_)
+        | Commands::Attach { .. }
+        | Commands::RemoteHandshake { .. }
+        | Commands::RemoteMigrate { .. } => true,
+        _ => framed_stdio,
+    };
+    if owns_stdout {
         // The daemon's stdout is its readiness handshake with `daemon start`;
         // its logs go to stderr, which `daemon start` points at daemon.log.
         // The stdout of `remote-hosts` is JSON only, and
@@ -784,6 +785,8 @@ async fn async_main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Commands::Agentctl(options) => std::process::exit(options.run().await),
         Commands::JobControl(command) => {
             let status = cli::jobs::run(command).await;
             if status != 0 {
