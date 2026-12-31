@@ -448,8 +448,24 @@ fn subagent_results(frame: &Frame, mut results: Vec<SubagentResult>) -> Vec<Suba
             }
         }
     }
-    if results.is_empty() {
-        return results;
+    results.retain_mut(|result| {
+        if result.agent.backend() != parent.backend() || &result.agent == parent {
+            return false;
+        }
+        result.name = result
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        !result.name.trim().is_empty()
+    });
+    recent_events(frame, results)
+}
+
+fn recent_events<T: HistoryEvent>(frame: &Frame, records: Vec<T>) -> Vec<T> {
+    if records.is_empty() || frame.address().is_none() {
+        return Vec::new();
     }
     let first = frame
         .earlier
@@ -466,28 +482,20 @@ fn subagent_results(frame: &Frame, mut results: Vec<SubagentResult>) -> Vec<Suba
         .flatten();
     let mut seen = BTreeSet::new();
     let mut dated = Vec::new();
-    for mut result in results {
-        let Ok(at) = OffsetDateTime::parse(&result.at, &Rfc3339) else {
+    for record in records {
+        let Ok(at) = OffsetDateTime::parse(record.recorded_at(), &Rfc3339) else {
             continue;
         };
-        if first.is_some_and(|start| at < start)
-            || result.agent.backend() != parent.backend()
-            || &result.agent == parent
-            || result.id.is_empty()
-            || result.id.len() > 320
-            || result.id.chars().any(char::is_control)
+        let id = record.event_id();
+        if first.is_some_and(|start| !record.on_page(at, start, &frame.entries))
+            || id.is_empty()
+            || id.len() > 320
+            || id.chars().any(char::is_control)
+            || !seen.insert(id.to_owned())
         {
             continue;
         }
-        result.name = result
-            .name
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(160)
-            .collect();
-        if !result.name.trim().is_empty() && seen.insert(result.id.clone()) {
-            dated.push((at, result));
-        }
+        dated.push((at, record));
     }
     dated.sort_by_key(|(at, _)| *at);
     let skip = dated.len().saturating_sub(PAGE);
@@ -561,6 +569,7 @@ async fn history(host: &Host, frame: &mut Frame, details: bool, shelf: &mut imag
         }
     }
     frame.subagent_results = subagent_results(frame, page.subagent_results);
+    frame.chat_events = recent_events(frame, page.chat_events);
     let items = media.into_numbered_items();
     let carrier = host.carrier;
     if !items.is_empty() {
@@ -664,6 +673,7 @@ async fn refresh_history(
         frame.entries.clone_from(&last.entries);
         frame.earlier = last.earlier;
         frame.tools.clone_from(&last.tools);
+        frame.chat_events.clone_from(&last.chat_events);
         // The OpenCode revision belongs to the parent log. A child can
         // finish between two identical revisions of that log.
         if frame.address().is_some_and(|s| s.backend() == "opencode") {
@@ -960,6 +970,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                         early.thumbnails.clone_from(&last.thumbnails);
                         early.tools.clone_from(&last.tools);
                         early.subagent_results.clone_from(&last.subagent_results);
+                        early.chat_events.clone_from(&last.chat_events);
                         early.tool_inputs.clone_from(&last.tool_inputs);
                         early.delivery.clone_from(&last.delivery);
                     }

@@ -2135,6 +2135,9 @@ interface RemoteSilent {
  * when there was only activity. An older host that omits the field must
  * never receive this input. Replies are matched by number and discarded
  * when the reader has left the conversation. They do not update a Frame.
+ * A Frame may also contain `chat_events` (HostChatEvent[], up to 100).
+ * A missing list or unknown kind adds no line. A permission decision is
+ * dated with the tool result. Neither list changes requests or delivery.
  * A Frame may carry `subagent_results` (HostAgentSubagentResult[], up to 100)
  * in event order for the selected recent conversation. Older hosts and full
  * packets can omit them. These records grant no access to the child.
@@ -2154,6 +2157,13 @@ interface HostAgentFacts {
   /** The desktop shows `writing`. */
   writing?: boolean;
 }
+type HostChatEvent = { id: string; at: string } & (
+  | { kind: "background"; outcome: "completed" | "failed" | "interrupted"; name?: string; exit_code?: number }
+  | { kind: "turn"; outcome: "failed" | "interrupted"; turn_id?: string }
+  | { kind: "permission"; granted: boolean }
+  | { kind: "command_declined" | "compaction" | "review_started" | "review_ended" }
+);
+
 interface HostAgentSubagentResult {
   id: string; // Native event within this conversation
   agent: string; // Exact agentctl address
@@ -2734,6 +2744,8 @@ interface LocalEditorFolder {
 // GET/PATCH /api/home/settings includes agents.showSubagentResults (boolean,
 // default true). It persists as show_subagent_results under [agents] and
 // controls the local display of results in both local and remote chats.
+// agents.showChatEvents (boolean, default true, show_chat_events in [agents])
+// separately controls the display of chat_events for these same chats.
 
 // Settings API: GET/PATCH /api/home/settings includes drawer.pinned (boolean,
 // default false), persisted as pinned under [drawer] in config.toml. Clients

@@ -7,8 +7,8 @@ mod files;
 pub(super) mod limits;
 mod reading;
 mod records;
-mod results;
 mod settings;
+mod timeline;
 pub(super) use settings::Settings;
 mod text;
 pub(super) use reading::Position;
@@ -149,47 +149,6 @@ fn prompt_steps<'a>(
         }
     }
     steps
-}
-
-// Slots are gaps before messages, followed by a tail. A timestamp orders a
-// record on the timeline but doesn't establish who caused it.
-fn tool_slots<'a>(frame: &'a Frame, times: &[Option<OffsetDateTime>]) -> Vec<Vec<&'a Activity>> {
-    let tail = frame.entries.len();
-    let mut slots = vec![Vec::new(); tail + 1];
-    for tool in &frame.tools {
-        let at = timestamp(tool.at.as_deref());
-        let index = if let Some(turn) = tool.turn_id.as_ref() {
-            let same_turn = |e: &Entry| e.turn_id.as_ref() == Some(turn);
-            // Without a clock, keep steps before the final answer. An
-            // interrupted turn may have only a prompt and commentary.
-            frame
-                .entries
-                .iter()
-                .enumerate()
-                .position(|(i, e)| {
-                    same_turn(e)
-                        && !e.is_user_input()
-                        && match (at, times[i]) {
-                            (Some(a), Some(b)) => a <= b,
-                            _ => !matches!(
-                                e.phase,
-                                Some(Phase::Commentary | Phase::Partial | Phase::Summary)
-                            ),
-                        }
-                })
-                .or_else(|| frame.entries.iter().rposition(same_turn).map(|i| i + 1))
-        } else {
-            at.and_then(|at| slot_at(frame, times, at))
-        };
-        slots[index.unwrap_or(tail)].push(tool);
-    }
-    slots
-}
-
-fn slot_at(frame: &Frame, times: &[Option<OffsetDateTime>], at: OffsetDateTime) -> Option<usize> {
-    times.iter().enumerate().position(|(i, t)| {
-        t.is_some_and(|b| b > at || (b == at && !frame.entries[i].is_user_input()))
-    })
 }
 
 /// A picture that a tool returned to the agent. Adapters give it this text.
@@ -1332,11 +1291,11 @@ impl Panel {
             .map(|e| timestamp(e.at.as_deref()))
             .collect::<Vec<_>>();
         let recent_times = &times[earlier.len()..];
-        let slots = tool_slots(&self.frame, recent_times);
-        let results = results::slots(
+        let mut slots = timeline::slots(
             &self.frame,
             recent_times,
             self.show_subagent_results && !filtered,
+            self.show_chat_events && !filtered,
         );
         let mut previous = None;
         // A drag redraws the window with every move of the mouse and passes
@@ -1350,13 +1309,13 @@ impl Panel {
         let keeps = keeps.flatten();
         let shown_before = self.shown_pictures.take();
         let today = worker::local_time(OffsetDateTime::now_utc()).date();
-        let mut empty = results.is_empty();
+        let mut empty = slots.iter().all(|gap| !gap.has_events());
         let n = times.len();
         if !filtered && self.frame.earlier {
             shown.push(String::new());
             list = list.child(self.page_button(false, cx));
         }
-        let (mut steps, mut viewed, mut outcomes) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut steps, mut viewed) = (timeline::Gap::default(), Vec::new());
         if self.searching {
             for w in self.frame.writing.iter().rev().filter(|w| show(&w.id)) {
                 let entry = writing::entry(w, s);
@@ -1387,10 +1346,7 @@ impl Panel {
                 continue;
             }
             if let Some(i) = recent.filter(|_| !filtered) {
-                steps.extend(slots[i].iter().copied());
-                if let Some(events) = results.get(i) {
-                    outcomes.extend_from_slice(events);
-                }
+                steps.append(&mut slots[i]);
             }
             if aside(e) {
                 // What belongs to it appears with the next message.
@@ -1404,9 +1360,8 @@ impl Panel {
             shown.push(e.id.clone());
             if let Some(height) = still.then(|| self.hidden(at, &e.id)).flatten() {
                 previous = times[i].map(|t| t.date()).or(previous);
-                steps.clear();
+                steps = timeline::Gap::default();
                 viewed.clear();
-                outcomes.clear();
                 list = list.child(div().flex_none().h(height));
                 self.partial.set(true);
                 continue;
@@ -1418,11 +1373,10 @@ impl Panel {
                     previous = Some(date);
                 }
             }
-            if !steps.is_empty() || !viewed.is_empty() || !outcomes.is_empty() {
-                item = item.child(self.steps(&steps, &viewed, &outcomes, cx));
-                steps.clear();
+            if !steps.is_empty() || !viewed.is_empty() {
+                item = item.child(self.steps(&steps, &viewed, cx));
+                steps = timeline::Gap::default();
                 viewed.clear();
-                outcomes.clear();
             }
             let row = centered(item.child(self.message(e, s, times[i], cx)));
             list = list.child(match &keeps {
@@ -1457,13 +1411,10 @@ impl Panel {
             }
         }
         if !filtered {
-            steps.extend(slots[self.frame.entries.len()].iter().copied());
-            if let Some(events) = results.last() {
-                outcomes.extend_from_slice(events);
-            }
+            steps.append(&mut slots[self.frame.entries.len()]);
             let mut item = column();
-            if !steps.is_empty() || !viewed.is_empty() || !outcomes.is_empty() {
-                item = item.child(self.steps(&steps, &viewed, &outcomes, cx));
+            if !steps.is_empty() || !viewed.is_empty() {
+                item = item.child(self.steps(&steps, &viewed, cx));
                 if self.frame.writing.is_empty() {
                     list = list.child(centered(std::mem::replace(&mut item, column())));
                 }
@@ -2951,7 +2902,7 @@ impl Render for Panel {
 #[cfg(test)]
 mod tests {
     use super::{
-        clock, timestamp, tool_slots, Activity, ActivityStatus, Address, AuthorKind,
+        clock, timeline, timestamp, Activity, ActivityStatus, Address, AuthorKind,
         ConversationRole, Entry, Frame, Phase,
     };
     use agentctl_protocol::{ActivityKind, Author};
@@ -3165,10 +3116,10 @@ mod tests {
             .iter()
             .map(|e| timestamp(e.at.as_deref()))
             .collect();
-        let slots = tool_slots(&frame, &times);
-        assert_eq!(slots[2][0].id, "interrupted");
-        assert_eq!(slots[3][0].id, "time");
-        assert_eq!(slots[3][1].id, "no time");
-        assert_eq!(slots[4][0].id, "unrelated");
+        let slots = timeline::slots(&frame, &times, true, true);
+        assert_eq!(slots[2].tools[0].id, "interrupted");
+        assert_eq!(slots[3].tools[0].id, "time");
+        assert_eq!(slots[3].tools[1].id, "no time");
+        assert_eq!(slots[4].tools[0].id, "unrelated");
     }
 }

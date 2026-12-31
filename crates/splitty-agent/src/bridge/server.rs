@@ -494,6 +494,13 @@ mod tests {
         let mut frame = Frame::default();
         let legacy = serde_json::to_value(&frame).unwrap();
         assert!(legacy.get("subagent_results").is_none());
+        assert!(legacy.get("chat_events").is_none());
+        let mut future = legacy.clone();
+        future["chat_events"] =
+            serde_json::json!([{"id":"one","at":"2026-01-02T18:00:00Z","kind":"newer"}]);
+        let future: Frame = serde_json::from_value(future).unwrap();
+        assert_eq!(future.chat_events[0].kind, ChatEventKind::Unknown);
+        frame.chat_events = future.chat_events;
         assert!(serde_json::from_value::<Frame>(legacy)
             .unwrap()
             .subagent_results
@@ -520,7 +527,9 @@ mod tests {
         let mut output = (1_u64, Output::Frame(original.clone()));
         assert!(output.reduce());
         assert!(output.reduce());
+        assert!(output.reduce());
         assert!(!output.reduce());
+        assert_eq!(original.chat_events.len(), 1);
         assert_eq!(original.subagent_results.len(), 1);
         assert_eq!(original.thumbnails.len(), 1);
     }

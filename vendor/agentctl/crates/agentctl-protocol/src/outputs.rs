@@ -267,6 +267,59 @@ pub struct SubagentResult {
     pub duration_ms: Option<u64>,
 }
 
+/// A provider observation in the recent conversation, outside agentctl v1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatEvent {
+    /// Identity of this occurrence within its conversation.
+    pub id: String,
+    /// Time of the native record in RFC 3339.
+    pub at: String,
+    /// Only typed metadata. No command, output or error body.
+    #[serde(flatten)]
+    pub kind: ChatEventKind,
+}
+
+/// Recorded transitions that help explain the next chat message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatEventKind {
+    /// A background shell command reported its final outcome.
+    Background {
+        /// Description from the launch, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Native result.
+        outcome: Outcome,
+        /// Nonzero status reported for a failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// The whole turn ended unsuccessfully.
+    Turn {
+        /// Failure or interruption.
+        outcome: Outcome,
+        /// Native turn identity for providers with a coarse completion clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
+    /// A user decision recorded with a tool result.
+    Permission {
+        /// Whether permission was granted.
+        granted: bool,
+    },
+    /// The provider reported a declined command without identifying the actor.
+    CommandDeclined,
+    /// The provider reduced the conversation context.
+    Compaction,
+    /// A review began.
+    ReviewStarted,
+    /// A review ended.
+    ReviewEnded,
+    /// A newer host can send kinds this reader does not display.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Tool activity or the presence of native reasoning, separate from text entries.
 /// Reasoning content is never exported. Details may contain tool input/output.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

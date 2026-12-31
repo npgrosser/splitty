@@ -216,6 +216,27 @@ impl Panel {
     }
 }
 
+fn keep_events<T: worker::HistoryEvent + Clone>(
+    shown: &[T],
+    next: &mut Vec<T>,
+    entries: &[Entry],
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+) {
+    if shown.is_empty() {
+        return;
+    }
+    let current: HashSet<_> = next.iter().map(|r| r.event_id().to_owned()).collect();
+    let earlier = shown.iter().filter(|r| {
+        !current.contains(r.event_id())
+            && timestamp(Some(r.recorded_at()))
+                .is_some_and(|at| at < end && r.on_page(at, start, entries))
+    });
+    next.extend(earlier.cloned());
+    next.sort_by_cached_key(|r| timestamp(Some(r.recorded_at())));
+    next.drain(..next.len().saturating_sub(KEPT));
+}
+
 /// Begins `next` with what `shown` begins with, where the two overlap.
 pub(super) fn keep(shown: &Frame, next: &mut Arc<Frame>) {
     let Some(first) = next.entries.first() else {
@@ -245,19 +266,25 @@ pub(super) fn keep(shown: &Frame, next: &mut Arc<Frame>) {
     let next = Arc::make_mut(next);
     // Keep outcomes between the messages that remain on screen. Inside
     // the new page the current snapshot alone decides what to show.
-    if from < gone && !shown.subagent_results.is_empty() {
+    if from < gone {
         let start = timestamp(shown.entries[from].at.as_deref());
         let end = timestamp(next.entries[0].at.as_deref());
         if let (Some(start), Some(end)) = (start, end) {
-            let results = &mut next.subagent_results;
-            let current: HashSet<_> = results.iter().map(|r| r.id.clone()).collect();
-            let earlier = shown.subagent_results.iter().filter(|r| {
-                !current.contains(&r.id)
-                    && timestamp(Some(&r.at)).is_some_and(|at| (start..end).contains(&at))
-            });
-            results.extend(earlier.cloned());
-            results.sort_by_cached_key(|r| timestamp(Some(&r.at)));
-            results.drain(..results.len().saturating_sub(KEPT));
+            let entries = &shown.entries[from..gone];
+            keep_events(
+                &shown.subagent_results,
+                &mut next.subagent_results,
+                entries,
+                start,
+                end,
+            );
+            keep_events(
+                &shown.chat_events,
+                &mut next.chat_events,
+                entries,
+                start,
+                end,
+            );
         }
     }
     next.entries
@@ -389,7 +416,16 @@ mod tests {
         };
         let mut shown = frame(0..4, 0..4);
         let initial = Arc::make_mut(&mut shown);
-        initial.entries[0].at = Some("2026-01-02T18:00:00Z".into());
+        initial.entries[0].at = Some("2026-01-02T18:00:00.400Z".into());
+        initial.entries[0].turn_id = Some("current".into());
+        initial.chat_events.push(agentctl_protocol::ChatEvent {
+            id: "interrupted".into(),
+            at: "2026-01-02T18:00:00Z".into(),
+            kind: agentctl_protocol::ChatEventKind::Turn {
+                turn_id: Some("current".into()),
+                outcome: agentctl_protocol::Outcome::Interrupted,
+            },
+        });
         initial
             .subagent_results
             .push(agentctl_protocol::SubagentResult {
@@ -400,14 +436,26 @@ mod tests {
                 outcome: agentctl_protocol::Outcome::Completed,
                 duration_ms: None,
             });
+        initial.chat_events.push(agentctl_protocol::ChatEvent {
+            id: "compact".into(),
+            at: "2026-01-02T18:01:30Z".into(),
+            kind: agentctl_protocol::ChatEventKind::Compaction,
+        });
         let mut moving = frame(2..6, 3..6);
         Arc::make_mut(&mut moving).entries[0].at = Some("2026-01-02T18:02:00Z".into());
         let kept = after(&shown, moving.clone());
         assert_eq!(kept.subagent_results, shown.subagent_results);
+        assert_eq!(kept.chat_events, shown.chat_events);
+        Arc::make_mut(&mut moving)
+            .chat_events
+            .clone_from(&shown.chat_events);
         Arc::make_mut(&mut moving)
             .subagent_results
             .clone_from(&shown.subagent_results);
-        assert_eq!(after(&kept, moving).subagent_results.len(), 1);
+        let again = after(&kept, moving);
+        assert_eq!(again.subagent_results.len(), 1);
+        assert_eq!(again.chat_events.len(), 2);
+        assert!(after(&shown, frame(8..12, 8..12)).chat_events.is_empty());
         assert!(after(&shown, frame(8..12, 8..12))
             .subagent_results
             .is_empty());

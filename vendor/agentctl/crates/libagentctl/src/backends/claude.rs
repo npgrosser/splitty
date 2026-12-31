@@ -2020,9 +2020,64 @@ fn notification_field<'a>(input: &mut &'a str, tag: &str) -> Option<&'a str> {
     Some(value)
 }
 
-fn subagent_result(value: &Value, session: &Session) -> Option<SubagentResult> {
+enum Notice {
+    Agent(SubagentResult),
+    Event(ChatEvent),
+}
+
+fn history_notice(
+    value: &Value,
+    session: &Session,
+    context: &crate::NativeContext,
+) -> Option<Notice> {
     if value["sessionId"] != session.id || value["isSidechain"] == true {
         return None;
+    }
+    let event = |id: &Value, kind| {
+        Some(Notice::Event(ChatEvent {
+            id: id.as_str()?.to_owned(),
+            at: util::timestamp(&value["timestamp"])?,
+            kind,
+        }))
+    };
+    if value["type"] == "system" && value["subtype"] == "compact_boundary" {
+        return event(&value["uuid"], ChatEventKind::Compaction);
+    }
+    if value["type"] == "user"
+        && value["origin"].is_null()
+        && let Some([block]) = value["message"]["content"].as_array().map(Vec::as_slice)
+    {
+        if block["type"] == "tool_result" && block["tool_use_id"].is_string() {
+            // Permanent approvals also describe later cache hits. Only a
+            // one-time approval or an explicit refusal identifies a choice.
+            let permission = &value["permissionDecision"];
+            let granted = match (
+                permission["source"].as_str()?,
+                permission["decision"].as_str()?,
+            ) {
+                ("user_temporary", "accept") => true,
+                ("user_reject", "reject") => false,
+                _ => return None,
+            };
+            return event(&value["uuid"], ChatEventKind::Permission { granted });
+        }
+        // The native interruption marker is normally hidden from messages.
+        if block["type"] == "text"
+            && matches!(
+                block["text"].as_str(),
+                Some(
+                    "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+                )
+            )
+        {
+            return event(
+                &value["uuid"],
+                ChatEventKind::Turn {
+                    outcome: Outcome::Interrupted,
+                    turn_id: None,
+                },
+            );
+        }
     }
     let attachment = &value["attachment"];
     let (origin, body, id) = match value["type"].as_str()? {
@@ -2050,13 +2105,45 @@ fn subagent_result(value: &Value, session: &Session) -> Option<SubagentResult> {
         .trim_start()
         .strip_prefix("<task-notification>")?
         .rsplit_once("</task-notification>")?;
-    let agent = child_address(&session.id, notification_field(&mut header, "task-id")?).ok()?;
+    let task = notification_field(&mut header, "task-id")?;
+    if !valid_agent_id(task) {
+        return None;
+    }
     if header.trim_start().starts_with("<tool-use-id>") {
         notification_field(&mut header, "tool-use-id")?;
     }
     notification_field(&mut header, "output-file")?;
     let status = notification_field(&mut header, "status")?;
     let summary = notification_field(&mut header, "summary")?;
+    if let Some(command) = summary.strip_prefix("Background command \"") {
+        // The quoted part can contain a literal command. Only the launch's
+        // own description is safe to use as the display label.
+        let (_, action) = command.rsplit_once('"')?;
+        let (outcome, exit_code) = match (status, action.trim()) {
+            ("completed", "completed (exit code 0)") => (Outcome::Completed, None),
+            ("failed", action) => {
+                let code = action
+                    .strip_prefix("failed with exit code ")?
+                    .parse::<i32>()
+                    .ok()?;
+                if code == 0 {
+                    return None;
+                }
+                (Outcome::Failed, Some(code))
+            }
+            ("killed", action) if action.starts_with("was stopped") => (Outcome::Interrupted, None),
+            _ => return None,
+        };
+        return event(
+            id,
+            ChatEventKind::Background {
+                name: context.shells.get(task).cloned(),
+                outcome,
+                exit_code,
+            },
+        );
+    }
+    let agent = child_address(&session.id, task).ok()?;
     let summary = summary.strip_prefix("Agent \"")?;
     // Error details can contain quotes. Stop before them even when the
     // error ends in text resembling another agent summary.
@@ -2083,14 +2170,14 @@ fn subagent_result(value: &Value, session: &Session) -> Option<SubagentResult> {
         let (_, digits) = usage.rsplit_once("<duration_ms>")?;
         digits.split_once("</duration_ms>")?.0.parse().ok()
     });
-    Some(SubagentResult {
+    Some(Notice::Agent(SubagentResult {
         id: id.as_str()?.to_owned(),
         agent,
         name: name.chars().take(160).collect(),
         at: util::timestamp(&value["timestamp"])?,
         outcome,
         duration_ms,
-    })
+    }))
 }
 
 /// Records after `until` are left out as if they were not there.
@@ -2146,6 +2233,7 @@ fn read_file(
     let mut completions = vec![];
     let mut latest = Foreground::Unknown;
     let mut results = std::collections::VecDeque::new();
+    let mut events = std::collections::VecDeque::new();
     let mut turn_by_uuid: HashMap<String, String> = HashMap::new();
     // Seed parentUuid -> promptId chain from a bounded window before `start` so
     // `since` polls and multi-page reads preserve native promptId attribution.
@@ -2263,12 +2351,22 @@ fn read_file(
             if query.recent
                 && query.include_activity
                 && !is_child
-                && let Some(result) = subagent_result(&value, session)
+                && let Some(notice) = history_notice(&value, session, &context)
             {
-                if results.len() == query.limit {
-                    results.pop_front();
+                match notice {
+                    Notice::Agent(result) => {
+                        if results.len() == query.limit {
+                            results.pop_front();
+                        }
+                        results.push_back(result);
+                    }
+                    Notice::Event(event) => {
+                        if events.len() == query.limit {
+                            events.pop_front();
+                        }
+                        events.push_back(event);
+                    }
                 }
-                results.push_back(result);
             }
             if query.include_context {
                 observe_context(&mut context, &mut titles, &value, session);
@@ -2352,6 +2450,7 @@ fn read_file(
     page.completion = completion;
     page.completions = completions;
     page.subagent_results = results.into();
+    page.chat_events = events.into();
     page.activities = activities;
     page.images = images;
     page.context = context;
@@ -3001,7 +3100,96 @@ mod activity_tests {
     use std::io::Write;
 
     #[test]
+    fn chat_events_use_only_dated_native_records_and_explicit_decisions() {
+        use serde_json::json;
+        let session = Session::new(
+            Address::new("claude", "root").unwrap(),
+            SessionState::new(Status::Idle),
+        );
+        let mut context = crate::NativeContext::default();
+        context.shells.insert("b1".into(), "Run tests".into());
+        let read = |record: &Value| match history_notice(record, &session, &context)? {
+            Notice::Event(event) => Some(event),
+            _ => None,
+        };
+        let base = json!({"uuid":"record","timestamp":"2026-01-02T18:00:00Z","sessionId":"root","type":"user"});
+        let mut command = base.clone();
+        command["origin"] = json!({"kind":"task-notification","producer":"session-task"});
+        for (status, action, outcome, exit_code) in [
+            (
+                "completed",
+                "completed (exit code 0)",
+                Outcome::Completed,
+                None,
+            ),
+            (
+                "failed",
+                "failed with exit code 19",
+                Outcome::Failed,
+                Some(19),
+            ),
+            ("killed", "was stopped", Outcome::Interrupted, None),
+        ] {
+            command["message"] = json!({"content":format!("<task-notification><task-id>b1</task-id><output-file>hidden</output-file><status>{status}</status><summary>Background command \"secret\" {action}</summary></task-notification>")});
+            let event = read(&command).unwrap();
+            assert_eq!(
+                event.kind,
+                ChatEventKind::Background {
+                    name: Some("Run tests".into()),
+                    outcome,
+                    exit_code
+                }
+            );
+            let wire = json!(event).to_string();
+            assert!(!wire.contains("hidden") && !wire.contains("secret"));
+        }
+        command["origin"] = Value::Null;
+        assert!(read(&command).is_none());
+        let mut row = base.clone();
+        row["message"] = json!({"content":[{"type":"tool_result","tool_use_id":"call"}]});
+        for (source, decision, granted) in [
+            ("user_temporary", "accept", true),
+            ("user_reject", "reject", false),
+        ] {
+            for automatic in ["config", "user_permanent", "user_abort"] {
+                row["permissionDecision"] = json!({"source":automatic,"decision":decision});
+                assert!(read(&row).is_none());
+            }
+            row["permissionDecision"]["source"] = json!(source);
+            assert_eq!(
+                read(&row).unwrap().kind,
+                ChatEventKind::Permission { granted }
+            );
+        }
+        let mut row = base;
+        row["message"] =
+            json!({"content":[{"type":"text","text":"[Request interrupted by user]"}]});
+        assert!(matches!(
+            read(&row).unwrap().kind,
+            ChatEventKind::Turn {
+                outcome: Outcome::Interrupted,
+                ..
+            }
+        ));
+        row["message"]["content"][0]["text"] = json!("[Request interrupted by user] is an example");
+        assert!(read(&row).is_none());
+        row["type"] = json!("system");
+        row["subtype"] = json!("compact_boundary");
+        assert_eq!(read(&row).unwrap().kind, ChatEventKind::Compaction);
+        row["timestamp"] = Value::Null;
+        assert!(read(&row).is_none());
+    }
+
+    #[test]
     fn subagent_results_require_an_owned_terminal_notification() {
+        let subagent_result = |v: &Value, s: &Session| match history_notice(
+            v,
+            s,
+            &crate::NativeContext::default(),
+        )? {
+            Notice::Agent(result) => Some(result),
+            Notice::Event(_) => None,
+        };
         use serde_json::json;
         let session = Session::new(
             Address::new("claude", "root").unwrap(),

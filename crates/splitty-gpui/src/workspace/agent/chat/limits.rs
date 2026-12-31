@@ -48,25 +48,18 @@ impl Watch {
     }
 }
 
-impl Workspace {
-    /// Apply the display preferences and request limits only for visible chats.
-    pub(in crate::workspace) fn sync_chat_settings(&self, cx: &mut Context<Self>) {
-        let on = self.tab_prefs.agent_limits;
-        for (pane, view) in &self.panes {
-            let Some(panel) = &view.agent else { continue };
-            let sight = on && view.show_agent && self.view_watch.seen(pane);
-            panel.update(cx, |panel, cx| {
-                if panel.show_subagent_results != self.tab_prefs.show_subagent_results {
-                    panel.show_subagent_results = self.tab_prefs.show_subagent_results;
-                    cx.notify();
-                }
-                if std::mem::replace(&mut panel.limits.on, on) != on {
-                    cx.notify();
-                }
-                panel.limits.see(sight);
-                panel.follow_limits();
-            });
+impl Panel {
+    pub(in crate::workspace::agent) fn sync_limits(
+        &mut self,
+        on: bool,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::replace(&mut self.limits.on, on) != on {
+            cx.notify();
         }
+        self.limits.see(on && visible);
+        self.follow_limits();
     }
 }
 

@@ -6363,6 +6363,11 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
                             };
                             frame.tools = vec![tool("before", 1), tool("after", 3)];
                             frame.subagent_results = vec![result("one", Outcome::Completed)];
+                            frame.chat_events = vec![agentctl_protocol::ChatEvent {
+                                id: "compact".into(),
+                                at: "2026-01-02T18:01:30Z".into(),
+                                kind: agentctl_protocol::ChatEventKind::Compaction,
+                            }];
                         },
                         window,
                         cx,
@@ -6372,18 +6377,21 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
             draw(window);
             let mut y = |selector| window.debug_bounds(selector).expect(selector).center().y;
             assert!(y("agent-copy-first") < y("agent-tools-before"));
-            assert!(y("agent-tools-before") < y("agent-result-one"));
+            assert!(y("agent-tools-before") < y("agent-event-compact"));
+            assert!(y("agent-event-compact") < y("agent-result-one"));
             assert!(y("agent-result-one") < y("agent-tools-after"));
             assert!(y("agent-tools-after") < y("agent-copy-answer"));
             assert!(window.debug_bounds("agent-result-open").is_none());
         }
-        for show in [false, true] {
+        for (show, events) in [(false, true), (true, false), (false, false), (true, true)] {
             update(window, &view, |workspace, _, cx| {
                 workspace.tab_prefs.show_subagent_results = show;
+                workspace.tab_prefs.show_chat_events = events;
                 workspace.sync_chat_settings(cx);
             });
             draw(window);
             assert_eq!(window.debug_bounds("agent-result-one").is_some(), show);
+            assert_eq!(window.debug_bounds("agent-event-compact").is_some(), events);
             assert!(window.debug_bounds("agent-tools-before").is_some());
             assert!(window.debug_bounds("agent-copy-answer").is_some());
         }
@@ -6411,6 +6419,46 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
         draw(window);
         assert!(window.debug_bounds("agent-result-one").is_some());
         assert!(window.debug_bounds("agent-result-three").is_some());
+        click(window, "agent-prompts");
+        draw(window);
+        assert!(window.debug_bounds("agent-event-compact").is_none());
+        assert!(window.debug_bounds("agent-result-one").is_none());
+        click(window, "agent-prompts");
+        draw(window);
+        assert!(window.debug_bounds("agent-event-compact").is_some());
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        frame.subagent_results.clear();
+                        let command = |id: &str, outcome| agentctl_protocol::ChatEvent {
+                            id: id.into(),
+                            at: "2026-01-02T18:02:00Z".into(),
+                            kind: agentctl_protocol::ChatEventKind::Background {
+                                name: None,
+                                outcome,
+                                exit_code: None,
+                            },
+                        };
+                        frame.chat_events.extend([
+                            command("a", Outcome::Completed),
+                            command("b", Outcome::Completed),
+                            command("c", Outcome::Completed),
+                            command("failed", Outcome::Failed),
+                        ]);
+                    },
+                    window,
+                    cx,
+                )
+            });
+        });
+        draw(window);
+        assert!(window.debug_bounds("agent-event-a").is_none());
+        assert!(window.debug_bounds("agent-event-failed").is_some());
+        click(window, "agent-results-group");
+        draw(window);
+        assert!(window.debug_bounds("agent-event-a").is_some());
+        assert!(window.debug_bounds("agent-event-c").is_some());
     });
 }
 

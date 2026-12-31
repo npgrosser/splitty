@@ -327,10 +327,58 @@ pub struct Frame {
     /// Dated child outcomes, separate from text, tool counts and receipts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_results: Vec<SubagentResult>,
+    /// Optional timeline records for background commands and native transitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat_events: Vec<ChatEvent>,
     pub usage: Option<String>,
     pub delivery: Vec<DeliveryRow>,
     pub problem: Option<String>,
     pub ready: bool,
+}
+
+/// A dated observation in a conversation. Both optional lists use the same
+/// ordering and retention rules, including while the desktop reads further up.
+pub trait HistoryEvent {
+    fn event_id(&self) -> &str;
+    fn recorded_at(&self) -> &str;
+    fn ended_turn(&self) -> Option<&str> {
+        None
+    }
+
+    /// A turn can end with a seconds-only clock while its prompt has
+    /// milliseconds. Keep that second only for a matching visible turn.
+    fn on_page(&self, at: OffsetDateTime, start: OffsetDateTime, entries: &[Entry]) -> bool {
+        at >= start
+            || (at.unix_timestamp() == start.unix_timestamp()
+                && self
+                    .ended_turn()
+                    .is_some_and(|id| entries.iter().any(|e| e.turn_id.as_deref() == Some(id))))
+    }
+}
+
+impl HistoryEvent for ChatEvent {
+    fn ended_turn(&self) -> Option<&str> {
+        match &self.kind {
+            ChatEventKind::Turn { turn_id, .. } => turn_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn event_id(&self) -> &str {
+        &self.id
+    }
+    fn recorded_at(&self) -> &str {
+        &self.at
+    }
+}
+
+impl HistoryEvent for SubagentResult {
+    fn event_id(&self) -> &str {
+        &self.id
+    }
+    fn recorded_at(&self) -> &str {
+        &self.at
+    }
 }
 
 /// Text of a message before the history has it.

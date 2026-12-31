@@ -8,6 +8,8 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Recorded chat activity](changes/show-chat-events/design.md) SCE-1** (2026-12-31, provisional, tbd) Show activity records by default. Give them a separate switch to keep subagent results available independently.
+
 - **[Subagent results](changes/show-subagent-results/design.md) SSR-1 to SSR-3** (2026-12-31, provisional, tbd)
   - **SSR-1** Show outcomes by default with an opt-out under Agents. An opt-in would hide why an agent returned to earlier work.
   - **SSR-2** Use results available with the recent conversation. A complete log needs more history reads or its own store.

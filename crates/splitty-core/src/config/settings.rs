@@ -357,6 +357,8 @@ pub struct AgentSettings {
     pub show_limits: bool,
     /// Show recorded outcomes of subagent runs in the chat.
     pub show_subagent_results: bool,
+    /// Show dated command results, decisions and transitions in chat.
+    pub show_chat_events: bool,
 }
 impl Default for AgentSettings {
     fn default() -> Self {
@@ -365,6 +367,7 @@ impl Default for AgentSettings {
             open_in_chat: true,
             show_limits: true,
             show_subagent_results: true,
+            show_chat_events: true,
         }
     }
 }
@@ -1658,6 +1661,10 @@ mod tests {
                 .agents
                 .show_subagent_results
         );
+        assert!(load_from(&path).agents.show_chat_events);
+        let partial = serde_json::json!({"agents": {"showChatEvents": false}});
+        assert!(!update_at(&path, partial).unwrap().agents.show_chat_events);
+        assert!(!load_from(&path).agents.show_chat_events);
         assert!(!load_from(&path).agents.show_subagent_results);
         assert!(!load_from(&path).agents.enabled);
         let toml = fs::read_to_string(&path).unwrap();

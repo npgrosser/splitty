@@ -1650,6 +1650,31 @@ fn tool_images(item: &Value) -> impl Iterator<Item = &Value> {
         })
 }
 
+fn chat_event(item: &Value) -> Option<ChatEvent> {
+    let item_type = item["type"].as_str()?;
+    let kind = match item_type {
+        "contextCompaction" => ChatEventKind::Compaction,
+        "enteredReviewMode" => ChatEventKind::ReviewStarted,
+        "exitedReviewMode" => ChatEventKind::ReviewEnded,
+        "commandExecution" if item["status"] == "declined" => ChatEventKind::CommandDeclined,
+        _ => return None,
+    };
+    let at = util::timestamp(&item["completedAtMs"]).or_else(|| {
+        // A command start is no evidence for the time of a rejection.
+        if kind == ChatEventKind::CommandDeclined {
+            return None;
+        }
+        util::timestamp(&item["startedAtMs"])
+    })?;
+    // Distinguish both review transitions even with a shared native ID.
+    let id = item["id"].as_str().filter(|id| !id.is_empty())?;
+    Some(ChatEvent {
+        id: format!("{item_type}-{id}"),
+        at,
+        kind,
+    })
+}
+
 fn subagent_result(item: &Value, session: &Session) -> Option<SubagentResult> {
     if item["type"] != "subAgentActivity" {
         return None;
@@ -1811,6 +1836,13 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
             .take(query.limit)
             .collect();
         page.subagent_results.reverse();
+        page.chat_events = items[start..selected.end]
+            .iter()
+            .rev()
+            .filter_map(|native| chat_event(native.item))
+            .take(query.limit)
+            .collect();
+        page.chat_events.reverse();
     }
     if query.include_images {
         for native in &items {
@@ -1915,6 +1947,15 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
             break;
         }
         if let Some(completion) = turn_completion(&turns[turn_index]) {
+            // The last item's timestamp, used for receipts as a fallback,
+            // cannot date an interruption that may have come much later.
+            if query.recent
+                && query.include_activity
+                && util::timestamp(&turns[turn_index]["completedAt"]).is_some()
+                && let Some(event) = crate::backend::unsuccessful_turn(&completion)
+            {
+                page.chat_events.push(event);
+            }
             page.completions.push(completion);
         }
     }
@@ -1931,6 +1972,48 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
 #[cfg(test)]
 mod context_tests {
     use super::*;
+
+    #[test]
+    fn chat_events_distinguish_turn_and_command_outcomes_without_guessing_times() {
+        let session = Session::new(
+            Address::new("codex", "parent").unwrap(),
+            SessionState::new(Status::Idle),
+        );
+        let rows = ["enteredReviewMode","contextCompaction","exitedReviewMode","commandExecution"]
+            .into_iter().rev().map(|kind| json!({"turnId":"review","completedAtMs":1700000000000_i64,
+                "item":{"type":kind,"id":if kind.ends_with("ReviewMode") {"same"} else {kind},"status":"declined","review":"private","command":"hidden"}})).collect();
+        let headers = json!([{"id":"review","completedAt":1700000001,"status":"interrupted"}]);
+        let mut thread = json!({"turns":assemble(rows, &headers).unwrap()});
+        let mut query = ReadQuery::default();
+        query.recent = true;
+        query.include_activity = true;
+        let events = read_history(&thread, &session, &query).unwrap().chat_events;
+        assert_eq!(
+            events.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
+            [
+                ChatEventKind::ReviewStarted,
+                ChatEventKind::Compaction,
+                ChatEventKind::ReviewEnded,
+                ChatEventKind::CommandDeclined,
+                ChatEventKind::Turn {
+                    turn_id: Some("review".into()),
+                    outcome: Outcome::Interrupted
+                }
+            ]
+        );
+        assert_ne!(events[0].id, events[2].id);
+        let wire = json!(events).to_string();
+        assert!(!wire.contains("private") && !wire.contains("hidden"));
+        thread["turns"][0]["completedAt"] = Value::Null;
+        thread["turns"][0]["items"][3]["status"] = json!("failed");
+        assert_eq!(
+            read_history(&thread, &session, &query)
+                .unwrap()
+                .chat_events
+                .len(),
+            3
+        );
+    }
 
     #[test]
     fn subagent_results_keep_distinct_native_runs_and_ignore_sends_and_waits() {

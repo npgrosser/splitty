@@ -527,6 +527,38 @@ fn subagent_results_only_take_dated_direct_children_and_bound_the_page() {
     assert!(subagent_results(&frame, recent).is_empty());
 }
 
+#[test]
+fn chat_events_keep_the_turn_of_the_first_visible_message_with_a_coarse_clock() {
+    let parent = session("codex", "parent");
+    let mut entry = Entry::new(
+        "prompt",
+        parent.address.clone(),
+        Author::new(AuthorKind::Unknown, false),
+        "Hello",
+    );
+    entry.at = Some("2026-01-01T10:00:00.400Z".into());
+    entry.turn_id = Some("current".into());
+    let frame = Frame {
+        earlier: true,
+        suggestion: Some(parent.address.clone()),
+        sessions: vec![parent],
+        entries: vec![entry],
+        ..Frame::default()
+    };
+    let end = |id: &str| ChatEvent {
+        id: id.into(),
+        at: "2026-01-01T10:00:00Z".into(),
+        kind: ChatEventKind::Turn {
+            turn_id: Some(id.into()),
+            outcome: Outcome::Interrupted,
+        },
+    };
+    assert_eq!(
+        recent_events(&frame, vec![end("old"), end("current")]),
+        vec![end("current")]
+    );
+}
+
 #[tokio::test]
 async fn claude_native_transcript_without_a_live_service() {
     let Some(terminal) = Foreground::start("claude", false) else {
@@ -563,6 +595,8 @@ async fn claude_native_transcript_without_a_live_service() {
         json!({"type":"assistant","uuid":"resumed","sessionId":old.id,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}}),
         result.clone(),
         result,
+        json!({"type":"system","subtype":"compact_boundary","sessionId":old.id,
+            "uuid":"compact-1","timestamp":"2026-01-01T10:01:00Z"}),
         json!({"type":"continued-in","sessionId":old.id,"continuedInSessionId":next.id}),
     ];
     let data = records
@@ -585,6 +619,8 @@ async fn claude_native_transcript_without_a_live_service() {
     assert_eq!(observed.window, None);
     assert_eq!(frame.subagent_results.len(), 1);
     assert_eq!(frame.subagent_results[0].name, "Review");
+    assert_eq!(frame.chat_events.len(), 1);
+    assert_eq!(frame.chat_events[0].kind, ChatEventKind::Compaction);
     let wire = serde_json::to_string(&frame.subagent_results).unwrap();
     assert!(!wire.contains("hidden") && !wire.contains("private"));
     assert_eq!(frame.entries.len(), 4);
@@ -626,6 +662,7 @@ async fn claude_native_transcript_without_a_live_service() {
     assert_eq!(observed.effort.as_deref(), Some("max"));
     assert_eq!(observed.model.as_deref(), Some("Demo 2"));
     assert!(frame.subagent_results.is_empty());
+    assert!(frame.chat_events.is_empty());
     // Preserve literal examples even when the path looks identical to the
     // CLI's image bookkeeping. Context added by the CLI is no message.
     let mut literal = records[1].clone();
@@ -1249,6 +1286,11 @@ async fn open_details_read_an_unchanged_history_once() {
         };
         refresh_history(&host, &mut frame, &last, true, &mut revision, &mut shelf).await;
         if round == 0 {
+            frame.chat_events.push(ChatEvent {
+                id: "c".into(),
+                at: "2026-01-01T10:01:00Z".into(),
+                kind: ChatEventKind::Compaction,
+            });
             frame.subagent_results.push(SubagentResult {
                 id: "1".into(),
                 name: "Review".into(),
@@ -1259,6 +1301,7 @@ async fn open_details_read_an_unchanged_history_once() {
             });
         }
         assert_eq!(frame.subagent_results.len(), usize::from(round < 3));
+        assert_eq!(frame.chat_events.len(), usize::from(round < 3));
         assert_eq!(
             (frame.problem.as_deref(), frame.usage.as_deref()),
             (None, None)

@@ -208,6 +208,7 @@ impl AppearanceSnapshot {
             F::AgentsOpenInChat => V::Bool(self.settings.agents.open_in_chat),
             F::AgentsShowLimits => V::Bool(self.settings.agents.show_limits),
             F::AgentsShowSubagentResults => V::Bool(self.settings.agents.show_subagent_results),
+            F::AgentsShowChatEvents => V::Bool(self.settings.agents.show_chat_events),
             F::RunHtml => V::Bool(self.settings.viewer.run_html),
             F::EditorFile => V::Text(self.settings.editors.file.clone()),
             F::EditorFolder => V::Text(self.settings.editors.folder.clone()),

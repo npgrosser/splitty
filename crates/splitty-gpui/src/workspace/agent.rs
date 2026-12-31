@@ -512,6 +512,25 @@ impl Workspace {
         self.focus_current(window, cx);
     }
 
+    /// Apply chat preferences on creation, settings changes and visibility changes.
+    pub(super) fn sync_chat_settings(&self, cx: &mut Context<Self>) {
+        let prefs = self.tab_prefs;
+        for (pane, view) in &self.panes {
+            let Some(panel) = &view.agent else { continue };
+            let visible = view.show_agent && self.view_watch.seen(pane);
+            panel.update(cx, |panel, cx| {
+                if panel.show_subagent_results != prefs.show_subagent_results
+                    || panel.show_chat_events != prefs.show_chat_events
+                {
+                    panel.show_subagent_results = prefs.show_subagent_results;
+                    panel.show_chat_events = prefs.show_chat_events;
+                    cx.notify();
+                }
+                panel.sync_limits(prefs.agent_limits, visible, cx);
+            });
+        }
+    }
+
     /// The chat of a terminal, shown or not.
     fn agent_panel(
         &mut self,
@@ -548,6 +567,7 @@ impl Workspace {
             let mut panel = Panel::new(owner, route, endpoint, host, terminal, window, cx);
             panel.compact = narrow;
             panel.show_subagent_results = self.tab_prefs.show_subagent_results;
+            panel.show_chat_events = self.tab_prefs.show_chat_events;
             panel.unpack(moved, window, cx);
             panel
         });
@@ -709,6 +729,7 @@ pub(super) struct Panel {
     todos_open: bool,
     limits: chat::limits::Watch,
     show_subagent_results: bool,
+    show_chat_events: bool,
     /// The background shell whose output is on display.
     shell: Option<chat::activity::OpenShell>,
     /// Running while the end of the agent has to prove itself.
@@ -898,6 +919,7 @@ impl Panel {
             todos_open: false,
             limits: Default::default(),
             show_subagent_results: true,
+            show_chat_events: true,
             shell: None,
             ending: None,
             settings: Default::default(),
@@ -1141,6 +1163,7 @@ impl Panel {
             && (text_changed
                 || self.frame.entries != next.entries
                 || steps_changed
+                || (self.show_chat_events && self.frame.chat_events != next.chat_events)
                 || (self.show_subagent_results
                     && self.frame.subagent_results != next.subagent_results)
                 || self.frame.thumbnails.len() != next.thumbnails.len())

@@ -350,6 +350,7 @@ pub(crate) struct TabPrefs {
     /// are there.
     agent_limits: bool,
     show_subagent_results: bool,
+    show_chat_events: bool,
 }
 impl Default for TabPrefs {
     fn default() -> Self {
@@ -363,6 +364,7 @@ impl Default for TabPrefs {
             agent_chat: None,
             agent_limits: false,
             show_subagent_results: true,
+            show_chat_events: true,
         }
     }
 }
@@ -402,6 +404,10 @@ impl TabPrefs {
                 splitty_client_core::settings::SettingsField::AgentsOpenInChat,
                 false,
             )),
+            show_chat_events: on(
+                splitty_client_core::settings::SettingsField::AgentsShowChatEvents,
+                true,
+            ),
             show_subagent_results: on(
                 splitty_client_core::settings::SettingsField::AgentsShowSubagentResults,
                 true,
