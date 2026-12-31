@@ -36,6 +36,10 @@ OpenSpec workflow, test levels and checks.
 - Choose models according to the task, available tools and explicit instructions. Give
   difficult work to a capable model. For repetitive work, check one representative change
   before expanding it. The lead integrates callers, docs, tests and architecture updates.
+- Before choosing a model and thinking effort, look at current scores, cost per task and
+  remaining quota where the environment provides them. The task decides first; small score
+  differences decide nothing. The highest effort needs a stated reason, such as a design
+  of unusual difficulty or a failed attempt one level below.
 
 ## Review
 
