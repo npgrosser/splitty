@@ -1041,6 +1041,8 @@ async fn changes_of_the_settings_at_the_same_time_are_all_kept() {
         let changes = [
             json!({"viewer":{"runHtml":is_on}}),
             json!({"agents":{"showLimits":is_on}}),
+            json!({"agents":{"showSubagentResults":!is_on}}),
+            json!({"agents":{"showChatEvents":is_on}}),
             json!({"remote":{"autoForwardPorts":is_on}}),
             json!({"terminal":{"fontSize":size}}),
         ];
@@ -1060,6 +1062,8 @@ async fn changes_of_the_settings_at_the_same_time_are_all_kept() {
                 config.agents.show_limits,
                 config.remote.auto_forward_ports,
             );
+            assert_eq!(config.agents.show_subagent_results, !is_on);
+            assert_eq!(config.agents.show_chat_events, is_on);
             assert_eq!(switches, (is_on, is_on, is_on), "round {round}");
             assert_eq!(config.terminal.font_size, size);
         }

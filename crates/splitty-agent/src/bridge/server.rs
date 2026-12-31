@@ -492,6 +492,27 @@ mod tests {
     #[test]
     fn oversized_optional_media_drops_only_from_outbound_copy() {
         let mut frame = Frame::default();
+        let legacy = serde_json::to_value(&frame).unwrap();
+        assert!(legacy.get("subagent_results").is_none());
+        assert!(legacy.get("chat_events").is_none());
+        let mut future = legacy.clone();
+        future["chat_events"] =
+            serde_json::json!([{"id":"one","at":"2026-01-02T18:00:00Z","kind":"newer"}]);
+        let future: Frame = serde_json::from_value(future).unwrap();
+        assert_eq!(future.chat_events[0].kind, ChatEventKind::Unknown);
+        frame.chat_events = future.chat_events;
+        assert!(serde_json::from_value::<Frame>(legacy)
+            .unwrap()
+            .subagent_results
+            .is_empty());
+        frame.subagent_results.push(SubagentResult {
+            id: "1".into(),
+            name: "Review".into(),
+            agent: "claude:one/subagent/a123".parse().unwrap(),
+            at: "2026-01-01T10:00:00Z".into(),
+            outcome: Outcome::Completed,
+            duration_ms: None,
+        });
         frame.thumbnails.push(Arc::new(Thumbnail {
             paste_number: None,
             entry: "prompt".into(),
@@ -505,7 +526,11 @@ mod tests {
         let original = Arc::new(frame);
         let mut output = (1_u64, Output::Frame(original.clone()));
         assert!(output.reduce());
+        assert!(output.reduce());
+        assert!(output.reduce());
         assert!(!output.reduce());
+        assert_eq!(original.chat_events.len(), 1);
+        assert_eq!(original.subagent_results.len(), 1);
         assert_eq!(original.thumbnails.len(), 1);
     }
 

@@ -105,7 +105,7 @@ impl Workspace {
                     for pane in this.view_watch.settle(round) {
                         changed |= this.see_pane(&pane);
                     }
-                    this.follow_limits(cx);
+                    this.sync_chat_settings(cx);
                     if changed {
                         cx.notify();
                     }
@@ -118,7 +118,7 @@ impl Workspace {
                 cx.notify();
             }
         }
-        self.follow_limits(cx);
+        self.sync_chat_settings(cx);
     }
 
     /// Mark what a pane holds as read and its `done` or failed record as seen.

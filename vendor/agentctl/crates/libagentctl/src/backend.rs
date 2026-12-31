@@ -98,6 +98,23 @@ impl ReadQuery {
 }
 /// Last native turn's completion evidence, independent of assistant text.
 pub type TurnCompletion = Completion;
+
+/// Only an unsuccessful execution with its own native identity and clock.
+#[cfg(any(feature = "opencode", feature = "codex"))]
+pub(crate) fn unsuccessful_turn(completion: &TurnCompletion) -> Option<ChatEvent> {
+    if !matches!(completion.outcome, Outcome::Interrupted | Outcome::Failed) {
+        return None;
+    }
+    let id = completion.turn_id.as_deref().filter(|s| !s.is_empty())?;
+    Some(ChatEvent {
+        id: format!("turn-{id}"),
+        at: completion.completed_at.clone()?,
+        kind: ChatEventKind::Turn {
+            outcome: completion.outcome,
+            turn_id: completion.turn_id.clone(),
+        },
+    })
+}
 /// Lightweight push/wakeup trigger emitted by an adapter below `Watch`.
 ///
 /// Triggers accelerate observation without becoming a cross-backend guarantee:
@@ -442,6 +459,10 @@ pub struct ReadPage {
     /// All native turn completions observed within this page's scanned range,
     /// in chronological order, when the backend exposes per-turn history.
     pub completions: Vec<TurnCompletion>,
+    /// Dated child outcomes reported in the recent activity window.
+    pub subagent_results: Vec<SubagentResult>,
+    /// Dated activity events separate from tools, text and subagent runs.
+    pub chat_events: Vec<ChatEvent>,
     /// Optional native activity separate from conversation text.
     pub activities: Vec<Activity>,
     /// Native images for opt-in local views.
@@ -466,6 +487,8 @@ impl ReadPage {
             earlier: None,
             completion: None,
             completions: vec![],
+            subagent_results: vec![],
+            chat_events: vec![],
             activities: vec![],
             images: NativeImages::default(),
             context: NativeContext::default(),

@@ -85,6 +85,9 @@ pub struct Session {
     /// Explicit native successor session when a transition replaced this ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_in: Option<Address>,
+    /// Local observation for a direct child. Outside the agentctl v1 wire.
+    #[serde(skip)]
+    pub last_completion: Option<Completion>,
     /// Backend extensions, outside compatibility guarantees.
     pub ext: Object,
 }
@@ -108,6 +111,7 @@ impl Session {
             can_read: false,
             receive_mode: None,
             continued_in: None,
+            last_completion: None,
             ext: Object::new(),
         }
     }
@@ -242,6 +246,78 @@ impl Completion {
             completed_at,
         }
     }
+}
+
+/// A dated native result of work delegated in the selected conversation.
+/// Used by Splitty's private frame only. Contains no answer or tool payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentResult {
+    /// Native event identity within the conversation, distinct from the child.
+    pub id: String,
+    /// Exact child identity. Availability and parentage must be checked separately.
+    pub agent: Address,
+    /// Display label only.
+    pub name: String,
+    /// UTC RFC 3339 event time.
+    pub at: String,
+    /// Result of this run.
+    pub outcome: Outcome,
+    /// Elapsed time reported by the provider for this run, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// A provider observation in the recent conversation, outside agentctl v1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatEvent {
+    /// Identity of this occurrence within its conversation.
+    pub id: String,
+    /// Time of the native record in RFC 3339.
+    pub at: String,
+    /// Only typed metadata. No command, output or error body.
+    #[serde(flatten)]
+    pub kind: ChatEventKind,
+}
+
+/// Recorded transitions that help explain the next chat message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatEventKind {
+    /// A background shell command reported its final outcome.
+    Background {
+        /// Description from the launch, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Native result.
+        outcome: Outcome,
+        /// Nonzero status reported for a failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// The whole turn ended unsuccessfully.
+    Turn {
+        /// Failure or interruption.
+        outcome: Outcome,
+        /// Native turn identity for providers with a coarse completion clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
+    /// A user decision recorded with a tool result.
+    Permission {
+        /// Whether permission was granted.
+        granted: bool,
+    },
+    /// The provider reported a declined command without identifying the actor.
+    CommandDeclined,
+    /// The provider reduced the conversation context.
+    Compaction,
+    /// A review began.
+    ReviewStarted,
+    /// A review ended.
+    ReviewEnded,
+    /// A newer host can send kinds this reader does not display.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Tool activity or the presence of native reasoning, separate from text entries.

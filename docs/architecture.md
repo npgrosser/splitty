@@ -70,6 +70,16 @@ independent parts make it up: input goes through the terminal, and the history
 comes from the records of the CLI. The history never decides who receives a
 message, so a wrong or missing history cannot misdirect one.
 
+The host projects dated subagent outcomes from the selected recent history
+or the latest execution of a direct OpenCode child. They travel separately
+from messages and tools. The desktop places them by event time and checks
+the current child's identity and parent again before opening its history.
+A missing worker, a quiet process and a completed tool call prove no outcome.
+The same native reads can return explicit activity records with their own
+timestamps. The two optional lists share bounds, ordering and retention.
+A reported tool decision is dated with the result carrying it. A failed
+command alone does not establish a failed turn.
+
 **Input.** The desktop reads the active screen of its own emulator
 (`terminal_engine/screen.rs`) and looks for the CLI's input line
 (`workspace/agent/prompt.rs`). Reads share a copy until the engine gets

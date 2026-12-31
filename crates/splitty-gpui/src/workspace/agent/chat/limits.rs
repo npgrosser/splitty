@@ -48,21 +48,18 @@ impl Watch {
     }
 }
 
-impl Workspace {
-    /// Tell each chat whether the user sees it.
-    pub(in crate::workspace) fn follow_limits(&self, cx: &mut Context<Self>) {
-        let on = self.tab_prefs.agent_limits;
-        for (pane, view) in &self.panes {
-            let Some(panel) = &view.agent else { continue };
-            let sight = on && view.show_agent && self.view_watch.seen(pane);
-            panel.update(cx, |panel, cx| {
-                if std::mem::replace(&mut panel.limits.on, on) != on {
-                    cx.notify();
-                }
-                panel.limits.see(sight);
-                panel.follow_limits();
-            });
+impl Panel {
+    pub(in crate::workspace::agent) fn sync_limits(
+        &mut self,
+        on: bool,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::replace(&mut self.limits.on, on) != on {
+            cx.notify();
         }
+        self.limits.see(on && visible);
+        self.follow_limits();
     }
 }
 
@@ -478,7 +475,7 @@ mod view_tests {
     fn allow(window: &mut VisualTestContext, view: &Entity<Workspace>, on: bool) {
         update(window, view, |workspace, _, cx| {
             workspace.tab_prefs.agent_limits = on;
-            workspace.follow_limits(cx);
+            workspace.sync_chat_settings(cx);
         });
         pass(window, 0);
     }

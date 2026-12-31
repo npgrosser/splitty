@@ -1082,6 +1082,12 @@ fn normalize(value: &Value, mut state: SessionState) -> Result<Session> {
             return Err(Error::incompatible("opencode", "self-parent session"));
         }
         session.parent = Some(Address::new("opencode", parent)?);
+        if let (Some(outcome), Some(at)) = (
+            execution_outcome(value),
+            util::timestamp(&value["time"]["idle"]),
+        ) {
+            session.last_completion = Some(Completion::new(None, outcome, Some(at)));
+        }
     }
     session.agent_role = value["agent"]
         .as_str()
@@ -1299,7 +1305,14 @@ fn read_history(
         if message["type"] != "idle" {
             continue;
         }
-        page.completions.push(idle_completion(message)?);
+        let completion = idle_completion(message)?;
+        if query.recent
+            && query.include_activity
+            && let Some(event) = crate::backend::unsuccessful_turn(&completion)
+        {
+            page.chat_events.push(event);
+        }
+        page.completions.push(completion);
     }
     page.completion = page.completions.last().cloned();
     if page.completion.is_none() {
@@ -1313,13 +1326,60 @@ fn read_history(
     }
     Ok(page)
 }
+#[test]
+fn chat_events_only_report_dated_unsuccessful_executions() {
+    let session = Session::new(
+        Address::new("opencode", "ses_parent").unwrap(),
+        SessionState::new(Status::Idle),
+    );
+    let mut query = ReadQuery::default();
+    query.recent = true;
+    query.include_activity = true;
+    let rows = [
+        json!({"type":"idle","id":"a","outcome":"failed","time":{"created":1700000000000_i64}}),
+        json!({"type":"idle","id":"b","outcome":"succeeded","time":{"created":1700000001000_i64}}),
+        json!({"type":"idle","id":"c","outcome":"interrupted"}),
+    ];
+    let page = read_history("instance", &session, &rows, &query).unwrap();
+    assert_eq!(page.completions.len(), 3);
+    assert_eq!(page.chat_events.len(), 1);
+    assert!(matches!(
+        page.chat_events[0].kind,
+        ChatEventKind::Turn {
+            outcome: Outcome::Failed,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn subagent_results_need_parent_outcome_and_idle_time() {
+    let row = json!({"id":"ses_child","parentID":"ses_parent","outcome":"failed",
+        "time":{"idle":1700000000000_i64,"updated":1700000001000_i64}});
+    let read = |row: &Value| normalize(row, SessionState::new(Status::Idle)).unwrap();
+    let child = read(&row);
+    let result = child.last_completion.as_ref().unwrap();
+    assert_eq!(result.outcome, Outcome::Failed);
+    assert_eq!(result.completed_at.as_deref(), Some("2023-11-14T22:13:20Z"));
+    assert!(json!(child).get("last_completion").is_none());
+    for key in ["parentID", "outcome", "time"] {
+        let mut missing = row.clone();
+        missing[key] = Value::Null;
+        assert!(read(&missing).last_completion.is_none());
+    }
+}
+
+fn execution_outcome(value: &Value) -> Option<Outcome> {
+    match value["outcome"].as_str()? {
+        "succeeded" => Some(Outcome::Completed),
+        "failed" => Some(Outcome::Failed),
+        "interrupted" => Some(Outcome::Interrupted),
+        _ => None,
+    }
+}
 fn idle_completion(message: &Value) -> Result<TurnCompletion> {
-    let outcome = match message["outcome"].as_str() {
-        Some("succeeded") => Outcome::Completed,
-        Some("failed") => Outcome::Failed,
-        Some("interrupted") => Outcome::Interrupted,
-        _ => return Err(Error::incompatible("opencode", "execution outcome")),
-    };
+    let outcome = execution_outcome(message)
+        .ok_or_else(|| Error::incompatible("opencode", "execution outcome"))?;
     Ok(TurnCompletion::new(
         message["id"].as_str().map(str::to_owned),
         outcome,

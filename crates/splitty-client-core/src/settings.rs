@@ -50,6 +50,8 @@ pub enum SettingsField {
     AgentsEnabled,
     AgentsOpenInChat,
     AgentsShowLimits,
+    AgentsShowSubagentResults,
+    AgentsShowChatEvents,
     /// Trusted HTML files run in viewer panes without a click (`viewer.runHtml`).
     RunHtml,
     /// The editor a pane's request opens a file or a folder in.
@@ -65,7 +67,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -101,6 +103,8 @@ impl SettingsField {
         Self::AgentsEnabled,
         Self::AgentsOpenInChat,
         Self::AgentsShowLimits,
+        Self::AgentsShowSubagentResults,
+        Self::AgentsShowChatEvents,
         Self::RunHtml,
         Self::EditorFile,
         Self::EditorFolder,
@@ -161,6 +165,8 @@ impl SettingsField {
             Self::AgentsEnabled => "agents.enabled",
             Self::AgentsOpenInChat => "agents.openInChat",
             Self::AgentsShowLimits => "agents.showLimits",
+            Self::AgentsShowSubagentResults => "agents.showSubagentResults",
+            Self::AgentsShowChatEvents => "agents.showChatEvents",
             Self::RunHtml => "viewer.runHtml",
             Self::EditorFile => "editors.file",
             Self::EditorFolder => "editors.folder",
@@ -218,6 +224,8 @@ impl SettingsField {
                 | Self::AgentsEnabled
                 | Self::AgentsOpenInChat
                 | Self::AgentsShowLimits
+                | Self::AgentsShowSubagentResults
+                | Self::AgentsShowChatEvents
                 | Self::RunHtml
                 | Self::TerminalThemeDark
                 | Self::TerminalThemeLight
@@ -268,6 +276,8 @@ impl SettingsEdit {
                 | F::AgentsEnabled
                 | F::AgentsOpenInChat
                 | F::AgentsShowLimits
+                | F::AgentsShowSubagentResults
+                | F::AgentsShowChatEvents
                 | F::RunHtml
                 | F::NotificationEnabled
                 | F::NotificationToasts
@@ -645,7 +655,7 @@ mod tests {
                 .into_iter()
                 .filter(|field| field.domain() == SettingsDomain::Appearance)
                 .count(),
-            38
+            40
         );
     }
 

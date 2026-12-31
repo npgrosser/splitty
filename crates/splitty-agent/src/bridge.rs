@@ -131,7 +131,11 @@ impl Output {
         let Output::Frame(frame) = self else {
             return false;
         };
-        if !frame.skills.is_empty() {
+        if !frame.chat_events.is_empty() {
+            Arc::make_mut(frame).chat_events.clear();
+        } else if !frame.subagent_results.is_empty() {
+            Arc::make_mut(frame).subagent_results.clear();
+        } else if !frame.skills.is_empty() {
             Arc::make_mut(frame).skills.clear();
         } else if !frame.thumbnails.is_empty() {
             Arc::make_mut(frame).thumbnails.clear();

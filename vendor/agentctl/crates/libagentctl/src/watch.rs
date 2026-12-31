@@ -890,7 +890,7 @@ fn state_changed(a: &SessionState, b: &SessionState) -> bool {
 
 fn changed_fields(a: &Session, b: &Session) -> Vec<SessionField> {
     let mut out = vec![];
-    if state_changed(&a.state, &b.state) {
+    if state_changed(&a.state, &b.state) || a.last_completion != b.last_completion {
         out.push(SessionField::State);
     }
     if a.name != b.name {
@@ -1245,6 +1245,18 @@ mod tests {
                 .is_err(),
             "state.updated_at alone must not trigger session.changed"
         );
+
+        // A whole subagent run can pass between two idle snapshots.
+        for at in ["2026-01-01T00:00:06Z", "2026-01-01T00:00:07Z"] {
+            s.last_completion = Some(Completion::new(None, Outcome::Completed, Some(at.into())));
+            fake.upsert(s.clone());
+            let next = tokio::time::timeout(Duration::from_millis(40), watch.next()).await;
+            assert!(matches!(
+                next.unwrap().unwrap().unwrap(),
+                WatchItem::Event(event) if matches!(event.kind,
+                    EventKind::SessionChanged { ref changed, .. } if changed == &[SessionField::State])
+            ));
+        }
 
         s.receive_mode = Some(ReceiveMode::Queue);
         s.continued_in = Some(Address::new("fake", UUID_2).unwrap());

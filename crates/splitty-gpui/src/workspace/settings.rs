@@ -67,6 +67,8 @@ const AGENTS: &[SettingsField] = &[
     SettingsField::AgentsEnabled,
     SettingsField::AgentsOpenInChat,
     SettingsField::AgentsShowLimits,
+    SettingsField::AgentsShowSubagentResults,
+    SettingsField::AgentsShowChatEvents,
 ];
 const REMOTE: &[SettingsField] = &[SettingsField::AutoForwardPorts];
 const NOTIFICATIONS: &[SettingsField] = &[
@@ -100,6 +102,8 @@ fn is_switch(field: SettingsField) -> bool {
             | SettingsField::AgentsEnabled
             | SettingsField::AgentsOpenInChat
             | SettingsField::AgentsShowLimits
+            | SettingsField::AgentsShowSubagentResults
+            | SettingsField::AgentsShowChatEvents
             | SettingsField::RunHtml
     ) || field.domain() == SettingsDomain::Notifications
 }
@@ -1059,6 +1063,8 @@ impl SettingsView {
             | SettingsField::AgentsEnabled
             | SettingsField::AgentsOpenInChat
             | SettingsField::AgentsShowLimits
+            | SettingsField::AgentsShowSubagentResults
+            | SettingsField::AgentsShowChatEvents
             | SettingsField::BackgroundImage
             | SettingsField::NotificationEnabled
             | SettingsField::NotificationToasts
@@ -1855,6 +1861,8 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::AgentsEnabled => "Agent integration",
         SettingsField::AgentsOpenInChat => "Open agents in chat",
         SettingsField::AgentsShowLimits => "Usage limits",
+        SettingsField::AgentsShowSubagentResults => "Subagent results",
+        SettingsField::AgentsShowChatEvents => "Chat events",
         SettingsField::RunHtml => "Auto-run trusted HTML files",
 
         SettingsField::EditorFile => "Editor for files",
@@ -1930,6 +1938,8 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::AgentsEnabled => "Find coding agents in terminals and offer their chat",
         SettingsField::AgentsOpenInChat => "Show the chat when an agent starts in a terminal",
         SettingsField::AgentsShowLimits => "Show in the chat how much of the subscription is used",
+        SettingsField::AgentsShowSubagentResults => "Show a line in the chat when a subagent finishes, fails or stops",
+        SettingsField::AgentsShowChatEvents => "Show background commands, tool decisions and changes during a conversation",
         SettingsField::RunHtml => {
             "Show them with their scripts, cut off from network and files. Off: rendered, until you run one"
         }

@@ -176,7 +176,7 @@ very large image arrives smaller. Chat never follows a path or URL in a text.
 
 The chat starts with recent messages. Use **Load earlier messages** at the
 top to read further back. The passage in view stays in place. Earlier pages
-contain text, with tools and pictures on the recent page only. A single
+contain text, with tools, pictures and dated events on the recent page only. A single
 message too large for a page shows a marked preview. As you read
 further back, **Load newer messages** brings intervening pages back.
 **Latest** returns to the live conversation. Older hosts offer only the
@@ -223,6 +223,34 @@ and names some of them. A click on a name opens the history of that subagent,
 **Back** returns to the conversation. A subagent takes no messages, so there is
 no composer. Its model and effort stand below its history. Where nobody knows
 what subagents do, as with Antigravity, the chat only says how many there are.
+
+When a subagent finishes, fails or stops, the chat can show a short line
+at that point in the recent conversation. Click the line to open its history
+when available. Three or more successes within a minute appear together
+if nothing came between them. Expand the group to see each result.
+
+A line describes one run. The same subagent can finish again after another
+request. Claude Code can report the duration. Codex records completed and
+interrupted runs. OpenCode supplies the latest dated outcome per child. Antigravity
+reports individual steps, so the chat leaves out this line there. To hide
+the lines in all chats, turn off **Settings → Agents → Subagent results**.
+
+**Settings → Agents → Chat events** controls the other short lines. Both
+settings start on. Which events appear depends on what the agent dates.
+
+- Claude Code reports the outcome of background commands, interruptions,
+  context compaction, one-time tool approvals and explicit refusals. The time
+  of a decision is when it was recorded with the tool result. Permanent
+  approvals can apply to later calls, so the chat leaves them out.
+  A command can have a short description and a failed command can show its
+  exit code. Bursts of successful commands fold like subagent results.
+- Codex can show failed and interrupted turns, declined commands, context
+  compaction and the start and end of review mode.
+- OpenCode supplies failed and interrupted turns. Antigravity currently
+  supplies no dated events for these lines.
+
+The chat leaves these lines out of message searches and prompt lists.
+Current task lists and process samples have no history to replay.
 
 **Activity** above the composer shows all subagents, child processes, recent
 commands and the last settings that the agent recorded. A click on **finished**
