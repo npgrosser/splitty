@@ -96,18 +96,22 @@ fn has_words(window: &mut VisualTestContext, panel: &Entity<agent::Panel>, words
 
 /// Waits for what the service or the microphone brings about, while the time
 /// of the window goes on.
+#[track_caller]
 fn until<T>(
     window: &mut VisualTestContext,
     what: &str,
     mut look: impl FnMut(&mut VisualTestContext) -> Option<T>,
 ) -> T {
-    let since = Instant::now();
+    // On a busy computer the frames take longer than what they wait for.
+    let (since, most) = (Instant::now(), Duration::from_secs(10));
+    let mut passed = Duration::ZERO;
     loop {
         pass(window, 10);
         if let Some(found) = look(window) {
             return found;
         }
-        assert!(since.elapsed() < Duration::from_secs(10), "never: {what}");
+        passed += Duration::from_millis(10);
+        assert!(since.elapsed().min(passed) < most, "never: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
