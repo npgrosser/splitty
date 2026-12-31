@@ -70,6 +70,10 @@ Arrange Panes puts the focused pane into a mode for the keyboard: the arrow
 keys move the nearest edge of its split, Shift with an arrow moves the pane
 into the neighboring group, and Escape or Enter ends the mode.
 
+Make Group Wider, Narrower, Taller and Shorter do it without the mode, a tenth of
+the room at a time. All groups beside it give or take their part. Make Groups
+Equal gives all groups beside each other the same size.
+
 ## Default keys
 
 The defaults leave typing keys and Ctrl with a letter to the programs in the
@@ -133,6 +137,11 @@ receives those keys.
 | Restore Minimized Group | `pane.restore-minimized` | none | none |
 | Float or Dock Pane | `pane.float` | `Alt+Shift+F` | `⇧⌘F` |
 | Arrange Panes | `pane.arrange` | `Alt+R` | `⌘R` |
+| Make Group Wider | `pane.widen` | none | none |
+| Make Group Narrower | `pane.narrow` | none | none |
+| Make Group Taller | `pane.heighten` | none | none |
+| Make Group Shorter | `pane.shorten` | none | none |
+| Make Groups Equal | `pane.equalize` | none | none |
 | Toggle Scratchpad | `pane.scratchpad` | `Alt+J` | `⌘J` |
 | Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | `⇧⌘A` |
 | Copy Screenshot of Pane | `pane.copy-screenshot` | none | none |

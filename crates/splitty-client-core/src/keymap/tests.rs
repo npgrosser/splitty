@@ -235,6 +235,11 @@ const TABLE: &[Row] = &[
         None,
     ),
     ("pane.arrange", "Arrange Panes", "Panes", &["mod+r"], None),
+    ("pane.widen", "Make Group Wider", "Panes", &[], None),
+    ("pane.narrow", "Make Group Narrower", "Panes", &[], None),
+    ("pane.heighten", "Make Group Taller", "Panes", &[], None),
+    ("pane.shorten", "Make Group Shorter", "Panes", &[], None),
+    ("pane.equalize", "Make Groups Equal", "Panes", &[], None),
     (
         "pane.scratchpad",
         "Toggle Scratchpad",

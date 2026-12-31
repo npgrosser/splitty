@@ -1627,6 +1627,7 @@ pub struct Workspace {
     rename: Option<RenameEditor>,
     /// Arranging the focused pane by keyboard, while on.
     arrange: Option<arrange::ArrangeMode>,
+    sent_sizes: HashMap<LayoutKey, arrange::SentSizes>,
     rename_subscription: Option<Subscription>,
     pending_close: Option<PendingClose>,
     /// A close waiting for its service's assessment, before it asks or closes.
@@ -2255,6 +2256,7 @@ impl Workspace {
             mono_family,
             rename: None,
             arrange: None,
+            sent_sizes: HashMap::new(),
             rename_subscription: None,
             pending_close: None,
             assessing_close: None,
@@ -5247,6 +5249,13 @@ impl Workspace {
             KeyCommand::RestoreMinimized => self.restore_minimized(window, cx),
             KeyCommand::FloatPane => self.toggle_float(cx),
             KeyCommand::ArrangePanes => self.start_arrange(window, cx),
+            KeyCommand::WidenGroup
+            | KeyCommand::NarrowGroup
+            | KeyCommand::HeightenGroup
+            | KeyCommand::ShortenGroup
+            | KeyCommand::EqualizeGroups => {
+                let _ = self.size_groups(command, cx);
+            }
             KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
             KeyCommand::Agents => self.toggle_agents_overview(window, cx),
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),

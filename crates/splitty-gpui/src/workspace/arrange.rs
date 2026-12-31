@@ -1,10 +1,15 @@
 //! Arranging the panes of the shown Screen from the keyboard: arrows move a
 //! split edge of the focused group, Shift with an arrow moves its pane into
-//! the neighboring group.
+//! the neighboring group. Commands make a group larger or smaller without that
+//! mode.
 use super::*;
 
 /// The share of a split's extent one arrow press moves its edge by.
 const STEP_SHARE: f64 = 0.05;
+/// The same for a command, which is seldom given several times in a row.
+const COMMAND_SHARE: f64 = 0.1;
+/// No command makes a group smaller than this share of its split.
+const LEAST_SHARE: f64 = 0.05;
 /// The fewest terminal cells one arrow press moves an edge by.
 const STEP_MIN_CELLS: f32 = 2.;
 /// A terminal cell's width and height in units of its font size.
@@ -18,9 +23,13 @@ pub(super) struct ArrangeMode {
     source: SourceToken,
     screen: ScreenKey,
     pane: String,
-    /// The last resize sent: the split, its sizes in the model then, and the
-    /// sizes sent. Presses before the model has them build on the sent ones.
-    sent: Option<(LayoutKey, Vec<f64>, Vec<f64>)>,
+}
+
+/// Sizes that were sent for a split, with those in the model then. What comes
+/// before the model has them builds on the sent ones.
+pub(super) struct SentSizes {
+    before: Vec<f64>,
+    sent: Vec<f64>,
 }
 
 /// The split edge an arrow press moves: the split's ID and the index of the
@@ -31,14 +40,9 @@ pub(super) struct SplitEdge {
     pub index: usize,
 }
 
-/// The edge of the group `slot` that an arrow toward `direction` moves:
-/// the nearest edge on that side, or, where the group has no neighbor on
-/// that side, the nearest one on the opposite side.
-pub(super) fn arrange_edge(
-    root: &LayoutNode,
-    slot: &str,
-    direction: Direction,
-) -> Option<SplitEdge> {
+/// The splits along `axis` around the group `slot`, the innermost first: the
+/// ID, the place of the child that has the group in it, and how many there are.
+fn splits_around<'a>(root: &'a LayoutNode, slot: &str, axis: Axis) -> Vec<(&'a str, usize, usize)> {
     fn path<'a>(node: &'a LayoutNode, slot: &str, out: &mut Vec<(&'a LayoutNode, usize)>) -> bool {
         match node {
             LayoutNode::Slot { id, .. } => id.as_str() == slot,
@@ -54,15 +58,7 @@ pub(super) fn arrange_edge(
         }
     }
     let mut ancestors = Vec::new();
-    if !path(root, slot, &mut ancestors) {
-        return None;
-    }
-    let (axis, forward) = match direction {
-        Direction::Left => (Axis::Horizontal, false),
-        Direction::Right => (Axis::Horizontal, true),
-        Direction::Up => (Axis::Vertical, false),
-        Direction::Down => (Axis::Vertical, true),
-    };
+    path(root, slot, &mut ancestors);
     let along = ancestors
         .iter()
         .rev()
@@ -75,7 +71,25 @@ pub(super) fn arrange_edge(
             } if *split_axis == axis => Some((id.as_str(), *index, children.len())),
             _ => None,
         });
-    let toward = |(id, index, count): (&str, usize, usize), forward: bool| {
+    along.collect()
+}
+
+/// The edge of the group `slot` that an arrow toward `direction` moves:
+/// the nearest edge on that side, or, where the group has no neighbor on
+/// that side, the nearest one on the opposite side.
+pub(super) fn arrange_edge(
+    root: &LayoutNode,
+    slot: &str,
+    direction: Direction,
+) -> Option<SplitEdge> {
+    let (axis, forward) = match direction {
+        Direction::Left => (Axis::Horizontal, false),
+        Direction::Right => (Axis::Horizontal, true),
+        Direction::Up => (Axis::Vertical, false),
+        Direction::Down => (Axis::Vertical, true),
+    };
+    let along = splits_around(root, slot, axis);
+    let toward = |&(id, index, count): &(&str, usize, usize), forward: bool| {
         if forward {
             (index + 1 < count).then(|| SplitEdge {
                 node: id.to_owned(),
@@ -88,19 +102,59 @@ pub(super) fn arrange_edge(
             })
         }
     };
-    along
-        .clone()
-        .find_map(|entry| toward(entry, forward))
-        .or_else(|| along.clone().find_map(|entry| toward(entry, !forward)))
+    let on = |forward: bool| along.iter().find_map(|entry| toward(entry, forward));
+    on(forward).or_else(|| on(!forward))
 }
 
-/// The share of a split's extent one press moves an edge by: `STEP_SHARE`,
-/// and never less than `STEP_MIN_CELLS` cells of `cell` pixels.
-pub(super) fn arrange_step(extent: f32, cell: f32) -> f64 {
-    if !(extent.is_finite() && extent > 0. && cell.is_finite() && cell > 0.) {
-        return STEP_SHARE;
+/// The sizes once the one at `index` has grown by `share` of the whole, or
+/// shrunk. The others give in proportion to what they can spare, and take in
+/// proportion to what they have.
+fn grown(sizes: &[f64], index: usize, share: f64) -> Option<Vec<f64>> {
+    let its = *sizes.get(index)?;
+    let length: f64 = sizes.iter().sum();
+    let least = LEAST_SHARE * length;
+    let spare = |size: f64| (size - least).max(0.);
+    let others = sizes.iter().enumerate().filter(|(at, _)| *at != index);
+    let others = others.map(|(_, size)| *size);
+    let weight = |size: f64| if share > 0. { spare(size) } else { size };
+    let total: f64 = others.map(weight).sum();
+    let moved = (share * length).clamp(-spare(its), if share > 0. { total } else { 0. });
+    if !total.is_finite() || total <= 0. {
+        return None;
     }
-    STEP_SHARE.max(f64::from(STEP_MIN_CELLS * cell / extent))
+    let next = |(at, size): (usize, &f64)| match at == index {
+        true => its + moved,
+        false => size - moved * weight(*size) / total,
+    };
+    Some(sizes.iter().enumerate().map(next).collect())
+}
+
+/// Every split under `root` with its sizes.
+fn splits(root: &LayoutNode) -> Vec<(&str, &[f64])> {
+    let mut found = Vec::new();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if let LayoutNode::Split {
+            id,
+            children,
+            sizes,
+            ..
+        } = node
+        {
+            found.push((id.as_str(), sizes.as_slice()));
+            nodes.extend(children);
+        }
+    }
+    found
+}
+
+/// The share of a split's extent one step moves an edge by: `share`, and never
+/// less than `STEP_MIN_CELLS` cells of `cell` pixels.
+pub(super) fn arrange_step(share: f64, extent: f32, cell: f32) -> f64 {
+    if !(extent.is_finite() && extent > 0. && cell.is_finite() && cell > 0.) {
+        return share;
+    }
+    share.max(f64::from(STEP_MIN_CELLS * cell / extent))
 }
 
 impl Workspace {
@@ -126,7 +180,6 @@ impl Workspace {
             source: model.source_token(),
             screen,
             pane: pane.to_owned(),
-            sent: None,
         });
         cx.notify();
     }
@@ -242,40 +295,85 @@ impl Workspace {
     /// Move the edge of the focused group toward `direction` by one step,
     /// as the end of a splitter drag does.
     fn arrange_resize(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        let Some((source, node, current, next)) = self.arrange_resize_sizes(direction) else {
+        let edge = self.selected_model().and_then(|model| {
+            arrange_edge(
+                model.presentation_root()?,
+                model.focused_slot_id()?,
+                direction,
+            )
+        });
+        let Some((edge, node)) =
+            edge.and_then(|edge| Some((edge.index, self.current_layout_key(&edge.node)?)))
+        else {
             return;
         };
-        if let Some(mode) = &mut self.arrange {
-            mode.sent = Some((node.clone(), current, next.clone()));
+        let step = self.size_step(&node, STEP_SHARE);
+        let forward = matches!(direction, Direction::Right | Direction::Down);
+        let share = if forward { step } else { -step };
+        let sizes = self.latest_sizes(&node);
+        if let Some(sizes) = sizes.and_then(|sizes| resized_pair(sizes, edge, share)) {
+            self.send_sizes(node, sizes, cx);
         }
-        let command = Command::ResizeSplit {
-            screen: node.screen().clone(),
-            node: node.node_id().to_owned(),
-            sizes: next,
-        };
-        self.send_captured(source, command, cx);
     }
 
-    /// The split a press resizes, its sizes in the model and its next sizes.
-    fn arrange_resize_sizes(
-        &self,
-        direction: Direction,
-    ) -> Option<(SourceToken, LayoutKey, Vec<f64>, Vec<f64>)> {
-        let mode = self.arrange.as_ref()?;
-        let model = self.selected_model()?;
-        let root = model.presentation_root()?;
-        let slot = model.focused_slot_id()?;
-        let edge = arrange_edge(root, slot, direction)?;
-        let node = mode.screen.layout_key(&edge.node);
-        let (axis, _, current) = resize_split(model, &node)?;
-        let sizes = match &mode.sent {
-            Some((sent_node, before, sent)) if *sent_node == node && before == current => {
-                sent.as_slice()
-            }
-            _ => current,
+    /// Carry out one of the commands for the sizes of groups, or say why
+    /// nothing has changed. None for any other command.
+    pub(super) fn size_groups(
+        &mut self,
+        command: KeyCommand,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<(), &'static str>> {
+        let (axis, grows) = match command {
+            KeyCommand::WidenGroup => (Axis::Horizontal, true),
+            KeyCommand::NarrowGroup => (Axis::Horizontal, false),
+            KeyCommand::HeightenGroup => (Axis::Vertical, true),
+            KeyCommand::ShortenGroup => (Axis::Vertical, false),
+            KeyCommand::EqualizeGroups => return Some(self.equalize_groups(cx)),
+            _ => return None,
         };
-        let horizontal = axis == Axis::Horizontal;
-        let extent = self.split_bounds.get(&node).map(|bounds| {
+        let around = self.selected_model().and_then(|model| {
+            let (root, slot) = (model.presentation_root()?, model.focused_slot_id()?);
+            let (node, index, _) = *splits_around(root, slot, axis).first()?;
+            Some((self.current_layout_key(node)?, index))
+        });
+        let Some((node, index)) = around else {
+            return Some(Err("No other group is beside it that way"));
+        };
+        let step = self.size_step(&node, COMMAND_SHARE);
+        let share = if grows { step } else { -step };
+        let sizes = self.latest_sizes(&node);
+        let sizes = sizes.and_then(|sizes| grown(sizes, index, share));
+        let has_changed = sizes.is_some_and(|sizes| self.send_sizes(node, sizes, cx));
+        Some(has_changed.then_some(()).ok_or("It has its limit there"))
+    }
+
+    fn equalize_groups(&mut self, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let screen = self.current_screen_key();
+        let root = self
+            .selected_model()
+            .and_then(SourceWorkspace::presentation_root);
+        let (Some(screen), Some(root)) = (screen, root) else {
+            return Err("No screen is in view");
+        };
+        let equal = splits(root).into_iter().map(|(node, sizes)| {
+            // Beside a group put aside, the sizes in sight are not the whole.
+            let each = sizes.iter().sum::<f64>() / sizes.len().max(1) as f64;
+            (screen.layout_key(node), vec![each; sizes.len()])
+        });
+        let equal: Vec<_> = equal.collect();
+        for (node, sizes) in equal {
+            self.send_sizes(node, sizes, cx);
+        }
+        Ok(())
+    }
+
+    /// How far one step goes, as a share of a split.
+    fn size_step(&self, node: &LayoutKey, share: f64) -> f64 {
+        let split = self
+            .selected_model()
+            .and_then(|model| resize_split(model, node));
+        let horizontal = split.is_some_and(|(axis, _, _)| axis == Axis::Horizontal);
+        let extent = self.split_bounds.get(node).map(|bounds| {
             f32::from(if horizontal {
                 bounds.size.width
             } else {
@@ -283,14 +381,47 @@ impl Workspace {
             })
         });
         let cell = self.arrange_cell(horizontal);
-        let share = extent.map_or(STEP_SHARE, |extent| arrange_step(extent, cell))
-            * match direction {
-                Direction::Right | Direction::Down => 1.,
-                Direction::Left | Direction::Up => -1.,
-            };
-        let next = resized_pair(sizes, edge.index, share)?;
-        // At the minimum size the press changes nothing and sends nothing.
-        (next.as_slice() != sizes).then(|| (model.source_token(), node, current.to_vec(), next))
+        extent.map_or(share, |extent| arrange_step(share, extent, cell))
+    }
+
+    /// The sizes that a split has, or soon will have.
+    fn latest_sizes(&self, node: &LayoutKey) -> Option<&[f64]> {
+        let (_, _, current) = resize_split(self.selected_model()?, node)?;
+        let sent = self.sent_sizes.get(node);
+        let sent = sent.filter(|sizes| sizes.before == current);
+        Some(sent.map_or(current, |sizes| &sizes.sent))
+    }
+
+    /// False where they are the same already.
+    fn send_sizes(&mut self, node: LayoutKey, sizes: Vec<f64>, cx: &mut Context<Self>) -> bool {
+        let differs = |old: &[f64]| old.iter().zip(&sizes).any(|(a, b)| (a - b).abs() > 1e-9);
+        if !self.latest_sizes(&node).is_some_and(differs) {
+            return false;
+        }
+        let its = self.selected_model().and_then(|model| {
+            let (_, _, before) = resize_split(model, &node)?;
+            Some((model.source_token(), before.to_vec()))
+        });
+        let Some((source, before)) = its else {
+            return false;
+        };
+        let command = Command::ResizeSplit {
+            screen: node.screen().clone(),
+            node: node.node_id().to_owned(),
+            sizes: sizes.clone(),
+        };
+        let of_this_screen = node.screen().clone();
+        self.sent_sizes
+            .retain(|node, _| *node.screen() == of_this_screen);
+        self.sent_sizes.insert(
+            node,
+            SentSizes {
+                before,
+                sent: sizes,
+            },
+        );
+        self.send_captured(source, command, cx);
+        true
     }
 
     /// The width or height of one terminal cell at the terminals' zoom.
@@ -360,7 +491,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{arrange_edge, arrange_step, SplitEdge, STEP_SHARE};
+    use super::{arrange_edge, arrange_step, grown, SplitEdge, STEP_SHARE};
     use splitty_client_core::keymap::Direction;
     use splitty_client_core::workspace::LayoutNode;
 
@@ -420,18 +551,40 @@ mod tests {
     }
 
     #[test]
+    fn a_group_grows_at_the_cost_of_all_others_beside_it() {
+        let near = |sizes: Option<Vec<f64>>, expected: &[f64]| {
+            let sizes = sizes.unwrap();
+            let same = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-9;
+            assert!(sizes.iter().zip(expected).all(same), "{sizes:?}");
+        };
+        near(grown(&[0.4, 0.3, 0.3], 0, 0.1), &[0.5, 0.25, 0.25]);
+        near(grown(&[0.5, 0.25, 0.25], 0, -0.1), &[0.4, 0.3, 0.3]);
+        // One that has little left gives nothing, and there is an end.
+        near(grown(&[0.6, 0.05, 0.35], 0, 0.1), &[0.7, 0.05, 0.25]);
+        near(grown(&[0.88, 0.05, 0.07], 0, 0.1), &[0.9, 0.05, 0.05]);
+        near(grown(&[0.1, 0.9], 0, -0.1), &[0.05, 0.95]);
+        // Beside a group put aside, the sizes in sight are not the whole.
+        near(grown(&[0.2, 0.2], 1, 0.1), &[0.16, 0.24]);
+        assert_eq!(grown(&[1.], 0, 0.1), None);
+        assert_eq!(grown(&[0.5, 0.5], 2, 0.1), None);
+    }
+
+    #[test]
     fn a_step_is_a_share_of_the_split_and_at_least_two_cells() {
-        assert_eq!(arrange_step(1000., 8.), STEP_SHARE);
-        assert!((arrange_step(200., 8.) - 0.08).abs() < 1e-6);
-        assert_eq!(arrange_step(0., 8.), STEP_SHARE);
-        assert_eq!(arrange_step(f32::NAN, 8.), STEP_SHARE);
+        let step = |extent: f32| arrange_step(STEP_SHARE, extent, 8.);
+        assert_eq!(step(1000.), STEP_SHARE);
+        assert!((step(200.) - 0.08).abs() < 1e-6);
+        assert_eq!(step(0.), STEP_SHARE);
+        assert_eq!(step(f32::NAN), STEP_SHARE);
     }
 }
 
 #[cfg(all(test, feature = "ui-test-support"))]
 mod view_tests {
     use crate::workspace::Workspace;
-    use crate::workspace::{chrome::view_tests::with_view, Command, Destination, WorkerCommand};
+    use crate::workspace::{
+        chrome::view_tests::with_view, Command, Destination, KeyCommand, WorkerCommand,
+    };
     use gpui_kit::{px, size, Entity, VisualTestContext};
     use splitty_client_core::workspace::{MovePlacement, ScreenKey, WindowWorkspace};
     use tokio::sync::mpsc;
@@ -598,6 +751,35 @@ mod view_tests {
             assert!(press(window, &mut receiver, "escape").is_empty());
             assert!(!arranging(window, &view));
             assert_eq!(inputs(&press(window, &mut receiver, "a ctrl-c")), 2);
+        });
+    }
+
+    #[test]
+    fn commands_size_the_focused_group_and_make_all_equal() {
+        with_view(|window, view| {
+            let (mut receiver, _) = setup(window, &view);
+            let mut sizes = |command: KeyCommand| {
+                let its = window.update(|_, cx| {
+                    view.update(cx, |workspace, cx| workspace.size_groups(command, cx))
+                });
+                let sent = press(window, &mut receiver, "");
+                let sizes = sent.first().map(|sent| match sent.kind() {
+                    Command::ResizeSplit { sizes, .. } => sizes[0],
+                    _ => panic!("a resize"),
+                });
+                (its.unwrap().is_ok(), sizes)
+            };
+            let (_, first) = sizes(KeyCommand::WidenGroup);
+            assert!((first.unwrap() - 0.6).abs() < 1e-6, "{first:?}");
+            // The next one builds on it before the model has it.
+            let (_, second) = sizes(KeyCommand::WidenGroup);
+            assert!((second.unwrap() - 0.7).abs() < 1e-6, "{second:?}");
+            let (_, back) = sizes(KeyCommand::NarrowGroup);
+            assert!((back.unwrap() - 0.6).abs() < 1e-6, "{back:?}");
+            assert_eq!(sizes(KeyCommand::EqualizeGroups), (true, Some(0.5)));
+            assert_eq!(sizes(KeyCommand::EqualizeGroups), (true, None));
+            // Nothing is above or below it.
+            assert_eq!(sizes(KeyCommand::HeightenGroup), (false, None));
         });
     }
 
