@@ -3,6 +3,7 @@ use futures::future::Shared;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, AppContext as _, ClipboardItem, Image, ImageFormat, Task};
 use std::{
+    cell::Cell,
     io::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -113,8 +114,56 @@ fn write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Nothing comes back when the user leaves the dialog.
+/// The place of a copy among all that the user has asked for. One that takes
+/// long does not replace a newer one.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(in crate::workspace) struct Turn(u64);
+
+thread_local! {
+    /// The last copy that was asked for, and the last one in the clipboard.
+    static COPIES: Cell<(Turn, Turn)> = const { Cell::new((Turn(0), Turn(0))) };
+}
+
+impl Turn {
+    pub fn next() -> Self {
+        let (Turn(asked), copied) = COPIES.get();
+        COPIES.set((Turn(asked + 1), copied));
+        Turn(asked + 1)
+    }
+}
+
+/// False where the clipboard does not take it.
+fn put(item: ClipboardItem, cx: &mut App) -> bool {
+    #[cfg(test)]
+    if cx.has_global::<tests::Busy>() {
+        return false;
+    }
+    #[cfg(all(windows, not(test)))]
+    {
+        let _ = cx;
+        gpui_platform_windows::try_write_to_clipboard(&item).is_ok()
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        cx.write_to_clipboard(item);
+        true
+    }
+}
+
+/// Nothing comes back when the user leaves the dialog, or when a newer picture
+/// is in the clipboard already.
 pub(in crate::workspace) fn take(
+    name: String,
+    file: File,
+    what: Take,
+    cx: &mut App,
+) -> Task<Option<Taken>> {
+    take_in(Turn::next(), name, file, what, cx)
+}
+
+/// The same for a picture that was asked for before it was there.
+pub(in crate::workspace) fn take_in(
+    turn: Turn,
     name: String,
     file: File,
     what: Take,
@@ -131,7 +180,14 @@ pub(in crate::workspace) fn take(
                 return failed("This kind of picture can only be saved");
             };
             let image = Image::from_bytes(ImageFormat::Png, png);
-            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+            let (asked, copied) = COPIES.get();
+            if turn < copied {
+                return None;
+            }
+            if !cx.update(|cx| put(ClipboardItem::new_image(&image), cx)) {
+                return failed("Another program keeps the clipboard busy. Try it again.");
+            }
+            COPIES.set((asked, turn));
             return Some(Taken::Copied);
         }
         let folder = splitty_client_core::native_workspace::download_dir();
@@ -156,6 +212,10 @@ pub(in crate::workspace) fn take(
 mod tests {
     use super::*;
 
+    /// Another program keeps the clipboard open.
+    pub struct Busy;
+    impl gpui_kit::Global for Busy {}
+
     #[test]
     fn a_picture_gets_the_extension_of_its_format_and_is_copied_as_png() {
         let mut jpeg = std::io::Cursor::new(Vec::new());
@@ -168,6 +228,46 @@ mod tests {
         let png = as_png(&jpeg).unwrap();
         assert_eq!(file_name("picture-1", &png), "picture-1.png");
         assert!(as_png(b"<svg/>").is_none());
+    }
+
+    #[cfg(feature = "ui-test-support")]
+    #[test]
+    fn the_newest_copy_stays_and_a_failed_one_is_told() {
+        use futures::{channel::oneshot, FutureExt as _};
+        let app = gpui_kit::TestAppContext::single();
+        let png = |side: u32| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            let picture = image::RgbImage::new(side, side);
+            picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            Arc::new(png.into_inner())
+        };
+        let copy = |file: File| {
+            let name = "picture".to_owned();
+            app.update(|cx| take(name, file, Take::Copy, cx))
+        };
+        // The older of two is longer on its way.
+        let (arrives, slow) = oneshot::channel();
+        let slow = app.update(|cx| cx.background_spawn(async move { slow.await.ok() }));
+        let older = copy(slow.shared());
+        let newer = copy(Task::ready(Some(png(2))).shared());
+        app.run_until_parked();
+        arrives.send(png(1)).unwrap();
+        app.run_until_parked();
+        assert!(matches!(newer.now_or_never(), Some(Some(Taken::Copied))));
+        assert!(matches!(older.now_or_never(), Some(None)));
+        let item = app.read_from_clipboard().unwrap();
+        let [gpui_kit::ClipboardEntry::Image(image)] = item.entries() else {
+            panic!("a picture")
+        };
+        assert_eq!(*image.bytes(), *png(2));
+
+        app.update(|cx| cx.set_global(Busy));
+        let failed = copy(Task::ready(Some(png(2))).shared());
+        app.run_until_parked();
+        assert!(matches!(
+            failed.now_or_never(),
+            Some(Some(Taken::Failed(_)))
+        ));
     }
 
     #[test]

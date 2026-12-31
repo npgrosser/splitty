@@ -285,6 +285,7 @@ fn move_screen_down_places_it_after_its_neighbor() {
     });
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn a_screenshot_has_the_window_or_the_focused_pane() {
     use super::screenshot::tests::Draws;
@@ -306,28 +307,55 @@ fn a_screenshot_has_the_window_or_the_focused_pane() {
             let body = (pixels(slot.size.width, scale), pixels(body, scale));
             ((width, height), body)
         });
+        let copied = |window: &mut VisualTestContext| {
+            let item = window.read_from_clipboard().unwrap();
+            let [gpui_kit::ClipboardEntry::Image(image)] = item.entries() else {
+                panic!("a picture")
+            };
+            let picture = image::load_from_memory(image.bytes()).unwrap();
+            window.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            (picture.width(), picture.height())
+        };
         let mut copies = |command| {
             update(window, &view, |workspace, window, cx| {
                 workspace.run_command(command, window, cx);
             });
             pass(window, 100);
-            let item = window.read_from_clipboard().unwrap();
-            let [gpui_kit::ClipboardEntry::Image(image)] = item.entries() else {
-                panic!("a picture")
-            };
             assert!(window.debug_bounds("file-notice").is_some());
-            let picture = image::load_from_memory(image.bytes()).unwrap();
-            (picture.width(), picture.height())
+            copied(window)
         };
         assert_eq!(copies(super::KeyCommand::CopyWindowScreenshot), whole);
-        let (width, height) = copies(super::KeyCommand::CopyPaneScreenshot);
-        assert!(width.abs_diff(body.0) < 2 && height.abs_diff(body.1) < 2);
-        // A pane behind another tab is not drawn.
-        let hidden = update(window, &view, |workspace, window, cx| {
-            let pane = workspace.selected_model().unwrap().pane_key("p0");
-            workspace.screenshot(Some(pane), window, cx)
+        let is_body =
+            |(width, height): (u32, u32)| width.abs_diff(body.0) < 2 && height.abs_diff(body.1) < 2;
+        assert!(is_body(copies(super::KeyCommand::CopyPaneScreenshot)));
+        // Two share a frame, and the newer one stays in the clipboard.
+        let both = update(window, &view, |workspace, _, cx| {
+            use super::KeyCommand::{CopyPaneScreenshot, CopyWindowScreenshot};
+            [CopyWindowScreenshot, CopyPaneScreenshot]
+                .map(|command| workspace.take_screenshot(command, cx).unwrap())
         });
         pass(window, 100);
+        for taken in both {
+            assert!(taken.now_or_never().unwrap().is_ok());
+        }
+        assert!(is_body(copied(window)));
+        // The window becomes larger before the frame that it has drawn is there.
+        update(window, &view, |workspace, window, cx| {
+            let late = std::time::Duration::from_millis(100);
+            cx.set_global(Draws(whole.0, whole.1, late));
+            let command = super::KeyCommand::CopyPaneScreenshot;
+            workspace.run_command(command, window, cx);
+        });
+        pass(window, 50);
+        window.simulate_resize(size(px(1300.), px(900.)));
+        pass(window, 60);
+        assert!(is_body(copied(window)));
+        // A pane behind another tab is not drawn.
+        let hidden = update(window, &view, |workspace, _, cx| {
+            let pane = workspace.selected_model().unwrap().pane_key("p0");
+            workspace.screenshot(Some(pane), cx)
+        });
+        pass(window, 200);
         assert!(hidden.now_or_never().unwrap().is_err());
     });
 }

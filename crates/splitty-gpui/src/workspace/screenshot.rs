@@ -1,10 +1,12 @@
 //! Screenshots: what this window draws, as a picture for the clipboard or a
 //! file. Its own renderer draws the next frame once more for that.
 //! Nothing of other programs can be in it, and the system is not asked.
-use super::picture::{take, Take, Taken};
+use super::picture::{take_in, Take, Taken, Turn};
 use super::*;
 use futures::FutureExt as _;
+use std::cell::Cell;
 use std::io::Cursor;
+use std::rc::{Rc, Weak};
 use time::{macros::format_description, OffsetDateTime};
 use tokio::sync::oneshot;
 
@@ -12,7 +14,6 @@ use tokio::sync::oneshot;
 const DRAWS: Duration = Duration::from_secs(2);
 const NOT_DRAWN: &str = "The window is not drawn now, so there is no picture of it";
 const NOT_SHOWN: &str = "This pane is not in view, so there is no picture of it";
-const GONE: &str = "The window is gone";
 const NO_FRAMES: &str = "Splitty cannot take screenshots on this system yet";
 const NO_COPIES: &str =
     "On this system Splitty can only save a screenshot as a file, not copy it to the clipboard";
@@ -67,30 +68,46 @@ impl Frame {
     }
 }
 
-/// The frame that this window draws next, with all that has changed by then.
-fn next_frame(window: &mut Window, cx: &mut App) -> oneshot::Receiver<Result<Frame, SharedString>> {
-    let (answer, frame) = oneshot::channel();
-    #[cfg(test)]
-    if let Some(tests::Draws(width, height, after)) = cx.try_global() {
-        let drawn = tests::colored(*width, *height);
-        let after = cx.background_executor().timer(*after);
-        let draws = async move {
-            after.await;
-            let _ = answer.send(Ok(drawn));
-        };
-        cx.background_spawn(draws).detach();
-        return frame;
-    }
-    let _ = cx;
-    window.on_next_frame(move |window, _| {
-        window.refresh();
-        ask(window, answer);
-    });
-    frame
+/// A frame, where in it is what is wanted, and the color behind it.
+struct Shot {
+    frame: Arc<Frame>,
+    place: Option<Bounds<f32>>,
+    behind: u32,
 }
 
+/// What the next frame is wanted for. It ends with whoever waits for that.
+pub(super) struct Wanted {
+    of: Option<PaneKey>,
+    answer: Cell<Option<oneshot::Sender<Result<Shot, SharedString>>>>,
+}
+
+/// All that a frame is wanted for, with the place of each in it.
+type Waiting = Vec<(Weak<Wanted>, Option<Bounds<f32>>)>;
+
+/// Read the frame, unless nobody waits for it any more.
+fn hand_out(waiting: Waiting, behind: u32, read: impl FnOnce() -> Result<Frame, SharedString>) {
+    let waiting = waiting.into_iter();
+    let waiting = waiting.filter_map(|(wanted, place)| Some((wanted.upgrade()?, place)));
+    let waiting: Vec<_> = waiting.collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let frame = read().map(Arc::new);
+    for (wanted, place) in waiting {
+        let shot = |frame| Shot {
+            frame,
+            place,
+            behind,
+        };
+        if let Some(answer) = wanted.answer.take() {
+            let _ = answer.send(frame.clone().map(shot));
+        }
+    }
+}
+
+/// Hand over the frame that has just been painted, as soon as it is drawn.
 #[cfg(any(windows, target_os = "linux"))]
-fn ask(window: &Window, answer: oneshot::Sender<Result<Frame, SharedString>>) {
+fn take_frame(waiting: Waiting, behind: u32, window: &Window) {
     #[cfg(target_os = "linux")]
     use gpui_platform_linux::take_picture;
     #[cfg(windows)]
@@ -104,19 +121,21 @@ fn ask(window: &Window, answer: oneshot::Sender<Result<Frame, SharedString>>) {
         Ok(RawWindowHandle::Wayland(handle)) => handle.surface.as_ptr() as usize,
         _ => return,
     };
-    take_picture(its, move |picture| {
-        let frame = picture.map(|picture| Frame {
-            width: picture.width,
-            height: picture.height,
-            pixels: picture.pixels,
+    take_picture(its, move |read| {
+        hand_out(waiting, behind, || {
+            let picture = read().map_err(|error| error.to_string())?;
+            Ok(Frame {
+                width: picture.width,
+                height: picture.height,
+                pixels: picture.pixels,
+            })
         });
-        let _ = answer.send(frame.map_err(|error| error.to_string().into()));
     });
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn ask(_: &Window, answer: oneshot::Sender<Result<Frame, SharedString>>) {
-    let _ = answer.send(Err(NO_FRAMES.into()));
+fn take_frame(waiting: Waiting, behind: u32, _: &Window) {
+    hand_out(waiting, behind, || Err(NO_FRAMES.into()));
 }
 
 impl Workspace {
@@ -124,30 +143,60 @@ impl Workspace {
     pub(super) fn screenshot(
         &mut self,
         of: Option<PaneKey>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<u8>, SharedString>> {
         self.forget_screenshot(cx);
         cx.notify();
-        let frame = next_frame(window, cx);
+        let (answer, shot) = oneshot::channel();
+        let wanted = Rc::new(Wanted {
+            of,
+            answer: Cell::new(Some(answer)),
+        });
+        let is_awaited = |wanted: &Weak<Wanted>| wanted.strong_count() > 0;
+        self.wanted_frames.retain(is_awaited);
+        self.wanted_frames.push(Rc::downgrade(&wanted));
         let late = cx.background_executor().timer(DRAWS);
-        cx.spawn_in(window, async move |this, cx| {
-            let frame = tokio::select! {
-                frame = frame => frame.ok(),
+        cx.spawn(async move |_, cx| {
+            let shot = tokio::select! {
+                shot = shot => shot.ok(),
                 () = late => None,
             };
-            let place = this.update_in(cx, |this, window, cx| {
-                cx.notify();
-                (
-                    this.place_in_frame(of.as_ref(), window),
-                    this.appearance.surface,
-                )
-            });
-            let (place, behind) = place.map_err(|_| GONE)?;
-            let (frame, place) = (frame.ok_or(NOT_DRAWN)??, place.ok_or(NOT_SHOWN)?);
-            let png = cx.background_spawn(async move { frame.cut(place, behind) });
+            drop(wanted);
+            let shot = shot.ok_or(NOT_DRAWN)??;
+            let place = shot.place.ok_or(NOT_SHOWN)?;
+            let png = cx.background_spawn(async move { shot.frame.cut(place, shot.behind) });
             png.await.ok_or_else(|| NOT_SHOWN.into())
         })
+    }
+
+    /// Painted when all else has its place in a frame that a screenshot waits
+    /// for, so what is cut out of it later is where it was in that very frame.
+    pub(super) fn render_screenshot(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let mut wanted = self.wanted_frames.iter();
+        wanted.find(|wanted| wanted.strong_count() > 0)?;
+        let this = cx.entity();
+        let paint = move |_, (), window: &mut Window, cx: &mut App| {
+            let its = this.read(cx);
+            let place = |wanted: &Weak<Wanted>| {
+                let of = wanted.upgrade()?;
+                let place = its.place_in_frame(of.of.as_ref(), window);
+                Some((wanted.clone(), place))
+            };
+            let waiting: Waiting = its.wanted_frames.iter().filter_map(place).collect();
+            let behind = its.appearance.surface;
+            #[cfg(test)]
+            if let Some(tests::Draws(width, height, after)) = cx.try_global() {
+                let drawn = tests::colored(*width, *height);
+                let after = cx.background_executor().timer(*after);
+                let draws = async move |_: &mut AsyncApp| {
+                    after.await;
+                    hand_out(waiting, behind, || Ok(drawn));
+                };
+                return cx.spawn(draws).detach();
+            }
+            take_frame(waiting, behind, window);
+        };
+        Some(canvas(|_, _, _| {}, paint).absolute().size_0())
     }
 
     /// In pixels of the screen. None for a pane that is not in view.
@@ -196,7 +245,6 @@ impl Workspace {
     pub(super) fn take_screenshot(
         &mut self,
         command: KeyCommand,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<(String, bool), SharedString>>> {
         let (is_pane, what) = match command {
@@ -213,13 +261,14 @@ impl Workspace {
         let picture = match (lacks(command), focused) {
             (Some(why), _) => Task::ready(Err(why.into())),
             (None, None) if is_pane => Task::ready(Err("No pane has the focus".into())),
-            (None, focused) => self.screenshot(focused.filter(|_| is_pane), window, cx),
+            (None, focused) => self.screenshot(focused.filter(|_| is_pane), cx),
         };
+        let turn = Turn::next();
         Some(cx.spawn(async move |this, cx| {
             let taken = match picture.await {
                 Ok(png) => {
                     let file = Task::ready(Some(Arc::new(png))).shared();
-                    cx.update(|cx| take(name(), file, what, cx)).await
+                    cx.update(|cx| take_in(turn, name(), file, what, cx)).await
                 }
                 Err(why) => Some(Taken::Failed(why.into())),
             };
@@ -229,6 +278,9 @@ impl Workspace {
                     Ok((format!("The screenshot is in {}", to.display()), true))
                 }
                 Some(Taken::Failed(why)) => Err(why.clone().into()),
+                None if what == Take::Copy => {
+                    Ok(("A newer picture is in the clipboard already".into(), false))
+                }
                 None => Ok(("The user has left the dialog".into(), false)),
             };
             if let Some(taken) = taken {

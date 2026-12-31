@@ -420,6 +420,7 @@ impl SourceRuntime {
                 | CommandKind::Select { .. }
                 | CommandKind::Focus { .. }
                 | CommandKind::ResizeSplit { .. }
+                | CommandKind::ChangeSizes { .. }
                 | CommandKind::CycleTab { .. }
                 | CommandKind::CycleTabInSlot { .. }
                 | CommandKind::SetMaximized { .. }
@@ -1401,6 +1402,11 @@ impl SourceRuntime {
                     out.changed = true;
                 }
                 result
+            }
+            CommandKind::ChangeSizes { change, .. } => {
+                // The first of several splits can be changed already.
+                out.changed = true;
+                model.change_sizes(&self.client, &change)
             }
             CommandKind::Select { pane, .. } => {
                 model.select_tab(&pane);

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui_util::collections::FxHashMap;
 use itertools::Itertools;
 use windows::Win32::{
@@ -68,25 +68,23 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    let Some(_clip) = ClipboardGuard::open() else {
-        return;
-    };
-
-    let result: Result<()> = (|| {
-        unsafe { EmptyClipboard()? };
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::String(string) => write_string(string)?,
-                ClipboardEntry::Image(image) => write_image(image)?,
-                ClipboardEntry::ExternalPaths(_) => {}
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = result {
+    if let Err(e) = try_write_to_clipboard(&item) {
         log::error!("Failed to write to clipboard: {e}");
     }
+}
+
+/// The same for whoever has to know whether it is there.
+pub fn try_write_to_clipboard(item: &ClipboardItem) -> Result<()> {
+    let _clip = ClipboardGuard::open_soon().context("another program has the clipboard open")?;
+    unsafe { EmptyClipboard()? };
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::String(string) => write_string(string)?,
+            ClipboardEntry::Image(image) => write_image(image)?,
+            ClipboardEntry::ExternalPaths(_) => {}
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
@@ -367,6 +365,18 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
 struct ClipboardGuard;
 
 impl ClipboardGuard {
+    /// Another program can have it open for a moment, such as one that keeps
+    /// what is copied.
+    fn open_soon() -> Option<Self> {
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return Some(Self);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Self::open()
+    }
+
     fn open() -> Option<Self> {
         match unsafe { OpenClipboard(None) } {
             Ok(()) => Some(Self),

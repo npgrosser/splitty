@@ -1232,7 +1232,8 @@ impl WgpuRenderer {
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, None)?;
-        core.read_texture(&texture)
+        // The window stands still for so long.
+        core.read_texture(&texture, std::time::Duration::from_secs(2))
     }
 }
 
@@ -1378,7 +1379,16 @@ impl WgpuRendererCore {
 
     /// The width, the height and rows of RGBA of a texture that was drawn into.
     #[cfg(not(target_family = "wasm"))]
-    fn read_texture(&self, texture: &wgpu::Texture) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    fn read_texture(
+        &self,
+        texture: &wgpu::Texture,
+        most: std::time::Duration,
+    ) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        let is_bgra = match texture.format().remove_srgb_suffix() {
+            wgpu::TextureFormat::Bgra8Unorm => true,
+            wgpu::TextureFormat::Rgba8Unorm => false,
+            other => anyhow::bail!("a picture in the format {other:?} cannot be read"),
+        };
         let width = texture.width();
         let height = texture.height();
         let bytes_per_row = width
@@ -1448,11 +1458,11 @@ impl WgpuRendererCore {
             .device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
-                timeout: Some(std::time::Duration::from_secs(30)),
+                timeout: Some(most),
             })
             .map_err(|error| anyhow::anyhow!("Failed to wait for the drawn picture: {error}"))?;
         receiver
-            .recv_timeout(std::time::Duration::from_secs(30))
+            .recv_timeout(most)
             .map_err(|error| anyhow::anyhow!("Failed to receive the mapping result: {error}"))?
             .map_err(|error| anyhow::anyhow!("Failed to map the readback buffer: {error}"))?;
 
@@ -1469,7 +1479,7 @@ impl WgpuRendererCore {
         drop(mapped_data);
         readback_buffer.unmap();
 
-        if texture.format() == wgpu::TextureFormat::Bgra8Unorm {
+        if is_bgra {
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }
@@ -2837,7 +2847,8 @@ impl WgpuHeadlessRenderer {
             .render_target
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let (width, height, pixels) = self.core.read_texture(&target.texture)?;
+        let most = std::time::Duration::from_secs(30);
+        let (width, height, pixels) = self.core.read_texture(&target.texture, most)?;
         self.check_gpu_errors()?;
         image::RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| anyhow::anyhow!("Failed to create image from headless pixel data"))

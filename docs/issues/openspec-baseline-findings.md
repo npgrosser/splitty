@@ -504,6 +504,13 @@ Hardening candidates, not open holes.
 
 ### native app
 
+- **A picture replaces what was copied while it was on its way** (2026-12-31, `extend-palette-commands`).
+  *Copy Screenshot* turns a frame into a PNG first, which takes a moment, and *Copy Picture* in a chat waits for
+  the host of the picture. A text that is copied meanwhile, in Splitty or in another program, is gone then. Of two
+  pictures the newer one stays (`Turn` in `workspace/picture/taking.rs`). To check: copy a picture of a chat on a
+  slow host, then a text, wait and paste. On Windows `GetClipboardSequenceNumber` tells whether something else has
+  come in between.
+
 - **Legacy Alt+Shift with a letter can lose Shift** (2026-12-29, `mac-option-as-alt`).
   The Linux encoder probe with the lowercase base key produced the same bytes for Alt+B and
   Alt+Shift+B. A shell cannot distinguish them when the platform reports Shift separately.

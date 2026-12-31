@@ -31,9 +31,9 @@ use crate::{
         FloatingActionResult, FloatingTarget, GroupActionTarget, GroupDrag, HostActionTarget,
         HostUpdatePlan, MaximizeTarget, MovePlacement, PaneActionTarget, PaneDrag,
         PlacementOutcome, ScreenKey, ScreenTransferOutcome, ScreenTransferResult,
-        ScreenTransferTarget, SourceToken, SourceWorkspace, TabStep, TemplateApplyChoice,
-        TemplateApplyOutcome, TemplateApplyPlan, TemplateApplyResult, TerminalToken, WindowId,
-        WindowWorkspace, WorkspaceRefresh,
+        ScreenTransferTarget, SizeChange, SourceToken, SourceWorkspace, TabStep,
+        TemplateApplyChoice, TemplateApplyOutcome, TemplateApplyPlan, TemplateApplyResult,
+        TerminalToken, WindowId, WindowWorkspace, WorkspaceRefresh,
     },
     zoom::{ZoomAction, ZoomResult},
     Event,
@@ -511,6 +511,11 @@ pub enum CommandKind {
         node: String,
         sizes: Vec<f64>,
     },
+    /// From the sizes that the Screen has once this is carried out.
+    ChangeSizes {
+        screen: ScreenKey,
+        change: SizeChange,
+    },
     Select {
         screen: ScreenKey,
         pane: String,
@@ -721,7 +726,7 @@ fn validate_command_target(model: &SourceWorkspace, command: &CommandKind) -> st
         }
         // The divider leads its split in this window, so a resize is not
         // bound to a revision: the split and its children decide.
-        CommandKind::ResizeSplit { screen, .. } => {
+        CommandKind::ResizeSplit { screen, .. } | CommandKind::ChangeSizes { screen, .. } => {
             model.validate_shown_key(screen)?;
         }
         _ => {}

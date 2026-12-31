@@ -1754,6 +1754,10 @@ impl SourceWorkspace {
         self.require_routes_settled()?;
         self.shown_mut()?.resize_split(client, node, sizes)
     }
+    pub fn change_sizes(&mut self, client: &Client, change: &SizeChange) -> io::Result<()> {
+        self.require_routes_settled()?;
+        self.shown_mut()?.change_sizes(client, change)
+    }
     pub fn set_scratchpad(
         &mut self,
         client: &Client,

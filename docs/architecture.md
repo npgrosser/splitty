@@ -1118,6 +1118,9 @@ Revisions stay the service's. A dragged divider is drawn from the drag itself
 and keeps its origin whatever snapshots arrive; sizes go out every 32 ms and
 at release. A split made by an unconfirmed move cannot be resized until the
 service has named it.
+A command for the size of a group names the step alone (`ChangeSizes`). The worker
+works it out from the sizes that it has then (`workspace/sizes.rs`), so several in
+a row add up.
 
 Terminal input remains bytes from the native view through the generation-checked
 workspace command queue. `Client::input_bytes` preserves UTF-8 via legacy `input`
@@ -1623,7 +1626,7 @@ The native annotation implementation is described under Native functions added a
 
 ## Screenshots
 
-A screenshot is a frame of the window that its own renderer draws once more and reads back (`workspace/screenshot.rs`). `take_picture` in the vendored `gpui_platform_linux` and `gpui_platform_windows` keeps the request until the window draws, since only then is the scene there. On X11, Wayland and Windows alike no other program and no permission is involved. The frame has transparent places where the window lets something through; they get the color of the window. The part of a pane comes from the same bounds that a drag uses. `workspace/picture.rs` copies or saves the picture, as it does for one in a chat.
+A screenshot is a frame of the window that its own renderer draws once more and reads back (`workspace/screenshot.rs`). `take_picture` in the vendored `gpui_platform_linux` and `gpui_platform_windows` keeps the request until the window draws, since only then is the scene there. On X11, Wayland and Windows alike no other program and no permission is involved. The frame has transparent places where the window lets something through; they get the color of the window. The part of a pane comes from the same bounds that a drag uses, read while that frame is painted (`Workspace::render_screenshot`), since the window can change before the picture is there. `workspace/picture.rs` copies or saves the picture, as it does for one in a chat.
 
 ## Voice
 

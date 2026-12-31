@@ -10,6 +10,8 @@ mod minimize;
 pub use minimize::MinimizedEntry;
 mod ports;
 pub use ports::{ObservedPort, PortObservation};
+mod sizes;
+pub use sizes::SizeChange;
 mod program_status;
 pub use program_status::{
     BlockedKind, ProgramState, ProgramStatus, ProgramStatusSeen, MAX_STATUS_SESSIONS,
@@ -2491,6 +2493,19 @@ mod tests {
         })
         .await;
         assert_eq!(workspace.focused_pane(), Some(second_pane.as_str()));
+        // Two steps go beyond each other before the service has the first.
+        let wider = SizeChange::Group {
+            slot: workspace.focused_slot_id().unwrap().to_owned(),
+            axis: Axis::Horizontal,
+            share: 0.1,
+        };
+        for _ in 0..2 {
+            workspace.change_sizes(&client, &wider).unwrap();
+        }
+        until(&mut client, &mut workspace, |workspace| {
+            matches!(&workspace.server_snapshot().unwrap().root, LayoutNode::Split { sizes, .. } if (sizes[1] - 0.9).abs() < 1e-9)
+        })
+        .await;
         client
             .resync(workspace.screen_id())
             .expect("repeat snapshot");

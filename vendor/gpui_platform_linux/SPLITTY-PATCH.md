@@ -30,9 +30,10 @@ The keys of speech end with their release. Two local changes in
 
 ## Pictures of a window
 
-`src/linux/pictures.rs` is new. `take_picture` hands the next frame of a window to
+`src/linux/pictures.rs` is new. `take_picture` offers the next frame of a window to
 the application, on X11 and Wayland, drawn once more by the window's own renderer
-(`WgpuRenderer::read_scene`). Upstream has no way to that.
+(`WgpuRenderer::read_scene`) if the application still wants it then. Upstream has
+no way to that.
 
 ## Copied files on Wayland
 

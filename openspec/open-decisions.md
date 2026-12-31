@@ -837,3 +837,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 - HI-2 (2026-12-29, provisional, tbd, trusted-html-images). Static relative img sources on Unix hosts, PNG, JPEG, GIF and WebP. 32 references, 2 MiB each, 4 MiB total.
 - HT-1 (2026-12-29, provisional, tbd, trust-html-documents). Require document verification on the owning service before running scripts, including inline-only pages.
 - HT-2 (2026-12-29, provisional, tbd, trust-html-documents). Extend HI-2 to literal scripts, stylesheets and CSS references to fonts and images within bounded data URLs.
+
+- 2026-12-31, extend-palette-commands EPC-1 (provisional, tbd). Screenshots come from the renderer of the window, so nothing of other programs can be in them and no permission of the system is needed. macOS has none yet, and pages drawn by the engine of the system are missing. The alternative is the screenshot function of the system, which has both and also what lies over the window.
+- 2026-12-31, extend-palette-commands EPC-2 (provisional, tbd). On Linux a screenshot can be saved but not copied, since the toolkit puts only text into the clipboard there. The alternative is to extend the patched platform crate.
+- 2026-12-31, extend-palette-commands EPC-3 (provisional, tbd). A command changes the size of a group by a tenth of its split. The alternative is the smaller step of an arrow key in Arrange Mode.

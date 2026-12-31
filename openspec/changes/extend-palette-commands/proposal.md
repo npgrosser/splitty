@@ -27,14 +27,15 @@ None.
 
 ## Impact
 
-`splitty-client-core` (the registry of commands) and `splitty-gpui` (commands, palette, `workspace/arrange.rs`, `workspace/screenshot.rs`). The vendored `gpui_platform_linux`, `gpui_platform_windows`, `gpui_renderer_wgpu` and `gpui_renderer_d3d11` hand out a frame. No change of the protocol, of stored data or of the server.
+`splitty-client-core` (the registry of commands, steps for the sizes of groups) and `splitty-gpui` (commands, palette, `workspace/arrange.rs`, `workspace/screenshot.rs`). The vendored `gpui_platform_linux`, `gpui_platform_windows`, `gpui_renderer_wgpu` and `gpui_renderer_d3d11` hand out a frame. No change of the protocol, of stored data or of the server.
 
 ## Architecture impact
 
-`docs/architecture.md` gets a section on screenshots. The model stays as it is: a module inside an existing component.
+`docs/architecture.md` gets a section on screenshots. The model stays as it is: modules inside existing components.
 
 ## Decisions
 
-- EPC-1: A screenshot comes from the renderer of the window and not from the system. Nothing of other programs can be in it, and there is no permission to ask for. Missing are macOS, whose renderer has no way to read a frame back, and pages that the engine of the system draws over the window.
-- EPC-2: On Linux a screenshot can be saved but not copied, since the toolkit puts only text into the clipboard there.
-- EPC-3: A command changes the size of a group by a tenth of its split, twice as much as an arrow key in Arrange Mode, because it is seldom given several times in a row.
+- EPC-1 (provisional, tbd): A screenshot comes from the renderer of the window and not from the system. Nothing of other programs can be in it, and there is no permission to ask for. Missing are macOS, whose renderer has no way to read a frame back, and pages that the engine of the system draws over the window.
+- EPC-2 (provisional, tbd): On Linux a screenshot can be saved but not copied, since the toolkit puts only text into the clipboard there.
+- EPC-3 (provisional, tbd): A command changes the size of a group by a tenth of its split, twice as much as an arrow key in Arrange Mode, because it is seldom given several times in a row.
+- EPC-4: The worker that owns the layout works out the step. The window knows the sizes only as they were when the worker last told it, so a second command that builds on those would undo the first.

@@ -37,6 +37,7 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use native_views::{CompositedView, ViewHost, ViewMouse};
+pub use clipboard::try_write_to_clipboard;
 pub use pictures::{Picture, take_picture};
 pub use platform::WindowsPlatform;
 

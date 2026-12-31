@@ -758,6 +758,7 @@ impl<'a> Remotes<'a> {
                 | CommandKind::TakeOverSize { .. }
                 | CommandKind::Visible { .. }
                 | CommandKind::ResizeSplit { .. }
+                | CommandKind::ChangeSizes { .. }
                 | CommandKind::CycleTab { .. }
                 | CommandKind::CycleTabInSlot { .. }
                 | CommandKind::MovePane { .. }

@@ -13,7 +13,7 @@ use gpui_kit::{
 mod taking;
 use std::time::Duration;
 use std::{cell::Cell, rc::Rc, sync::Arc};
-pub(super) use taking::{take, take_menu, File, Take, Taken};
+pub(super) use taking::{take, take_in, take_menu, File, Take, Taken, Turn};
 
 /// Up to eight screen pixels for one of the picture.
 const CLOSEST: f32 = 8.;

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Group Sizes By Command
-The commands `pane.widen`, `pane.narrow`, `pane.heighten` and `pane.shorten` SHALL change the room of the focused group by a tenth of the nearest split around it in that direction. All others in that split SHALL give or take their part, and none SHALL become smaller than a twentieth of it. `pane.equalize` SHALL give the same size to all parts of each split of the shown Screen. A command that is given before the server has confirmed the last one SHALL build on that one.
+The commands `pane.widen`, `pane.narrow`, `pane.heighten` and `pane.shorten` SHALL change the room of the focused group by a tenth of the nearest split around it in that direction. All others in that split SHALL give or take their part, and none SHALL become smaller than a twentieth of it. `pane.equalize` SHALL give the same size to all parts of each split of the shown Screen. A command that is given before the last one has taken effect SHALL build on that one, and one that is given after somebody else has changed the sizes SHALL build on theirs.
 
 #### Scenario: Wider at the cost of all others
 - **WHEN** three groups beside each other have 40, 30 and 30 percent of the width and the user runs *Make Group Wider* in the first
@@ -12,6 +12,10 @@ The commands `pane.widen`, `pane.narrow`, `pane.heighten` and `pane.shorten` SHA
 #### Scenario: Twice in a row
 - **WHEN** the user runs *Make Group Wider* twice before the server has confirmed the first
 - **THEN** the group has grown by two steps
+
+#### Scenario: Changed elsewhere
+- **WHEN** a group has grown from 50 to 60 percent, another client gives it 50 percent again, and the user runs *Make Group Wider*
+- **THEN** it has 60 percent
 
 #### Scenario: Nothing beside it
 - **WHEN** the shown Screen holds one group and the user runs *Make Group Wider*

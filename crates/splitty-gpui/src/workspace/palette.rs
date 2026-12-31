@@ -27,7 +27,7 @@ fn listed(command: KeyCommand) -> bool {
 
 /// Opens another window of the application, moves something to one or changes
 /// the size of this one.
-fn needs_windows(command: KeyCommand) -> bool {
+pub(super) fn needs_windows(command: KeyCommand) -> bool {
     matches!(
         command,
         KeyCommand::NewWindow

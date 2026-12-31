@@ -1494,6 +1494,8 @@ pub struct Workspace {
     worker_finished: Arc<AtomicBool>,
     split_bounds: HashMap<LayoutKey, Bounds<Pixels>>,
     slot_bounds: HashMap<LayoutKey, Bounds<Pixels>>,
+    /// What the next frame is wanted for, while screenshots are taken.
+    wanted_frames: Vec<std::rc::Weak<screenshot::Wanted>>,
     /// Each group's empty tab bar space after its new-tab actions.
     tab_voids: HashMap<LayoutKey, Bounds<Pixels>>,
     tab_scrolls: HashMap<LayoutKey, TabScroll>,
@@ -1627,7 +1629,6 @@ pub struct Workspace {
     rename: Option<RenameEditor>,
     /// Arranging the focused pane by keyboard, while on.
     arrange: Option<arrange::ArrangeMode>,
-    sent_sizes: HashMap<LayoutKey, arrange::SentSizes>,
     rename_subscription: Option<Subscription>,
     pending_close: Option<PendingClose>,
     /// A close waiting for its service's assessment, before it asks or closes.
@@ -2155,6 +2156,7 @@ impl Workspace {
             worker_finished,
             split_bounds: HashMap::new(),
             slot_bounds: HashMap::new(),
+            wanted_frames: Vec::new(),
             tab_voids: HashMap::new(),
             tab_scrolls: HashMap::new(),
             drawer_scroll: ScrollHandle::new(),
@@ -2256,7 +2258,6 @@ impl Workspace {
             mono_family,
             rename: None,
             arrange: None,
-            sent_sizes: HashMap::new(),
             rename_subscription: None,
             pending_close: None,
             assessing_close: None,
@@ -5205,6 +5206,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::device::remote_only(cx) && palette::needs_windows(command) {
+            return;
+        }
         match command {
             KeyCommand::NewScreen => self.create_screen(window, cx),
             KeyCommand::NextScreen => self.next_screen(window, cx),
@@ -5311,7 +5315,7 @@ impl Workspace {
             | KeyCommand::SavePaneScreenshot
             | KeyCommand::CopyWindowScreenshot
             | KeyCommand::SaveWindowScreenshot => {
-                if let Some(taken) = self.take_screenshot(command, window, cx) {
+                if let Some(taken) = self.take_screenshot(command, cx) {
                     taken.detach();
                 }
             }
@@ -8583,6 +8587,7 @@ impl Render for Workspace {
             .children(self.render_drawer_popover(window, cx))
             .children(self.render_palette(cx))
             .children(self.render_dictation(window, cx))
+            .children(self.render_screenshot(cx))
             .into_any_element()
     }
 }
