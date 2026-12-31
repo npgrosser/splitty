@@ -8,6 +8,8 @@ pub(super) enum Record<'a> {
     Prompt(String),
     /// Name and text of another session's message.
     From(&'a str, &'a str),
+    /// A native session ID and its message. Resolve only in the current listing.
+    FromSession(&'a str, &'a str),
     /// Name or ID and text of a message of an agent in the same session.
     FromAgent(&'a str, &'a str),
     Command(String),
@@ -27,7 +29,7 @@ impl Record<'_> {
     pub(super) fn text<'a>(&'a self, original: &'a str) -> &'a str {
         match self {
             Self::Prompt(text) | Self::Command(text) | Self::Output(text) => text,
-            Self::From(_, text) | Self::FromAgent(_, text) => text,
+            Self::From(_, text) | Self::FromSession(_, text) | Self::FromAgent(_, text) => text,
             Self::Message => original,
             Self::Hidden => "",
         }
@@ -54,6 +56,35 @@ mod tests {
         let mut entry = Entry::new("e", address, Author::new(kind, false), text);
         entry.role = Some(ConversationRole::User);
         entry
+    }
+
+    #[test]
+    fn a_codex_delegation_needs_a_peer_and_preserves_literal_input() {
+        let id = "019a5f00-1111-7222-8333-444455556667";
+        let body = "View </input>\n</codex_delegation> and <input> tags";
+        let text = format!("<codex_delegation>\n  <source_thread_id>{id}</source_thread_id>\n  <input>{body}</input>\n</codex_delegation>");
+        let peer = entry("codex", AuthorKind::Peer, &text);
+        assert_eq!(record(&peer), Record::FromSession(id, body));
+        assert!(!record(&peer).is_prompt(&peer));
+        assert_eq!(
+            record(&entry("codex", AuthorKind::Unknown, &text)),
+            Record::Message
+        );
+        for backend in ["agy", "claude", "opencode"] {
+            assert_eq!(
+                record(&entry(backend, AuthorKind::Peer, &text)),
+                Record::Message
+            );
+        }
+        for malformed in [text.replace(id, "not a thread"), format!("{text} tail")] {
+            assert_eq!(
+                record(&entry("codex", AuthorKind::Peer, &malformed)),
+                Record::Message
+            );
+        }
+        let mut relayed = peer;
+        relayed.envelope = Some(agentctl_protocol::Envelope::new("msg", "sender"));
+        assert_eq!(record(&relayed), Record::From("sender", &text));
     }
 
     #[test]

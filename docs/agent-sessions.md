@@ -259,6 +259,10 @@ there if Claude does not name it.
 A message of another session names that session. One of a subagent names its
 task, and **Open** beside it shows the history of that subagent.
 
+When Codex delivers a message from another thread, it appears in the
+receiving chat with the thread name or, if unknown, its ID. Copy and search
+use the message text. These messages stay out of **Recent prompts**.
+
 In the sending chat, **Message to** marks an outgoing message among the
 recent steps. Click the row to read or copy the recorded text. **Tool details**
 shows the original evidence. **Sent** means the call succeeded. **Queued**

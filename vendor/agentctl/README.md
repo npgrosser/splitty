@@ -10,6 +10,11 @@ refreshing until it is available upstream. Public v1 outputs are unchanged.
 The Codex adapter also identifies internal title-generation threads so the
 local session catalog can exclude them from user conversations.
 
+Keep the Codex reader's incoming thread messages in both full and paged
+history. A native delegation from `codex_tui.send_message_to_thread` carries
+the sender and body together. The adapter marks it as unverified peer
+input and leaves the wrapper intact for the desktop, as with Claude peers.
+
 Splitty also opts into selected-session context observations. Preserve the
 bounded Codex rollout reader, Claude task descriptions and per-provider
 model and token fields when updating. They are local library extensions

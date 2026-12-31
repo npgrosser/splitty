@@ -163,6 +163,12 @@ paste boundaries added by the originating CLI. The host remains responsible
 for reading the session. A mode in its settings and an active goal are
 independent observations.
 
+The Codex history reader recognizes incoming thread messages by the native
+delegation metadata in the receiving thread. It counts them when paging and
+preserves their turn, time and identity as peer input. The desktop extracts
+the sender and body only from a peer record. It can name the thread from
+the current listing without reading another history or changing the route.
+
 The desktop recognizes outgoing messages in recent tool activity. The host
 already pairs Claude calls and results by session, turn and call ID. The
 Codex reader retains the destination and prompt of a message to one other

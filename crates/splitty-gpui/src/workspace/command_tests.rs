@@ -5724,6 +5724,52 @@ fn codex_mode_and_the_saved_goal_follow_separate_reports() {
 }
 
 #[test]
+fn an_incoming_codex_delegation_is_readable_outside_the_prompt_list() {
+    use super::chrome::view_tests::click;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        cli.codex = true;
+        cli.paint(window, &terminal);
+        window.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.frame_fixture(
+                    |frame| {
+                        codex_thread(frame);
+                        let id = "019a5f00-1111-7222-8333-444455556667";
+                        let mut sender = frame.sessions[0].clone();
+                        sender.address = agentctl_protocol::Address::new("codex", id).unwrap();
+                        sender.id = id.into();
+                        sender.name = Some("Export tests".into());
+                        frame.sessions.push(sender);
+                        let peer = frame.entries.iter_mut().find(|e| e.id == "peer").unwrap();
+                        peer.text = format!(
+                            "<codex_delegation>\n  <source_thread_id>{id}</source_thread_id>\n  <input>Check the export</input>\n</codex_delegation>"
+                        );
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        pass(window, 200);
+        click(window, "agent-copy-peer");
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            "Check the export"
+        );
+        click(window, "agent-prompts");
+        pass(window, 100);
+        assert!(window.debug_bounds("agent-copy-peer").is_none());
+        assert!(window.debug_bounds("agent-copy-first").is_some());
+        assert!(
+            inputs(&std::iter::from_fn(|| receiver.try_recv().ok()).collect::<Vec<_>>()).is_empty()
+        );
+    });
+}
+
+#[test]
 fn a_queued_codex_question_opens_only_on_request_and_keeps_the_draft() {
     use super::chrome::view_tests::click;
     with_view(|window, view| {

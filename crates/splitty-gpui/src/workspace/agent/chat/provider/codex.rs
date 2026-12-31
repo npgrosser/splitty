@@ -96,7 +96,29 @@ fn answers(text: &str) -> Option<String> {
     )
 }
 
+// Codex wraps literal input, which can include examples of the closing
+// tags. Only the enclosing pair belongs to the provider.
+fn delegation(text: &str) -> Option<Record<'_>> {
+    let payload = text
+        .trim()
+        .strip_prefix("<codex_delegation>")?
+        .strip_suffix("</codex_delegation>")?
+        .trim();
+    let (source, input) = payload
+        .strip_prefix("<source_thread_id>")?
+        .split_once("</source_thread_id>")?;
+    uuid::Uuid::try_parse(source).ok()?;
+    let body = input
+        .trim()
+        .strip_prefix("<input>")?
+        .strip_suffix("</input>")?;
+    (!body.trim().is_empty()).then_some(Record::FromSession(source, body))
+}
+
 fn record(entry: &Entry) -> Record<'_> {
+    if entry.author.kind == AuthorKind::Peer {
+        return delegation(&entry.text).unwrap_or(Record::Message);
+    }
     if entry.role == Some(ConversationRole::User) && entry.author.kind == AuthorKind::Unknown {
         if let Some(text) = answers(&entry.text) {
             return Record::Prompt(text);

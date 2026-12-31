@@ -245,7 +245,11 @@ impl Panel {
             Record::Command(line) => return self.note(e, true, line, cx),
             Record::Output(text) => return self.note(e, false, text, cx),
             Record::Hidden => return column(),
-            Record::Message | Record::Prompt(_) | Record::From(..) | Record::FromAgent(..) => {}
+            Record::Message
+            | Record::Prompt(_)
+            | Record::From(..)
+            | Record::FromSession(..)
+            | Record::FromAgent(..) => {}
         }
         let mine = record.is_prompt(e);
         let peer = e.author.kind == AuthorKind::Peer || e.envelope.is_some();
@@ -262,6 +266,13 @@ impl Panel {
             "Prompt"
         } else if let Record::From(name, _) = record {
             name
+        } else if let Record::FromSession(id, _) = record {
+            self.frame
+                .sessions
+                .iter()
+                .find(|other| other.address.backend() == e.session.backend() && other.id == id)
+                .and_then(session_name)
+                .unwrap_or(id)
         } else if let Record::FromAgent(id, _) = record {
             sender.map_or(id, activity::name)
         } else if peer {

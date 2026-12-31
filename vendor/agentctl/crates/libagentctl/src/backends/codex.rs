@@ -355,7 +355,21 @@ impl CodexBackend {
 }
 
 fn is_message(item: &Value) -> bool {
-    matches!(item["type"].as_str(), Some("userMessage" | "agentMessage"))
+    matches!(item["type"].as_str(), Some("userMessage" | "agentMessage")) || is_delegation(item)
+}
+
+// An incoming thread message is a completed function output in the
+// recipient's history. The same text can occur in an ordinary tool result.
+fn is_delegation(item: &Value) -> bool {
+    item["type"] == "functionCallOutput"
+        && item["kind"] == "delegation"
+        && item["namespace"] == "codex_tui"
+        && item["name"] == "send_message_to_thread"
+        && item["id"].as_str().is_some_and(|id| !id.is_empty())
+        && item["output"].as_str().is_some_and(|text| {
+            let text = text.trim();
+            text.starts_with("<codex_delegation>") && text.ends_with("</codex_delegation>")
+        })
 }
 
 /// Put items, newest first, back into their turns.
@@ -1722,6 +1736,12 @@ fn read_history(thread: &Value, session: &Session, query: &ReadQuery) -> Result<
                     _ => None,
                 },
             ),
+            Some("functionCallOutput") if is_delegation(item) => (
+                item["output"].as_str().unwrap_or_default().to_owned(),
+                Author::new(AuthorKind::Peer, false),
+                Some(ConversationRole::User),
+                None,
+            ),
             Some("userMessage") => {
                 let content = item["content"]
                     .as_array()
@@ -2162,6 +2182,59 @@ mod context_tests {
         assert_eq!(page.cursor, tools.cursor);
     }
 
+    fn incoming() -> Value {
+        json!({
+            "type":"functionCallOutput","id":"peer","namespace":"codex_tui",
+            "name":"send_message_to_thread","kind":"delegation","isSteer":true,
+            "output":"<codex_delegation>\n  <source_thread_id>019a5f00-1111-7222-8333-444455556667</source_thread_id>\n  <input>Check the export</input>\n</codex_delegation>",
+            "completedAtMs": 1_800_000_000_000_i64
+        })
+    }
+
+    #[test]
+    fn only_native_codex_delegations_are_peer_messages() {
+        let session = Session::new(
+            Address::new("codex", "019a5f00-1111-7222-8333-444455556666").unwrap(),
+            SessionState::new(Status::Busy),
+        );
+        let read = |item: &Value| {
+            // The final item anchors the cursor even when the candidate
+            // lacks an identity and cannot be a message.
+            let thread = json!({"turns":[{"id":"t","status":"completed","items":[
+                item, {"id":"end","type":"reasoning"}
+            ]}]});
+            read_history(&thread, &session, &ReadQuery::default())
+                .unwrap()
+                .entries
+        };
+        let native = incoming();
+        let entries = read(&native);
+        assert_eq!(entries.len(), 1);
+        let peer = &entries[0];
+        assert_eq!(peer.author, Author::new(AuthorKind::Peer, false));
+        assert_eq!(peer.role, Some(ConversationRole::User));
+        assert_eq!(peer.turn_id.as_deref(), Some("t"));
+        assert_eq!(peer.at, util::timestamp(&native["completedAtMs"]));
+        assert!(peer.envelope.is_none());
+        assert_eq!(peer.text, native["output"]);
+        for field in ["type", "kind", "namespace", "name", "output"] {
+            let mut other = native.clone();
+            other[field] = json!("other");
+            assert!(!is_message(&other), "{field}");
+            assert!(read(&other).is_empty(), "{field}");
+        }
+        for id in [Value::Null, json!("")] {
+            let mut other = native.clone();
+            other["id"] = id;
+            assert!(!is_message(&other));
+            assert!(read(&other).is_empty());
+        }
+        let example = json!({"id":"example","type":"userMessage","content":[
+            {"type":"text","text":native["output"]}
+        ]});
+        assert_eq!(read(&example)[0].author.kind, AuthorKind::Unknown);
+    }
+
     #[tokio::test]
     async fn recent_history_pages_from_the_end_and_older_services_send_everything() {
         const ID: &str = "019a5f00-1111-7222-8333-444455556666";
@@ -2228,6 +2301,7 @@ mod context_tests {
                                 row("t3", message("u3", "userMessage", "third")),
                                 row("t3", message("b", "agentMessage", "same")),
                                 row("t3", message("b", "agentMessage", "same")),
+                                row("t3", incoming()),
                                 row("t3", message("a", "agentMessage", "same"))
                             ]})
                         }
@@ -2281,7 +2355,8 @@ mod context_tests {
         assert!(sparse.earlier == Some(true) && sparse.entries.is_empty());
         let earlier = backend.earlier(&session, "u3", 3).await.unwrap();
         let ids = earlier.iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
-        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(ids, ["a", "peer", "b"]);
+        assert_eq!(earlier[1].author.kind, AuthorKind::Peer);
         let page = backend.read(&session, &query).await.unwrap();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].text, "first");
