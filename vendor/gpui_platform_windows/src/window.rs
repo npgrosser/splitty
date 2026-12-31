@@ -1102,10 +1102,16 @@ impl PlatformWindow for WindowsWindow {
 
     fn draw(&self, scene: &Scene) {
         self.inner.plan_native_views(scene);
+        let background = self.state.background_appearance.get();
+        // It goes through the same target, so the frame itself comes after it.
+        crate::pictures::answer(self.inner.hwnd.0 as usize, || {
+            let mut renderer = self.state.renderer.borrow_mut();
+            renderer.read_scene(scene, background)
+        });
         self.state
             .renderer
             .borrow_mut()
-            .draw(scene, self.state.background_appearance.get())
+            .draw(scene, background)
             .log_err();
     }
 

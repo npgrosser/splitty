@@ -12,6 +12,8 @@ Local change, in `src/directx_renderer.rs`:
   own background would cover them.
 - The window's content becomes the topmost of its two DirectComposition trees.
   `gpui_platform_windows` hangs the views in the other one.
+- `read_scene` draws a scene and returns its pixels. Upstream has this only as
+  `render_to_image` with the feature `test-support`, which uses it now.
 
 Remove the path override together with the one of `gpui_platform_windows`, whose
 patch notes name the checks.

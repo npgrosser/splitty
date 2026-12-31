@@ -42,6 +42,7 @@ mod restart;
 mod scratchpad;
 mod screen_drag;
 mod screen_motion;
+mod screenshot;
 mod settings;
 mod shell_profiles;
 #[cfg(test)]
@@ -475,6 +476,8 @@ fn works_off_screens(command: KeyCommand) -> bool {
             | KeyCommand::MaximizeWindow
             | KeyCommand::MinimizeWindow
             | KeyCommand::RestoreWindow
+            | KeyCommand::CopyWindowScreenshot
+            | KeyCommand::SaveWindowScreenshot
             | KeyCommand::Quit
     )
 }
@@ -5295,6 +5298,14 @@ impl Workspace {
             KeyCommand::MaximizeWindow => self.maximize_window(true, window, cx),
             KeyCommand::MinimizeWindow => window.minimize_window(),
             KeyCommand::RestoreWindow => self.maximize_window(false, window, cx),
+            KeyCommand::CopyPaneScreenshot
+            | KeyCommand::SavePaneScreenshot
+            | KeyCommand::CopyWindowScreenshot
+            | KeyCommand::SaveWindowScreenshot => {
+                if let Some(taken) = self.take_screenshot(command, window, cx) {
+                    taken.detach();
+                }
+            }
             KeyCommand::NewWindow => self.new_window(cx),
             KeyCommand::CloseWindow => self.request_window_close(window, cx),
             KeyCommand::Quit => self.quit(window, cx),

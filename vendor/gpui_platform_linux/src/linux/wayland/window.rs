@@ -2120,6 +2120,8 @@ impl PlatformWindow for WaylandWindow {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
         }
+        let window = state.surface.id().as_ptr() as usize;
+        crate::linux::pictures::answer(window, || renderer.read_scene(scene));
 
         if renderer.needs_redraw() {
             state.redraw_requested = true;

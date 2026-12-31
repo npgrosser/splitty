@@ -250,6 +250,20 @@ const TABLE: &[Row] = &[
         None,
     ),
     (
+        "pane.copy-screenshot",
+        "Copy Screenshot of Pane",
+        "Panes",
+        &[],
+        None,
+    ),
+    (
+        "pane.save-screenshot",
+        "Save Screenshot of Pane…",
+        "Panes",
+        &[],
+        None,
+    ),
+    (
         "terminal.find",
         "Find in Pane",
         "Terminal",
@@ -410,6 +424,20 @@ const TABLE: &[Row] = &[
     ("window.maximize", "Maximize Window", "Window", &[], None),
     ("window.minimize", "Minimize Window", "Window", &[], None),
     ("window.restore", "Restore Window", "Window", &[], None),
+    (
+        "window.copy-screenshot",
+        "Copy Screenshot of Window",
+        "Window",
+        &[],
+        None,
+    ),
+    (
+        "window.save-screenshot",
+        "Save Screenshot of Window…",
+        "Window",
+        &[],
+        None,
+    ),
     (
         "window.new",
         "New Window",

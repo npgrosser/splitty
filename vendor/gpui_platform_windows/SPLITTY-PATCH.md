@@ -40,9 +40,18 @@ their normal timing.
 `PlatformWindow::zoom` restores a window that is maximized, as on the other
 platforms. Upstream maximizes it once more.
 
+`src/pictures.rs` is new. `take_picture` hands the next frame of a window to the
+application, drawn once more by the window's own renderer. Upstream does that
+only with its feature for tests. `gpui_renderer_d3d11` is patched for it, and
+`gpui_platform_linux` has the same.
+
+A picture in the clipboard is there as `CF_DIB` as well. Upstream writes only the
+registered format `PNG`, which programs such as Paint do not know.
+
 Remove the path override when upstream shows native views on Windows, moves
-windows without relaying out an unchanged scene, restores a maximized window and
-passes the checks below.
+windows without relaying out an unchanged scene, restores a maximized window,
+hands out what a window draws, copies pictures as bitmaps and passes the checks
+below.
 
 ## Targeted checks
 

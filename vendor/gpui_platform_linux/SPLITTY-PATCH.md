@@ -28,6 +28,12 @@ The keys of speech end with their release. Two local changes in
   reported when the release of another key follows it. Upstream drops it.
   `event_batch_preserves_repeat_and_real_release_at_budget_boundary` covers it.
 
+## Pictures of a window
+
+`src/linux/pictures.rs` is new. `take_picture` hands the next frame of a window to
+the application, on X11 and Wayland, drawn once more by the window's own renderer
+(`WgpuRenderer::read_scene`). Upstream has no way to that.
+
 ## Copied files on Wayland
 
 Local change in `src/linux/wayland/clipboard.rs`: a clipboard that

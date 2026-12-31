@@ -69,6 +69,16 @@ Loading a template creates a new screen or replaces the current one.
 Replacing ends that screen's terminals, also with **Layout only**; use **Run
 displayed commands** only after reading the exact command list.
 
+## Screenshots
+
+**Copy Screenshot of Window** and **Copy Screenshot of Pane** in the command
+palette (Mod+Shift+P) put a picture into the clipboard, for a chat or any other
+program. **Save Screenshot of Window…** and **Save Screenshot of Pane…** write a
+PNG file. Splitty draws the picture itself, so nothing of your other programs is
+in it. A web page in a pane is missing, because the engine of the system draws
+that. On Linux a screenshot can be saved but not copied, and on macOS there are
+none yet.
+
 ## For coding agents
 
 - **Let an agent use Splitty.** Name the task and ask it to read the installed

@@ -288,10 +288,12 @@ mod tests {
                     workspace.run_command(KeyCommand::CommandPalette, window, cx);
                     let listed = workspace.palette_matches(cx);
                     assert!(listed.iter().any(|entry| entry.label == "New Screen"));
+                    let is_for_one = |label: &str| {
+                        label == "Close Window" || label.contains("Screenshot of Window")
+                    };
                     assert!(listed
                         .iter()
-                        .all(|entry| !entry.label.contains("Window")
-                            || entry.label == "Close Window"));
+                        .all(|entry| !entry.label.contains("Window") || is_for_one(&entry.label)));
                     workspace.close_palette(window, cx);
                     workspace.new_window(cx);
                     workspace.run_command(KeyCommand::NewScreen, window, cx);

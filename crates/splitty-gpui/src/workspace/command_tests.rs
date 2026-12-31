@@ -286,6 +286,53 @@ fn move_screen_down_places_it_after_its_neighbor() {
 }
 
 #[test]
+fn a_screenshot_has_the_window_or_the_focused_pane() {
+    use super::screenshot::tests::Draws;
+    use futures::FutureExt as _;
+    with_view(|window, view| {
+        let model = model(tabs(&["p0", "p1"], "p1"), no_floats(), &["p0", "p1"], "p1");
+        let _receiver = setup(window, &view, model);
+        // The drawer comes to rest.
+        pass(window, 1000);
+        let pixels = |side: gpui_kit::Pixels, scale: f32| (f32::from(side) * scale).round() as u32;
+        let (whole, body) = update(window, &view, |workspace, window, cx| {
+            let (room, scale) = (window.viewport_size(), window.scale_factor());
+            let (width, height) = (pixels(room.width, scale), pixels(room.height, scale));
+            cx.set_global(Draws(width, height, Default::default()));
+            let slot = workspace.selected_model().unwrap().slot_for("p1").unwrap();
+            let slot = workspace.current_layout_key(slot).unwrap();
+            let (slot, header) = (workspace.slot_bounds[&slot], workspace.tab_header_height());
+            let body = slot.size.height - header;
+            let body = (pixels(slot.size.width, scale), pixels(body, scale));
+            ((width, height), body)
+        });
+        let mut copies = |command| {
+            update(window, &view, |workspace, window, cx| {
+                workspace.run_command(command, window, cx);
+            });
+            pass(window, 100);
+            let item = window.read_from_clipboard().unwrap();
+            let [gpui_kit::ClipboardEntry::Image(image)] = item.entries() else {
+                panic!("a picture")
+            };
+            assert!(window.debug_bounds("file-notice").is_some());
+            let picture = image::load_from_memory(image.bytes()).unwrap();
+            (picture.width(), picture.height())
+        };
+        assert_eq!(copies(super::KeyCommand::CopyWindowScreenshot), whole);
+        let (width, height) = copies(super::KeyCommand::CopyPaneScreenshot);
+        assert!(width.abs_diff(body.0) < 2 && height.abs_diff(body.1) < 2);
+        // A pane behind another tab is not drawn.
+        let hidden = update(window, &view, |workspace, window, cx| {
+            let pane = workspace.selected_model().unwrap().pane_key("p0");
+            workspace.screenshot(Some(pane), window, cx)
+        });
+        pass(window, 100);
+        assert!(hidden.now_or_never().unwrap().is_err());
+    });
+}
+
+#[test]
 fn a_window_in_full_screen_can_be_restored() {
     with_view(|window, view| {
         let model = model(tabs(&["p0"], "p0"), no_floats(), &["p0"], "p0");

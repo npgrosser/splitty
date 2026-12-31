@@ -45,6 +45,10 @@ on macOS only. The viewer runs trusted HTML documents with it. Their
 [patch notes](../vendor/gpui_platform_windows/SPLITTY-PATCH.md) name the checks
 that a dependency upgrade must pass.
 
+Screenshots need a frame of the window. Both platform crates and their renderers,
+`vendor/gpui_renderer_d3d11` and `vendor/gpui_renderer_wgpu`, are patched to hand
+one out.
+
 ### Native terminal library for GPUI
 
 The native Windows app is built with Windows Rust/MSVC; its backend is the

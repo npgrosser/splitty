@@ -17,6 +17,9 @@ const PROGRESS_MIN_BYTES: u64 = 4 * 1024 * 1024;
 const SAVED_NOTICE: Duration = Duration::from_secs(10);
 const ERROR_NOTICE: Duration = Duration::from_secs(8);
 const ACTIVITY_NOTICE: Duration = Duration::from_secs(5);
+const COPIED_NOTICE: Duration = Duration::from_secs(3);
+/// The card that tells of a screenshot.
+const SCREENSHOT: &str = "screenshot";
 const MAX_NOTICES: usize = 6;
 /// Offers asked or read at once, across every connection of this window.
 const MAX_SHOWN_OFFERS: usize = 3;
@@ -145,6 +148,7 @@ enum NoticeKind {
     Saved {
         path: std::path::PathBuf,
     },
+    Copied,
     /// Dropped files wait for the user's Send.
     Drop {
         request_id: Uuid,
@@ -222,6 +226,7 @@ impl Workspace {
                         matches!(
                             notice.kind,
                             NoticeKind::Saved { .. }
+                                | NoticeKind::Copied
                                 | NoticeKind::Failed
                                 | NoticeKind::Activity { .. }
                         )
@@ -253,6 +258,35 @@ impl Workspace {
             return;
         };
         self.note_saved_file(source, "picture".into(), taken, cx);
+    }
+
+    /// What became of a screenshot. Nothing else in the window shows that.
+    pub(super) fn note_screenshot(&mut self, taken: super::picture::Taken, cx: &mut Context<Self>) {
+        let Some(source) = self.lifecycle_token() else {
+            return;
+        };
+        let key = SCREENSHOT.to_owned();
+        match taken {
+            super::picture::Taken::Copied => {}
+            super::picture::Taken::Failed(why) => {
+                return self.file_failure(key, source, "The screenshot failed", why, cx)
+            }
+            saved => return self.note_saved_file(source, key, saved, cx),
+        }
+        let notice = FileNotice {
+            key,
+            source,
+            title: "Screenshot copied".into(),
+            detail: "Paste it wherever you need it.".into(),
+            kind: NoticeKind::Copied,
+            until: Some(Instant::now() + COPIED_NOTICE),
+        };
+        self.set_file_notice(notice, cx);
+    }
+
+    /// The next one is not to show what became of the last.
+    pub(super) fn forget_screenshot(&mut self, cx: &mut Context<Self>) {
+        self.drop_file_notice(SCREENSHOT, cx);
     }
 
     pub(super) fn note_saved_file(
@@ -538,6 +572,7 @@ impl Workspace {
                 }
                 NoticeKind::Storing { .. }
                 | NoticeKind::Saved { .. }
+                | NoticeKind::Copied
                 | NoticeKind::Failed
                 | NoticeKind::Activity { .. } => {}
             }
@@ -1303,6 +1338,7 @@ impl Workspace {
                         },
                     ));
                 }
+                NoticeKind::Copied => {}
                 NoticeKind::Activity { screen, pane } => {
                     let (close_key, show_key) = (key.clone(), key.clone());
                     actions = actions.child(self.notice_button(
@@ -1372,6 +1408,7 @@ impl Workspace {
                 }
             }
             let failed = notice.kind == NoticeKind::Failed;
+            let has_actions = notice.kind != NoticeKind::Copied;
             stack = stack.child(
                 menu_style::panel(colors)
                     .id(SharedString::from(format!("file-notice-{key}")))
@@ -1405,7 +1442,7 @@ impl Workspace {
                                     .child(notice.detail.clone()),
                             ),
                     )
-                    .child(actions),
+                    .children(has_actions.then_some(actions)),
             );
         }
         Some(stack.into_any_element())

@@ -1621,6 +1621,10 @@ The server anchors the annotations and writes the review (`viewer-reviews-v1`). 
 
 The native annotation implementation is described under Native functions added after the remote slice. It uses the server's anchors and review text, scoped to the document version and source connection. An accepted `viewer.review_answered` permits marking the entries handed over; a changed entry stays pending.
 
+## Screenshots
+
+A screenshot is a frame of the window that its own renderer draws once more and reads back (`workspace/screenshot.rs`). `take_picture` in the vendored `gpui_platform_linux` and `gpui_platform_windows` keeps the request until the window draws, since only then is the scene there. On X11, Wayland and Windows alike no other program and no permission is involved. The frame has transparent places where the window lets something through; they get the color of the window. The part of a pane comes from the same bounds that a drag uses. `workspace/picture.rs` copies or saves the picture, as it does for one in a chat.
+
 ## Voice
 
 Dictation belongs to the native app alone: the microphone is where the app runs, and on Windows the terminal service is in WSL. The server knows nothing of it. `splitty-voice` has no UI and knows no screens. `splitty-gpui` holds the places a text can go to and the key.

@@ -11,6 +11,7 @@ mod events;
 mod graphics;
 mod keyboard;
 mod native_views;
+mod pictures;
 mod platform;
 mod system_notifications;
 mod system_settings;
@@ -36,6 +37,7 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use native_views::{CompositedView, ViewHost, ViewMouse};
+pub use pictures::{Picture, take_picture};
 pub use platform::WindowsPlatform;
 
 pub(crate) use windows::Win32::Foundation::HWND;

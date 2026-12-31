@@ -217,7 +217,29 @@ fn write_image(item: &Image) -> Result<()> {
             set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
+    // Programs such as Paint know only bitmaps. The system makes its other
+    // kinds of them from this one.
+    if item.format != ImageFormat::Svg {
+        if let Some(dib) = convert_to_dib(item.bytes(), item.format) {
+            set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+        }
+    }
     Ok(())
+}
+
+/// BMP without its 14-byte BITMAPFILEHEADER.
+fn convert_to_dib(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
+    let img_format = gpui_to_image_format(format)?;
+    let image = image::load_from_memory_with_format(bytes, img_format)
+        .map_err(|e| log::warn!("Failed to decode image for bitmap conversion: {e}"))
+        .ok()?;
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image
+        .to_rgb8()
+        .write_to(&mut bmp, image::ImageFormat::Bmp)
+        .map_err(|e| log::warn!("Failed to encode bitmap: {e}"))
+        .ok()?;
+    Some(bmp.into_inner().split_off(14))
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {

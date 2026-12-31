@@ -20,6 +20,10 @@ shadows. The application must also be exercised at different sizes/scales and
 through maximize/restore on a real compositor. Remove the override after a
 reviewed upstream implementation passes the same checks.
 
+`WgpuRenderer::read_scene` draws a scene once more, beside the window, and returns
+its pixels. Upstream reads pixels back only in `WgpuHeadlessRenderer`, whose code
+for that is now `WgpuRendererCore::read_texture` and serves both.
+
 The archive omits font fixtures required by unrelated upstream unit tests; the
 integration targets avoid compiling them.
 

@@ -135,6 +135,8 @@ receives those keys.
 | Arrange Panes | `pane.arrange` | `Alt+R` | `⌘R` |
 | Toggle Scratchpad | `pane.scratchpad` | `Alt+J` | `⌘J` |
 | Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | `⇧⌘A` |
+| Copy Screenshot of Pane | `pane.copy-screenshot` | none | none |
+| Save Screenshot of Pane… | `pane.save-screenshot` | none | none |
 
 ### Terminal
 
@@ -184,6 +186,8 @@ receives those keys.
 | Maximize Window | `window.maximize` | none | none |
 | Minimize Window | `window.minimize` | none | none |
 | Restore Window | `window.restore` | none | none |
+| Copy Screenshot of Window | `window.copy-screenshot` | none | none |
+| Save Screenshot of Window… | `window.save-screenshot` | none | none |
 | New Window | `window.new` | `Ctrl+Shift+N` | `⌘N` |
 | Close Window | `window.close` | none | none |
 | Quit | `window.quit` | none | `⌘Q` |

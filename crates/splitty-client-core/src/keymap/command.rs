@@ -80,6 +80,9 @@ pub enum Command {
     ArrangePanes,
     ToggleScratchpad,
     ToggleAgentChat,
+    /// A picture of the focused pane as the window draws it.
+    CopyPaneScreenshot,
+    SavePaneScreenshot,
     Find,
     Copy,
     Paste,
@@ -113,6 +116,8 @@ pub enum Command {
     MinimizeWindow,
     /// Give the window its normal size, also from the full screen.
     RestoreWindow,
+    CopyWindowScreenshot,
+    SaveWindowScreenshot,
     /// Another window of the application, with a new local Screen.
     NewWindow,
     /// Close the window; its Screens go to another window while there is one.
@@ -163,6 +168,8 @@ impl Command {
             ArrangePanes,
             ToggleScratchpad,
             ToggleAgentChat,
+            CopyPaneScreenshot,
+            SavePaneScreenshot,
             Find,
             Copy,
             Paste,
@@ -197,6 +204,8 @@ impl Command {
             MaximizeWindow,
             MinimizeWindow,
             RestoreWindow,
+            CopyWindowScreenshot,
+            SaveWindowScreenshot,
             NewWindow,
             CloseWindow,
             Quit,
@@ -249,6 +258,8 @@ impl Command {
             ArrangePanes => "pane.arrange",
             ToggleScratchpad => "pane.scratchpad",
             ToggleAgentChat => "pane.toggle-agent-chat",
+            CopyPaneScreenshot => "pane.copy-screenshot",
+            SavePaneScreenshot => "pane.save-screenshot",
             Find => "terminal.find",
             Copy => "terminal.copy",
             Paste => "terminal.paste",
@@ -278,6 +289,8 @@ impl Command {
             MaximizeWindow => "window.maximize",
             MinimizeWindow => "window.minimize",
             RestoreWindow => "window.restore",
+            CopyWindowScreenshot => "window.copy-screenshot",
+            SaveWindowScreenshot => "window.save-screenshot",
             NewWindow => "window.new",
             CloseWindow => "window.close",
             Quit => "window.quit",
@@ -335,6 +348,8 @@ impl Command {
             ArrangePanes => "Arrange Panes",
             ToggleScratchpad => "Toggle Scratchpad",
             ToggleAgentChat => "Toggle Agent Chat",
+            CopyPaneScreenshot => "Copy Screenshot of Pane",
+            SavePaneScreenshot => "Save Screenshot of Pane…",
             Find => "Find in Pane",
             Copy => "Copy",
             Paste => "Paste",
@@ -364,6 +379,8 @@ impl Command {
             MaximizeWindow => "Maximize Window",
             MinimizeWindow => "Minimize Window",
             RestoreWindow => "Restore Window",
+            CopyWindowScreenshot => "Copy Screenshot of Window",
+            SaveWindowScreenshot => "Save Screenshot of Window…",
             NewWindow => "New Window",
             CloseWindow => "Close Window",
             Quit => "Quit",
@@ -389,9 +406,8 @@ impl Command {
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
             | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
             SplitRight | SplitDown | FocusPane(_) | MaximizePane | MinimizeGroup
-            | RestoreMinimized | FloatPane | ArrangePanes | ToggleScratchpad | ToggleAgentChat => {
-                Category::Panes
-            }
+            | RestoreMinimized | FloatPane | ArrangePanes | ToggleScratchpad | ToggleAgentChat
+            | CopyPaneScreenshot | SavePaneScreenshot => Category::Panes,
             Find
             | Copy
             | Paste
@@ -407,7 +423,8 @@ impl Command {
             ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | SaveTemplate | Settings
             | CommandPalette | KeyboardShortcuts | ConnectHost => Category::View,
             ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | MaximizeWindow | MinimizeWindow
-            | RestoreWindow | NewWindow | CloseWindow | Quit => Category::Window,
+            | RestoreWindow | CopyWindowScreenshot | SaveWindowScreenshot | NewWindow
+            | CloseWindow | Quit => Category::Window,
         }
     }
 }
@@ -454,7 +471,11 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | ConnectHost
         | MaximizeWindow
         | MinimizeWindow
-        | RestoreWindow => Vec::new(),
+        | RestoreWindow
+        | CopyPaneScreenshot
+        | SavePaneScreenshot
+        | CopyWindowScreenshot
+        | SaveWindowScreenshot => Vec::new(),
         NewTab => with("t"),
         NewTabWithProfile => with("shift+t"),
         CloseTab => with("w"),

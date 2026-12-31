@@ -15,7 +15,6 @@ use gpui::{
     quad_depth_scale,
 };
 use gpui_util::ResultExt;
-#[cfg(feature = "test-support")]
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
 };
@@ -523,12 +522,25 @@ impl D3D11Renderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<image::RgbaImage> {
+        let (width, height, pixels) = self.read_scene(scene, background_appearance)?;
+        image::RgbaImage::from_raw(width, height, pixels)
+            .context("Failed to build RgbaImage from staging readback")
+    }
+
+    /// The same as the width, the height and rows of RGBA from the top, whose
+    /// colors are multiplied with the opacity. Another frame has to be drawn
+    /// before the next one is presented.
+    pub fn read_scene(
+        &mut self,
+        scene: &Scene,
+        background_appearance: WindowBackgroundAppearance,
+    ) -> Result<(u32, u32, Vec<u8>)> {
         // A pending device-lost recovery (`skip_draws`) leaves the atlas holding
         // tile references from the previous device; drawing before the forced
         // re-render rebuilds them panics in `DirectXAtlasTextures::texture`.
         anyhow::ensure!(
             !self.skip_draws,
-            "render_to_image unavailable while recovering from a lost device"
+            "no picture while recovering from a lost device"
         );
         self.render(scene, background_appearance)?;
 
@@ -582,12 +594,11 @@ impl D3D11Renderer {
             }
             context.Unmap(&staging, 0);
         }
-        // The render target is BGRA; image::RgbaImage expects RGBA.
+        // The render target is BGRA.
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
-        image::RgbaImage::from_raw(width, height, pixels)
-            .context("Failed to build RgbaImage from staging readback")
+        Ok((width, height, pixels))
     }
 
     fn set_viewport_depth_range(&self, minimum_depth: f32, maximum_depth: f32) -> Result<()> {

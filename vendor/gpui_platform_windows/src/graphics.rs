@@ -61,6 +61,14 @@ mod unavailable {
             match *self {}
         }
 
+        pub(crate) fn read_scene(
+            &mut self,
+            _scene: &Scene,
+            _background_appearance: WindowBackgroundAppearance,
+        ) -> Result<(u32, u32, Vec<u8>)> {
+            match *self {}
+        }
+
         #[cfg(feature = "test-support")]
         pub(crate) fn render_to_image(
             &mut self,

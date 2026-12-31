@@ -1823,6 +1823,7 @@ impl PlatformWindow for X11Window {
         };
         renderer.set_client_frame(frame, radii);
         renderer.draw(scene);
+        crate::linux::pictures::answer(self.0.x_window as usize, || renderer.read_scene(scene));
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
