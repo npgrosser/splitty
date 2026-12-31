@@ -929,6 +929,18 @@ that area touches them.
   On 2026-12-30, `few_pictures_stay_in_memory` and `automatic_start_needs_current_trust_even_for_inline_scripts`
   also failed in isolation. After a slow draw a two-second poll overtook the expected prefetch or verification
   request. Viewer reads, asset retry and settling now share the GPUI executor clock (`browse-viewer-folders`).
+- Seen on 2026-12-31 at a load of 20 to 30 on 16 processors, in `splitty-client-core`: in five of eight runs of
+  the whole suite, one to three tests with a real shell or service ran out of their time, mostly different ones. In a full
+  run: `floating_tabs_move_and_dock_into_empty_root_keep_live_sessions_and_profile` and
+  `windows_share_one_connection_and_a_moved_screen_stays_attached`. In three runs of two versions side by side, four
+  failures in each version: `pending_failed_hub_read_does_not_block_settings_or_terminal_output` (four of the eight),
+  `passive_directory_refresh_keeps_local_worker_and_cleanup_independent`,
+  `maximized_projection_withdraws_only_hidden_size_claim_and_restores_measured_size`,
+  `host_metadata_refresh_leaves_a_pane_of_unchanged_size_alone` and
+  `worker_restores_background_output_without_a_size_change`. It looks like waiting in vain and not like slowness:
+  `pending_failed_…` takes about two seconds or the whole five that it has for the output of what it typed right after
+  the attachment. The two of the full run and this one then passed 120 times without the rest of the suite. Not
+  investigated. To see it, run the suite twice at the same time with six threads each.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three
