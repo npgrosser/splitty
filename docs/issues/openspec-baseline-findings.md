@@ -854,6 +854,10 @@ that area touches them.
   `umask 002` because the fixtures allowed group writes. Check the fixtures with both `002` and `077`
   and create private files and directories explicitly. Preserve the production permission checks.
 
+- `managed_jobs_restore_as_interrupted_without_replaying_commands` in `splitty-server` (`tests/daemon_lifecycle.rs`)
+  failed once while the computer was short of memory and swapped (2027-01-01): the second daemon did not report
+  ready within its ten seconds. Its first line came three seconds after the first daemon had ended, and none followed
+  "restoring workspace state". It passed eight times alone at a load of 50, in 8.5 s each.
 - `protocol::dispatcher::tests::the_probe_is_not_forwarded_and_its_answer_goes_first` in `splitty-core` ran into
   its five seconds once in a full run under load (2026-12-31). It passed three times alone, in 2.4 s each.
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
@@ -864,6 +868,7 @@ that area touches them.
 - `keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_takes_it_back` in `splitty-server`
   (`tests/screen_handoff.rs`) failed once in a full run under load (2026-12-24): `handoff attach` had shown
   the replay and passed the input on, and ended with status 1 after `Ctrl+\`. It passed five times alone.
+  Again with status 1 on 2027-01-01, and ten times alone without a failure.
 - `keeper::process::tests::input_is_answered_and_an_exit_waits_for_nothing_but_its_acknowledgement` in
   `splitty-core` failed once under load (2026-12-24) and passed 112 times after that. It collects frames up to
   `OutputEnded` and expects the `InputResult` among them. The program exits right after it read the input, so the

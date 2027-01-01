@@ -2,7 +2,7 @@
 
 ## 1. Status of a job
 
-- [x] 1.1 Keep the standing of a session's status records: the record that counts (the root, or a blocked part), since when it stands, and the number of changes. `idle` right after `done` or `error` continues it.
+- [x] 1.1 Keep what stands of a session's status records: the program and each blocked part, since when, and a number that grows with each new report. `idle` right after `done` or `error` continues it.
 - [x] 1.2 Unit tests in the status store: a new standing for another state, kind or message and none for a repeated report; a blocked part without and beside a root record; `done` then `idle`; `working` then `idle`; the end of the program and a full reset.
 - [x] 1.3 Cursor of a standing, bound to job and output generation. Unit tests: round trip, another job, malformed text, an earlier generation.
 
@@ -34,5 +34,11 @@
 - [x] 5.1 Extend the daemon smoke test for jobs with a wait over a daemon restart: only a real daemon and its session keeper show that the connection, the cursor and the records survive together.
 - [x] 5.2 Try it with the real tools in an isolated server: Claude Code and Codex as jobs, a follow-up, a permission, the address.
   Claude Code 2.1.358 and Codex 0.180.0: first turn, follow-up with `--since`, permission prompt, cancelled turn, `/clear`, a daemon restart during a wait, and a job that each agent starts beside itself. Codex with full access reports no thread, and one in its sandbox cannot reach the socket until the command is approved. The trials showed that a Codex thread has no name during its first seconds; the first words of its task identify it until then.
-- [ ] 5.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 5.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - The reviewer is a GPT model and did not build the change, whose builder is a Claude model. It reviewed all three changes of this branch together (`main...`): the built binary in disposable homes, real terminals, and OpenSSH in a namespace of its own. Each round of corrections had a recheck. The last one, of `fix(jobs): take no answer of a host about another job`, approved the whole branch.
+  - Its own probes. Two parts of a program ask for a permission, and the first one gets its answer. Expected: a wait with the cursor of the first request returns the second. Observed: it ran out of time, and a wait without a cursor returned the first. A job that an agent has started is given to a grant. Expected: the grant learns nothing about that agent. Observed: `jobs`, `inspect`, `wait` and `stop` named its pane and its address. A job reports `done`, prints 1.3 MB and lives through a daemon restart. Expected: `done`. Observed: no status.
+  - Lead decisions. Fixed now: the second request and what a grant sees. Alongside: the pane of a Codex caller at an older server, a named place while the workspace cannot be read, and a cut title of which only punctuation is left. Backlog: the status behind a megabyte of output, whose limit the spec and the architecture name now.
+  - The first recheck left two open. One standing for the whole program lost the age and the number of a question as soon as another one came and went. Each part has a standing of its own since then. A retry of the first request of `splitty wait`, added beside the corrections, delayed lasting failures by 30 seconds and was taken back.
+  - Two more of the kind turned up during that redesign: a wait that ran out of time returned a cursor that knew a question it had not told, and `idle` counted beside an open dialog. 60,000 random orders of reports agreed with a second description of the rule.
+  - The second recheck closed both. On real terminals with real times it ran overlapping questions, waits that ran out in between, `idle` after two dialogs and a daemon restart, and found no status lost, repeated or late.
 - [ ] 5.4 Full check before the merge as listed in AGENTS.md under Checks.

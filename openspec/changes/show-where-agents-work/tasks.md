@@ -17,5 +17,9 @@
 
 - [x] 3.1 `docs/architecture.md`, `docs/agent-sessions.md`, `openspec/open-decisions.md`.
 - [x] 3.2 Try it with the real tools in an isolated server: `claude -w` and `codex --worktree` as jobs, a split beside each, a deleted worktree.
-- [ ] 3.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+- [x] 3.3 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - The reviewer is a GPT model and did not build the change, whose builder is a Claude model. It reviewed all three changes of this branch together (`main...`): the built binary in disposable homes, real terminals, and OpenSSH in a namespace of its own. Each round of corrections had a recheck. The last one, of `fix(jobs): take no answer of a host about another job`, approved the whole branch.
+  - Its own probes. A folder `tree` is deleted beside an existing one that is named `tree (deleted)`. Expected: the session keeps the path of `tree`. Observed: it took the other folder. A linked checkout with an unreadable `.git` file lies in a repository on `main`. Expected: no branch. Observed: `main`.
+  - Lead decisions. Fixed now: both. Alongside: a Git file that is replaced by a pipe while it is opened. Rejected: a program in the foreground that is not Codex can report a folder with the token of its own terminal. The program in the foreground decides the folder anyway, and the spec says now what the token proves.
+  - The first recheck closed the folder. A nested repository whose `.git` folder cannot be entered showed the branch around it, which the correction had caused. Only what does not exist is passed by now, and the second recheck closed it.
 - [ ] 3.4 Full check before the merge as listed in AGENTS.md under Checks, with the GPUI view tests.
