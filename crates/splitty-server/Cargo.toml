@@ -23,7 +23,6 @@ wsl-agents = ["dep:splitty-agent"]
 splitty-agent = { path = "../splitty-agent", optional = true }
 # Peer messaging is local to the CLI, independent of the desktop adapter.
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl" }
-humantime = "2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 libagentctl = { path = "../../vendor/agentctl/crates/libagentctl", features = ["test-util"] }

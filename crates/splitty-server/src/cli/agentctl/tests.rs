@@ -174,3 +174,40 @@ async fn an_observation_error_after_asking_keeps_the_submission_evidence() {
     assert!(error.message_id.is_some());
     assert_eq!(fake.sends(), 1);
 }
+
+#[test]
+fn durations_are_read_as_people_write_them() {
+    for (written, milliseconds) in [
+        ("30s", 30_000),
+        ("10m", 600_000),
+        ("1h 30m", 5_400_000),
+        ("1h30m", 5_400_000),
+        ("2 hours", 7_200_000),
+        ("250ms", 250),
+        ("1day", 86_400_000),
+        ("0s", 0),
+        ("0", 0),
+        ("0.5s", 500),
+        ("1.5h", 5_400_000),
+        ("0.25d 1ms", 21_600_001),
+    ] {
+        assert_eq!(duration_ms(written), Ok(milliseconds), "{written}");
+    }
+    let too_long = ["99999999999999999999s", "999999999999999999d"];
+    for written in [
+        "",
+        "10",
+        "s",
+        "-1s",
+        ".5s",
+        "1.s",
+        "1.2.3s",
+        "10 parsecs",
+        "10m x",
+    ]
+    .into_iter()
+    .chain(too_long)
+    {
+        assert!(duration_ms(written).is_err(), "{written}");
+    }
+}

@@ -825,11 +825,8 @@ that area touches them.
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
   full run under load (2026-12-25): the job counted as exited, and its logs did not have its output yet. It did not
   fail in 136 repeats, 96 of them eight at a time. Not investigated.
-- Two test runs of `splitty-server` at the same time on one machine, as from two checkouts, take each other's
-  ports (2026-12-24): `free_port` hands out the same ones from 20000 on in every process. Seen in
-  `stop_during_rebuild_waits_for_setup_and_port_release` (address in use) and
-  `framed_host_catalog_and_saved_forward_intents_preserve_passive_and_stop_forget_semantics` (a stopped forward's
-  port still held). Start each process at a place of its own in the range.
+- **Fixed (2027-01-01): two test runs of `splitty-server` at once took each other's ports.** `free_port` handed out
+  the same ones from 20000 on in every process. Each process now starts at a place of its own in the range.
 - `keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_takes_it_back` in `splitty-server`
   (`tests/screen_handoff.rs`) failed once in a full run under load (2026-12-24): `handoff attach` had shown
   the replay and passed the input on, and ended with status 1 after `Ctrl+\`. It passed five times alone.
@@ -837,10 +834,6 @@ that area touches them.
   `splitty-core` failed once under load (2026-12-24) and passed 112 times after that. It collects frames up to
   `OutputEnded` and expects the `InputResult` among them. The program exits right after it read the input, so the
   answer can come after the end of the output; nothing promises their order. Let the test wait for both.
-- `control::tests::a_host_has_at_most_32_forwards` in `splitty-server` failed once (2026-12-25) because its port
-  20004 was in use, and passed eight times alone. `hub::testing::free_port` hands out each port from 20000 on once
-  per test process, so runs in two checkouts at the same time can take the same ones. Let it skip a port that
-  cannot be bound.
 - `control::tests::managed_jobs::managed_jobs_routes_enforce_transport_scope_and_payload_bounds` read
   the logs of a finished job before its last line once under load (2026-12-23). Passed eight times alone.
 - **2026-12-20, `unified-desktop-start`.** One parallel Linux workspace run
@@ -916,13 +909,20 @@ that area touches them.
   final output and the exit code". The test file alone then passed all 42 tests, and three repeats of the test
   passed. Seen again on 2026-12-24 with every processor busy, in 1 of 25 repeats, and on 2026-12-25 in a full run,
   after which six repeats passed. Not investigated.
-- Seen on 2026-12-25 on a busy machine, one or two tests in about every third run of `splitty-server --lib`: tests
-  that stop a port forward and then expect its port to be free at once (`forwards_are_opened_listed_and_stopped`,
-  `a_forward_whose_ssh_ends_is_rebuilt_on_its_port`, `stop_during_rebuild_waits_for_setup_and_port_release`,
-  `framed_manual_forward_preserves_paused_metadata_and_conflicting_listener`,
-  `forward_preference_storage_failure_does_not_claim_stop_or_leave_uncommitted_opening`, and once in a full run
-  `ipv6_occupation_blocks_saved_open_and_supervisor_rebuild_without_moving`). Not looked into: another
-  test of the same process can start a program just then, which holds a copy of the listener until it runs.
+- **Fixed (2027-01-01): tests that expect a port to be free at once failed beside tests that start programs.** They
+  failed CI on `main` twice (`a_failed_forward_is_answered_with_its_code_and_hint`,
+  `a_forward_whose_ssh_ends_is_rebuilt_on_its_port`) and about every third local run under load. A program that another
+  test starts holds a copy of every listener until it runs, also of the one with which `free_port` tried a port.
+  `free_port` now asks by a connection, and the tests wait for a released port (`freed` in `hub/testing.rs`, and in
+  `splitty-remote` the tests of the reservation and of exact ports). Eight runs of the server's suite, two at a time,
+  had no failure of a port.
+- Seen on 2027-01-01 in one of those eight runs, under load:
+  `control::tests::pane_state::a_program_keeps_its_title_when_its_session_is_taken_over` (`splitty-server`) found
+  another title than it expected. In six more runs
+  `client_session::viewer::tests::changes_since_the_last_commit_cover_a_file_and_its_folder` failed once, and in 40 runs
+  of `splitty-remote --lib tunnel::` with four threads
+  `tunnel::exposure::registry::tests::a_live_gateway_record_of_another_process_refuses_sharing_its_port` once. Not
+  investigated.
 - Seen on 2026-12-25 in one full run under load: `local_screens_keep_live_sessions_through_switch_rename_close_and_reopen`
   (`splitty-client-core`) waited too long for the workspace ("workspace condition before timeout"). Three runs of it
   alone and two of the crate's whole suite passed. Not investigated.
@@ -974,6 +974,8 @@ that area touches them.
   Seen again on 2026-12-29 during `smooth-agent-chat`, including two of three isolated checks.
   Exercise a child that exits between spawn and identity publication and verify that the reservation
   still lasts until an observed exit.
+  On 2027-01-01 it failed in about every fifth run of `splitty-remote --lib tunnel::` with four threads, which
+  reproduces it. It is a defect of the product and not only of the test: the window then names no reason either.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`

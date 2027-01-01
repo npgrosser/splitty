@@ -17,7 +17,7 @@ use splitty_core::pty::ports::ListeningPort;
 use tower::ServiceExt;
 
 use crate::client_session::ports::{PortWatch, Scan};
-use crate::hub::testing::{free_port, Prepare, ScriptedHost, WELCOME};
+use crate::hub::testing::{free_port, freed, Prepare, ScriptedHost, WELCOME};
 use crate::hub::{Hub, VERSION};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -1921,7 +1921,7 @@ async fn forwards_are_opened_listed_and_stopped() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!held(free), "the port is free again");
+    assert!(host.let_go(free, free), "the port is free again");
     assert_eq!(
         exchange(&router, api("GET", FORWARDS, None)).await,
         (StatusCode::OK, json!([moved]))
@@ -1992,7 +1992,7 @@ async fn a_forward_whose_ssh_ends_is_rebuilt_on_its_port() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!held(port));
+    assert!(host.let_go(port, port));
 }
 
 /// access-control, Hub Port Forwards: a host has at most 32 forwards; the
@@ -2078,7 +2078,7 @@ async fn a_failed_forward_is_answered_with_its_code_and_hint() {
         body["hint"].as_str().expect("hint").contains("`ssh vm1`"),
         "{body}"
     );
-    assert!(!held(port), "nothing holds the port");
+    assert!(host.let_go(port, port), "nothing holds the port");
     assert_eq!(
         exchange(&router, api("GET", FORWARDS, None)).await,
         (StatusCode::OK, json!([]))
@@ -2111,7 +2111,7 @@ async fn forward_preferences_save_pause_resume_and_forget_independently() {
         json!({"version":1,"forwards":[saved]})
     );
     assert!(host.asked().is_empty(), "metadata never dials");
-    assert!(!held(local), "save never reserves");
+    assert!(host.let_go(5173, local), "save never reserves");
     let key = forward("vm1", 5173);
     for _ in 0..2 {
         assert_eq!(
@@ -2196,7 +2196,7 @@ async fn forward_preferences_save_pause_resume_and_forget_independently() {
             .0,
         StatusCode::NO_CONTENT
     );
-    assert!(!held(local));
+    assert!(host.let_go(5173, local));
     assert_eq!(
         exchange(&router, api("DELETE", FORWARDS, Some(&key)))
             .await
@@ -2521,7 +2521,7 @@ async fn forward_preference_storage_failure_does_not_claim_stop_or_leave_uncommi
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error["code"], "storage_failure");
     assert!(
-        !held(local),
+        host.let_go(5173, local),
         "uncommitted new tunnel cleaned before response"
     );
     assert_eq!(
@@ -2848,7 +2848,7 @@ async fn reverse_forwards_are_shared_listed_remembered_and_stopped() {
         exchange(&router, api("GET", REVERSE, None)).await,
         (StatusCode::OK, json!([]))
     );
-    assert!(!held(port), "the host's port is free again");
+    assert!(freed(port), "the host's port is free again");
     assert_eq!(
         exchange(&router, api("GET", REVERSE_PREFERENCES, None))
             .await

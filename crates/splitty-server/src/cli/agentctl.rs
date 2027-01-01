@@ -123,9 +123,46 @@ impl Body {
     }
 }
 
+/// Milliseconds of a duration such as `30s`, `1.5h`, `1h 30m` or `2 hours`.
 fn duration_ms(value: &str) -> std::result::Result<u64, String> {
-    let duration = humantime::parse_duration(value).map_err(|e| e.to_string())?;
-    u64::try_from(duration.as_millis()).map_err(|_| "Duration is too long".to_owned())
+    /// The text up to the first character that `belongs` refuses, and the rest.
+    fn split(text: &str, belongs: impl Fn(char) -> bool) -> (&str, &str) {
+        text.split_at(text.find(|c| !belongs(c)).unwrap_or(text.len()))
+    }
+    let mut rest = value.trim();
+    if rest == "0" {
+        return Ok(0);
+    }
+    let mut total = 0_u64;
+    loop {
+        let (number, after) = split(rest, |c| c.is_ascii_digit() || c == '.');
+        let (unit, after) = split(after.trim_start(), char::is_alphabetic);
+        let unit: u64 = match unit {
+            "ms" | "msec" | "millis" => 1,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000,
+            "d" | "day" | "days" => 86_400_000,
+            _ => return Err("Give a number with ms, s, m, h or d, such as 30s or 10m".to_owned()),
+        };
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+        if whole.is_empty() || fraction.is_empty() || fraction.contains('.') {
+            return Err(format!("{number:?} is not a number"));
+        }
+        // Digits beyond these are far below a millisecond, also of a day.
+        let fraction = format!("{fraction:0<9.9}");
+        let part = fraction.parse::<u64>().unwrap_or(0) * unit / 1_000_000_000;
+        total = whole
+            .parse::<u64>()
+            .ok()
+            .and_then(|whole| whole.checked_mul(unit)?.checked_add(part))
+            .and_then(|milliseconds| total.checked_add(milliseconds))
+            .ok_or("Duration is too long")?;
+        rest = after.trim_start();
+        if rest.is_empty() {
+            return Ok(total);
+        }
+    }
 }
 
 fn session_line(session: &Session) -> String {

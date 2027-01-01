@@ -1797,7 +1797,7 @@ async fn framed_host_catalog_and_saved_forward_intents_preserve_passive_and_stop
         "native reads and preference edits must never contact SSH"
     );
     for local in [forward_local, other_local, reverse_local, reverse_remote] {
-        assert!(!held(local), "passive metadata bound {local}");
+        assert!(freed(local), "passive metadata bound {local}");
     }
     let connector = crate::native::client::Connector::default();
     let mut remote = connector
@@ -1822,7 +1822,7 @@ async fn framed_host_catalog_and_saved_forward_intents_preserve_passive_and_stop
     .await
     .unwrap();
     assert!(
-        !held(other_local),
+        freed(other_local),
         "only the explicitly connected host may restore saved mappings"
     );
     assert!(host.asked().iter().all(|call| !call.contains("vm2")));
@@ -1858,8 +1858,8 @@ async fn framed_host_catalog_and_saved_forward_intents_preserve_passive_and_stop
     }
     assert!(state.hub.forwards().is_empty());
     assert!(state.hub.reverses().is_empty());
-    assert!(!held(forward_local));
-    assert!(!held(reverse_remote));
+    assert!(freed(forward_local));
+    assert!(freed(reverse_remote));
     remote.shutdown().await;
     peer.shutdown().await;
     server.await.unwrap().unwrap();
@@ -2015,7 +2015,7 @@ async fn framed_manual_forward_preserves_paused_metadata_and_conflicting_listene
     std::fs::rename(&backup, &config).unwrap();
     let stopped = call(&mut peer, &mut id, "forward.stop", json!({"body":key})).await;
     assert_eq!(stopped.0, 204);
-    assert!(!held(alternate));
+    assert!(freed(alternate));
     // Accept on the same owned listener to prove neither conflict recovery nor
     // Stop closed/replaced the competing service's socket.
     let competing_client = std::net::TcpStream::connect(("127.0.0.1", occupied)).unwrap();

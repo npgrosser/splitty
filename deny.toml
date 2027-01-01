@@ -19,10 +19,7 @@ version = 2
 yanked = "deny"
 # Report unmaintained workspace dependencies so they can be replaced directly.
 unmaintained = "workspace"
-ignore = [
-    # Look again on 2027-01-11, and drop this once the advisory names 5.19.1.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.1 and 6.9.0 have the fix; the advisory names only 6.9.0 so far" },
-]
+ignore = []
 
 [bans]
 multiple-versions = "warn"

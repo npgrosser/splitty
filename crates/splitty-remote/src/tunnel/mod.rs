@@ -156,6 +156,21 @@ async fn wait_for_forward_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listener for a port that was just released. A program that a parallel
+    /// test starts holds a copy of the old one until it runs.
+    pub(super) fn soon<T>(mut bind: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match bind() {
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => return result,
+            }
+        }
+    }
+
     #[test]
     fn a_reservation_holds_its_port_until_released() {
         let reservation = PortReservation::acquire().expect("acquire");
@@ -168,10 +183,8 @@ mod tests {
         );
 
         drop(reservation);
-        assert!(
-            TcpListener::bind(("127.0.0.1", port)).is_ok(),
-            "the port must be free once the reservation is dropped",
-        );
+        soon(|| TcpListener::bind(("127.0.0.1", port)))
+            .expect("the port must be free once the reservation is dropped");
     }
 
     /// An exact reservation reports a conflict on an occupied port.
@@ -186,7 +199,7 @@ mod tests {
         );
 
         drop(first);
-        let second = PortReservation::acquire_port(port).expect("free port");
+        let second = soon(|| PortReservation::acquire_port(port)).expect("free port");
         assert_eq!(second.port(), port);
     }
 }

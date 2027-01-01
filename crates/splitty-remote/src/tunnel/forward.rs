@@ -419,6 +419,7 @@ impl Drop for PortTunnel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::soon;
     use super::*;
 
     fn ipv6_listener(port: u16) -> Option<TcpListener> {
@@ -539,8 +540,13 @@ mod tests {
 
     #[test]
     fn a_free_port_is_taken_as_asked_and_held() {
-        let port = free_port();
-        let (opened, reservation) = reserve(forward(port, 3000)).expect("reserve");
+        // A program that a parallel test starts can hold a copy of the listener
+        // that found a port. Not of five in a row.
+        let (port, (opened, reservation)) = (0..5)
+            .map(|_| free_port())
+            .map(|port| (port, reserve(forward(port, 3000)).expect("reserve")))
+            .find(|(port, (opened, _))| opened.local == *port)
+            .expect("a free port is taken as asked");
         assert_eq!(
             opened,
             Forward {
@@ -586,10 +592,10 @@ mod tests {
         let port = busy6.local_addr().expect("addr").port();
         assert!(reserve_exact(port).is_err());
         drop(busy6);
-        let held = reserve_exact(port).expect("exact after release");
+        let held = soon(|| reserve_exact(port)).expect("exact after release");
         assert_eq!(held.port(), port);
-        let rival =
-            TcpListener::bind((Ipv6Addr::LOCALHOST, port)).expect("no dummy IPv6 listener remains");
+        let rival = soon(|| TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
+            .expect("no dummy IPv6 listener remains");
         assert_eq!(
             held.check_forward_address()
                 .expect_err("recheck before handoff")
@@ -597,8 +603,7 @@ mod tests {
             io::ErrorKind::AddrInUse
         );
         drop(rival);
-        held.check_forward_address()
-            .expect("recheck after rival leaves");
+        soon(|| held.check_forward_address()).expect("recheck after rival leaves");
     }
 
     #[test]

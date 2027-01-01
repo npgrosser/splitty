@@ -33,10 +33,16 @@ pub const WELCOME: &str = r#"{"type":"mux.welcome","clientId":"c1","screens":[]}
 /// from this one pool, each port once and outside the kernel's automatic
 /// range: a port that a test frees is not handed to a parallel test, through
 /// the pool or through binding port 0, before the test has seen it free
-/// again. The relay's tests have a pool of their own from 30000 on.
+/// again. The relay's tests have a pool of their own from 30000 on. Test
+/// processes start at different places, so that two at once rarely meet.
+///
+/// Asking by a connection leaves nothing behind. A listener to try the port
+/// would be copied into a program that a parallel test starts just then, and
+/// would hold the port until that program runs.
 pub fn free_port() -> u16 {
     use std::sync::atomic::AtomicU32;
-    static NEXT: AtomicU32 = AtomicU32::new(20000);
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id() % 100 * 100;
     #[cfg(target_os = "linux")]
     let automatic: Vec<u16> = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
         .unwrap()
@@ -44,21 +50,37 @@ pub fn free_port() -> u16 {
         .map(|number| number.parse().unwrap())
         .collect();
     loop {
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        assert!(number < 30000, "fixture port pool exhausted");
+        let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
+        assert!(taken < 10000, "fixture port pool exhausted");
+        let number = 20000 + (start + taken) % 10000;
         let port = u16::try_from(number).expect("bounded fixture port");
         #[cfg(target_os = "linux")]
         if (automatic[0]..=automatic[1]).contains(&port) {
             continue;
         }
-        let Ok(_listener) = std::net::TcpListener::bind(("127.0.0.1", port)) else {
-            continue;
+        let listens = |address: std::net::IpAddr| {
+            std::net::TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(1))
+                .is_ok()
         };
-        let ipv6 = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port));
-        if !matches!(ipv6, Err(error) if error.kind() == std::io::ErrorKind::AddrInUse) {
+        if !listens(std::net::Ipv4Addr::LOCALHOST.into())
+            && !listens(std::net::Ipv6Addr::LOCALHOST.into())
+        {
             return port;
         }
     }
+}
+
+/// Whether the local `port` is free, or is within a moment: a program that a
+/// parallel test starts holds a copy of a closed listener until it runs.
+pub fn freed(port: u16) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 /// What a scripted host does when the hub prepares it.
@@ -340,6 +362,13 @@ impl ScriptedHost {
                     live + usize::from(witness.alive.strong_count() > 0),
                 )
             })
+    }
+
+    /// Whether nothing holds `local` for `remote` any more. The forward's own
+    /// listeners have to be closed at once; only a copy in a program that a
+    /// parallel test starts is waited for.
+    pub fn let_go(&self, remote: u16, local: u16) -> bool {
+        self.forward_listener_counts(remote).1 == 0 && freed(local)
     }
 
     /// The next `count` forwards fail, as if the host were unreachable.

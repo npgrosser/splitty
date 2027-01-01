@@ -1224,7 +1224,7 @@ mod tests {
                 assert!(!manager.preferences().forwards[0].enabled);
                 assert!(!manager.list().iter().any(|row| row.remote == 5173));
             }
-            assert!(TcpListener::bind(("127.0.0.1", local)).is_ok());
+            assert!(host.let_go(5173, local));
         }
     }
 
@@ -1257,10 +1257,7 @@ mod tests {
         gate.release();
         assert!(matches!(opening.await, Err(ForwardError::Storage(_))));
         assert!(manager.list().is_empty());
-        assert!(
-            TcpListener::bind(("127.0.0.1", local)).is_ok(),
-            "cleanup precedes lane release"
-        );
+        assert!(host.let_go(5173, local), "cleanup precedes lane release");
         std::fs::remove_file(&config).expect("unblock");
         std::fs::rename(&backup, &config).expect("restore");
         forgetting.await.expect("forget");
@@ -1352,7 +1349,7 @@ mod tests {
         })
         .await
         .expect("all restore ownership released");
-        assert!(TcpListener::bind(("127.0.0.1", local)).is_ok());
+        assert!(host.let_go(5173, local));
         gate.release();
         tokio::task::yield_now().await;
         assert_eq!(host.asked().len(), 1, "cancelled task cannot resume SSH");
@@ -1478,7 +1475,7 @@ mod tests {
         gate.release();
         second.await.expect("second stop");
         assert!(
-            TcpListener::bind(("127.0.0.1", local)).is_ok(),
+            host.let_go(5173, local),
             "acknowledged Stop waits for cancelled caller cleanup"
         );
         assert!(!manager.preferences().forwards[0].enabled);
@@ -1575,7 +1572,7 @@ mod tests {
         assert!(TcpListener::bind(("127.0.0.1", local)).is_err());
         cleanup.release();
         stopping.await.expect("fully stopped");
-        assert!(TcpListener::bind(("127.0.0.1", local)).is_ok());
+        assert!(host.let_go(5173, local));
         assert!(!manager.preferences().forwards[0].enabled);
         assert!(manager.list().is_empty());
     }
@@ -1611,7 +1608,7 @@ mod tests {
         forgetting.await.expect("forget after cleanup");
         assert!(manager.preferences().forwards.is_empty());
         assert!(manager.list().is_empty());
-        assert!(TcpListener::bind(("127.0.0.1", local)).is_ok());
+        assert!(host.let_go(5173, local));
     }
     #[tokio::test]
     async fn network_binding_and_automatic_local_selection_survive_restore() {
