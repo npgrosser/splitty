@@ -13,6 +13,7 @@ mod names;
 mod page;
 mod panel;
 mod place;
+mod plan;
 mod scene;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod tests;

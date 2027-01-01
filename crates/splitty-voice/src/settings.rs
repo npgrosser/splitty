@@ -73,6 +73,9 @@ pub struct VoiceSettings {
     pub asks: Asks,
     /// Whether the assistant answers sooner, for twice the price.
     pub fast: bool,
+    /// Whether the ChatGPT plan of the user pays for the assistant, where they
+    /// are signed in. Otherwise the account of their key does.
+    pub plan: bool,
     pub place: Place,
     pub island: Spot,
     /// Whether the island lists what the assistant works on. Otherwise it only
@@ -99,6 +102,7 @@ impl Default for VoiceSettings {
             names: true,
             asks: Asks::Auto,
             fast: true,
+            plan: true,
             place: Place::Island,
             island: Spot::default(),
             tasks: true,

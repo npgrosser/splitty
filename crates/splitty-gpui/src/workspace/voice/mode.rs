@@ -15,8 +15,8 @@ use splitty_voice::capture::Sound;
 use splitty_voice::costs::Item;
 use splitty_voice::dictation::Hints;
 use splitty_voice::mind::{self, Answer, Fact, Found, Mind, Question, Search, Setup, Then};
+use splitty_voice::plan::Payer;
 use splitty_voice::scribe::{self, Scribe};
-use splitty_voice::service::{Failure, Key};
 use splitty_voice::settings::Asks;
 use splitty_voice::{ear, mind::Call};
 use std::collections::HashSet;
@@ -37,6 +37,9 @@ const RESTLESS: (usize, Duration) = (3, Duration::from_secs(7));
 const STILL: Duration = Duration::from_millis(2500);
 /// After so much silence nothing more belongs to the last words.
 const QUIET: Duration = Duration::from_millis(1300);
+/// The user has a plan and no key.
+const NO_EAR: &str = "Listening needs an OpenAI API key, which your ChatGPT plan does not \
+                      replace. Type instead, or add a key in the settings.";
 /// What is reached is shown for so long.
 const FADES: Duration = Duration::from_millis(4000);
 /// The mode leaves by itself so long after its last goal, unless it listens or
@@ -396,6 +399,8 @@ impl Talk {
 /// a moment, for whoever comes back with "and now close it again".
 pub(super) struct Talk {
     pub(super) mind: Mind,
+    /// Who pays for it.
+    pub(super) payer: usize,
     pub(super) ids: Ids,
     /// The last words of the user, for the one who judges what they want.
     words: Vec<String>,
@@ -694,18 +699,23 @@ impl Workspace {
     /// Begin a conversation with the model if there is none, as soon as the key
     /// of the service is there.
     fn prepare_mind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Somebody else pays by now.
+        let payer = Voice::payer(cx).as_ref().map(Payer::id);
+        self.voice
+            .conversation
+            .take_if(|talk| payer.is_some() && payer != Some(talk.payer));
         if let Some(talk) = &mut self.voice.conversation {
             talk._forgets = None;
             return talk.mind.prepare();
         }
-        if let Some(key) = Voice::key(cx) {
-            return self.begin_mind(key, window, cx);
+        if let Some(payer) = Voice::payer(cx) {
+            return self.begin_mind(payer, window, cx);
         }
         self.voice._finding = Some(cx.spawn_in(window, async move |this, cx| {
-            let key = Voice::find_key(cx).await;
-            let _ = this.update_in(cx, |this, window, cx| match key {
-                Some(key) => {
-                    this.begin_mind(key, window, cx);
+            let payer = Voice::find_payer(cx).await;
+            let _ = this.update_in(cx, |this, window, cx| match payer {
+                Some(payer) => {
+                    this.begin_mind(payer, window, cx);
                     let mode = this.voice.mode.as_ref();
                     if mode.is_some_and(|mode| mode.listens() || !mode.unheard.is_empty()) {
                         this.begin_scribe(window, cx);
@@ -717,13 +727,14 @@ impl Workspace {
         }));
     }
 
-    fn begin_mind(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_mind(&mut self, payer: Payer, window: &mut Window, cx: &mut Context<Self>) {
         let setup = Setup {
             instructions: assistant::instructions(),
             calls: assistant::tools(Voice::settings(cx).web),
             is_fast: Voice::settings(cx).fast,
         };
-        let (mind, mut events) = Mind::start(Voice::service(Item::Tasks, cx), key, setup);
+        let id = payer.id();
+        let (mind, mut events) = Mind::start(Voice::service(Item::Tasks, cx), payer, setup);
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
                 let told = this.update_in(cx, |this, window, cx| {
@@ -736,6 +747,7 @@ impl Workspace {
         });
         self.voice.conversation = Some(Talk {
             mind,
+            payer: id,
             ids: Ids::default(),
             words: Vec::new(),
             heard: 0,
@@ -748,8 +760,36 @@ impl Workspace {
         });
     }
 
+    /// A plan pays for no speech. Whoever has only that types.
+    fn find_scribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without somebody who pays, the page with both is on its way.
+        if Voice::payer(cx).is_none() {
+            return;
+        }
+        self.voice._finding = Some(cx.spawn_in(window, async move |this, cx| {
+            let key = Voice::find_key(cx).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mode = this.voice.mode.as_ref();
+                if !mode.is_some_and(|mode| mode.listens() || !mode.unheard.is_empty()) {
+                    return;
+                }
+                if key.is_some() {
+                    return this.begin_scribe(window, cx);
+                }
+                this.assistant_goes_quiet(cx);
+                this.assistant_opens_listening(false, cx);
+                this.assistant_fails(NO_EAR.into(), false, cx);
+                if let Some(mode) = &mut this.voice.mode {
+                    mode.unheard.clear();
+                }
+            });
+        }));
+    }
+
     fn begin_scribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = Voice::key(cx) else { return };
+        let Some(key) = Voice::key(cx) else {
+            return self.find_scribe(window, cx);
+        };
         let hints = Hints::new(&Voice::languages(cx), self.voice_names(cx));
         let Some(mode) = self.voice.mode.as_mut().filter(|it| it.scribe.is_none()) else {
             return;
@@ -1251,7 +1291,7 @@ impl Workspace {
                 mode.goals.fail(&busy);
                 mode.said = SharedString::default();
                 (mode.is_owed, mode.rests) = (false, true);
-                let is_about_the_key = matches!(failure, Failure::Key | Failure::Credit);
+                let is_about_the_key = failure.is_about_the_key();
                 self.assistant_fails(failure.to_string(), is_about_the_key, cx);
                 self.assistant_fades(cx);
             }

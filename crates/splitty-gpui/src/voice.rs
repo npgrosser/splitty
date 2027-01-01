@@ -10,9 +10,13 @@ use gpui_kit::{
 };
 use splitty_voice::costs::{CostFile, Item, Usage};
 use splitty_voice::ear::{Ear, Event};
+use splitty_voice::plan::Provider;
 use splitty_voice::service::{Key, Service};
 use splitty_voice::settings::{Asks, Place, VoiceFile, VoiceSettings};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+mod plan;
+pub(crate) use plan::Membership;
 
 /// Under this address the credential store keeps the key. The store is shared
 /// with other applications of the same toolkit, so it is not that of the
@@ -89,6 +93,8 @@ pub(crate) fn today() -> String {
 pub(crate) struct Voice {
     file: VoiceFile,
     key: Stored,
+    membership: Membership,
+    provider: Provider,
     service: Service,
     /// The window whose recording is the last one that began.
     recorder: Option<WeakEntity<Workspace>>,
@@ -124,6 +130,8 @@ impl Voice {
             meter: None,
             file,
             key: Stored::Unknown,
+            membership: Membership::Unknown,
+            provider: Provider::openai(),
             service: Service::openai(),
             recorder: None,
             open: None,
@@ -406,6 +414,8 @@ impl Voice {
             meter: None,
             file,
             key,
+            membership: Membership::Out(None),
+            provider: Provider::local(9),
             service,
             recorder: None,
             open: None,

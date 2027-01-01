@@ -159,6 +159,15 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   window is in front and during a dictation. The assistant can close it, but
   only the user opens it (`crates/splitty-voice/src/ear.rs`). No program,
   agent, page or host can start a recording or address the assistant.
+- **A sign-in with ChatGPT** is in the same place as the key, and like that in no
+  file, log or environment. The user signs in on the pages of OpenAI in their
+  browser. The answer comes to a port of `127.0.0.1` that is open only meanwhile,
+  and counts only with the secret of this sign-in, the proof of who has begun it
+  (PKCE) and an identity that OpenAI has signed for it
+  (`crates/splitty-voice/src/plan.rs`). What is kept is good for the model on the
+  plan of the user and for nothing else in their account. It is used only for the
+  assistant and only by this app. Signing out ends it at OpenAI, and so does
+  disconnecting Splitty in the settings of ChatGPT.
 - **The assistant is experimental and off** until the user turns it on in the
   settings, which say what it can do and what can go wrong.
 - **The assistant acts through a fixed list.**

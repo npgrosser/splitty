@@ -7,10 +7,24 @@ in Splitty until that is done.
 > wrong command, or take a harmful step for a harmless one and not ask. It is
 > off until you turn it on.
 
-Turn it on under Settings → Assistant. It needs the same key for OpenAI as
-[dictation](voice.md), and your account there pays. *Speed* in the same place says
-how: *Fast* takes about half a second for each step, *Standard* about a second, for
-half the price of its tasks and checks. The model is the same for both.
+Turn it on under Settings → Assistant. OpenAI runs its model, and there are two
+ways to pay for that:
+
+- **Your ChatGPT plan.** *Continue with ChatGPT* opens the sign-in of OpenAI in
+  your browser, where you allow Splitty to use your plan. It pays for tasks,
+  checks and searches, from the usage that you share with Codex. *Manage usage*
+  leads to what is left, and there you can set a limit for Splitty or disconnect
+  it. OpenAI offers this as a preview and may change it.
+- **Your API key**, the same as for [dictation](voice.md). Your account there pays
+  for each request.
+
+If you have both, you choose who pays. Splitty never goes from one to the other
+by itself: when your plan is used up, it says so. Listening always needs the key,
+since a plan covers no speech. Without one you type.
+
+*Speed* in the same place has two steps with the same model. With a key, *Fast*
+takes about half a second for each step and *Standard* about a second, for half
+the price of its tasks and checks. With a plan both take a little longer.
 
 ## What it can do
 

@@ -806,6 +806,9 @@ impl Thinking {
 
     async fn run(mut self, mut orders: UnboundedReceiver<Order>) {
         self.open();
+        let payer = self.payer.clone();
+        let is_over = payer.is_over();
+        tokio::pin!(is_over);
         loop {
             if self.talk.due().is_some() || !self.questions.is_empty() {
                 self.open();
@@ -844,6 +847,12 @@ impl Thinking {
                     }
                 },
                 () = sleep_until(wakes.unwrap_or(far)) => self.look_at_the_time(),
+                // Whatever is under way was not for them to pay any more.
+                () = &mut is_over => {
+                    self.line = Line::Closed;
+                    self.lost(Failure::SignedOut, false);
+                    return;
+                }
             }
         }
     }

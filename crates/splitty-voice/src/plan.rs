@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 use tokio::time::Instant;
 
 const NAME: &str = "Splitty";
@@ -155,6 +155,8 @@ struct Inner {
     provider: Provider,
     store: UnboundedSender<Store>,
     session: Mutex<Session>,
+    /// They have signed out.
+    is_over: watch::Sender<bool>,
 }
 
 /// The plan of an account that is signed in.
@@ -179,6 +181,7 @@ impl Plan {
             provider,
             store,
             session: Mutex::new(session),
+            is_over: watch::Sender::new(false),
         };
         (Self(Arc::new(inner)), wishes)
     }
@@ -286,11 +289,17 @@ impl Plan {
         }
     }
 
+    /// As it is by now.
+    pub async fn account(&self) -> Account {
+        self.0.session.lock().await.account.clone()
+    }
+
     /// Ends it at OpenAI. The error says that this is not certain.
     pub fn sign_out(&self) -> impl Future<Output = Result<(), Failure>> {
         let plan = self.clone();
         let (done, result) = oneshot::channel();
         worker::spawn(async move {
+            plan.0.is_over.send_replace(true);
             let mut session = plan.0.session.lock().await;
             session.access = None;
             plan.reads_again(&mut session).await;
@@ -336,8 +345,27 @@ impl From<Key> for Payer {
 }
 
 impl Payer {
+    /// Another number is another plan. All keys have the same.
+    pub fn id(&self) -> usize {
+        match self {
+            Self::Key(_) => 0,
+            Self::Plan(Plan(plan)) => Arc::as_ptr(plan).addr(),
+        }
+    }
+
     pub(crate) fn is_plan(&self) -> bool {
         matches!(self, Self::Plan(_))
+    }
+
+    /// Waits until nobody pays any more.
+    pub(crate) async fn is_over(&self) {
+        if let Self::Plan(plan) = self {
+            let mut is_over = plan.0.is_over.subscribe();
+            if is_over.wait_for(|is_over| *is_over).await.is_ok() {
+                return;
+            }
+        }
+        std::future::pending().await
     }
 
     /// A connection to the model.
@@ -346,6 +374,9 @@ impl Payer {
             Self::Key(key) => return Connection::open(service, MODEL_PLACE, key).await,
             Self::Plan(plan) => plan,
         };
+        if *plan.0.is_over.borrow() {
+            return Err(Failure::SignedOut);
+        }
         let service = service.clone().on_a_plan();
         // What was good for an hour can end before that.
         for _ in 0..2 {

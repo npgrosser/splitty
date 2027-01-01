@@ -34,6 +34,14 @@ model {
       description 'The connection to the speech service over a verified certificate, the user\'s key, which no error text repeats, and the check of a key.'
       metadata { module 'splitty_voice::service' }
     }
+    voice_plan = component 'voice_plan' {
+      description 'Who pays for the model: the key of the user or their ChatGPT plan. The sign-in in their browser with the answer on a port of this computer, the identity that OpenAI has signed, and a token for an hour that is renewed through the credential store of the application.'
+      metadata { module 'splitty_voice::plan' }
+    }
+    voice_web = component 'voice_web' {
+      description 'One request over HTTPS, for signing in and out.'
+      metadata { module 'splitty_voice::web' }
+    }
     voice_costs = component 'voice_costs' {
       description 'What the service reports as used, added up by day and purpose in a file of its own, and an estimate of the cost from prices with the day from which they hold. Nothing that was said or written.'
       metadata { module 'splitty_voice::costs' }
@@ -69,6 +77,11 @@ model {
     voice_mind -> voice_service 'Open a conversation and report its failures'
     voice_mind -> voice_worker 'Run beside the application'
     voice_mind -> voice_testing 'Play the service in tests'
+    voice_mind -> voice_plan 'Have a connection that somebody pays for'
+    voice_plan -> voice_service 'Open a connection with a token, and tell a failure in the same words'
+    voice_plan -> voice_web 'Ask for a token, the keys of the signer and the end of a sign-in'
+    voice_plan -> voice_worker 'Wait for the browser beside the application'
+    voice_web -> voice_service 'Reach an address over a verified certificate'
     voice_service -> voice_costs 'Read from each event what was used'
     voice_service -> voice_dictation 'Name the model that writes down speech'
     voice_mind -> voice_costs 'Say that it is a search'

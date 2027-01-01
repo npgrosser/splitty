@@ -3,6 +3,7 @@ use super::super::acts::{Ground, Next};
 use super::super::mode::{Agrees, ASKED, UNANSWERED};
 use super::*;
 use crate::terminal::{LocalAction, ScrollStep};
+use crate::voice::Membership;
 use crate::workspace::command_tests::{model, no_floats, side_by_side, tabs};
 use crate::workspace::screenshot;
 use gpui_kit::SharedString;
@@ -18,6 +19,7 @@ use splitty_client_core::templates::{
 };
 use splitty_client_core::workspace::{CloseImpact, ScreenKey, SourceToken};
 use splitty_voice::capture::Sound;
+use splitty_voice::plan::{Payer, Plan, Provider};
 use splitty_voice::settings::Asks;
 use splitty_voice::settings::{Place, Spot};
 use splitty_voice::testing::{call, incomplete, told, Fake};
@@ -4098,6 +4100,108 @@ fn a_message_takes_the_user_along_and_offers_the_way_back() {
         assert!(window.debug_bounds("assistant-back").is_none());
     });
     script.join().unwrap();
+}
+
+const TOKEN: &str = "eyJ-a-token-for-an-hour";
+
+fn is_member(window: &mut VisualTestContext) {
+    window.update(|_, cx| {
+        let membership = Membership::In {
+            plan: Plan::ready(TOKEN),
+            email: "user@example.com".into(),
+            is_kept: true,
+        };
+        Voice::membership_fixture(Provider::local(9), membership, cx);
+    });
+}
+
+/// A plan pays for the model and for no speech. Whoever has no key types, and
+/// is told so once.
+#[test]
+fn a_plan_pays_for_it_without_a_key() {
+    let (service, script) = serve(|fake| async move {
+        let (mut mind, judge) = (fake.accept().await, fake.accept().await);
+        for session in [&mind, &judge] {
+            assert_eq!(session.authorization, format!("Bearer {TOKEN}"));
+            assert_eq!(session.place, "responses");
+        }
+        let mut judge = judge;
+        tokio::select! {
+            _ = mind.next() => {}
+            _ = judge.next() => std::mem::swap(&mut mind, &mut judge),
+        }
+        mind.send(splitty_voice::testing::completed("first", 0))
+            .await;
+        mind.asked().await;
+        mind.respond("r1", [done("c1", "Screens", "Zwei.")]).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let settings = VoiceSettings {
+            listen: true,
+            ..on_an_island()
+        };
+        let _directory = speech(window, &service, None, settings);
+        is_member(window);
+        tap(window, OPENS);
+        until(window, "why it does not listen", |window| {
+            window.debug_bounds("assistant-trouble").map(drop)
+        });
+        update(window, &view, |w, window, cx| {
+            assert!(!w.voice.mode.as_ref().unwrap().listens());
+            assert!(!Voice::settings(cx).listen, "the next time it says nothing");
+            w.focus_assistant(window, cx);
+        });
+        goes_on(window, "wie viele Screens?");
+        until(window, "the answer", |window| {
+            window.debug_bounds("assistant-says").map(drop)
+        });
+    });
+    script.join().unwrap();
+}
+
+#[test]
+fn the_user_decides_who_pays() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let nobody = Service::local(9);
+        let _directory = speech(window, &nobody, Some(key()), typing());
+        shows_page(window, &view);
+        let pays = |window: &mut VisualTestContext| {
+            window.update(|_, cx| matches!(Voice::payer(cx), Some(Payer::Plan(_))))
+        };
+        assert!(!pays(window) && !is_in_view(window, "assistant-pays-plan"));
+
+        // The sign-in is on the pages of OpenAI.
+        click(window, "assistant-plan-in");
+        until(window, "the address", |window| {
+            window.opened_url().map(drop)
+        });
+        let address = window.opened_url().unwrap();
+        assert!(address.contains("/authorize?client_id=dynamic_agent_client&"));
+        click(window, "assistant-plan-cancel");
+        pass(window, 0);
+        assert!(is_in_view(window, "assistant-plan-in"));
+
+        is_member(window);
+        pass(window, 0);
+        assert!(pays(window) && !is_in_view(window, "assistant-plan-in"));
+        for (choice, is_plan) in [("assistant-pays-key", false), ("assistant-pays-plan", true)] {
+            click(window, choice);
+            assert_eq!(pays(window), is_plan);
+        }
+        click(window, "assistant-plan-out");
+        until(window, "the end of it", |window| {
+            is_in_view(window, "assistant-plan-in").then_some(())
+        });
+        assert!(!pays(window));
+        let payer = window.update(|_, cx| Voice::payer(cx));
+        assert!(
+            matches!(payer, Some(Payer::Key(_))),
+            "their key is still there"
+        );
+    });
 }
 
 /// Whoever has not turned it on keeps their key, and nothing offers it.

@@ -160,6 +160,7 @@ model {
     gpui_voice -> gpui_web_view 'Tell the engine which keys belong to the window after that'
     gpui_voice -> splitty.voice.voice_ear 'Listen while a window is in a conversation'
     gpui_voice -> splitty.voice.voice_service 'Keep the key and name the service'
+    gpui_voice -> splitty.voice.voice_plan 'Sign in and out, keep that in the credential store, and say who pays'
     gpui_voice -> splitty.voice.voice_costs 'Add up what is used, if the user wants that'
     gpui_voice -> splitty.voice.voice_settings 'Hold the settings for all windows'
     gpui_workspace -> gpui_voice 'Read and change the settings and the key, and take the microphone'

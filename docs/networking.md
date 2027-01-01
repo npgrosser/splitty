@@ -139,12 +139,18 @@ itself opens WebSockets over TLS to `api.openai.com`, never the local backend
 or a host. The key comes from the credential store of the computer and goes
 nowhere else.
 
+Whoever signs in with ChatGPT does that in their own browser. Until the browser
+is back, and for ten minutes at most, the app listens on a free port of
+`127.0.0.1` for the answer. It then asks `auth.openai.com` over HTTPS for a token,
+and for a new one about every hour while the assistant is in use. Signing out ends
+it there.
+
 - A dictation and the check of a new key have one connection each, which ends
   with them.
 - The assistant has one to its model from the moment it is opened until five
   minutes after it was closed, so that the user can go on where they were. While
   it listens, a second one writes down what is said. That one gets sound only
-  while somebody speaks.
+  while somebody speaks. With a ChatGPT plan there is one more for the checks.
 
 ## Deliberate development-port forwarding
 

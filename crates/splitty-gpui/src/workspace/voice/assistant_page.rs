@@ -2,6 +2,7 @@
 //! upon them with it, and once it is on, how it works.
 use super::key::KeyField;
 use super::page::ShowsCosts;
+use super::plan::PlanField;
 use super::*;
 use crate::voice::Voice;
 use gpui_kit::base::Selectable as _;
@@ -26,6 +27,7 @@ pub(in crate::workspace) struct AssistantPage {
     focus: FocusHandle,
     workspace: WeakEntity<Workspace>,
     key: Entity<KeyField>,
+    plan: Entity<PlanField>,
     /// Why the last change was not taken.
     problem: Option<String>,
 }
@@ -40,6 +42,7 @@ impl AssistantPage {
             focus: cx.focus_handle(),
             workspace,
             key: cx.new(|cx| KeyField::new(window, cx)),
+            plan: cx.new(|_| PlanField::new()),
             problem: None,
         }
     }
@@ -49,6 +52,7 @@ impl AssistantPage {
         self.problem = None;
         Voice::costs(cx).read_again();
         cx.spawn(async move |this, cx| {
+            Voice::find_membership(cx).await;
             Voice::find_key(cx).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
@@ -152,9 +156,9 @@ impl AssistantPage {
                  own risk.",
             ))
             .child(text().child(
-                "It needs your OpenAI key. What you say to it goes to OpenAI, and so do the names \
-                 of your screens, hosts and folders and the states of your agents. Your account \
-                 there pays for it.",
+                "It needs your OpenAI key or your ChatGPT plan, which pay for it. What you say to \
+                 it goes to OpenAI, and so do the names of your screens, hosts and folders and \
+                 the states of your agents.",
             ))
             .child(
                 div().flex().pt_1().child(
@@ -282,11 +286,12 @@ impl AssistantPage {
             );
         }
         let speed = match settings.fast {
-            true => "Each step takes about half a second. OpenAI charges twice as much for its tasks and checks as with Standard. The model is the same.",
-            false => "Half the price for its tasks and checks. Each step takes about a second, where Fast takes half of that. The model is the same.",
+            true => "Each step takes about half a second, or a little more with a ChatGPT plan. With a key, OpenAI charges twice as much for its tasks and checks as with Standard. The model is the same.",
+            false => "Half the price for its tasks and checks with a key. Each step takes about a second, or more with a ChatGPT plan, where Fast takes half of that. The model is the same.",
         };
         let speed = format!("{speed} A change holds from its next conversation.");
         Form::new()
+            .child(Field::new().label("ChatGPT plan").child(self.plan.clone()))
             .child(Field::new().label("OpenAI API key").child(self.key.clone()))
             .child(Field::new().label("Speed").description(speed).child(speeds))
             .child(Field::new().label("Place").description(stands).child(places))
@@ -385,7 +390,8 @@ impl Render for AssistantPage {
         .children(costs)
         .child(div().text_sm().text_color(muted).child(
             "What you say to it goes to OpenAI, with the names of screens and hosts, titles, \
-             folders and the states of your agents. Your account there pays for it.",
+             folders and the states of your agents. Your plan or your account there pays for \
+             it.",
         ))
     }
 }
