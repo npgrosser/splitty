@@ -141,7 +141,7 @@ impl Render for PlanField {
                 "The keyring of this system does not keep it, so it lasts until Splitty quits.",
                 warning,
             ),
-            State::Welcomes if is_in => (
+            State::Welcomes if is_in && uses_plan => (
                 "You are signed in. Your plan pays for what you ask the assistant next.",
                 success,
             ),
@@ -149,6 +149,11 @@ impl Render for PlanField {
                 "Your plan is to pay, and nobody is signed in. Until then the assistant does \
                  nothing.",
                 warning,
+            ),
+            _ if is_in && !uses_plan => (
+                "Your key pays for the assistant. Your plan can pay for its tasks, checks and \
+                 searches instead.",
+                muted,
             ),
             _ if is_in => (
                 "It pays for tasks, checks and searches, from the usage that you share with \
@@ -179,7 +184,11 @@ impl Render for PlanField {
             .w_full()
             .children(user.map(|email| {
                 let email = div().min_w_0().truncate().text_color(muted).child(email);
-                let uses = div().flex_none().child("Using ChatGPT plan");
+                let uses = match uses_plan {
+                    true => "Using ChatGPT plan",
+                    false => "Signed in with ChatGPT",
+                };
+                let uses = div().flex_none().child(uses);
                 div().flex().gap_2().text_sm().child(uses).child(email)
             }))
             .child(row)

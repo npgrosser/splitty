@@ -233,18 +233,18 @@ pub(super) trait ShowsCosts: Sized + 'static {
             true => " No price is known for “?”.",
             false => "",
         };
-        let note = format!(
-            "An estimate from usage and OpenAI's prices of {}.{more} Your OpenAI dashboard has \
-             the exact amount.",
+        let mut note = format!(
+            "An estimate from usage and OpenAI's prices of {}.{more}",
             splitty_voice::costs::PRICES_OF
         );
-        let note = match has_plan {
-            true => format!(
-                "{note} What your plan has covered is not billed. It is shown as what it would \
-                 cost with a key at the Standard speed."
-            ),
-            false => note,
-        };
+        let has_key = is_used(&sums) || !has_plan;
+        if has_key {
+            note += " Your OpenAI dashboard has the exact amount.";
+        }
+        if has_plan {
+            note += " What your plan has covered is not billed. It is shown as what it would cost \
+                     with a key at the Standard speed.";
+        }
         let total = |name, sums: [Cost; 3]| {
             line(name, sums.map(amount))
                 .pt_1()
@@ -271,7 +271,10 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .child(div().pt_1().text_color(muted).child("Assistant"))
                     .children(rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2()))
             })
-            .child(total(if has_plan { "Paid by key" } else { "Total" }, sums))
+            .when(has_key, |table| {
+                let name = if has_plan { "Paid by key" } else { "Total" };
+                table.child(total(name, sums))
+            })
             .when(has_plan, |table| {
                 let rows = covered.into_iter().filter(|(_, costs)| is_used(costs));
                 let rows = rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2());
