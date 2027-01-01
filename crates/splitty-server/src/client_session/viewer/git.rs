@@ -43,18 +43,23 @@ fn optional_file(path: &Path, limit: u64) -> Result<Option<fs::File>, Code> {
     }
 }
 
+/// Copies `src` with the time of its last change. Git reads the content of a
+/// file again only if it is not older than the index: with the time of the copy
+/// an edit of equal length in the second of the last commit would be missed.
 #[cfg(unix)]
 fn snapshot(src: &Path, dst: &Path, limit: u64) -> Result<(), Code> {
     use std::io::{self, Read};
     let Some(file) = optional_file(src, limit)? else {
         return Ok(());
     };
+    let changed = file.metadata().and_then(|meta| meta.modified());
+    let changed = changed.map_err(|_| Code::Git)?;
     let mut copy = fs::File::create_new(dst).map_err(|_| Code::Git)?;
     let size = io::copy(&mut file.take(limit + 1), &mut copy).map_err(|_| Code::Git)?;
     if size > limit {
         return Err(Code::Git);
     }
-    Ok(())
+    copy.set_modified(changed).map_err(|_| Code::Git)
 }
 
 /// Git parses the original config only as data. Reconstruct a fresh config
@@ -608,4 +613,56 @@ pub(super) fn read(diff: &Comparison) -> Result<Vec<u8>, Code> {
     let directory = fs::canonicalize(&diff.directory).map_err(|_| Code::Git)?;
     let repo = Repository::open(Layout::find(&directory)?.ok_or(Code::Git)?)?;
     wait(repo.compare(diff))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// Git compares whole seconds, and looks into a file that is as new as
+    /// the index.
+    #[tokio::test]
+    async fn an_edit_of_equal_length_in_the_second_of_the_commit_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&root)
+                .env_clear()
+                .env("PATH", "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=test"])
+                .args(["-c", "user.email=test@example.invalid"])
+                .args(args);
+            assert!(git.status().unwrap().success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        let file = root.join("tracked");
+        let second = |path: &Path| fs::metadata(path).unwrap().mtime();
+        let same_second = (0..50).any(|attempt| {
+            fs::write(&file, format!("{attempt:02} one\n")).unwrap();
+            let before = second(&file);
+            git(&["add", "."]);
+            git(&["commit", "-qm", "base"]);
+            fs::write(&file, format!("{attempt:02} two\n")).unwrap();
+            before == second(&file) && before == second(&root.join(".git/index"))
+        });
+        assert!(same_second, "no commit and edit within a second");
+        // The comparison itself happens later.
+        let edited = second(&file);
+        let clock = root.join(".git/clock");
+        while {
+            fs::write(&clock, "").unwrap();
+            second(&clock) == edited
+        } {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let repo = Repository::open(Layout::find(&root).unwrap().unwrap()).unwrap();
+        let (found, _) = repo.status(".").await.unwrap();
+        assert_eq!(found, [(Status::Modified, "tracked".to_owned())]);
+        let change = repo.file_change("tracked").await.unwrap().unwrap();
+        assert!(change.patch.unwrap().contains("one\n+"));
+    }
 }

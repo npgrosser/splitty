@@ -111,6 +111,10 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   The attach router now strips historical terminal report requests before rendering, across frame
   boundaries. Output after `attached` remains live, including while the view is still being wired.
   Both renderers use this path; existing host daemons need no update.
+- Comparisons with the last commit fail in a repository with a split index (`core.splitIndex`): the private copy of
+  the index (`client_session/viewer/git.rs`) lacks the `sharedindex.*` file it refers to, and Git ends with an error,
+  which the window shows. Found in review on 2027-01-01. To check: `git update-index --split-index`, then open a file's
+  changes. Copy the shared file as well, or refuse with a reason.
 
 ### workspace-model
 
@@ -926,11 +930,11 @@ that area touches them.
   had no failure of a port.
 - Seen on 2027-01-01 in one of those eight runs, under load:
   `control::tests::pane_state::a_program_keeps_its_title_when_its_session_is_taken_over` (`splitty-server`) found
-  another title than it expected. In six more runs
-  `client_session::viewer::tests::changes_since_the_last_commit_cover_a_file_and_its_folder` failed once, and in 40 runs
-  of `splitty-remote --lib tunnel::` with four threads
-  `tunnel::exposure::registry::tests::a_live_gateway_record_of_another_process_refuses_sharing_its_port` once. Not
-  investigated.
+  another title than it expected. Not investigated. In six more runs
+  `client_session::viewer::tests::changes_since_the_last_commit_cover_a_file_and_its_folder` failed once, and in CI
+  `folder_tabs_and_terminal_stay_in_the_same_group_and_service` (`splitty-client-core`) found no changed file. For the
+  second that was a defect of the product, fixed the same day, and it may have been for the first: an edit of equal
+  length in the second of the last commit was not shown, because the private copy of the index was newer than the edit.
 - Seen on 2026-12-25 in one full run under load: `local_screens_keep_live_sessions_through_switch_rename_close_and_reopen`
   (`splitty-client-core`) waited too long for the workspace ("workspace condition before timeout"). Three runs of it
   alone and two of the crate's whole suite passed. Not investigated.
