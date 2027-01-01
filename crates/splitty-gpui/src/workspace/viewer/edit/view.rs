@@ -89,9 +89,9 @@ impl Workspace {
                     })),
             )
             .child(
-                button("viewer-edit-done", "Done")
+                button("viewer-edit-view", "View")
                     .ghost()
-                    .tooltip("Show the document again")
+                    .tooltip("Stop editing and show the file again")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.finish_edit(&done, window, cx);
                     })),
@@ -133,9 +133,13 @@ impl Workspace {
                 .label(label)
         };
         let over = |label: &'static str, cx: &mut Context<Self>| {
-            let key = key.clone();
+            let (key, told) = (key.clone(), edit.newer.clone());
             choice("viewer-save-over", label).on_click(cx.listener(move |this, _, window, cx| {
-                this.save_edit(&key, true, false, window, cx);
+                // They agree to what they have seen, and not to what came since.
+                let edit = this.edits.panes.get(&key);
+                if edit.is_some_and(|edit| edit.newer == told) {
+                    this.save_edit(&key, true, false, window, cx);
+                }
                 this.focus_edit(window, cx);
             }))
         };
@@ -148,7 +152,11 @@ impl Workspace {
                 },
             ));
             let choices = vec![take, over("Save mine over it", cx)];
-            ("The file has changed since you began.".to_owned(), choices)
+            let says = match edit.is_newer_again {
+                true => "The file has changed again.",
+                false => "The file has changed since you began.",
+            };
+            (says.to_owned(), choices)
         } else if let Some(trouble) = &edit.trouble {
             let again = trouble.is_gone.then(|| over("Save it again", cx));
             (trouble.says.clone(), again.into_iter().collect())

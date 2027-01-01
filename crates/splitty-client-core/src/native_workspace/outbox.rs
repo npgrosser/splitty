@@ -316,6 +316,7 @@ fn asked_of_command(kind: &CommandKind) -> Vec<Asked> {
         ConfirmHostUpdate { plan } => by_id(&plan.request_id()),
         ApplyTemplate { plan, .. } => by_id(&plan.request_id()),
         CreateRemoteScreen { request } => by_id(&request.request_id()),
+        WriteViewer(write) => by_id(&write.id),
         AssessClose { request_id, .. } => vec![Asked::Close(*request_id)],
         RequestClose { plan, .. } => vec![Asked::Close(plan.request_id)],
         AnswerFileOffer { offer_id, .. } => vec![Asked::Offer(offer_id.clone())],
@@ -338,6 +339,7 @@ fn asked_of_update(update: &Update) -> Option<Asked> {
         Update::ScreenTransfer(result) => Asked::Request(result.request_id),
         Update::Zoom(result) => Asked::Request(result.request_id),
         Update::SettingsWrite(result) => Asked::Request(result.request_id()),
+        Update::ViewerWritten(written) => Asked::Request(written.id),
         Update::DrawerVisibility(result) => Asked::Request(result.request_id),
         Update::CloseSubmitted { request_id, .. }
         | Update::CloseRejected { request_id, .. }
@@ -460,6 +462,37 @@ mod tests {
     }
     fn zoom_answer(request_id: uuid::Uuid) -> Update {
         Update::Zoom(ZoomResult::rejected(uuid::Uuid::nil(), request_id, "busy"))
+    }
+
+    /// Only the window that sent a save knows what it has sent.
+    #[test]
+    fn the_answer_to_a_save_goes_to_the_window_that_saved() {
+        use crate::document::{ViewerWrite, ViewerWritten, WritePlace};
+        let (sender, _receiver) = mpsc::channel(8);
+        let updates = Outbox::new(sender);
+        updates.set_windows(vec![WindowId::FIRST, SECOND], SECOND);
+        let source = crate::workspace::SourceWorkspace::new(uuid::Uuid::new_v4()).source_token();
+        let id = uuid::Uuid::new_v4();
+        let write = ViewerWrite {
+            id,
+            pane: "p".into(),
+            text: "text".into(),
+            place: WritePlace::Again,
+        };
+        let command = Command::new(source, CommandKind::WriteViewer(write));
+        updates.asked_by(&command.in_window(SECOND));
+        updates.set_windows(vec![WindowId::FIRST, SECOND], WindowId::FIRST);
+        let written = |id| {
+            Update::ViewerWritten(ViewerWritten {
+                source,
+                pane: "p".into(),
+                id,
+                result: Ok("v".into()),
+            })
+        };
+        assert_eq!(windows_of(&updates, written(id)), [SECOND]);
+        let other = written(uuid::Uuid::new_v4());
+        assert_eq!(windows_of(&updates, other), [WindowId::FIRST]);
     }
 
     #[tokio::test]

@@ -1324,9 +1324,16 @@ struct ClosePrompt<'a> {
     title: &'a str,
     detail: &'a str,
     answers: &'a [&'a str],
+    /// Where there are any, the last answer saves these before it closes.
+    saves: Vec<viewer::SaveAt>,
 }
 /// What closing a window that holds Screens with something running offers.
-const WINDOW_CLOSE_ANSWERS: &[&str] = &["Keep open", "Close", "Move to Other Window"];
+const WINDOW_CLOSE_ANSWERS: &[&str] = &[
+    "Keep open",
+    "Close",
+    "Move to Other Window",
+    "Save and close",
+];
 /// How long a close waits for the service's assessment before it asks a
 /// generic question.
 const CLOSE_ASSESSMENT_WAIT: Duration = Duration::from_secs(5);
@@ -1406,11 +1413,17 @@ fn impact_extras(assessment: &CloseAssessment, after_count: bool) -> String {
     format!("{lead}{}", parts.join(" "))
 }
 /// What a close ends, led by the files with changes that are not saved.
-fn with_unsaved(unsaved: Option<String>, detail: String) -> String {
+fn with_unsaved(unsaved: Option<&viewer::Unsaved>, detail: String) -> String {
     match unsaved {
-        Some(unsaved) if detail.is_empty() => unsaved,
-        Some(unsaved) => format!("{unsaved} {detail}"),
+        Some(unsaved) if detail.is_empty() => unsaved.says.clone(),
+        Some(unsaved) => format!("{} {detail}", unsaved.says),
         None => detail,
+    }
+}
+fn close_answers(saves: &[viewer::SaveAt]) -> &'static [&'static str] {
+    match saves {
+        [] => &["Keep open", "Close"],
+        _ => &["Keep open", "Close", "Save and close"],
     }
 }
 /// How many tabs of a stopped multi-tab close remain open.
@@ -3243,7 +3256,12 @@ impl Workspace {
         } else {
             format!("{screens}. {}", impact_detail(&total))
         };
-        let detail = with_unsaved(unsaved, detail);
+        let detail = with_unsaved(unsaved.as_ref(), detail);
+        let saves = unsaved.map(|unsaved| unsaved.saves).unwrap_or_default();
+        let answers = match saves.is_empty() {
+            true => &WINDOW_CLOSE_ANSWERS[..3],
+            false => WINDOW_CLOSE_ANSWERS,
+        };
         let request_id = first.request_id;
         self.pending_close = Some(PendingClose {
             plan: first,
@@ -3256,11 +3274,14 @@ impl Workspace {
             PromptLevel::Warning,
             "Close this window?",
             Some(&detail),
-            WINDOW_CLOSE_ANSWERS,
+            answers,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
             let answer = prompt.await.ok();
+            if answer == Some(3) {
+                viewer::save_all(&saves, cx).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this
                     .pending_close
@@ -3270,6 +3291,11 @@ impl Workspace {
                     return;
                 }
                 let pending = this.pending_close.take().expect("checked prompt");
+                let answer = match answer {
+                    Some(3) if this.is_left_unsaved(&pending, cx) => None,
+                    Some(3) => Some(1),
+                    answer => answer,
+                };
                 match answer {
                     Some(1 | 2) if this.service_has_ended() => {
                         this.request_window_close(window, cx);
@@ -3533,14 +3559,16 @@ impl Workspace {
     ) {
         let unsaved = self.unsaved_with([&plan], cx);
         if !plan.needs_confirmation() {
-            let Some(detail) = unsaved else {
+            let Some(unsaved) = unsaved else {
                 self.submit_close(plan, false, cx);
                 return;
             };
+            let (title, answers) = unsaved.question();
             let prompt = ClosePrompt {
-                title: viewer::CLOSES_UNSAVED,
-                detail: &detail,
-                answers: &["Keep open", "Close"],
+                title,
+                detail: &unsaved.says,
+                answers,
+                saves: unsaved.saves,
             };
             self.prompt_close(plan, VecDeque::new(), prompt, window, cx);
             return;
@@ -3564,14 +3592,16 @@ impl Workspace {
                     format!("{comments} with its documents."),
                 ),
             };
-            let detail = with_unsaved(unsaved, detail);
+            let detail = with_unsaved(unsaved.as_ref(), detail);
+            let saves = unsaved.map(|unsaved| unsaved.saves).unwrap_or_default();
             self.prompt_close(
                 plan,
                 VecDeque::new(),
                 ClosePrompt {
                     title,
                     detail: &detail,
-                    answers: &["Keep open", "Close"],
+                    answers: close_answers(&saves),
+                    saves,
                 },
                 window,
                 cx,
@@ -3649,18 +3679,20 @@ impl Workspace {
             } else {
                 lost
             };
-        let detail = with_unsaved(unsaved, detail);
+        let detail = with_unsaved(unsaved.as_ref(), detail);
+        let saves = unsaved.map(|unsaved| unsaved.saves).unwrap_or_default();
         self.prompt_close(
             plan,
             VecDeque::new(),
             ClosePrompt {
                 title: &title,
                 detail: &detail,
-                answers: if remote_terminate {
-                    &["Cancel", "Terminate"]
-                } else {
-                    &["Keep open", "Close"]
+                answers: match (remote_terminate, saves.is_empty()) {
+                    (true, true) => &["Cancel", "Terminate"],
+                    (true, false) => &["Cancel", "Terminate", "Save and terminate"],
+                    (false, _) => close_answers(&saves),
                 },
+                saves,
             },
             window,
             cx,
@@ -3689,31 +3721,37 @@ impl Workspace {
             confirmed: false,
         });
         prompt::set_theme(&self.appearance, cx);
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            prompt.title,
-            Some(prompt.detail),
-            prompt.answers,
-            cx,
-        );
+        let level = match prompt.answers == viewer::SAVE_ANSWERS {
+            true => PromptLevel::Info,
+            false => PromptLevel::Warning,
+        };
+        let saves = prompt.saves;
+        let saving = (!saves.is_empty()).then(|| prompt.answers.len() - 1);
+        let prompt = window.prompt(level, prompt.title, Some(prompt.detail), prompt.answers, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let confirmed = prompt.await.ok() == Some(1);
+            let answer = prompt.await.ok();
+            let saves_first = answer.is_some() && answer == saving;
+            if saves_first {
+                viewer::save_all(&saves, cx).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
-                let decision = this
-                    .pending_close
-                    .as_ref()
-                    .filter(|pending| pending.is_prompt_for(request_id))
-                    .map(|pending| {
-                        pending.resolve_prompt(this.close_model(&pending.plan), confirmed)
-                    });
-                let Some(decision) = decision else {
+                let is_asked = |pending: &PendingClose| pending.is_prompt_for(request_id);
+                let Some(pending) = this.pending_close.take_if(|it| is_asked(it)) else {
                     return;
                 };
-                let queued = this
-                    .pending_close
-                    .take()
-                    .map(|pending| pending.queued)
-                    .unwrap_or_default();
+                let confirmed = match saves_first {
+                    true => !this.is_left_unsaved(&pending, cx),
+                    false => answer == Some(1),
+                };
+                let is_over = this.worker_finished.load(Ordering::Acquire)
+                    || this.cleanup_complete.load(Ordering::Acquire)
+                    || this.service_has_ended();
+                if confirmed && is_over && pending.plan.target == CloseTarget::Window {
+                    // Nobody is left to approve it.
+                    return this.end_application(cx);
+                }
+                let decision = pending.resolve_prompt(this.close_model(&pending.plan), confirmed);
+                let queued = pending.queued;
                 match decision {
                     Ok(Some(plan)) => this.submit_close_queued(plan, true, queued, cx),
                     Ok(None) if left > 0 => this.status = tabs_stayed_open(left),
@@ -3725,6 +3763,17 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Whether something of this close is not saved after all. It stays open
+    /// then.
+    fn is_left_unsaved(&mut self, pending: &PendingClose, cx: &mut Context<Self>) -> bool {
+        let plans = std::iter::once(&pending.plan).chain(&pending.queued);
+        let left = self.unsaved_with(plans, cx);
+        if let Some(left) = &left {
+            self.status = format!("Not closed: {}", left.says);
+        }
+        left.is_some()
     }
 
     /// Closes several tabs of one captured Screen. Every pane is assessed
@@ -3846,8 +3895,10 @@ impl Workspace {
             self.submit_close_queued(first, false, plans, cx);
             return;
         }
-        let title = if !needs_confirmation {
-            viewer::CLOSES_UNSAVED.to_owned()
+        let only_unsaved = unsaved.as_ref().filter(|_| !needs_confirmation);
+        let only_unsaved = only_unsaved.map(viewer::Unsaved::question);
+        let title = if let Some((title, _)) = only_unsaved {
+            title.to_owned()
         } else if count == 1 {
             "Close terminal pane?".to_owned()
         } else {
@@ -3887,14 +3938,16 @@ impl Workspace {
         } else {
             impact_detail(&total)
         };
-        let detail = with_unsaved(unsaved, detail);
+        let detail = with_unsaved(unsaved.as_ref(), detail);
+        let saves = unsaved.map(|unsaved| unsaved.saves).unwrap_or_default();
         self.prompt_close(
             first,
             plans,
             ClosePrompt {
                 title: &title,
                 detail: &detail,
-                answers: &["Keep open", "Close"],
+                answers: only_unsaved.map_or_else(|| close_answers(&saves), |(_, it)| it),
+                saves,
             },
             window,
             cx,
@@ -5875,8 +5928,12 @@ impl Workspace {
             self.close_unassessed(window, cx);
         }
         if updates.ended() || has_ended {
-            let quits = (self.pending_close.as_ref())
-                .is_some_and(|pending| pending.plan.target == CloseTarget::Window);
+            // The question about text that is not saved still counts.
+            let whole = ClosePlan::startup_window(0);
+            let quits = (self.pending_close.as_ref()).is_some_and(|pending| {
+                let waits = pending.prompting && self.unsaved_with([&whole], cx).is_some();
+                pending.plan.target == CloseTarget::Window && !waits
+            });
             let clean = self.cleanup_complete.load(Ordering::Acquire);
             if quits && (clean || has_ended || self.worker_finished.load(Ordering::Acquire)) {
                 // Nobody is left to approve it, also where the service has

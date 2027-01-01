@@ -1373,10 +1373,10 @@ impl NativeAppearance {
                     };
                 }
             }
-            // A file that is edited looks like one that is shown. Its line numbers
-            // stay opaque, since long lines scroll away below them.
+            // A file that is edited looks like one that is shown. Its lines wrap,
+            // so none scrolls away below the numbers.
             let mut highlight = (*theme.highlight_theme).clone();
-            highlight.style.editor_gutter_background = Some(rgb(self.surface).into());
+            highlight.style.editor_gutter_background = Some(gpui_kit::transparent_black());
             highlight.style.editor_active_line = Some(rgba(self.hover_overlay).into());
             theme.highlight_theme = highlight.into();
             theme.font_family = self.font_family.clone().into();

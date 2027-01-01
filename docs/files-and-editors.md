@@ -91,10 +91,10 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 
 **File paths.** Click the copy icon for the full path, including the current file in an image series. Click the path or press `Ctrl+L` (`⌘L` on macOS) to select it. Enter an absolute path or a path relative to the file's directory. `Tab` completes a known path on that host. `Enter` opens the file in the same tab group and `Esc` cancels. The host resolves the path. Shell variables and commands are never expanded.
 
-**Edit.** **Edit** in the pane's bar turns a text file of up to 1 MiB into a field with line numbers, colors, undo and search (`Ctrl+F`). `Ctrl+S` (`⌘S` on macOS) or **Save** writes it, also on an SSH host, and **Done** shows the document again. Nothing is saved by itself. Until then the pane, its tab and its row in the drawer have a mark.
+**Edit.** **Edit** in the pane's bar turns a text file of up to 1 MiB into a field with line numbers, colors, undo and search (`Ctrl+F`). `Ctrl+S` (`⌘S` on macOS) or **Save** writes it, also on an SSH host, and **View** ends editing and shows the document again. Nothing is saved by itself, and **View** asks where something is not. Until then the pane, its tab and its row in the drawer have a mark.
 
 - If something else changes the file meanwhile, such as an agent, your text stays as it is and the pane says so. **Discard mine** takes the file as it is now, **Save mine over it** replaces it. A save never replaces a version that you were not told of.
-- Closing the pane, its Screen or Splitty asks first. If a command closes the pane, or its Screen goes to another window, your text is back as soon as you open the file again. It is only in memory, so it ends with Splitty.
+- Closing the pane, its Screen or Splitty asks first: **Save** writes the files and then closes, and everything stays open if one cannot be written. If a command closes the pane, or its Screen goes to another window, your text is back as soon as you open the file again. It is only in memory, so it ends with Splitty.
 - The file keeps its line ends, its permissions and its place behind a link. Files that are not UTF-8 are only shown.
 - The host needs a current Splitty. Without it there is no **Edit**.
 

@@ -12,7 +12,7 @@
 
 ## 3. Native app
 
-- [x] 3.1 The edit mode: the field, *Save*, *Done*, the keys, unsaved marks in pane, tab and drawer. View tests cover a saved change, a file that is no text, and a service without the capability.
+- [x] 3.1 The edit mode: the field, *Save*, *View*, the keys, unsaved marks in pane, tab and drawer. View tests cover a saved change, a file that is no text, and a service without the capability.
 - [x] 3.2 The file changes meanwhile, and a refused save. View tests cover both choices.
 - [x] 3.3 Ask before unsaved changes are lost: pane, Screen, application. View tests cover each, a save without an answer, and a draft whose pane has gone.
 - [x] 3.4 A new file in a folder. A view test covers the name that exists.

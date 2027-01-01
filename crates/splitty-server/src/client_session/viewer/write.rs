@@ -96,9 +96,9 @@ impl WriteRequest {
 
 /// Put `text` in the place of what the file at `path` holds at `version`, and
 /// answer the version that it has then.
-fn save(path: &Path, text: &[u8], version: &str) -> Result<String, Code> {
+fn save(named: &Path, text: &[u8], version: &str) -> Result<String, Code> {
     // Links stay, and the file that they lead to is written.
-    let path = fs::canonicalize(path).map_err(|error| code_of(&error))?;
+    let path = fs::canonicalize(named).map_err(|error| code_of(&error))?;
     let (mut file, before) = files::open_regular_to_write(&path).map_err(|error| match error {
         OpenError::Missing => Code::NotFound,
         OpenError::NotAFile => Code::NotAFile,
@@ -111,16 +111,19 @@ fn save(path: &Path, text: &[u8], version: &str) -> Result<String, Code> {
         return Err(Code::TooLarge);
     }
     if is_plain(&file, &before) {
-        if let Some(version) = replace(&path, text, &before)? {
+        if let Some(version) = replace(named, &path, text, &before)? {
             return Ok(version);
         }
     }
-    unchanged(&path, version)?;
+    unchanged(named, &path, version)?;
     write_over(&mut file, text)
 }
 
-/// The file at `path` is still the one at `version`.
-fn unchanged(path: &Path, version: &str) -> Result<(), Code> {
+/// `named` still leads to `path`, and the file there is the one at `version`.
+fn unchanged(named: &Path, path: &Path, version: &str) -> Result<(), Code> {
+    if !fs::canonicalize(named).is_ok_and(|now| now == path) {
+        return Err(Code::Changed);
+    }
     match fs::metadata(path) {
         Ok(now) if file_version(&now) == version => Ok(()),
         _ => Err(Code::Changed),
@@ -156,11 +159,37 @@ fn has_attributes(file: &File) -> bool {
     #[cfg(target_os = "macos")]
     let size = unsafe { nix::libc::flistxattr(file.as_raw_fd(), to, room, 0) };
     match usize::try_from(size) {
-        Ok(size) => names[..size.min(room)]
-            .split(|byte| *byte == 0)
-            .any(|name| !name.is_empty() && !OF_THE_SYSTEM.contains(&name)),
+        Ok(size) => {
+            let mut names = names[..size.min(room)].split(|byte| *byte == 0);
+            names.any(|name| !name.is_empty() && !OF_THE_SYSTEM.contains(&name))
+                || has_access_list(file)
+        }
         // Too many for the list, or a file system that has none at all.
         Err(_) => io::Error::last_os_error().raw_os_error() == Some(nix::libc::ERANGE),
+    }
+}
+
+/// Linux lists it with the other attributes.
+#[cfg(target_os = "linux")]
+fn has_access_list(_: &File) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn has_access_list(file: &File) -> bool {
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::AsRawFd as _;
+    /// `ACL_TYPE_EXTENDED` in `sys/acl.h`.
+    const EXTENDED: c_int = 0x100;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+        fn acl_free(list: *mut c_void) -> c_int;
+    }
+    // SAFETY: the descriptor is open. What the system has allocated is not null
+    // and is given back once.
+    unsafe {
+        let list = acl_get_fd_np(file.as_raw_fd(), EXTENDED);
+        !list.is_null() && acl_free(list) == 0
     }
 }
 
@@ -169,20 +198,57 @@ fn has_attributes(_: &File) -> bool {
     false
 }
 
-/// A file that is gone again unless it is kept.
-struct Unfinished<'a>(Option<&'a Path>);
+/// A file that was just made, and is gone again unless it is kept.
+struct Unfinished<'a> {
+    path: &'a Path,
+    made: Option<Metadata>,
+    is_kept: bool,
+}
+
+impl<'a> Unfinished<'a> {
+    fn new(path: &'a Path, file: &File) -> Self {
+        Self {
+            path,
+            made: file.metadata().ok(),
+            is_kept: false,
+        }
+    }
+
+    /// Nobody has put another file in its place.
+    fn is_there(&self) -> bool {
+        let now = fs::symlink_metadata(self.path).ok();
+        now.zip(self.made.as_ref())
+            .is_some_and(|(now, made)| is_same_file(&now, made))
+    }
+}
 
 impl Drop for Unfinished<'_> {
     fn drop(&mut self) {
-        if let Some(path) = self.0 {
-            let _ = fs::remove_file(path);
+        if !self.is_kept && self.is_there() {
+            let _ = fs::remove_file(self.path);
         }
     }
 }
 
+#[cfg(unix)]
+fn is_same_file(one: &Metadata, other: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (one.dev(), one.ino()) == (other.dev(), other.ino())
+}
+
+#[cfg(not(unix))]
+fn is_same_file(_: &Metadata, _: &Metadata) -> bool {
+    true
+}
+
 /// Write a file beside that at `path` and give it its name. None where the
 /// folder does not take one, or not with the same owner and permissions.
-fn replace(path: &Path, text: &[u8], before: &Metadata) -> Result<Option<String>, Code> {
+fn replace(
+    named: &Path,
+    path: &Path,
+    text: &[u8],
+    before: &Metadata,
+) -> Result<Option<String>, Code> {
     let beside = path.with_file_name(format!(".{:016x}.splitty-save", rand::random::<u64>()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -194,10 +260,14 @@ fn replace(path: &Path, text: &[u8], before: &Metadata) -> Result<Option<String>
     let Ok(mut file) = options.open(&beside) else {
         return Ok(None);
     };
-    let mut unfinished = Unfinished(Some(&beside));
-    // Before there is anything to read in it.
+    let mut unfinished = Unfinished::new(&beside, &file);
+    // All before there is anything to read in it.
     #[cfg(unix)]
     {
+        // A folder can give its new files an access list.
+        if has_attributes(&file) {
+            return Ok(None);
+        }
         use std::os::unix::fs::MetadataExt as _;
         let is_same = |made: Metadata| made.gid() == before.gid();
         if !file.metadata().is_ok_and(is_same)
@@ -212,12 +282,12 @@ fn replace(path: &Path, text: &[u8], before: &Metadata) -> Result<Option<String>
     file.write_all(text)
         .and_then(|()| file.sync_all())
         .map_err(|error| code_of(&error))?;
-    unchanged(path, &file_version(before))?;
+    unchanged(named, path, &file_version(before))?;
     // A single file that is mounted cannot be replaced.
-    if fs::rename(&beside, path).is_err() {
+    if !unfinished.is_there() || fs::rename(&beside, path).is_err() {
         return Ok(None);
     }
-    unfinished.0 = None;
+    unfinished.is_kept = true;
     let written = file.metadata().map_err(|_| Code::Unreadable)?;
     Ok(Some(file_version(&written)))
 }
@@ -258,11 +328,11 @@ fn create(path: &Path, text: &[u8]) -> Result<String, Code> {
     let mut options = OpenOptions::new();
     let file = options.write(true).create_new(true).open(path);
     let mut file = file.map_err(|error| code_of(&error))?;
-    let mut unfinished = Unfinished(Some(path));
+    let mut unfinished = Unfinished::new(path, &file);
     file.write_all(text)
         .and_then(|()| file.sync_all())
         .map_err(|error| code_of(&error))?;
-    unfinished.0 = None;
+    unfinished.is_kept = true;
     let written = file.metadata().map_err(|_| Code::Unreadable)?;
     Ok(file_version(&written))
 }
@@ -406,6 +476,78 @@ mod tests {
         save(&path, b"new", &version(&path)).unwrap();
         assert!(has_attributes(&File::open(&path).unwrap()));
         assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    }
+
+    /// A file without a list does not get that of its folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_lets_nobody_else_read_the_file() {
+        use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("private");
+        fs::write(&path, "old").unwrap();
+        // Another user reads what is made in the folder from now on.
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        let nobody = u32::MAX;
+        for (kind, may, id) in [
+            (0x01_u16, 7_u16, nobody),
+            (0x02, 4, 65_534),
+            (0x04, 5, nobody),
+            (0x10, 7, nobody),
+            (0x20, 0, nobody),
+        ] {
+            list.extend(kind.to_le_bytes());
+            list.extend(may.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        let at = std::ffi::CString::new(folder.path().as_os_str().as_bytes()).unwrap();
+        // SAFETY: both names end with a zero, and the list has its length.
+        let set = unsafe {
+            nix::libc::setxattr(
+                at.as_ptr(),
+                c"system.posix_acl_default".as_ptr(),
+                list.as_ptr().cast(),
+                list.len(),
+                0,
+            )
+        };
+        if set != 0 {
+            return; // This file system has none.
+        }
+        let other = folder.path().join("other");
+        fs::write(&other, "").unwrap();
+        assert!(has_attributes(&File::open(&other).unwrap()));
+        let inode = fs::metadata(&path).unwrap().ino();
+        save(&path, b"new", &version(&path)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert!(!has_attributes(&File::open(&path).unwrap()));
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        assert_eq!(names(folder.path()), ["other", "private"]);
+    }
+
+    /// Others can have changed the folder while the text was written.
+    #[cfg(unix)]
+    #[test]
+    fn what_others_have_put_in_the_way_is_left_alone() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::write(at("one"), "one").unwrap();
+        fs::write(at("two"), "two").unwrap();
+        symlink("one", at("link")).unwrap();
+        let (path, loaded) = (fs::canonicalize(at("one")).unwrap(), version(&at("one")));
+        assert_eq!(unchanged(&at("link"), &path, &loaded), Ok(()));
+        fs::remove_file(at("link")).unwrap();
+        symlink("two", at("link")).unwrap();
+        assert_eq!(unchanged(&at("link"), &path, &loaded), Err(Code::Changed));
+
+        let file = File::create_new(at("made")).unwrap();
+        let unfinished = Unfinished::new(&path, &file);
+        assert!(!unfinished.is_there());
+        drop(unfinished);
+        let made = at("made");
+        drop(Unfinished::new(&made, &file));
+        assert_eq!(names(folder.path()), ["link", "one", "two"]);
     }
 
     #[test]

@@ -831,6 +831,7 @@ fn a_cancelled_quit_says_which_tabs_stayed_open() {
                 title: "Quit",
                 detail: "",
                 answers: &["Keep open", "Close"],
+                saves: Vec::new(),
             };
             workspace.prompt_close(quit, Default::default(), prompt, window, cx);
         });

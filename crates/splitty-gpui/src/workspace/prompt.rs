@@ -169,6 +169,7 @@ impl Render for ThemedPrompt {
                 div()
                     .mt(chrome_rems(12.))
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(chrome_rems(8.))
                     .children(buttons),

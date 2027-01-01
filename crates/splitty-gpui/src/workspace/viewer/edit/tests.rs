@@ -26,6 +26,7 @@ struct Desk<'a> {
     writes: usize,
     opened: Vec<String>,
     closes: usize,
+    is_running: bool,
 }
 
 fn screen(revision: u64, viewers: &[(&str, &str)]) -> serde_json::Value {
@@ -70,6 +71,7 @@ fn with_file(path: &str, file: &[u8], saves: bool, run: impl FnOnce(&mut Desk)) 
             writes: 0,
             opened: Vec::new(),
             closes: 0,
+            is_running: false,
         };
         desk.goes_on();
         run(&mut desk);
@@ -183,7 +185,14 @@ impl Desk<'_> {
             Command::OpenFile { path, .. } => self.opened.push(path.clone()),
             Command::AssessClose { request_id, .. } => {
                 let request_id = *request_id;
-                let impact = CloseImpact::Assessed(CloseAssessment::default());
+                let entries = match self.is_running {
+                    true => serde_json::json!([{"screenId": "work", "running": true}]),
+                    false => serde_json::json!([]),
+                };
+                let impact = CloseImpact::Assessed(CloseAssessment {
+                    entries: serde_json::from_value(entries).unwrap(),
+                    ..Default::default()
+                });
                 self.update(|view, window, cx| {
                     view.close_assessed(source, request_id, impact, window, cx)
                 });
@@ -273,7 +282,7 @@ fn a_file_is_changed_and_saved_on_the_users_command_alone() {
         // There is nothing more to save.
         desk.saves();
         assert_eq!(desk.writes, 1);
-        desk.clicks("viewer-edit-done");
+        desk.clicks("viewer-edit-view");
         assert!(desk.text().is_none() && !desk.window.has_pending_prompt());
         desk.clicks("viewer-edit");
         assert_eq!(desk.text().unwrap(), "# one\ntwo\n");
@@ -284,9 +293,9 @@ fn a_file_is_changed_and_saved_on_the_users_command_alone() {
 fn leaving_the_text_asks_about_what_is_not_saved() {
     with_file(PATH, b"one", true, |desk| {
         for (answer, text, file) in [
-            ("Keep editing", Some("1one"), "one"),
+            ("Cancel", Some("1one"), "one"),
             ("Save", None, "1one"),
-            ("Discard changes", None, "1one"),
+            ("Don’t save", None, "1one"),
         ] {
             if desk.text().is_none() {
                 desk.clicks("viewer-edit");
@@ -294,7 +303,7 @@ fn leaving_the_text_asks_about_what_is_not_saved() {
             if desk.text().unwrap() == desk.file() {
                 desk.types("1");
             }
-            desk.clicks("viewer-edit-done");
+            desk.clicks("viewer-edit-view");
             desk.window.simulate_prompt_answer(answer);
             desk.goes_on();
             assert_eq!(desk.text().as_deref(), text, "{answer}");
@@ -340,6 +349,12 @@ fn the_text_of_the_user_and_a_new_version_of_the_file_never_mix() {
         desk.saves();
         assert_eq!((desk.writes, desk.file()), (2, "five"));
         assert!(desk.sees("viewer-save-over"));
+        desk.update(|view, _, _| {
+            assert!(!view.edits.panes.values().next().unwrap().is_newer_again)
+        });
+        desk.changes(b"5");
+        desk.goes_on();
+        desk.update(|view, _, _| assert!(view.edits.panes.values().next().unwrap().is_newer_again));
         desk.changes(b"six");
         desk.clicks("viewer-save-over");
         assert_eq!(desk.file(), "six");
@@ -427,12 +442,16 @@ fn closing_asks_first_and_keeps_the_text_after_a_no() {
             });
             desk.clicks("viewer-edit");
             desk.types("1");
-            for (answer, has_closed) in [("Keep open", false), ("Close", true)] {
+            let answers = match is_served {
+                true => [("Cancel", false), ("Don’t save", true)],
+                false => [("Keep open", false), ("Close", true)],
+            };
+            for (answer, has_closed) in answers {
                 let closes = target.clone();
                 desk.update(|view, window, cx| view.request_close(closes, window, cx));
                 desk.goes_on();
                 let (title, detail) = desk.window.pending_prompt().expect("a question");
-                assert_eq!(title, CLOSES_UNSAVED);
+                assert_eq!(title, if is_served { SAVES } else { CLOSES_UNSAVED });
                 assert!(detail.contains("“notes.txt” has changes"), "{detail}");
                 desk.window.simulate_prompt_answer(answer);
                 desk.goes_on();
@@ -443,7 +462,7 @@ fn closing_asks_first_and_keeps_the_text_after_a_no() {
                     has_closed && !is_served,
                 );
                 assert_eq!(closes, expected, "{target:?} {is_served} {answer}");
-                assert_eq!(desk.text().unwrap(), "1one");
+                assert_eq!((desk.writes, desk.text().unwrap()), (0, "1one".into()));
             }
             if target != CloseTarget::Window {
                 // They have agreed, so nothing of it comes back.
@@ -452,6 +471,34 @@ fn closing_asks_first_and_keeps_the_text_after_a_no() {
                 assert!(desk.text().is_none());
             }
         });
+    }
+    // One question for everything that ends.
+    for (is_running, answer) in [(false, "Save"), (true, "Save and close")] {
+        for is_changed in [false, true] {
+            with_file(PATH, b"one", true, |desk| {
+                desk.is_running = is_running;
+                desk.clicks("viewer-edit");
+                desk.types("1");
+                let target = CloseTarget::Screen {
+                    screen: "work".into(),
+                };
+                desk.update(|view, window, cx| view.request_close(target, window, cx));
+                desk.goes_on();
+                if is_changed {
+                    desk.changes(b"two");
+                }
+                desk.window.simulate_prompt_answer(answer);
+                desk.goes_on();
+                desk.goes_on();
+                assert!(!desk.window.has_pending_prompt());
+                let status = desk.update(|view, _, _| view.status.clone());
+                assert_eq!(desk.closes, usize::from(!is_changed), "{answer}: {status}");
+                assert_eq!(desk.file(), if is_changed { "two" } else { "1one" });
+                assert_eq!(desk.text().unwrap(), "1one");
+                assert_eq!(status.starts_with("Not closed: “notes.txt”"), is_changed);
+                assert_eq!(desk.sees("viewer-save-over"), is_changed);
+            });
+        }
     }
     // Another pane, and one without changes, close as they always did.
     with_file(PATH, b"one", true, |desk| {
@@ -476,21 +523,90 @@ fn closing_asks_first_and_keeps_the_text_after_a_no() {
 /// Another window or a command has closed the pane.
 #[test]
 fn text_without_a_pane_is_back_with_its_file() {
+    // Also where the file is no text any more.
+    for file in [&b"two"[..], b"\xe4h"] {
+        with_file(PATH, b"one", true, |desk| {
+            desk.clicks("viewer-edit");
+            desk.types("1");
+            desk.shows(4, &[]);
+            assert!(desk.text().is_none());
+            desk.window.executor().advance_clock(PARKS * 2);
+            desk.goes_on();
+            desk.update(|view, _, _| assert!(view.status.contains("notes.txt"), "{}", view.status));
+            desk.changes(file);
+            desk.shows(5, &[("p2", "/w/other.txt")]);
+            assert!(desk.text().is_none());
+            desk.shows(6, &[("p3", PATH)]);
+            assert_eq!(desk.text().unwrap(), "1one");
+            assert!(desk.sees("viewer-save-over"), "the file is another one now");
+        });
+    }
+}
+
+/// Until the answer is there, the file can hold what was sent.
+#[test]
+fn an_undo_during_a_save_is_not_saved() {
     with_file(PATH, b"one", true, |desk| {
         desk.clicks("viewer-edit");
         desk.types("1");
-        desk.shows(4, &[]);
-        assert!(desk.text().is_none());
-        desk.window.executor().advance_clock(PARKS * 2);
+        desk.is_silent = true;
+        desk.saves();
+        // They are done with what was sent: that waits for the answer.
+        desk.clicks("viewer-edit-view");
+        assert!(!desk.window.has_pending_prompt() && desk.text().is_some());
+        desk.presses("backspace");
+        assert_eq!(desk.text().unwrap(), "one");
+        desk.clicks("viewer-edit-view");
+        assert_eq!(desk.window.pending_prompt().unwrap().0, SAVES);
+        desk.window.simulate_prompt_answer("Cancel");
+        desk.is_silent = false;
+        desk.window.executor().advance_clock(ANSWER_TIMEOUT);
         desk.goes_on();
-        desk.update(|view, _, _| assert!(view.status.contains("notes.txt"), "{}", view.status));
-        desk.changes(b"two");
-        desk.shows(5, &[("p2", "/w/other.txt")]);
-        assert!(desk.text().is_none());
-        desk.shows(6, &[("p3", PATH)]);
-        assert_eq!(desk.text().unwrap(), "1one");
-        assert!(desk.sees("viewer-save-over"), "the file is another one now");
+        desk.goes_on();
+        assert!(desk.sees("viewer-edit-state-Not saved"));
+        desk.saves();
+        assert_eq!((desk.writes, desk.file()), (2, "one"));
+        assert!(!desk.sees("viewer-edit-state-Not saved"));
     });
+}
+
+/// The question is open when the service ends.
+#[test]
+fn the_end_of_the_service_answers_no_question_about_text() {
+    for (answer, ends) in [("Cancel", false), ("Save", false), ("Don’t save", true)] {
+        with_file(PATH, b"one", true, |desk| {
+            desk.clicks("viewer-edit");
+            desk.types("1");
+            desk.update(|view, window, cx| {
+                for over in [
+                    &view.stopping,
+                    &view.cleanup_complete,
+                    &view.worker_finished,
+                ] {
+                    over.store(false, Ordering::Release);
+                }
+                view.request_close(CloseTarget::Window, window, cx)
+            });
+            desk.goes_on();
+            assert!(desk.window.has_pending_prompt());
+            let (_sender, mut none) = mpsc::channel::<Update>(1);
+            desk.update(|view, window, cx| {
+                view.cleanup_complete.store(true, Ordering::Release);
+                view.worker_finished.store(true, Ordering::Release);
+                let model = view.model.as_mut().unwrap();
+                model.ui_test_end_service("ended");
+                view.poll(None, &mut none, window, cx);
+            });
+            let has_ended =
+                |desk: &mut Desk| desk.update(|view, _, _| view.stopping.load(Ordering::Acquire));
+            assert!(!has_ended(desk) && desk.window.has_pending_prompt());
+            desk.window.simulate_prompt_answer(answer);
+            desk.goes_on();
+            desk.goes_on();
+            assert_eq!(has_ended(desk), ends, "{answer}");
+            assert_eq!((desk.writes, desk.text().unwrap()), (0, "1one".into()));
+        });
+    }
 }
 
 #[test]

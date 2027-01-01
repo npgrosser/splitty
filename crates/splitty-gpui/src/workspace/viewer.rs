@@ -7,7 +7,7 @@ mod diff;
 mod edit;
 pub(super) mod find;
 mod folder;
-pub(super) use edit::{Edits, CLOSES_UNSAVED};
+pub(super) use edit::{save_all, Edits, SaveAt, Unsaved, SAVE_ANSWERS};
 mod trust;
 pub(super) use trust::HtmlTrust;
 mod notes;
