@@ -451,8 +451,11 @@ async fn a_new_token_is_kept_when_nobody_waits_for_it_any_more() {
     let (plan, wishes) = Plan::new(fake.provider.clone(), account, None, true);
     keeps(wishes, kept.clone(), true);
     fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
-    let gives_up = tokio::time::timeout(Duration::ZERO, plan.access()).await;
-    assert!(gives_up.is_err());
+    // Asks and is gone. The answer comes on this thread, so not before that.
+    tokio::select! { biased;
+        _ = plan.access() => panic!("nobody has answered yet"),
+        () = std::future::ready(()) => {}
+    }
     let is_kept = async {
         while kept.lock().unwrap().refresh.as_deref() != Some("rt-2") {
             tokio::time::sleep(Duration::from_millis(10)).await;
