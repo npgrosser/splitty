@@ -191,6 +191,7 @@ pub(super) async fn run(
                                 Some("file.decline") => { offers.decline(&client_id, &value).await; continue; }
                                 Some("file.read") => { offers.read(&client_id, &value).await; continue; }
                                 Some(codec::MSG_VIEWER_READ) => { viewer_reads.read(&value); continue; }
+                                Some(codec::MSG_VIEWER_WRITE) => { viewer_reads.write(&value); continue; }
                                 Some(codec::MSG_VIEWER_ANCHOR) => { viewer_reads.anchor(&value); continue; }
                                 Some(codec::MSG_VIEWER_REVIEW) => { viewer_reads.review(&value); continue; }
                                 _ => {}

@@ -1,4 +1,5 @@
 //! Versioned document assembly on the exact connection that owns the pane.
+mod write;
 use crate::connection::{identifier, invalid, Client, Event};
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -9,6 +10,10 @@ use splitty_core::protocol::message_type::MessageType;
 use splitty_transport::budget::{ConnectionBudget, Lease};
 use std::io;
 use uuid::Uuid;
+pub use write::{
+    Editable, NotEditable, TextForm, ViewerWrite, ViewerWritten, WriteFailed, WritePlace,
+    VIEWER_WRITE_LIMIT,
+};
 
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 1024 * 1024;

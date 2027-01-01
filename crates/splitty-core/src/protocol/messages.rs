@@ -58,6 +58,9 @@ pub const MSG_MUX_WORKSPACE_RESYNC: &str = "mux.workspace_resync";
 
 /// One chunk of a viewer pane's document (`viewer-panes`, Reading A Document).
 pub const MSG_VIEWER_READ: &str = "viewer.read";
+/// The text that the user has saved for a viewer pane's file (`viewer-panes`,
+/// Writing A Document).
+pub const MSG_VIEWER_WRITE: &str = "viewer.write";
 /// The anchors of a viewer pane's annotations in its document's source
 /// (`mux-protocol`, Review Texts And Anchors).
 pub const MSG_VIEWER_ANCHOR: &str = "viewer.anchor";

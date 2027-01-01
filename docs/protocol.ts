@@ -2888,14 +2888,32 @@ export type ViewerClientMessage = {
   /** Offset 0 only: answer viewer.unchanged when the document has it. */
   ifVersion?: string;
 };
+/** viewer-write-v1. What the user has saved for the file of a pane that names
+ * one file, or a new file in the folder of one. At most 1 MiB of UTF-8. The
+ * file keeps its permissions, and a link stays one. One write runs per
+ * connection, beside the reads. A lost connection does not undo it. */
+export type ViewerWriteMessage = {
+  type: "viewer.write";
+  requestId: string;
+  paneId: string;
+  text: string;
+} & (
+  /** The version that the text was made from; another one fails with changed. */
+  | { version: string; create?: false; browse?: never }
+  /** A file that is not there, otherwise it fails with exists: that of the
+   * pane, or with browse a new one in a folder, named as in viewer.read. */
+  | { create: true; version?: never; browse?: { directory: string; name: string } }
+);
 export type ViewerServerMessage =
   /** At most 1 MiB of the document as standard base64; size is the document's. */
   | { type: "viewer.chunk"; requestId: string; offset: number; size: number; version: string; data: string; eof: boolean }
   | { type: "viewer.unchanged"; requestId: string; version: string }
+  /** The version that the file has after a viewer.write. */
+  | { type: "viewer.written"; requestId: string; version: string }
   | {
       type: "viewer.failed";
       requestId: string;
-      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large";
+      code: "unknown_pane" | "not_found" | "not_a_file" | "too_large" | "unreadable" | "changed" | "busy" | "invalid" | "git" | "not_a_repository" | "git_timeout" | "revision" | "diff_too_large" | "exists" | "read_only" | "no_space";
       error: string;
     };
 // Transient, connection-bound, no generic event ID. A malformed read is

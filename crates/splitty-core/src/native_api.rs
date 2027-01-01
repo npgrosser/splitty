@@ -360,6 +360,7 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "file.decline",
     "file.read",
     "viewer.read",
+    "viewer.write",
     "viewer.anchor",
     "viewer.review",
     "viewer.review_answer",

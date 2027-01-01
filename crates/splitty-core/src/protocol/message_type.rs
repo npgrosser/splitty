@@ -92,6 +92,8 @@ pub enum MessageType {
     // -- Viewer documents and reviews ---------------------------------------
     #[serde(rename = "viewer.chunk")]
     ViewerChunk,
+    #[serde(rename = "viewer.written")]
+    ViewerWritten,
     #[serde(rename = "viewer.unchanged")]
     ViewerUnchanged,
     #[serde(rename = "viewer.anchored")]
@@ -228,6 +230,7 @@ mod tests {
                 "version":"v","anchors":[]}),
             ViewerReviewed => json!({"type":"viewer.reviewed","requestId":"r1","paneId":"v1",
                 "version":"v","text":"","count":0,"entries":[]}),
+            ViewerWritten => json!({"type":"viewer.written","requestId":"r1","version":"v"}),
             ViewerFailed => json!({"type":"viewer.failed","requestId":"r1","code":"unknown_pane",
                 "error":"x"}),
             ViewerReviewAnswered => json!({"type":"viewer.review_answered","paneId":"v1",
@@ -282,6 +285,7 @@ mod tests {
             FileChunk,
             FileClosed,
             ViewerChunk,
+            ViewerWritten,
             ViewerUnchanged,
             ViewerAnchored,
             ViewerReviewed,

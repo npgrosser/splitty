@@ -653,6 +653,7 @@ impl WindowWorkspace {
         self.source_mut(id).unwrap().set_folders_supported(true);
         self.source_mut(id).unwrap().set_ranges_supported(true);
         self.source_mut(id).unwrap().set_changes_supported(true);
+        self.source_mut(id).unwrap().set_writes_supported(true);
         self.source_mut(id).unwrap().set_html_assets_supported(true);
     }
 

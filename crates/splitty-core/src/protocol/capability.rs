@@ -88,6 +88,8 @@ pub const VIEWER_RANGES: &str = "viewer-ranges-v1";
 /// What a viewer pane's file, or the files below its folder, changed since the
 /// last commit.
 pub const VIEWER_CHANGES: &str = "viewer-changes-v1";
+/// Save the file that a viewer pane shows, or a new one in its folder.
+pub const VIEWER_WRITE: &str = "viewer-write-v1";
 /// A whole tab group moves to another Screen (`move_tab_group_to_screen`,
 /// `workspace-model`, Move A Tab Group To Another Screen).
 pub const TAB_GROUP_TRANSFER: &str = "tab-group-transfer-v1";
@@ -114,7 +116,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 21] = [
+const SESSION: [&str; 22] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -133,6 +135,7 @@ const SESSION: [&str; 21] = [
     VIEWER_FOLDERS,
     VIEWER_RANGES,
     VIEWER_CHANGES,
+    VIEWER_WRITE,
     TAB_GROUP_TRANSFER,
     PORT_CATALOG,
     TERMINAL_STATE,

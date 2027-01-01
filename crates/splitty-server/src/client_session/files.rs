@@ -83,6 +83,20 @@ pub(super) enum OpenError {
 /// blocking on a FIFO or a device; the metadata is the opened file's.
 /// Blocking: call it off the async runtime's workers.
 pub(super) fn open_regular(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), OpenError> {
+    open_existing(path, false)
+}
+
+/// The same for reading and writing. It changes nothing in the file yet.
+pub(super) fn open_regular_to_write(
+    path: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenError> {
+    open_existing(path, true)
+}
+
+fn open_existing(
+    path: &Path,
+    writes: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenError> {
     let failed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => OpenError::Missing,
         _ => OpenError::Unreadable,
@@ -91,7 +105,7 @@ pub(super) fn open_regular(path: &Path) -> Result<(std::fs::File, std::fs::Metad
         return Err(OpenError::NotAFile);
     }
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writes);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

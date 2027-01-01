@@ -10,10 +10,14 @@
 //! pane's review (`mux-protocol`, Review Texts And Anchors). They take the
 //! pane's record when the message arrives, so that the connection's earlier
 //! operations are in it, and share the reads in flight.
+//!
+//! `viewer.write` saves what the user has changed in the file (Writing A
+//! Document), one file at a time.
 mod assets;
 mod changes;
 mod folders;
 mod git;
+mod write;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -72,6 +76,10 @@ pub enum Code {
     Changed,
     Busy,
     Invalid,
+    /// Something has the name of the new file already.
+    Exists,
+    ReadOnly,
+    NoSpace,
 }
 
 impl Code {
@@ -87,9 +95,12 @@ impl Code {
             Code::NotAFile => "Only regular files can be shown",
             Code::TooLarge => "The document is too large to show",
             Code::Unreadable => "The file cannot be read",
-            Code::Changed => "The document changed during the read",
-            Code::Busy => "Too many reads are in flight; read again later",
-            Code::Invalid => "The read is malformed",
+            Code::Changed => "The document has changed meanwhile",
+            Code::Busy => "Too many requests are in flight; try again later",
+            Code::Invalid => "The request is malformed",
+            Code::Exists => "There is something with this name already",
+            Code::ReadOnly => "The file may not be written",
+            Code::NoSpace => "There is no room left for the file",
         }
     }
 }
@@ -202,6 +213,9 @@ enum Answer {
     Unchanged {
         version: String,
     },
+    Written {
+        version: String,
+    },
     Anchored {
         pane_id: String,
         version: String,
@@ -232,6 +246,11 @@ enum Wire<'a> {
         request_id: &'a str,
         version: &'a str,
     },
+    #[serde(rename = "viewer.written", rename_all = "camelCase")]
+    Written {
+        request_id: &'a str,
+        version: &'a str,
+    },
     #[serde(rename = "viewer.anchored", rename_all = "camelCase")]
     Anchored {
         request_id: &'a str,
@@ -256,12 +275,14 @@ enum Wire<'a> {
     },
 }
 
-/// The viewer reads of one connection.
+/// The viewer reads and writes of one connection.
 pub(super) struct Reads {
     store: Arc<Store>,
     sender: Arc<ClientSender>,
     in_flight: Arc<Semaphore>,
     comparing: Arc<Semaphore>,
+    /// Counted apart as well: a save does not wait for reads.
+    writing: Arc<Semaphore>,
 }
 
 impl Reads {
@@ -271,6 +292,7 @@ impl Reads {
             sender,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             comparing: Arc::new(Semaphore::new(MAX_COMPARISONS)),
+            writing: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -393,6 +415,35 @@ impl Reads {
 }
 
 impl Reads {
+    /// Answer `viewer.write` off the message loop, one after the other.
+    pub(super) fn write(&self, value: &Value) {
+        let request = match write::WriteRequest::parse(value) {
+            Ok(request) => request,
+            Err(request_id) => {
+                return send(&self.sender, &request_id, Answer::Failed(Code::Invalid))
+            }
+        };
+        let Ok(permit) = self.writing.clone().try_acquire_owned() else {
+            let busy = Answer::Failed(Code::Busy);
+            return send(&self.sender, &request.request_id, busy);
+        };
+        let source = self
+            .store
+            .viewer_source(&PaneId::from(request.pane_id.clone()));
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let request_id = request.request_id.clone();
+            let answer = match source {
+                None => Answer::Failed(Code::UnknownPane),
+                Some(source) => tokio::task::spawn_blocking(move || request.answer(&source))
+                    .await
+                    .unwrap_or(Answer::Failed(Code::Unreadable)),
+            };
+            send(&sender, &request_id, answer);
+            drop(permit);
+        });
+    }
+
     /// Answer `viewer.anchor`: the anchors of the pane's annotations in the
     /// version of its document read now, in the order of the pane's list.
     pub(super) fn anchor(&self, value: &Value) {
@@ -629,6 +680,10 @@ fn send(sender: &ClientSender, request_id: &str, answer: Answer) {
             request_id,
             version,
         },
+        Answer::Written { version } => Wire::Written {
+            request_id,
+            version,
+        },
         Answer::Anchored {
             pane_id,
             version,
@@ -796,8 +851,9 @@ mod tests {
     use crate::client_session::Message;
     use serde_json::json;
     use splitty_core::ids::ScreenId;
-    use splitty_core::mux::Op;
+    use splitty_core::mux::{Op, VIEWER_WRITE_LIMIT};
     use splitty_transport::queue::Receiver;
+    use std::fs;
     use std::time::Duration;
 
     /// Screen `s1` with the terminal `p1` and a viewer pane per document.
@@ -1326,6 +1382,114 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(chunk["data"].as_str().expect("data"))
             .expect("base64")
+    }
+
+    #[tokio::test]
+    async fn a_window_saves_the_file_of_its_pane_and_new_ones_in_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shown, gone) = (dir.path().join("shown.txt"), dir.path().join("gone.txt"));
+        fs::write(&shown, "old").unwrap();
+        let text = json!({"kind": "text", "title": "Note", "text": "note"});
+        let store = store_showing(&[
+            ("file", file(&shown)),
+            ("gone", file(&gone)),
+            ("folder", file(dir.path())),
+            ("text", text),
+        ]);
+        let (reads, mut rx) = reads(store);
+        let folder = dir.path().to_str().unwrap();
+        let version = |path: &Path| file_version(&fs::metadata(path).unwrap());
+        let of = |pane: &str, rest: Value| {
+            let mut message = json!({"type": "viewer.write", "requestId": "w1",
+                "paneId": pane, "text": "new"});
+            let rest = rest.as_object().unwrap().clone();
+            message.as_object_mut().unwrap().extend(rest);
+            message
+        };
+        let child = |name: &str| json!({"directory": folder, "name": name});
+
+        reads.write(&of("file", json!({"version": version(&shown)})));
+        let saved = answer(&mut rx).await;
+        let now = version(&shown);
+        assert_eq!(
+            saved,
+            json!({"type": "viewer.written", "requestId": "w1", "version": now})
+        );
+        assert_eq!(fs::read_to_string(&shown).unwrap(), "new");
+        // What it has answered is what a read knows.
+        reads.read(&json!({"requestId": "r1", "paneId": "file", "offset": 0, "ifVersion": now}));
+        assert_eq!(answer(&mut rx).await["type"], "viewer.unchanged");
+
+        // The file of a pane can be written again after it has gone.
+        reads.write(&of("gone", json!({"create": true})));
+        assert_eq!(answer(&mut rx).await["version"], version(&gone));
+        assert_eq!(fs::read_to_string(&gone).unwrap(), "new");
+        reads.write(&of(
+            "folder",
+            json!({"browse": child("made.txt"), "create": true}),
+        ));
+        let made = dir.path().join("made.txt");
+        assert_eq!(answer(&mut rx).await["version"], version(&made));
+
+        let large = "x".repeat(VIEWER_WRITE_LIMIT + 1);
+        let at = json!(version(&shown));
+        for (pane, rest, code) in [
+            ("file", json!({"version": "f-3-0-0"}), "changed"),
+            ("file", json!({"version": at, "text": large}), "too_large"),
+            ("nobody", json!({"version": at}), "unknown_pane"),
+            ("text", json!({"version": at}), "invalid"),
+            ("folder", json!({"version": at}), "not_a_file"),
+            ("file", json!({}), "invalid"),
+            ("file", json!({"create": true}), "exists"),
+            (
+                "folder",
+                json!({"browse": child("made.txt"), "version": at}),
+                "invalid",
+            ),
+            (
+                "file",
+                json!({"browse": child("x"), "create": true}),
+                "not_a_file",
+            ),
+            (
+                "folder",
+                json!({"browse": child("made.txt"), "create": true}),
+                "exists",
+            ),
+            (
+                "folder",
+                json!({"browse": child("../x"), "create": true}),
+                "invalid",
+            ),
+            (
+                "folder",
+                json!({"browse": child("a/x"), "create": true}),
+                "invalid",
+            ),
+            (
+                "folder",
+                json!({"browse": child(".."), "create": true}),
+                "invalid",
+            ),
+            (
+                "folder",
+                json!({"browse": {"directory": folder}, "create": true}),
+                "invalid",
+            ),
+            (
+                "folder",
+                json!({"browse": child("made.txt"), "create": true, "version": at}),
+                "invalid",
+            ),
+        ] {
+            let message = of(pane, rest);
+            reads.write(&message);
+            let failed = answer(&mut rx).await;
+            assert_eq!(failed["type"], "viewer.failed", "{pane} {code}: {failed}");
+            assert_eq!(failed["code"], code, "{pane}");
+        }
+        assert_eq!(fs::read_to_string(&shown).unwrap(), "new");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[tokio::test]

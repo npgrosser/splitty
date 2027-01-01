@@ -189,6 +189,14 @@ impl SourceWorkspace {
     pub(crate) fn set_changes_supported(&mut self, value: bool) {
         self.changes_supported = value;
     }
+    /// Whether this connection's service saves the files of viewer panes
+    /// (`viewer-write-v1`).
+    pub fn writes_supported(&self) -> bool {
+        self.writes_supported
+    }
+    pub(crate) fn set_writes_supported(&mut self, value: bool) {
+        self.writes_supported = value;
+    }
     pub(crate) fn set_ranges_supported(&mut self, value: bool) {
         self.ranges_supported = value;
     }

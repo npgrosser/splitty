@@ -734,6 +734,7 @@ mod tests {
             "viewer-folders-v1",
             "viewer-ranges-v1",
             "viewer-changes-v1",
+            "viewer-write-v1",
             "tab-group-transfer-v1",
             "port-catalog-v1",
             "terminal-state-v1",

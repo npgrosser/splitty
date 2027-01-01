@@ -277,6 +277,8 @@ pub enum CommandKind {
         read: crate::document::ChangesRead,
         if_version: Option<String>,
     },
+    /// Write what the user has saved. The answer is a `ViewerWritten`.
+    WriteViewer(crate::document::ViewerWrite),
     /// Ask the pane's server for the anchors of its annotations.
     AnchorViewer {
         pane: String,
@@ -624,6 +626,9 @@ pub enum Update {
     },
     /// The answer to a `ReadViewer`.
     Viewer(ViewerUpdate),
+    /// The answer to a `WriteViewer`. None comes where the connection ends
+    /// before it: then nobody knows whether the file was written.
+    ViewerWritten(crate::document::ViewerWritten),
     /// The answer to an `AnswerReview`.
     ReviewAnswered(ReviewAnswered),
     /// The answer to an `AnchorViewer`.
@@ -818,6 +823,14 @@ fn rejected_command(source: Option<SourceToken>, command: &CommandKind, reason: 
         CommandKind::ExtractTemplate {
             owner, request_id, ..
         } => Update::TemplateApi(TemplateApiResult::rejected(*owner, *request_id, reason)),
+        CommandKind::WriteViewer(write) if source.is_some() => {
+            Update::ViewerWritten(crate::document::ViewerWritten {
+                source: source.expect("captured owner"),
+                pane: write.pane.clone(),
+                id: write.id,
+                result: Err(crate::document::WriteFailed::not_sent(reason)),
+            })
+        }
         CommandKind::AssessClose { request_id, .. } if source.is_some() => Update::CloseAssessed {
             source: source.expect("captured owner"),
             request_id: *request_id,

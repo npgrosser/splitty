@@ -507,6 +507,24 @@ impl SourceRuntime {
                 }
                 return Ok(out);
             }
+            CommandKind::WriteViewer(write) => {
+                let result = if self.viewer_known(window, &write.pane) {
+                    self.viewers.write(&self.client, write)
+                } else {
+                    Err(crate::connection::invalid(
+                        "The document is no longer on its Screen",
+                    ))
+                };
+                if let Err(error) = result {
+                    out.push(Update::ViewerWritten(crate::document::ViewerWritten {
+                        source: self.owner,
+                        pane: write.pane.clone(),
+                        id: write.id,
+                        result: Err(crate::document::WriteFailed::not_sent(error.to_string())),
+                    }));
+                }
+                return Ok(out);
+            }
             CommandKind::AnchorViewer { pane } => {
                 let result = if self.viewer_known(window, pane) {
                     self.viewers.ask_anchors(&self.client, pane)
@@ -1423,6 +1441,7 @@ impl SourceRuntime {
             | CommandKind::ResizePane { .. }
             | CommandKind::ReadViewer { .. }
             | CommandKind::ReadChanges { .. }
+            | CommandKind::WriteViewer(_)
             | CommandKind::AnchorViewer { .. }
             | CommandKind::ReviewViewer { .. }
             | CommandKind::TakeOverSize { .. }
@@ -1505,6 +1524,7 @@ impl SourceRuntime {
                     workspace.set_folders_supported(offered(capability::VIEWER_FOLDERS));
                     workspace.set_ranges_supported(offered(capability::VIEWER_RANGES));
                     workspace.set_changes_supported(offered(capability::VIEWER_CHANGES));
+                    workspace.set_writes_supported(offered(capability::VIEWER_WRITE));
                     workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)

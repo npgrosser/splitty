@@ -210,6 +210,8 @@ pub(super) struct Viewers {
     reads: Vec<(String, usize, DocumentRead)>,
     /// Anchor and review requests under way: request ID, pane, what.
     asks: Vec<(String, String, Ask)>,
+    /// Files under way to the service, with their panes.
+    writes: Vec<(uuid::Uuid, String)>,
 }
 pub(super) struct ViewerRead<'a> {
     pub pane: &'a str,
@@ -361,6 +363,64 @@ impl Viewers {
         Ok(())
     }
 
+    /// Write a file for `pane`.
+    pub(super) fn write(
+        &mut self,
+        client: &Client,
+        write: &crate::document::ViewerWrite,
+    ) -> std::io::Result<()> {
+        use crate::document::WritePlace;
+        client.command(write.text.len(), || {
+            let mut message = serde_json::json!({"type": "viewer.write",
+                "requestId": write.id.to_string(), "paneId": write.pane, "text": &*write.text});
+            match &write.place {
+                WritePlace::Version(version) => message["version"] = version.as_str().into(),
+                WritePlace::Again => message["create"] = true.into(),
+                WritePlace::New(browse) => {
+                    message["create"] = true.into();
+                    message["browse"] = serde_json::json!(browse);
+                }
+            }
+            message
+        })?;
+        self.writes.push((write.id, write.pane.clone()));
+        Ok(())
+    }
+
+    /// Take the answer to a write.
+    fn written(
+        &mut self,
+        source: SourceToken,
+        value: &serde_json::Value,
+        out: &mut Vec<Update>,
+    ) -> bool {
+        let id = value["requestId"].as_str().unwrap_or_default();
+        let mut writes = self.writes.iter();
+        let Some(index) = writes.position(|(write, _)| write.to_string() == id) else {
+            return false;
+        };
+        let (id, pane) = self.writes.remove(index);
+        let text = |name: &str| {
+            let text = value[name].as_str().unwrap_or_default();
+            text.chars().filter(|c| !c.is_control()).take(256).collect()
+        };
+        let version: String = text("version");
+        let result = match MessageType::of(value) {
+            MessageType::ViewerWritten if !version.is_empty() => Ok(version),
+            _ => Err(crate::document::WriteFailed {
+                code: text("code"),
+                error: text("error"),
+            }),
+        };
+        out.push(Update::ViewerWritten(crate::document::ViewerWritten {
+            source,
+            pane,
+            id,
+            result,
+        }));
+        true
+    }
+
     fn room(&self) -> std::io::Result<()> {
         if self.asks.len() >= MAX_ASKS {
             return Err(std::io::Error::new(
@@ -482,10 +542,11 @@ impl Viewers {
                 MessageType::of(value),
                 MessageType::ViewerAnchored
                     | MessageType::ViewerReviewed
+                    | MessageType::ViewerWritten
                     | MessageType::ViewerFailed
             )
         }) {
-            if self.answer(source, value, out) {
+            if self.written(source, value, out) || self.answer(source, value, out) {
                 return;
             }
         }
@@ -572,11 +633,11 @@ mod tests {
 
     fn asked(asks: Vec<(&str, &str, Ask)>) -> Viewers {
         Viewers {
-            reads: Vec::new(),
             asks: asks
                 .into_iter()
                 .map(|(request, pane, ask)| (request.to_owned(), pane.to_owned(), ask))
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -618,6 +679,39 @@ mod tests {
         assert!(viewers.answer(owner(), &answer, &mut out));
         assert!(out.is_empty());
         assert!(viewers.asks.is_empty());
+    }
+
+    #[test]
+    fn a_write_is_answered_once_and_by_its_own_request() {
+        let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut viewers = Viewers {
+            writes: vec![(first, "v1".into()), (second, "v2".into())],
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut take = |answer: serde_json::Value| {
+            let is_taken = viewers.written(owner(), &answer, &mut out);
+            let written = out.pop().map(|update| match update {
+                Update::ViewerWritten(written) => (written.pane, written.id, written.result),
+                _ => panic!("another update"),
+            });
+            assert_eq!(is_taken, written.is_some());
+            written
+        };
+        let other = json!({"type": "viewer.failed", "requestId": "r1", "code": "busy"});
+        assert!(take(other).is_none());
+        let failed = json!({"type": "viewer.failed", "requestId": second.to_string(),
+            "code": "changed", "error": "It\nhas"});
+        let failure = crate::document::WriteFailed {
+            code: "changed".into(),
+            error: "Ithas".into(),
+        };
+        assert_eq!(take(failed), Some(("v2".into(), second, Err(failure))));
+        let written = json!({"type": "viewer.written", "requestId": first.to_string(),
+            "version": "f-1"});
+        let done = Some(("v1".into(), first, Ok("f-1".into())));
+        assert_eq!(take(written.clone()), done);
+        assert!(take(written).is_none());
     }
 
     #[test]

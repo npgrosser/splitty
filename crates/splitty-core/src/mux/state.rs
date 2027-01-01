@@ -298,6 +298,9 @@ pub const VIEWER_PATH_LIMIT: usize = 4096;
 /// The longest text of a `text` document, in bytes of UTF-8.
 pub const VIEWER_TEXT_LIMIT: usize = 256 * 1024;
 
+/// The largest file that a window edits and saves, in bytes of UTF-8.
+pub const VIEWER_WRITE_LIMIT: usize = 1024 * 1024;
+
 /// The longest title of a `text` document, in characters.
 pub const VIEWER_TITLE_LIMIT: usize = 200;
 
