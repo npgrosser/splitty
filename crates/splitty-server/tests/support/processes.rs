@@ -20,6 +20,8 @@ pub fn live_group_members(group: u32) -> Vec<u32> {
         let stat = match fs::read_to_string(entry.path().join("stat")) {
             Ok(stat) => stat,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // ESRCH: it has ended between the opening and the reading.
+            Err(error) if error.raw_os_error() == Some(3) => continue,
             Err(error) => panic!("cannot inspect process {pid}: {error}"),
         };
         let (_, fields) = stat.rsplit_once(") ").expect("process stat fields");
