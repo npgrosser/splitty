@@ -1,31 +1,29 @@
 # Proposal
 
-> Draft created on 2026-11-06. Not planned yet. Specs and tasks are written when this change is next. Depends on: `splitty-open` (viewer panes and the read path). Related: `review-pane` (annotations describe a change; quick edit makes it), the editor hand-over (`splitty open --editor`).
-
 ## Why
 
 Next to a coding agent, the files a developer edits by hand are often small: an agent instruction file, a configuration, a prompt, a plan before the agent starts. A viewer pane already shows them on any host; editing them means switching to an external editor, which on a remote host needs a remote setup of its own.
 
 ## What Changes
 
-- **An edit mode** in a viewer pane of a file: the source view becomes editable, with the viewer's highlighting and search, and the pane marks unsaved changes.
-- **Saving on the server** through the window's connection, only on the user's save: only the file the pane shows, only an existing regular file, within the viewer's size limit. A save is refused when the file changed since it was loaded, since the agent may be editing the same file; the window then offers to reload or to compare.
-- **Confirmation** before unsaved changes are lost, as for a scratchpad.
-- Deliberately without language servers, extensions, project-wide search or new files; beyond that, the editor hand-over applies.
+- **An edit mode** in a file pane, a folder's preview included: *Edit* turns the source into a text field with everything that a field of the app can do. The pane, its tab and the drawer mark unsaved changes.
+- **Saving on the user's command**, over the window's connection and only into the file that the pane shows. It is refused when the file has changed since it was loaded, since an agent may be editing it as well. The user then keeps their text and chooses: take the file as it is now, or save theirs over it.
+- **New files** in a folder that a pane shows: a name, and the empty file opens for editing. Nothing that exists is replaced by that.
+- **Nothing is lost silently.** Closing the pane, its Screen or the window asks while there are unsaved changes. The pane does not follow the file while it is edited, but says when that has changed.
+- Deliberately without language servers, extensions, project-wide search, renaming or deleting; beyond that, the editor hand-over applies.
 
 ## Capabilities
 
-To be decided when the change is next. Likely candidates:
-
 ### Modified Capabilities
-- `viewer-panes`: the edit mode, saving with a version check, unsaved changes.
-- `access-control`: writing a file on behalf of a window. No operation replaces files today (uploads never do), so this needs its own rules: only the user's save, only the pane's connection, never the control API or a grant socket, regular files only, how symbolic links and permissions are treated.
+- `viewer-panes`: the edit mode, saving with a version check, new files, unsaved changes.
+- `access-control`: writing a file on behalf of a window. No operation replaces a file of the user today, so this has rules of its own.
 
 ## Impact
 
-- Server: a `viewer.write` message beside `viewer.read`, a write that keeps the file's permissions and fails rather than replacing a changed file.
-- Frontend: CodeMirror's editable mode, the unsaved state, the conflict prompt.
-- Open questions: writing in place or through a temporary file and a rename (keeps hard links and ownership versus atomicity); whether to keep a backup of the previous version; whether a `text` document (a terminal selection) can be edited and saved as a new file.
+- Server: `viewer.write` beside `viewer.read`, announced with `viewer-write-v1`.
+- Client library: the request with its answer, and the gate for the capability. Native app: the edit mode, the unsaved state, both prompts.
+- Hosts: works on each host whose service announces it. Older ones show no *Edit*.
+- Architecture impact: no new module of the map besides the write path in the viewer module of the client session.
 
 ## Carried-over design notes
 
