@@ -76,9 +76,16 @@ pub fn page_of_this_machine(address: &str) -> Option<String> {
 }
 
 impl ViewerSource {
-    /// The page at `address`, titled with its host and path.
+    /// The page at `address`, titled with its host and path. Without a path it
+    /// is the root, as for a browser, so that both ways to write it are one page.
     pub fn page(address: impl Into<String>) -> Self {
-        let text = address.into();
+        let mut text = address.into();
+        let end_of_host = parts(&text)
+            .filter(|(_, rest)| !rest.starts_with('/'))
+            .map(|(_, rest)| text.len() - rest.len());
+        if let Some(end) = end_of_host {
+            text.insert(end, '/');
+        }
         let (host, rest) = parts(&text).unwrap_or((&text, ""));
         let path = rest.split(['?', '#']).next().unwrap_or_default();
         let title = format!("{host}{}", path.trim_end_matches('/'));

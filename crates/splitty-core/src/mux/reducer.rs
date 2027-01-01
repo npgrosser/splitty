@@ -5790,9 +5790,9 @@ mod tests {
         let title = Some("localhost:5173".to_owned());
         open(PAGE);
         assert_eq!(
-            pages(&open(PAGE)),
+            pages(&open("http://localhost:5173")),
             [(title.clone(), PAGE.to_owned(), 2)],
-            "one pane, which loads its page again"
+            "one pane, which loads its page again, also without the slash of the root"
         );
 
         // A text with the title of the page neither shows nor replaces it.
