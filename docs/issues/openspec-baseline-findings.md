@@ -858,6 +858,9 @@ that area touches them.
   failed once while the computer was short of memory and swapped (2027-01-01): the second daemon did not report
   ready within its ten seconds. Its first line came three seconds after the first daemon had ended, and none followed
   "restoring workspace state". It passed eight times alone at a load of 50, in 8.5 s each.
+- `owned_native_child_pipes_end_only_their_embedded_sessions` in `splitty-server` (`tests/daemon_lifecycle.rs`)
+  failed once in a full run at a load of 20 (2027-01-01): one of its ten embedded backends was not ready within the
+  five seconds that the test allows. The whole target passed right after that, and the test four times alone.
 - `protocol::dispatcher::tests::the_probe_is_not_forwarded_and_its_answer_goes_first` in `splitty-core` ran into
   its five seconds once in a full run under load (2026-12-31). It passed three times alone, in 2.4 s each.
 - `jobs::tests::launch_survives_cancelled_caller_and_retries_join_one_attempt` in `splitty-server` failed once in a
