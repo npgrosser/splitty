@@ -1077,3 +1077,26 @@ A query for commands SHALL start no model turn, run no hook of the user, a proje
 #### Scenario: The chat is closed during a query
 - **WHEN** the chat that caused a query is closed or shows another conversation
 - **THEN** the query ends in its own time and its answer serves the next chat in that folder
+
+### Requirement: From the branch to its folder
+Where the chat shows the branch or the folder of its conversation, it SHALL offer to open a terminal in that folder, beside the agent or in a new tab, to review the changes there and to copy its path. All of them SHALL use the folder of the conversation on display, also when the terminal of the agent counts as being in another one, and SHALL act on the machine of the agent. A path with control characters SHALL NOT be offered. Beside an agent in a floating group only the new tab SHALL be offered.
+
+When another conversation comes on display while the actions are offered, the one chosen SHALL use the folder of that conversation. A chat that has come back and does not know yet which conversation there is SHALL NOT use the folder of the earlier one.
+
+A command SHALL open a terminal in the same folder, beside the agent or, in a floating group, in a new tab. While no chat is open in the pane, or the chat does not know the folder, the command SHALL use the working directory of the terminal.
+
+#### Scenario: The terminal counts as being elsewhere
+- **WHEN** the conversation works in `/w/app/.worktrees/fix`, its terminal counts as being in `/w/app`, and the user opens a terminal from the branch
+- **THEN** the new terminal starts in `/w/app/.worktrees/fix`
+
+#### Scenario: The conversation changes under the open menu
+- **WHEN** the menu is open and a conversation in `/w/app/.worktrees/next` comes on display before the user chooses
+- **THEN** the action uses `/w/app/.worktrees/next`
+
+#### Scenario: The chat is closed
+- **WHEN** the terminal of an agent is on display instead of its chat and the command runs
+- **THEN** the new terminal starts in the working directory of that terminal
+
+#### Scenario: A floating group
+- **WHEN** the command runs for an agent in a floating group
+- **THEN** the terminal opens as a tab of that group
