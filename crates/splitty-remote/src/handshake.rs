@@ -11,7 +11,7 @@ use splitty_transport::{
 };
 
 use crate::install::Server;
-use crate::ssh::{run_checked, Executor, SshError};
+use crate::ssh::{run_checked, valid_instance, Executor, SshError};
 
 /// The format version of [`Handshake`].
 pub const FORMAT: u32 = 2;
@@ -25,6 +25,14 @@ pub struct Handshake {
     pub daemon: DaemonState,
     #[serde(default)]
     pub screens: Vec<Screen>,
+    /// The desktop apps that are open for the account and admit devices. A
+    /// server that does not know of them names none.
+    #[serde(
+        default,
+        deserialize_with = "usable_desktops",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub desktops: Vec<OpenDesktop>,
 }
 
 /// The server that answered.
@@ -94,6 +102,68 @@ pub struct Screen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub panes: usize,
+}
+
+/// A desktop app that is open on the host, with its Screens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDesktop {
+    pub instance: String,
+    pub version: String,
+    pub protocol: u32,
+    pub transport_version: u32,
+    pub pid: u32,
+    pub started_at: String,
+    pub screens: Vec<Screen>,
+}
+
+/// So many open desktops with so many Screens each a client takes over.
+pub const MAX_DESKTOPS: usize = 8;
+pub const MAX_DESKTOP_SCREENS: usize = 200;
+
+/// The list of open desktops as the host names it freely. What is not valid is
+/// left out instead of failing the message that it comes with.
+fn usable_desktops<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<OpenDesktop>, D::Error> {
+    let listed = serde_json::Value::deserialize(deserializer)?;
+    Ok(desktops_from(&listed))
+}
+
+/// The open desktops in `listed`, which a host names.
+pub fn desktops_from(listed: &serde_json::Value) -> Vec<OpenDesktop> {
+    let mut seen = std::collections::HashSet::new();
+    let listed = listed.as_array().into_iter().flatten();
+    let desktops = listed.filter_map(|desktop| {
+        let mut desktop = OpenDesktop::deserialize(desktop).ok()?;
+        let mut screens = std::collections::HashSet::new();
+        desktop
+            .screens
+            .retain(|screen| !screen.id.is_empty() && screens.insert(screen.id.clone()));
+        desktop.screens.truncate(MAX_DESKTOP_SCREENS);
+        (valid_instance(&desktop.instance) && seen.insert(desktop.instance.clone()))
+            .then_some(desktop)
+    });
+    desktops.take(MAX_DESKTOPS).collect()
+}
+
+/// As the service at the other end of a bridge. It ends with its app, so its
+/// sessions do too.
+impl From<&OpenDesktop> for RunningDaemon {
+    fn from(desktop: &OpenDesktop) -> Self {
+        Self {
+            pid: desktop.pid,
+            instance: Some(desktop.instance.clone()),
+            transport_version: Some(desktop.transport_version),
+            legacy: false,
+            legacy_migration: None,
+            version: desktop.version.clone(),
+            protocol: desktop.protocol,
+            started_at: desktop.started_at.clone(),
+            keeps_sessions: false,
+            started: false,
+        }
+    }
 }
 
 /// Why the handshake failed.
@@ -206,13 +276,6 @@ pub fn parse_budgeted(
         .charge(handshake))
 }
 
-fn valid_instance(instance: &str) -> bool {
-    instance.len() == 32
-        && instance
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 impl RunningDaemon {
     pub fn supports_native(&self) -> bool {
         !self.legacy
@@ -306,6 +369,54 @@ mod tests {
         let json = serde_json::to_value(&answer).unwrap();
         assert!(json["daemon"].get("port").is_none());
         assert!(json["daemon"].get("clientSocket").is_none());
+    }
+
+    /// A host names them freely, and one that cannot be used fails nothing.
+    #[test]
+    fn open_desktops_are_taken_over_as_far_as_they_are_valid() {
+        let desktop = |digit: &str, screens: serde_json::Value| {
+            serde_json::json!({"instance":digit.repeat(32),"version":"0.8.0","protocol":1,
+                "transportVersion":1,"pid":5,"startedAt":"1760","screens":screens,"later":7})
+        };
+        let named = |listed: serde_json::Value| {
+            let mut value: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+            value["desktops"] = listed;
+            let answer = parse("host", &serde_json::to_vec(&value).unwrap()).unwrap();
+            assert_eq!(answer.screens.len(), 2, "the daemon is there as before");
+            answer.desktops
+        };
+        assert!(parse("host", EXAMPLE.as_bytes())
+            .unwrap()
+            .desktops
+            .is_empty());
+        let screens = serde_json::json!([{"id":"s1","name":"api","panes":2},{"id":"s1","panes":1},
+            {"id":"","panes":1}]);
+        let none = || serde_json::json!([]);
+        let found = named(
+            serde_json::json!([desktop("a", screens), desktop("a", none()),
+            desktop("X", none()), {"instance":"b".repeat(32)}, 7, desktop("c", none())]),
+        );
+        let instances: Vec<_> = found.iter().map(|open| &open.instance[..1]).collect();
+        assert_eq!(instances, ["a", "c"]);
+        assert_eq!(found[0].screens.len(), 1);
+        assert!(RunningDaemon::from(&found[0]).supports_native());
+        let screens: Vec<_> = (0..250)
+            .map(|id| serde_json::json!({"id":id.to_string(),"panes":1}))
+            .collect();
+        let many = "0123456789abcdef".chars();
+        let many: Vec<_> = many
+            .map(|digit| desktop(&digit.to_string(), screens.clone().into()))
+            .collect();
+        let many = named(many.into());
+        assert_eq!(many.len(), MAX_DESKTOPS);
+        assert_eq!(many[0].screens.len(), MAX_DESKTOP_SCREENS);
+        for listed in [
+            serde_json::json!("none"),
+            serde_json::json!(null),
+            serde_json::json!({}),
+        ] {
+            assert!(named(listed).is_empty());
+        }
     }
 
     #[test]

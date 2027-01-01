@@ -204,7 +204,7 @@ impl<'a> PortsClient<'a> {
             if self.owner != window.lifecycle_token()
                 || open.terminal.as_ref().is_some_and(|terminal| {
                     !window.accepts_terminal(terminal)
-                        || window.source_target(terminal.source_token().source_id())
+                        || window.machine(terminal.source_token().source_id())
                             != Some(open.key.target())
                 })
             {
@@ -873,8 +873,13 @@ mod tests {
         for revoke in ["detach", "disconnect", "binding", "reconnect", "owner"] {
             let (service, path, mut window) = setup();
             let owner = window.lifecycle_token();
-            let (screen, terminal) =
-                crate::workspace::remote_terminal_fixture(&mut window, "original");
+            // A desktop app that is open on a host uses the forwards of that.
+            let desktop = format!("original/{}", "a".repeat(32));
+            let origin = match revoke {
+                "detach" | "disconnect" => desktop.as_str(),
+                _ => "original",
+            };
+            let (screen, terminal) = crate::workspace::remote_terminal_fixture(&mut window, origin);
             let request = ForwardRequest::open_link(
                 MappingKey::new("original", 3000).unwrap(),
                 Some(terminal.clone()),

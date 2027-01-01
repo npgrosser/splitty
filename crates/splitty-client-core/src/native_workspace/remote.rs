@@ -7,14 +7,17 @@ use super::{
 use crate::{
     owned_service::OwnedService,
     workspace::{
-        CatalogState, HostActionTarget, HostDiagnostic, HostUpdateOffer, HostUpdatePlan,
-        HostUpdateState, SourceId, SourceStatus,
+        CatalogState, HostActionTarget, HostDiagnostic, HostPresentation, HostUpdateOffer,
+        HostUpdatePlan, HostUpdateState, SourceId, SourceStatus,
     },
     Client,
 };
 use splitty_core::protocol::capability;
 use splitty_core::protocol::message_type::MessageType;
-use splitty_remote::ssh::SshTarget;
+use splitty_remote::{
+    handshake::{desktops_from, OpenDesktop},
+    ssh::{desktop_of, machine_of, SshTarget, OWN_MACHINE},
+};
 use splitty_transport::{
     budget::{Charged, ConnectionBudget},
     queue, wire,
@@ -88,7 +91,7 @@ impl<'a> Host<'a> {
     ) -> io::Result<Self> {
         let context = queue::Context::default();
         let progress = Arc::new(Mutex::new(None));
-        let target = SshTarget::parse(action.target()).map_err(io::Error::other)?;
+        let target = SshTarget::address(action.target()).map_err(io::Error::other)?;
         let callbacks = progress.clone();
         let setup_context = context.clone();
         let setup = Box::pin(async move {
@@ -304,6 +307,8 @@ pub(super) struct Remotes<'a> {
     restoring: Vec<(HostActionTarget, Vec<String>)>,
     /// The windows' presence, which each host connection greets its welcome with.
     presence: super::WindowPresences,
+    /// The instance of this app's service.
+    own_instance: String,
 }
 impl<'a> Remotes<'a> {
     pub fn new(service: &'a OwnedService) -> Self {
@@ -316,7 +321,12 @@ impl<'a> Remotes<'a> {
             waiting: std::collections::VecDeque::new(),
             restoring: Vec::new(),
             presence: super::WindowPresences::default(),
+            own_instance: String::new(),
         }
+    }
+    pub fn with_own_instance(mut self, instance: String) -> Self {
+        self.own_instance = instance;
+        self
     }
     pub fn with_window_presence(mut self, presence: impl Into<super::WindowPresences>) -> Self {
         self.presence = presence.into();
@@ -384,13 +394,14 @@ impl<'a> Remotes<'a> {
         target: &str,
         known: &HostDirectorySnapshot,
     ) -> io::Result<()> {
+        // A desktop app that is open on a host is found through that host.
+        let machine = machine_of(target);
+        let mut hosts = known.directory().hosts.iter();
+        let is_known = hosts.any(|host| host.target == machine)
+            || desktop_of(target).is_some() && window.source_for_target(machine).is_some();
         if owner != window.lifecycle_token()
             || known.connection_id() != owner.connection_id()
-            || !known
-                .directory()
-                .hosts
-                .iter()
-                .any(|host| host.target == target)
+            || !is_known
         {
             return Err(crate::connection::invalid(
                 "Host is not in this window's accepted directory",
@@ -632,6 +643,32 @@ impl<'a> Remotes<'a> {
             self.cleanup_error = previous.cleanup_error;
         }
         Ok(())
+    }
+    /// The Screens of an app that let no device in any more come back when its
+    /// host names it again. Only then, so that a refusal is not asked for anew
+    /// all the time.
+    fn return_to_admitting(&mut self, window: &mut WindowWorkspace, host: &HostActionTarget) {
+        let Some(named) = window.host(host.source_id()) else {
+            return;
+        };
+        let is_back = |place: &&HostPresentation| {
+            let action = place.action_target();
+            let instance = desktop_of(action.target());
+            let refusal = place.diagnostic().and_then(HostDiagnostic::code);
+            refusal == Some("desktop_closed")
+                && place.can_retry()
+                && action.machine() == host.target()
+                && (named.desktops().iter()).any(|open| instance == Some(&open.instance))
+        };
+        let back: Vec<_> = window
+            .hosts()
+            .filter(is_back)
+            .map(|place| place.action_target().clone())
+            .collect();
+        for place in back {
+            // While there is no room for it, the user can still do it.
+            let _ = self.retry(window, &place);
+        }
     }
     pub fn open(
         &mut self,
@@ -992,9 +1029,17 @@ impl<'a> Remotes<'a> {
                         out.changed = true;
                         return Ok(out);
                     }
-                    let outcome = host_event(host, window, event);
+                    let names_desktops = event
+                        .json()
+                        .is_some_and(|json| MessageType::HostDesktops.is(json));
+                    let outcome = host_event(host, window, event, &self.own_instance);
                     match outcome {
-                        Ok(effects) => out = effects,
+                        Ok(effects) => {
+                            out = effects;
+                            if names_desktops {
+                                self.return_to_admitting(window, &action);
+                            }
+                        }
                         Err(error) => {
                             host.failure = Some(error);
                             host.close_source();
@@ -1340,6 +1385,7 @@ fn host_event(
     host: &mut Host<'_>,
     window: &mut WindowWorkspace,
     event: Box<Event>,
+    own_instance: &str,
 ) -> io::Result<SourceEffects> {
     let id = host.action.source_id();
     let mut out = SourceEffects::default();
@@ -1406,6 +1452,21 @@ fn host_event(
         }
         return Ok(out);
     }
+    // The bridge on the host says this about the apps that are open there.
+    let named = event
+        .json()
+        .filter(|json| MessageType::HostDesktops.is(json));
+    if let Some(json) = named {
+        if let Some(state) = window.host_mut(&host.action) {
+            let desktops = open_desktops(json, &host.action, own_instance);
+            let bytes = desktops.iter().map(retained_bytes).sum();
+            // Without room for them the host goes on without the offer.
+            let charged = host.context.budget.charge(bytes, false, || desktops);
+            state.desktops = charged.ok().map(Arc::new);
+            out.changed = true;
+        }
+        return Ok(out);
+    }
     // Agent events never enter terminal or workspace event handling. Failure
     // revokes only this host's chat, leaving the SSH terminal operational.
     if let Some(json) = event.json().filter(|json| json["type"] == "agent.event") {
@@ -1455,6 +1516,31 @@ fn host_event(
     let mut scoped = SourceEffects::default();
     merge_scoped(host, window, &mut scoped, out);
     Ok(scoped)
+}
+/// The desktop apps that the host names, except this one, which a connection to
+/// the own computer finds as well. The daemon of this computer runs beside it.
+fn open_desktops(
+    message: &serde_json::Value,
+    host: &HostActionTarget,
+    own_instance: &str,
+) -> Vec<OpenDesktop> {
+    if host.is_desktop() || host.target() == OWN_MACHINE {
+        return Vec::new();
+    }
+    let mut desktops = desktops_from(&message["desktops"]);
+    desktops.retain(|desktop| desktop.instance != own_instance);
+    desktops
+}
+fn retained_bytes(desktop: &OpenDesktop) -> usize {
+    let screen = |screen: &splitty_remote::handshake::Screen| {
+        let name = screen.name.as_ref().map_or(0, String::capacity);
+        std::mem::size_of_val(screen) + screen.id.capacity() + name
+    };
+    std::mem::size_of_val(desktop)
+        + desktop.instance.capacity()
+        + desktop.version.capacity()
+        + desktop.started_at.capacity()
+        + desktop.screens.iter().map(screen).sum::<usize>()
 }
 fn merge_scoped(
     host: &mut Host<'_>,

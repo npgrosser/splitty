@@ -1,35 +1,88 @@
 //! The host end of `remote-bridge --transport native-v1`. SSH authenticates
-//! the owner; only this host resolves its private daemon endpoint. Each bridge
-//! owns one native client identity, independent of other host connections.
+//! the owner; only this host resolves the private endpoint of its daemon or of
+//! a desktop app that is open on it. Each bridge owns one native client
+//! identity, independent of other host connections. One to the daemon also
+//! tells its client which desktop apps are open.
 
 #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
 mod agents;
 
-use crate::native::relay::{forward, validate_input};
+use crate::native::{
+    client::{Client, Connector},
+    relay::{forward, validate_input},
+};
+use splitty_remote::handshake::OpenDesktop;
 use splitty_transport::{admission, negotiation, peer::Peer, queue, wire::Kind};
-use std::io;
+use std::{io, time::Duration};
+use tokio::{sync::mpsc, task::JoinSet, time::MissedTickBehavior};
+
+/// So often the bridge to a daemon asks which desktop apps are open.
+const LOOK_FOR_DESKTOPS: Duration = Duration::from_secs(3);
+
+/// Where a bridge leads.
+pub enum Service {
+    Daemon,
+    /// The desktop app of this instance. `device` is what its user sees of the
+    /// client, by default the address that the SSH server has seen.
+    Desktop {
+        instance: String,
+        device: Option<String>,
+    },
+}
 
 #[cfg(unix)]
-pub async fn run() -> Result<(), String> {
-    let info = splitty_core::daemon::read_info_checked()
-        .map_err(|e| e.to_string())?
-        .filter(|info| splitty_core::daemon::is_running(info.pid))
-        .ok_or("No Splitty daemon is running on this host.")?;
-    serve(tokio::io::stdin(), tokio::io::stdout(), &info)
-        .await
-        .map_err(|e| e.to_string())
+pub async fn run(service: Service) -> Result<(), String> {
+    let (read, write) = (tokio::io::stdin(), tokio::io::stdout());
+    let connector = Connector::default();
+    let ended = match service {
+        Service::Daemon => {
+            let info = splitty_core::daemon::read_info_checked()
+                .map_err(|e| e.to_string())?
+                .filter(|info| splitty_core::daemon::is_running(info.pid))
+                .ok_or("No Splitty daemon is running on this host.")?;
+            serve(read, write, connector.local(&info), true).await
+        }
+        Service::Desktop { instance, device } => {
+            let device = device.unwrap_or_else(super::client_address);
+            serve(read, write, connector.desktop(&instance, &device), false).await
+        }
+    };
+    ended.map_err(|e| e.to_string())
 }
 
 #[cfg(not(unix))]
-pub async fn run() -> Result<(), String> {
+pub async fn run(_service: Service) -> Result<(), String> {
     Err("The native daemon endpoint requires Linux or macOS; use WSL on Windows.".into())
+}
+
+/// The open desktop apps, as soon as there are some and whenever they change.
+/// Apart from the relay, whose traffic would interrupt the question.
+fn watch_desktops(watching: &mut JoinSet<()>) -> mpsc::Receiver<Vec<OpenDesktop>> {
+    let (tell, told) = mpsc::channel(1);
+    watching.spawn(async move {
+        let mut look = tokio::time::interval(LOOK_FOR_DESKTOPS);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut last = Vec::new();
+        loop {
+            look.tick().await;
+            let open = super::open_desktops().await;
+            if open != last {
+                last.clone_from(&open);
+                if tell.send(open).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    told
 }
 
 #[cfg(unix)]
 async fn serve<R, W>(
     mut read: R,
     mut write: W,
-    info: &splitty_core::daemon::DaemonInfo,
+    connecting: impl std::future::Future<Output = io::Result<Client>>,
+    tells_desktops: bool,
 ) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -45,10 +98,9 @@ where
         .map_err(io::Error::other)?;
     let context = queue::Context::default();
     negotiation::server(&mut read, &mut write, &context.budget).await?;
-    let connector = crate::native::client::Connector::default();
-    let mut daemon = connector.local(info).await?;
-    // The verified daemon instance crosses the bridge; its local filesystem
-    // path remains local to the host.
+    let mut daemon = connecting.await?;
+    // The verified instance crosses the bridge; the local filesystem path of its
+    // endpoint remains local to the host.
     negotiation::offer(&mut read, &mut write, &context.budget, &daemon.ready).await?;
     let _stream = opening.admit().map_err(io::Error::other)?;
     let mut client = Peer::start(read, write, &daemon.ready, context);
@@ -56,6 +108,9 @@ where
     let mut agents = agents::Agents::default();
     let sender = client.sender.clone();
     let context = sender.context();
+    let mut watching = JoinSet::new();
+    let mut desktops = tells_desktops.then(|| watch_desktops(&mut watching));
+    let mut is_greeted = false;
     let result = async {
         loop {
             tokio::select! {
@@ -75,9 +130,13 @@ where
                     if !matches!(message.frame.kind, Kind::Text | Kind::Binary | Kind::Reply) {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected daemon reply"));
                     }
+                    is_greeted = true;
                     #[cfg(all(target_os = "linux", feature = "wsl-agents"))]
                     if agents.observe(&message.frame, &sender)? { continue; }
                     forward(&sender, &message.frame)?;
+                }
+                Some(open) = async { desktops.as_mut()?.recv().await }, if is_greeted => {
+                    sender.json(Kind::Text, &serde_json::json!({"type": "host.desktops", "desktops": open}))?;
                 }
                 result = async {
                     #[cfg(all(target_os = "linux", feature = "wsl-agents"))]

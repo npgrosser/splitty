@@ -208,15 +208,17 @@ impl Hub {
         )?;
         crate::native::relay::forward(&client.sender, &first.frame)?;
         drop(first);
-        if !target.is_own_machine() {
+        // Nothing is kept about a desktop app. Its ports are those of its host.
+        let machine = target.machine();
+        if !target.is_own_machine() && target.desktop().is_none() {
             if let Err(error) = hosts::record_recent_if_visible(&self.config_dir, &target) {
                 tracing::warn!(%error, "could not remember the connected host");
             }
             self.observe_handshake(target.as_str(), &screens);
         }
-        self.forwards.restore(target.as_str());
-        self.reverses.restore(target.as_str());
-        let mut ports = self.auto_forwards.watch(target.as_str());
+        self.forwards.restore(machine.as_str());
+        self.reverses.restore(machine.as_str());
+        let mut ports = self.auto_forwards.watch(machine.as_str());
         let window = client.sender.context();
         let link = bridge.sender().context();
         let mut silence = link.silence();
@@ -685,6 +687,93 @@ mod tests {
                 host.asked()
             );
         }
+    }
+
+    /// Opens a stream to `target`: what the hub says first, or why not.
+    async fn open_stream(
+        hub: &Arc<Hub>,
+        target: &SshTarget,
+    ) -> io::Result<(Value, impl std::future::Future<Output = ()>)> {
+        let (client, server) = tokio::io::duplex(8192);
+        let (read, write) = tokio::io::split(server);
+        let (hub, meant) = (hub.clone(), target.clone());
+        let task = tokio::spawn(async move {
+            hub.serve_native(read, write, meant, false, std::future::pending())
+                .await
+        });
+        let (mut read, mut write) = tokio::io::split(client);
+        let context = queue::Context::default();
+        negotiation::client(&mut read, &mut write, &context.budget).await?;
+        let purpose = wire::Purpose::Host {
+            target: target.as_str().to_owned(),
+        };
+        let expected = negotiation::Expected {
+            instance: target.desktop(),
+            purpose: &purpose,
+            mux_protocol: PROTOCOL_VERSION,
+            preparation: Duration::from_secs(3),
+        };
+        let ready =
+            negotiation::accept(&mut read, &mut write, &context.budget, expected, |_| {}).await?;
+        let mut peer = Peer::start(read, write, &ready, context);
+        let first = peer.recv().await.expect("what the hub says first");
+        let first = first.frame.decode().unwrap();
+        let close = async move {
+            peer.shutdown().await;
+            let _ = task.await.unwrap();
+        };
+        Ok((first, close))
+    }
+
+    /// remote-screens, Screens Of An Open Desktop.
+    #[tokio::test]
+    async fn a_stream_to_an_open_desktop_starts_installs_and_remembers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (instance, other) = ("d".repeat(32), "e".repeat(32));
+        let host = ScriptedHost::new(dir.path())
+            .with_open_desktop(&other, PROTOCOL_VERSION + 9)
+            .with_open_desktop(&instance, PROTOCOL_VERSION);
+        let config = dir.path().join("config");
+        let hub = Arc::new(Hub::new(Box::new(host.clone()), config.clone(), None));
+        let vm = SshTarget::parse("me@vm:22").unwrap();
+        let desktop = vm.with_desktop(&instance).unwrap();
+        let (first, close) = open_stream(&hub, &desktop).await.unwrap();
+        assert_eq!(first["type"], "remote.ready");
+        assert_eq!(first["target"], format!("me@vm:22/{instance}"));
+        assert_eq!(first["screens"][0]["id"], "d1");
+        assert_eq!(first["update"]["available"], false);
+        assert_eq!(first["daemon"]["started"], false);
+        close.await;
+        let bridge = format!("bridge {}", desktop.as_str());
+        assert_eq!(host.asked(), ["prepare me@vm:22", "handshake", &bridge]);
+        assert!(!host.runs_a_daemon());
+        assert!(!config.join("recent-hosts.json").exists());
+        assert!(hub.directory().hosts.is_empty(), "it is no host");
+
+        // One that cannot be used says so and offers no update.
+        let refused = open_stream(&hub, &vm.with_desktop(&other).unwrap()).await;
+        let refused = refused.err().expect("another protocol");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let refused: Value = serde_json::from_str(&refused.to_string()).unwrap();
+        assert_eq!(refused["code"], "incompatible");
+        assert_eq!(refused["update"]["available"], false);
+
+        host.close_desktops();
+        let closed = open_stream(&hub, &desktop)
+            .await
+            .err()
+            .expect("it is closed");
+        assert_eq!(closed.kind(), io::ErrorKind::PermissionDenied, "for good");
+        let closed: Value = serde_json::from_str(&closed.to_string()).unwrap();
+        assert_eq!(closed["code"], "desktop_closed");
+        let asked = host.asked();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|call| call.starts_with("bridge"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

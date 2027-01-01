@@ -1,5 +1,5 @@
 //! Process startup configuration, parsed before creating a window.
-use splitty_client_core::owned_service::{DesktopHandoff, LocalBackend, WslLaunch};
+use splitty_client_core::owned_service::{DesktopService, LocalBackend, WslLaunch};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
@@ -51,8 +51,8 @@ pub fn start_again(hosts: Option<Vec<String>>) -> io::Result<()> {
     launch(options_again(std::env::args_os().skip(1), hosts))
 }
 
-/// Open a separate desktop. Do not copy a recovery ID, host list or
-/// custom backend from the process that stays open.
+/// Open a separate desktop. Do not copy the host list or custom backend of the
+/// process that stays open.
 #[cfg(not(test))]
 pub fn start_fresh() -> io::Result<()> {
     launch(vec![FRESH.into()])
@@ -96,8 +96,7 @@ fn launch(options: Vec<OsString>) -> io::Result<()> {
 const RECONNECT: &str = "--reconnect-host";
 const FRESH: &str = "--fresh-desktop";
 
-/// A desktop that was resumed by its identity has ended with its service. An
-/// ordinary launch takes what is left of it.
+/// An ordinary launch also takes what is left of a service that is still there.
 fn options_again(
     options: impl IntoIterator<Item = OsString>,
     hosts: Option<Vec<String>>,
@@ -105,7 +104,7 @@ fn options_again(
     let mut options = options.into_iter();
     let mut again = Vec::new();
     while let Some(option) = options.next() {
-        if option == "--resume-desktop" || option == RECONNECT && hosts.is_some() {
+        if option == RECONNECT && hosts.is_some() {
             options.next();
         } else if option != FRESH {
             again.push(option);
@@ -196,7 +195,7 @@ impl Options {
         let mut distro = None;
         let mut backend = None;
         let mut config = None;
-        let mut handoff = None;
+        let mut desktop = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -206,17 +205,16 @@ impl Options {
                 }
                 "--probe" => result.probe = true,
                 "--workspace-smoke" => result.workspace_smoke = true,
-                "--handoff" | "--resume-desktop" | FRESH => {
+                // Old Start menu shortcuts have `--handoff` and mean an ordinary launch.
+                "--handoff" | FRESH => {
+                    let service = match argument == FRESH {
+                        true => DesktopService::Start,
+                        false => DesktopService::Open,
+                    };
                     anyhow::ensure!(
-                        handoff.is_none(),
-                        "Specify only one of --handoff, --fresh-desktop or --resume-desktop"
+                        desktop.replace(service).is_none(),
+                        "{argument} may only be specified once"
                     );
-                    handoff = Some(match argument.as_str() {
-                        // Old Start menu shortcuts open the same workspace as a normal launch.
-                        "--handoff" => DesktopHandoff::Open,
-                        FRESH => DesktopHandoff::Start,
-                        _ => DesktopHandoff::resume(&value(&mut arguments, &argument)?)?,
-                    });
                 }
                 "--web-spike" => {
                     result.web = true;
@@ -245,25 +243,20 @@ impl Options {
         if result.workspace_smoke && result.probe {
             anyhow::bail!("--workspace-smoke cannot be combined with probe flags");
         }
-        if handoff.is_some() && result.probe {
-            anyhow::bail!(
-                "Desktop handoff requires the workspace and cannot be combined with probe flags"
-            );
-        }
-        if result.workspace_smoke && matches!(handoff, Some(DesktopHandoff::Resume(_))) {
-            anyhow::bail!("--workspace-smoke cannot run against a resumed desktop");
+        if desktop.is_some() && result.probe {
+            anyhow::bail!("{FRESH} requires the workspace and cannot be combined with probe flags");
         }
         if result.screenshot.is_some() && (!result.smoke || !capture_enabled) {
             anyhow::bail!("--screenshot requires --smoke and a build with --features capture");
         }
         // Test probes never claim a user's running desktop. A workspace
         // smoke exercises the real helper in a new private workspace.
-        let handoff = if result.probe {
+        let desktop = if result.probe {
             None
         } else if result.workspace_smoke {
-            Some(DesktopHandoff::Start)
+            Some(DesktopService::Start)
         } else {
-            Some(handoff.unwrap_or(DesktopHandoff::Open))
+            Some(desktop.unwrap_or(DesktopService::Open))
         };
         let configured = distro.is_some() || backend.is_some() || config.is_some();
         if configured && (!is_windows || result.probe) {
@@ -278,10 +271,10 @@ impl Options {
                 );
             };
             result.backend = LocalBackend::Wsl(
-                WslLaunch::new(distro, backend, Some(config))?.with_handoff(handoff),
+                WslLaunch::new(distro, backend, Some(config))?.with_desktop(desktop),
             );
-        } else if let Some(request) = handoff {
-            result.backend = LocalBackend::Handoff(request);
+        } else if let Some(request) = desktop {
+            result.backend = LocalBackend::Desktop(request);
         }
         Ok(result)
     }
@@ -304,7 +297,7 @@ fn assign(target: &mut Option<String>, value: String, flag: &str) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::{stale_askpass_call, Options};
-    use splitty_client_core::owned_service::{DesktopHandoff, LocalBackend};
+    use splitty_client_core::owned_service::{DesktopService, LocalBackend};
 
     #[test]
     fn an_askpass_call_of_an_earlier_version_is_recognised() {
@@ -335,7 +328,6 @@ mod tests {
             options.map(Result::unwrap).collect()
         };
         let again = |options: &[&str]| with_hosts(options, None);
-        let instance = "0123456789abcdef0123456789abcdef";
         let target = [
             "--wsl-distro",
             "Ubuntu 24.04",
@@ -349,14 +341,12 @@ mod tests {
         assert_eq!(again(&target), target);
         let fresh = [&target[..], &["--fresh-desktop"]].concat();
         assert_eq!(
-            parse(&fresh, true).unwrap().backend.handoff(),
-            Some(DesktopHandoff::Start)
+            parse(&fresh, true).unwrap().backend.desktop(),
+            Some(DesktopService::Start)
         );
         assert_eq!(again(&fresh), target);
-        let resumed = [&target[..2], &["--resume-desktop", instance], &target[2..]];
-        assert_eq!(again(&resumed.concat()), target);
-        let launch = parse(&target, true).unwrap().backend.handoff();
-        assert_eq!(launch, Some(DesktopHandoff::Open));
+        let launch = parse(&target, true).unwrap().backend.desktop();
+        assert_eq!(launch, Some(DesktopService::Open));
 
         // Those that were open, else those that it was to open itself.
         let first = with_hosts(&target, Some(&["vm2", "me@vm1:2222"]));
@@ -401,82 +391,35 @@ mod tests {
     }
 
     #[test]
-    fn regular_launch_and_legacy_shortcut_restore_while_smoke_is_always_fresh() {
-        let instance = "0123456789abcdef0123456789abcdef";
-        let resume = DesktopHandoff::resume(instance).unwrap();
+    fn a_launch_takes_what_a_crash_has_left_and_smoke_is_always_fresh() {
+        let service = |args: &[&str], windows| parse(args, windows).unwrap().backend.desktop();
         for windows in [false, true] {
-            assert_eq!(
-                parse(&[], windows).unwrap().backend.handoff(),
-                Some(DesktopHandoff::Open)
-            );
-            assert_eq!(
-                parse(&["--probe"], windows).unwrap().backend.handoff(),
-                None
-            );
+            assert_eq!(service(&[], windows), Some(DesktopService::Open));
+            assert_eq!(service(&["--probe"], windows), None);
             for args in [
-                vec!["--fresh-desktop"],
-                vec!["--workspace-smoke"],
-                vec!["--handoff", "--workspace-smoke"],
+                &["--fresh-desktop"][..],
+                &["--workspace-smoke"],
+                &["--handoff", "--workspace-smoke"],
             ] {
-                assert_eq!(
-                    parse(&args, windows).unwrap().backend.handoff(),
-                    Some(DesktopHandoff::Start)
-                );
+                assert_eq!(service(args, windows), Some(DesktopService::Start));
             }
-            assert_eq!(
-                parse(&["--handoff"], windows).unwrap().backend.handoff(),
-                Some(DesktopHandoff::Open)
-            );
-            assert_eq!(
-                parse(&["--resume-desktop", instance], windows)
-                    .unwrap()
-                    .backend
-                    .handoff(),
-                Some(resume)
-            );
+            // Shortcuts of earlier versions.
+            assert_eq!(service(&["--handoff"], windows), Some(DesktopService::Open));
         }
-        let explicit = parse(
-            &[
-                "--resume-desktop",
-                instance,
-                "--wsl-distro",
-                "Test Linux",
-                "--wsl-backend",
-                "/opt/splitty",
-                "--wsl-config-dir",
-                "/tmp/settings",
-            ],
-            true,
-        )
-        .unwrap();
-        assert_eq!(explicit.backend.handoff(), Some(resume));
-        assert!(
-            matches!(explicit.backend, LocalBackend::Wsl(launch) if launch.distro() == "Test Linux")
-        );
     }
 
     #[test]
-    fn handoff_rejects_ambiguous_instances_and_fixture_work_on_a_resumed_desktop() {
+    fn a_launch_names_one_kind_of_desktop() {
         let id = "0123456789abcdef0123456789abcdef";
         for args in [
-            vec!["--fresh-desktop", "--resume-desktop", id],
-            vec!["--fresh-desktop", "--handoff"],
-            vec!["--fresh-desktop", "--probe"],
-            vec!["--resume-desktop"],
-            vec!["--resume-desktop", ""],
-            vec!["--resume-desktop", &id[1..]],
-            vec!["--resume-desktop", "0123456789ABCDEF0123456789ABCDEF"],
-            vec!["--resume-desktop", "0123456789abcdef0123456789abcdeg"],
-            vec!["--resume-desktop", "01234567-89ab-cdef-0123-456789abcdef"],
-            vec!["--resume-desktop", id, "--resume-desktop", id],
-            vec!["--handoff", "--handoff"],
-            vec!["--handoff", "--resume-desktop", id],
-            vec!["--resume-desktop", id, "--handoff"],
-            vec!["--resume-desktop", id, "--workspace-smoke"],
-            vec!["--handoff", "--probe"],
-            vec!["--smoke", "--resume-desktop", id],
+            &["--fresh-desktop", "--handoff"][..],
+            &["--fresh-desktop", "--fresh-desktop"],
+            &["--fresh-desktop", "--probe"],
+            &["--handoff", "--probe"],
+            // Nothing is kept after a quit that it could come back to.
+            &["--resume-desktop", id],
         ] {
-            assert!(parse(&args, false).is_err(), "{args:?}");
+            assert!(parse(args, false).is_err(), "{args:?}");
         }
     }
 
@@ -484,7 +427,7 @@ mod tests {
     fn an_explicit_windows_target_is_complete_and_no_options_leave_the_choice_to_startup() {
         assert!(matches!(
             parse(&[], true).unwrap().backend,
-            LocalBackend::Handoff(DesktopHandoff::Open)
+            LocalBackend::Desktop(DesktopService::Open)
         ));
         assert!(parse(&["--wsl-distro", "Test Linux"], true).is_err());
         let args = [
@@ -496,8 +439,8 @@ mod tests {
             "/tmp/preview configuration",
         ];
         assert_eq!(
-            parse(&args, true).unwrap().backend.handoff(),
-            Some(DesktopHandoff::Open)
+            parse(&args, true).unwrap().backend.desktop(),
+            Some(DesktopService::Open)
         );
         assert!(matches!(
             parse(&args, true).unwrap().backend,
@@ -517,7 +460,7 @@ mod tests {
         assert!(parse(&["--help"], true).unwrap().help);
         assert!(matches!(
             parse(&[], false).unwrap().backend,
-            LocalBackend::Handoff(DesktopHandoff::Open)
+            LocalBackend::Desktop(DesktopService::Open)
         ));
         assert!(
             parse(&["--workspace-smoke"], false)

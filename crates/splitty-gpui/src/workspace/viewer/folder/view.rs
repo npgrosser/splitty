@@ -3,6 +3,7 @@
 use super::*;
 use crate::workspace::file_transfer::format_bytes;
 use gpui_kit::base::Selectable as _;
+use splitty_client_core::hub::machine_of;
 
 fn icon(item: &Entry) -> IconName {
     match item.kind {
@@ -354,7 +355,7 @@ impl Workspace {
                         .max_w(chrome_rems(100.))
                         .truncate()
                         .text_color(rgb(colors.accent))
-                        .child(super::super::super::hosts::display(host)),
+                        .child(hosts::display(machine_of(host))),
                 )
             })
             .child(self.path_label(key, folder.directory.clone(), true, cx))

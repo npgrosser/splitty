@@ -20,7 +20,7 @@ use agentctl_protocol::{
     ActivityStatus, Address, AuthorKind, ConversationRole, Entry, Phase, Session, SessionState,
     StateSource, Status,
 };
-pub(super) use chat::backend_name;
+pub(super) use chat::{backend_name, clock};
 use fitting::Fitting;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::ButtonGroup;

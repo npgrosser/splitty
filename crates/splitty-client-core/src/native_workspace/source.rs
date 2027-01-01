@@ -1067,7 +1067,6 @@ impl SourceRuntime {
             | CommandKind::ConfirmHostUpdate { .. }
             | CommandKind::DismissHostUpdate { .. }
             | CommandKind::RefreshBackendVersion
-            | CommandKind::Handoff(_)
             | CommandKind::CancelHost { .. }
             | CommandKind::ReleaseHostBrowse { .. }
             | CommandKind::CloseHost { .. }

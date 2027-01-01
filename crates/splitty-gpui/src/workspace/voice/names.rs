@@ -58,7 +58,9 @@ impl Workspace {
         let Some(model) = &self.model else {
             return Vec::new();
         };
-        let near = model.hosts().map(|host| {
+        let hosts = model.hosts();
+        let near = hosts.filter(|host| !host.action_target().is_desktop());
+        let near = near.map(|host| {
             let target = host.action_target();
             let source = (target.source_id(), host.status());
             (target.target(), Some(source))

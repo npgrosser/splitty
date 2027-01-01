@@ -7,7 +7,7 @@ use crate::workspace::drawer::split_title_icon;
 use splitty_client_core::assistant::{Content, Host, Link, Pane, Scene, Screen};
 use splitty_client_core::settings::SettingsField;
 use splitty_client_core::workspace::{
-    PaneKey, ProgramState, ScreenState, SourceId, SourceStatus, ViewerSource,
+    PaneKey, ProgramState, ScreenState, SourceStatus, ViewerSource,
 };
 
 /// A folder as a shell there takes it, without the name of the user: the home
@@ -57,10 +57,9 @@ impl Workspace {
             let state = source.screen(key.screen_id()).and_then(|s| s.snapshot());
             let visible = shown.as_ref() == Some(key);
             let name = opened.name().filter(|name| !name.is_empty());
-            let is_its = |id: SourceId| id == key.source_id();
-            let host = hosts
-                .iter()
-                .find(|h| h.source.is_some_and(|(id, _)| is_its(id)));
+            // One in an app that is open on a host is on that host.
+            let machine = model.machine(key.source_id());
+            let host = hosts.iter().find(|h| Some(h.target.as_str()) == machine);
             screens.push(Screen {
                 key: key.clone(),
                 name: name.map_or_else(|| format!("Screen {}", index + 1), hosts::display),

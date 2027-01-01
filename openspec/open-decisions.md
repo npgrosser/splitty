@@ -8,6 +8,17 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
+- **[Open Screens on other devices](specs/server-modes/spec.md#requirement-open-desktop-on-other-devices) RDS-9 to RDS-18** (2027-01-01, provisional, tbd). See `reach-desktop-screens/design.md`.
+  - **RDS-9** The setting is called `remote.reachOpenScreens` and is on. Off by default, it would be missed exactly when it is needed. Off stands in a file of its own, `reach-open-screens.off`, which earlier versions leave alone.
+  - **RDS-10** A device is named by its host name, a phone by its model. Alternative: the address alone, which nobody recognizes.
+  - **RDS-11** No new Screen in an open app from afar: New Screen leads to the daemon of that computer, whose Screens outlast the app.
+  - **RDS-12** Each open app is an entry of its own, also where two are open on one computer.
+  - **RDS-13** Nothing is remembered: after a restart of the app on the other device, the Screens are offered and not opened. Remembering them needs a list of its own, since earlier versions refuse the shared one with an unknown target.
+  - **RDS-14** Quitting asks while a device has a terminal open. Closing one of several windows does not, since nothing ends.
+  - **RDS-15** The app offers no new background Screen by itself. Alternative: an entry that starts the daemon and makes one there.
+  - **RDS-16** `splitty attach` has the panes of the daemon and of the open apps in one list.
+  - **RDS-17** A host with a daemon of an earlier version names its open app after that daemon has been updated. Alternative: upload the client's own server to ask, for each such host.
+  - **RDS-18** The voice assistant names and opens the Screens of a host's daemon, not those of an app that is open there.
 - **[Changes since the last commit](changes/show-file-changes/design.md) SFC-1 to SFC-4** (2026-12-31, provisional, tbd)
   - **SFC-1** Compare files and folders with the last commit. The index as base would hide what is staged.
   - **SFC-2** Show a rename as a deleted and a new file. Finding renames needs a comparison of the whole repository for each file.
@@ -29,7 +40,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **SSR-2** Use results available with the recent conversation. A complete log needs more history reads or its own store.
   - **SSR-3** Fold three or more consecutive successes within one minute to save space. Individual failures and interruptions remain visible.
 
-- **[Host updates](specs/remote-screens/spec.md#requirement-host-update) and [local desktop versions](specs/screen-handoff/spec.md#requirement-brokered-access-and-return) SBU-1 and SBU-2** (2026-12-30, provisional, tbd). See `show-backend-updates/design.md`.
+- **[Host updates](specs/remote-screens/spec.md#requirement-host-update) and [local desktop versions](specs/server-modes/spec.md#requirement-older-backend-of-a-desktop) SBU-1 and SBU-2** (2026-12-30, provisional, tbd). See `show-backend-updates/design.md`.
   - **SBU-1** Compare running services with the installed app. Checking a release feed would need network access and would say little about the replacement available to a host.
   - **SBU-2** Offer a fresh desktop alongside an older one. Replacing the private service in place would end its terminals, even on kept Screens.
 

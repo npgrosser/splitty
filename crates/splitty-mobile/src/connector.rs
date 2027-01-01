@@ -142,6 +142,27 @@ impl AppConnector {
     }
 }
 
+/// What the user of a computer sees of this device while it uses the Screens of
+/// an app that is open there.
+fn device_name() -> String {
+    #[cfg(target_os = "android")]
+    if let Some(model) = system_property(c"ro.product.model") {
+        return model;
+    }
+    "Phone".into()
+}
+
+#[cfg(target_os = "android")]
+fn system_property(name: &std::ffi::CStr) -> Option<String> {
+    let mut value = [0; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: the name ends with a zero, and the system writes at most
+    // `PROP_VALUE_MAX` bytes with theirs.
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+    let value = value.get(..usize::try_from(length).ok()?)?;
+    let value = String::from_utf8_lossy(value).trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
 /// Nothing on the device listens for a host.
 fn no_shares<T>(port: u16) -> Result<T, HubError> {
     Err(HubError::LocalShare {
@@ -221,9 +242,16 @@ impl Connector for AppConnector {
         context: &'a queue::Context,
     ) -> BoxFuture<'a, Result<NativeBridge, HubError>> {
         Box::pin(async move {
-            let commands = (self.commands(target, context).await).map_err(HubError::Bridge)?;
+            // An app that is open on a host is reached over the connection of
+            // the host, which the user has logged in to.
+            let host = target.machine();
+            let commands = (self.commands(&host, context).await).map_err(HubError::Bridge)?;
+            let line = match target.desktop() {
+                Some(instance) => bridge::desktop_command_line(server, instance, &device_name()),
+                None => bridge::command_line(server),
+            };
             let streams = (commands.connection)
-                .command(&bridge::command_line(server))
+                .command(&line)
                 .await
                 .map_err(|error| HubError::NativeBridge(aborted(error)))?;
             let expected = negotiation::Expected {

@@ -24,6 +24,8 @@ pub const MAX_SESSION_FRAME: usize = 16 * 1024 * 1024;
 pub enum Role {
     Main,
     Remote,
+    /// A client on another device that uses the Screens of an open desktop app.
+    Device,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -236,8 +238,6 @@ operations! {
     JobInput, "job.input", "POST", "/api/jobs/{id}/input", Backend, ["id", "body"], MAX_JOB_BODY, Mutation, Ordinary, Job;
     JobStop, "job.stop", "POST", "/api/jobs/{id}/stop", Backend, ["id"], MAX_JOB_BODY, Mutation, Ordinary, Job;
     JobForget, "job.forget", "POST", "/api/jobs/{id}/forget", Backend, ["id"], MAX_JOB_BODY, Mutation, Ordinary, Job;
-    DesktopHandoffGet, "desktopHandoff.get", "GET", "/api/desktop/handoff", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
-    DesktopHandoffUpdate, "desktopHandoff.update", "PUT", "/api/desktop/handoff", LocalHub, ["body"], MAX_API_BODY, Mutation, Ordinary, Plain;
     AssistantSkillsGet, "assistantSkills.get", "GET", "/api/assistant/skills", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
     AssistantSkillsUpdate, "assistantSkills.update", "PUT", "/api/assistant/skills", LocalHub, ["body"], MAX_API_BODY, Mutation, Ordinary, Plain;
     HostDirectory, "remote.directory.get", "GET", "/api/remote/directory", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
@@ -294,7 +294,15 @@ pub enum Rejection {
 impl Request {
     pub fn validate(&self, role: Role) -> Result<(), Rejection> {
         let description = self.operation.description();
-        if role == Role::Remote && description.scope == Scope::LocalHub {
+        let is_forbidden = match role {
+            Role::Main => false,
+            Role::Remote => description.scope == Scope::LocalHub,
+            // The settings are those of whoever sits at the computer.
+            Role::Device => {
+                description.scope == Scope::LocalHub || self.operation == Operation::HomeUpdate
+            }
+        };
+        if is_forbidden {
             return Err(Rejection::Forbidden);
         }
         // Typed internal callers pass through the same size check as decoded

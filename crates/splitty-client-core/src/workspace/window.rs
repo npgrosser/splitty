@@ -1,12 +1,13 @@
 //! The window owns source membership, global selection and aggregate admission.
 //! Source collections retain their canonical Screens; there is no window mux tree.
 use super::*;
-use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
+use splitty_remote::ssh::{desktop_of, machine_of, SshTarget, OWN_MACHINE};
 use splitty_transport::{
     budget::{Budget, ConnectionBudget},
     wire::Purpose,
 };
 
+mod devices;
 mod diagnostic;
 mod host;
 mod host_update;
@@ -103,6 +104,8 @@ pub struct WindowWorkspace {
     backend_version: Option<Arc<splitty_transport::budget::Charged<String>>>,
     backend_version_failed: bool,
     service_silent: bool,
+    /// Who uses the Screens of this app from elsewhere.
+    devices: Arc<devices::Devices>,
     /// Why the service of this computer has ended, once it has.
     service_end: Option<Arc<str>>,
     /// The hosts that are for the next application to open then.
@@ -125,6 +128,7 @@ impl WindowWorkspace {
             backend_version: None,
             backend_version_failed: false,
             service_silent: false,
+            devices: Arc::default(),
             service_end: None,
             hosts_left: None,
             windows: views::Windows::default(),
@@ -216,6 +220,7 @@ impl WindowWorkspace {
         self.hosts_left = Some(lost.into());
         self.service_end = Some(reason.into());
         self.service_silent = false;
+        self.devices = Arc::default();
         for source in &mut self.remotes {
             source.opening = false;
             source.presentation.status = SourceStatus::Offline;
@@ -255,6 +260,11 @@ impl WindowWorkspace {
         target: &HostActionTarget,
         source: SourceToken,
     ) -> io::Result<()> {
+        // What is begun from afar belongs to the daemon there, which outlasts
+        // the app that is open beside it.
+        if target.is_desktop() {
+            return Err(invalid("A new Screen belongs to the host itself"));
+        }
         self.validate_remote_creation_owner(target, source)?;
         if self
             .host(target.source_id())
@@ -363,10 +373,14 @@ impl WindowWorkspace {
     pub fn is_on_this_computer(&self, id: SourceId) -> bool {
         id == self.local.source_id() || self.source_target(id) == Some(OWN_MACHINE)
     }
+    /// The machine of a Screen, for which its forwards are kept. None for the
+    /// Screens of this app.
+    pub fn machine(&self, id: SourceId) -> Option<&str> {
+        self.source_target(id).map(machine_of)
+    }
     /// How SSH reaches the machine of a Screen, if it is another one.
     pub fn ssh_target(&self, id: SourceId) -> Option<&str> {
-        self.source_target(id)
-            .filter(|target| *target != OWN_MACHINE)
+        self.machine(id).filter(|machine| *machine != OWN_MACHINE)
     }
     pub fn hosts(&self) -> impl Iterator<Item = &HostPresentation> {
         self.remotes.iter().map(|source| &source.presentation)
@@ -376,7 +390,8 @@ impl WindowWorkspace {
     pub fn hosts_left(&self) -> Option<&[String]> {
         self.hosts_left.as_deref()
     }
-    /// The hosts that have Screens in a window.
+    /// The hosts that have Screens in a window. A desktop app that is open on a
+    /// host is none: another start of this app does not come back to it.
     pub(crate) fn open_hosts(&self) -> impl Iterator<Item = &str> {
         let is_open = |id| {
             self.source(id)
@@ -384,7 +399,7 @@ impl WindowWorkspace {
         };
         let actions = self.hosts().map(HostPresentation::action_target);
         actions
-            .filter(move |action| is_open(action.source_id()))
+            .filter(move |action| !action.is_desktop() && is_open(action.source_id()))
             .map(HostActionTarget::target)
     }
     pub fn host(&self, id: SourceId) -> Option<&HostPresentation> {
@@ -434,12 +449,21 @@ impl WindowWorkspace {
     pub fn all_opened(&self) -> Vec<OpenedScreen<'_>> {
         let mut sources = vec![&self.local];
         let mut remote: Vec<_> = self.remotes.iter().enumerate().collect();
+        // A desktop app that is open on a host comes right after that host,
+        // and the one of them that was opened first has the place for both.
         remote.sort_by_key(|(position, entry)| {
+            let machine = entry.presentation.action.machine();
+            let here = self.remotes.iter();
+            let here = here.filter(|other| other.presentation.action.machine() == machine);
             (
                 self.host_order
                     .iter()
-                    .position(|target| target == &entry.presentation.action.target)
+                    .position(|target| target == machine)
                     .unwrap_or(usize::MAX),
+                here.filter_map(|other| other.open_order)
+                    .min()
+                    .unwrap_or(u64::MAX),
+                entry.presentation.action.is_desktop(),
                 entry.open_order.unwrap_or(u64::MAX),
                 *position,
             )
@@ -649,7 +673,7 @@ impl WindowWorkspace {
     /// known-directory membership and owns the attempt's cancellation context.
     pub fn admit_remote(&mut self, owner: SourceToken, target: &str) -> io::Result<SourceId> {
         self.check_owner(owner)?;
-        validate_target(target)?;
+        validate_address(target)?;
         if let Some(source) = self
             .remotes
             .iter()
@@ -688,6 +712,7 @@ impl WindowWorkspace {
                 update_state: HostUpdateState::Idle,
                 daemon_version: None,
                 silent: false,
+                desktops: None,
             },
             workspace: None,
             last: None,
@@ -785,6 +810,7 @@ impl WindowWorkspace {
         }
         workspace.ready = true;
         source.presentation.silent = false;
+        source.presentation.desktops = None;
         source.presentation.status = SourceStatus::Ready;
         source.presentation.progress = None;
         source.presentation.diagnostic = None;
@@ -1283,8 +1309,17 @@ impl Drop for SourceEdit<'_> {
     }
 }
 fn validate_target(target: &str) -> io::Result<()> {
-    let parsed = SshTarget::parse(target).map_err(io::Error::other)?;
-    if parsed.as_str() != target {
+    exact(SshTarget::parse(target), target)
+}
+/// That of a host, or of a desktop app that is open on one.
+fn validate_address(target: &str) -> io::Result<()> {
+    exact(SshTarget::address(target), target)
+}
+fn exact(
+    parsed: Result<SshTarget, splitty_remote::ssh::TargetError>,
+    target: &str,
+) -> io::Result<()> {
+    if parsed.map_err(io::Error::other)?.as_str() != target {
         return Err(invalid("host target must retain its exact server identity"));
     }
     Ok(())

@@ -4,7 +4,7 @@ use splitty_transport::{admission, negotiation, queue};
 use std::{io, sync::Arc};
 
 #[cfg(unix)]
-pub mod handoff;
+pub mod desktop;
 pub mod owner;
 
 /// A standalone helper must let cancelled setup/bridge reapers observe exit

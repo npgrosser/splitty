@@ -391,6 +391,26 @@ fn response_decoding_bounds_malformed_input_and_projects_without_directory_membe
     assert_eq!(budget.used(), 0);
 }
 
+/// remote-screens, Screens Of An Open Desktop (Link to a development server).
+#[test]
+fn a_host_and_the_desktop_that_is_open_there_have_one_list_of_ports() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let desktop = format!("vm1/{}", "a".repeat(32));
+    for (target, ports) in [
+        ("vm1", &[(5173, "node"), (8080, "java")][..]),
+        (&desktop, &[(5173, "node"), (3000, "ruby")]),
+    ] {
+        let screen = window.ui_test_remote_terminal_fixture(target).unwrap().0;
+        let id = screen.source_id();
+        window.ui_test_port_observation(id, ports).unwrap();
+    }
+    let rows = ForwardSnapshot::new(window.lifecycle_token(), true).rows(&window);
+    let rows: Vec<_> = rows.iter().map(ForwardRow::key).collect();
+    assert!(rows.iter().all(|key| key.target() == "vm1"));
+    let ports: Vec<_> = rows.iter().map(|key| key.remote()).collect();
+    assert_eq!(ports, [3000, 5173, 8080]);
+}
+
 #[test]
 fn a_way_lasts_until_the_service_tells_of_its_end_or_ends_itself() {
     use splitty_transport::{budget::ConnectionBudget, wire};

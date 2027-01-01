@@ -50,6 +50,7 @@ pub use splitty_core::mux::{
     Axis, Direction, FloatBounds, FloatingEntry, LayoutNode, ScreenInfo, ScreenState,
 };
 use splitty_core::protocol::message_type::MessageType;
+pub use splitty_core::protocol::session::DepartedDevice;
 use splitty_core::{
     ids::{NodeId, PaneId, SessionId},
     mux::{self, ScreenOp},

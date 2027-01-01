@@ -10,6 +10,7 @@ mod chrome;
 mod command_tests;
 mod commands;
 mod compact;
+mod devices;
 mod drawer;
 mod drawer_ports;
 mod empty_page;
@@ -27,6 +28,7 @@ mod keyboard;
 mod maximize;
 mod menu_style;
 mod minimize;
+mod open_desktops;
 mod own_daemon;
 mod palette;
 mod pane_command;
@@ -80,8 +82,8 @@ use splitty_client_core::appearance::{
 };
 use splitty_client_core::keymap::{self, Command as KeyCommand, Direction};
 use splitty_client_core::native_workspace::{
-    Command as WorkerCommand, CommandKind as Command, HandoffAction, HandoffState, PtySize,
-    SnapshotPart, Update, WindowPresenceCell, Worker,
+    Command as WorkerCommand, CommandKind as Command, PtySize, SnapshotPart, Update,
+    WindowPresenceCell, Worker,
 };
 use splitty_client_core::notifications::NotificationCenter;
 use splitty_client_core::shell_profiles::ShellProfilesSnapshot;
@@ -427,13 +429,14 @@ impl TabPrefs {
 struct FocusVisible(bool);
 impl Global for FocusVisible {}
 
-/// All windows belong to the same helper and share its shutdown policy.
+/// Which program the private service of the app is. All windows share it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HandoffDesktop {
+pub(crate) enum OwnService {
     Bundled,
+    /// The one that the WSL options of the launch name.
     ExplicitWsl,
 }
-impl Global for HandoffDesktop {}
+impl Global for OwnService {}
 
 fn focus_visible(cx: &App) -> bool {
     cx.try_global::<FocusVisible>()
@@ -1584,8 +1587,7 @@ pub struct Workspace {
     /// The host group whose caption the pointer is over.
     drawer_host_hovered: Option<SourceId>,
     drawer_screen_menu: Option<ScreenKey>,
-    handoff: Option<HandoffState>,
-    handoff_notice: Option<(String, Instant)>,
+    notice: Option<(String, Instant)>,
     drawer_pane_hovered: Option<(ScreenKey, String)>,
     /// The Drawer Screen drag in progress or its held drop.
     drawer_drag: Option<ScreenDragSession>,
@@ -2229,8 +2231,7 @@ impl Workspace {
             drawer_hovered: None,
             drawer_host_hovered: None,
             drawer_screen_menu: None,
-            handoff: None,
-            handoff_notice: None,
+            notice: None,
             drawer_pane_hovered: None,
             drawer_drag: None,
             drawer_host_drag: None,
@@ -2951,6 +2952,16 @@ impl Workspace {
         let Some((group, target, source)) = capture else {
             return false;
         };
+        if target.is_desktop() {
+            // What is begun from afar belongs to the daemon there, which
+            // outlasts the app. Its host may have to be connected for it.
+            self.show_its_host(target.target(), window, cx);
+            if let Some((host, source)) = self.popover_create_target(target.machine()) {
+                self.create_remote_screen(None, &host, source, window, cx);
+                self.close_drawer_popover(window, cx);
+            }
+            return true;
+        }
         self.create_remote_screen(Some(&group), &target, source, window, cx);
         true
     }
@@ -3568,7 +3579,9 @@ impl Workspace {
     ) {
         let unsaved = self.unsaved_with([&plan], cx);
         let is_agreed = self.has_agreed_to(&plan);
-        if is_agreed || !plan.needs_confirmation() {
+        let ends_app = plan.target == CloseTarget::Window;
+        let devices = self.devices_lose().filter(|_| ends_app);
+        if is_agreed || !plan.needs_confirmation() && devices.is_none() {
             let Some(unsaved) = unsaved else {
                 self.submit_close(plan, is_agreed, cx);
                 return;
@@ -3587,7 +3600,7 @@ impl Workspace {
         let assessment = plan.impact.assessment();
         // Annotations end with their viewer pane: that is asked with its own words.
         if let Some(notes) = assessment
-            .filter(|_| plan.unresolved_count == 0)
+            .filter(|_| plan.unresolved_count == 0 && devices.is_none())
             .filter(|a| a.running == 0 && a.starting == 0 && a.scratchpads == 0)
             .map(|a| a.annotations as usize)
             .filter(|notes| *notes != 0)
@@ -3639,56 +3652,54 @@ impl Workspace {
             CloseTarget::Window => "End this local workspace?".to_owned(),
         };
         let lost = assessment.map(impact_detail).unwrap_or_default();
-        let detail =
-            if remote_terminate {
-                let host = source
-                    .and_then(|source| self.model.as_ref()?.source_target(source))
-                    .unwrap_or("host");
-                let sessions = plan
-                    .affected
-                    .iter()
-                    .filter_map(|affected| match &affected.identity {
-                        CloseIdentity::Session { session, .. } => Some(session.as_str()),
-                        CloseIdentity::Pane {
-                            session: Some(session),
-                            ..
-                        } => Some(session.as_str()),
-                        _ => None,
-                    })
-                    .collect::<BTreeSet<_>>();
-                let ends = match sessions.len() {
-                    0 => "Ends the Screen".to_owned(),
-                    1 => "Ends 1 terminal".to_owned(),
-                    count => format!("Ends {count} terminals"),
-                };
-                let busy = match plan.running_count() {
-                    0 => String::new(),
-                    1 => " 1 is still running a command.".to_owned(),
-                    count => format!(" {count} are still running a command."),
-                };
-                let extra = assessment
-                    .map(|a| impact_extras(a, false))
-                    .unwrap_or_default();
-                format!("{ends} on {}.{busy}{extra}", hosts::display(host))
-            } else if target == CloseTarget::Window && cx.try_global::<HandoffDesktop>().is_some() {
-                format!(
-                "Screens marked Kept will stay running. All other local terminals will close.{}",
-                assessment.map(|a| impact_extras(a, false)).unwrap_or_default()
-            )
-            } else if target == CloseTarget::Window {
-                format!(
-                    "Ends all local terminal sessions.{}",
-                    assessment
-                        .map(|a| impact_extras(a, false))
-                        .unwrap_or_default()
-                )
-            } else if plan.unresolved_count != 0 {
-                "Session state is still loading.".to_owned()
-            } else if assessment.is_none() {
-                UNKNOWN_CLOSE_IMPACT.to_owned()
-            } else {
-                lost
+        let detail = if remote_terminate {
+            let host = source
+                .and_then(|source| self.model.as_ref()?.machine(source))
+                .unwrap_or("host");
+            let sessions = plan
+                .affected
+                .iter()
+                .filter_map(|affected| match &affected.identity {
+                    CloseIdentity::Session { session, .. } => Some(session.as_str()),
+                    CloseIdentity::Pane {
+                        session: Some(session),
+                        ..
+                    } => Some(session.as_str()),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            let ends = match sessions.len() {
+                0 => "Ends the Screen".to_owned(),
+                1 => "Ends 1 terminal".to_owned(),
+                count => format!("Ends {count} terminals"),
             };
+            let busy = match plan.running_count() {
+                0 => String::new(),
+                1 => " 1 is still running a command.".to_owned(),
+                count => format!(" {count} are still running a command."),
+            };
+            let extra = assessment
+                .map(|a| impact_extras(a, false))
+                .unwrap_or_default();
+            format!("{ends} on {}.{busy}{extra}", hosts::display(host))
+        } else if target == CloseTarget::Window {
+            let ends = format!(
+                "Ends all local terminal sessions.{}",
+                assessment
+                    .map(|a| impact_extras(a, false))
+                    .unwrap_or_default()
+            );
+            match &devices {
+                Some(devices) => format!("{devices} {ends}"),
+                None => ends,
+            }
+        } else if plan.unresolved_count != 0 {
+            "Session state is still loading.".to_owned()
+        } else if assessment.is_none() {
+            UNKNOWN_CLOSE_IMPACT.to_owned()
+        } else {
+            lost
+        };
         let detail = with_unsaved(unsaved.as_ref(), detail);
         let saves = unsaved.map(|unsaved| unsaved.saves).unwrap_or_default();
         self.prompt_close(
@@ -5625,22 +5636,6 @@ impl Workspace {
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
                 Update::ViewerReview(update) => self.viewer_reviewed(update, window, cx),
                 Update::Editor(update) => self.editor_update(update, cx),
-                Update::Handoff(state) => {
-                    if cx.try_global::<HandoffDesktop>().is_some()
-                        && self
-                            .lifecycle_token()
-                            .is_none_or(|owner| owner == state.owner())
-                    {
-                        // Never change a menu's action under the pointer when
-                        // the CLI or another window changes the retained list.
-                        if self.drawer_popover_is("handoff-screen") {
-                            self.close_drawer_popover(window, cx);
-                        }
-                        self.handoff = Some(state);
-                        cx.notify();
-                    }
-                }
-                Update::HandoffNotice(message) => self.show_handoff_notice(message, cx),
                 Update::Shares(list) => {
                     self.shares = Some(list);
                     cx.notify();
@@ -5971,7 +5966,7 @@ impl Workspace {
         if self.smoke {
             self.smoke_tick(window, cx);
         }
-        for feedback in [&mut self.zoom_feedback, &mut self.handoff_notice] {
+        for feedback in [&mut self.zoom_feedback, &mut self.notice] {
             if feedback
                 .as_ref()
                 .is_some_and(|(_, until)| Instant::now() >= *until)
@@ -8210,7 +8205,7 @@ impl Render for Workspace {
         if let Some((message, _)) = &self.zoom_feedback {
             messages.push(message.clone());
         }
-        if let Some((message, _)) = &self.handoff_notice {
+        if let Some((message, _)) = &self.notice {
             messages.push(message.clone());
         }
         if let Some(error) = &self.appearance_error {

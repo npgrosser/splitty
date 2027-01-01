@@ -57,6 +57,12 @@ saved default updates when every open window agrees, or when changed in
 Settings. Starting the app a second time is something else: that is a
 second, independent application with screens of its own.
 
+## From another device
+
+Leave the app open, and every Splitty that connects to this computer over SSH
+also offers the screens that are open in it. See [Your open Screens on another
+device](open-screens.md).
+
 ## Voice
 
 **Alt+Shift+S** (macOS: **⇧⌘S**) writes down what you say, in chats, text
@@ -129,15 +135,17 @@ More in [Files and editors](files-and-editors.md) and
 
 | Connection | Transport | Session lifetime |
 |---|---|---|
-| Desktop, local terminals | Private desktop helper, in WSL on Windows | Only kept Screens survive quit |
+| Desktop, local terminals | Private desktop helper, in WSL on Windows | End when the app quits |
+| The same on [another device](open-screens.md) | SSH data channel to that helper's private socket | The same: as long as the app is open |
 | Explicit local daemon | Private Unix socket | Independent of the app |
 | SSH host | SSH data channel to the host's private socket | Survive disconnects and app exit |
 
 - The server holds the layout and the terminals, so several windows can show
   the same screens and stay in sync.
-- The desktop app starts or resumes its private backend. [Kept Screens](desktop-handoff.md)
-  keep their terminals and backend across app updates. A separately started daemon runs independently, and the app offers
-  its screens. On an SSH host,
+- The desktop app starts a private backend of its own, whose screens end when it
+  quits. While it is open, [other devices reach them](open-screens.md) over SSH.
+  A separately started daemon runs independently, and the app offers its
+  screens. On an SSH host,
   Splitty runs as a daemon and keeps each session in a small keeper process,
   so sessions survive disconnects and daemon restarts or updates.
 - For remote screens, the local server is a hub: it installs and starts

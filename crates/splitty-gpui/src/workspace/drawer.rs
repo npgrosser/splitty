@@ -258,10 +258,7 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-test-support"))]
 mod view_tests {
-    use super::{
-        Command, Destination, DropTarget, HandoffDesktop, HandoffState, ScreenKey, WorkerCommand,
-        Workspace,
-    };
+    use super::{Command, Destination, DropTarget, Workspace};
     use gpui_kit::{
         point, px, size, AppContext, Entity, Focusable, Modifiers, MouseButton, MouseDownEvent,
         MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
@@ -1262,105 +1259,6 @@ mod view_tests {
                 [slots[2], slots[0], slots[1]],
                 "an unanswered drop returns to the model's order",
             );
-        });
-    }
-
-    #[test]
-    fn handoff_menu_requires_local_confirmed_state_and_rechecks_after_prompt() {
-        with_view(|window, view| {
-            let mut model = WindowWorkspace::new(Uuid::new_v4());
-            let key = model
-                .ui_test_local_screens_fixture(&["work"])
-                .unwrap()
-                .remove(0);
-            let remote = model
-                .ui_test_screen_order_fixture(&[("work", "remote")], Some("example.test"))
-                .unwrap()
-                .remove(0);
-            let owner = model.lifecycle_token();
-            model.select(owner, &key).unwrap();
-            let (commands, mut receiver) = mpsc::channel(16);
-            window.update(|window, cx| {
-                view.update(cx, |workspace, _| {
-                    workspace.commands = commands.into();
-                    workspace.model = Some(model);
-                    workspace.destination = Destination::Screens;
-                });
-                window.draw(cx).clear(cx);
-            });
-            let open = |window: &mut VisualTestContext, key: &ScreenKey| {
-                let selector: &'static str =
-                    Box::leak(format!("drawer-select-{key}").into_boxed_str());
-                redraw(window);
-                let bounds = window.debug_bounds(selector).unwrap();
-                mouse_click(window, bounds.center(), MouseButton::Right, 1);
-                redraw(window);
-            };
-            let click = |window: &mut VisualTestContext, selector: &'static str| {
-                let bounds = window.debug_bounds(selector).expect(selector);
-                mouse_click(window, bounds.center(), MouseButton::Left, 1);
-                window.run_until_parked();
-            };
-            open(window, &key);
-            assert!(window.debug_bounds("popover-handoff-unavailable").is_none());
-            assert!(window.debug_bounds("popover-handoff-keep").is_none());
-            window.simulate_keystrokes("escape");
-            window.update(|_, cx| cx.set_global(HandoffDesktop::Bundled));
-            open(window, &key);
-            assert!(window.debug_bounds("popover-handoff-unavailable").is_some());
-            assert!(window.debug_bounds("popover-handoff-keep").is_none());
-            window.simulate_keystrokes("escape");
-            let set = |window: &mut VisualTestContext, screens| {
-                window.update(|_, cx| {
-                    view.update(cx, |workspace, cx| {
-                        workspace.handoff = Some(HandoffState::ui_test(owner, screens));
-                        cx.notify();
-                    })
-                });
-            };
-            set(window, Some(vec![]));
-            open(window, &remote);
-            assert!(window.debug_bounds("popover-handoff-keep").is_none());
-            window.simulate_keystrokes("escape");
-            open(window, &key);
-            click(window, "popover-handoff-keep");
-            let next_action = |receiver: &mut mpsc::Receiver<WorkerCommand>| {
-                std::iter::from_fn(|| receiver.try_recv().ok()).find_map(|command| {
-                    match command.kind() {
-                        Command::Handoff(action) => Some(action.clone()),
-                        _ => None,
-                    }
-                })
-            };
-            let keep = next_action(&mut receiver).unwrap();
-            assert!(keep.keep());
-            assert_eq!(keep.screen(), &key);
-            let badge: &'static str =
-                Box::leak(format!("drawer-state-{key}-Kept").into_boxed_str());
-            assert!(window.debug_bounds(badge).is_none());
-            set(window, Some(vec!["work".into()]));
-            open(window, &key);
-            assert!(window.debug_bounds(badge).is_some());
-            click(window, "popover-handoff-copy-id");
-            window.update(|_, cx| {
-                assert_eq!(
-                    cx.read_from_clipboard().unwrap().text(),
-                    Some("a".repeat(32))
-                );
-            });
-            open(window, &key);
-            click(window, "popover-handoff-take");
-            assert!(window.pending_prompt().is_some());
-            set(window, None);
-            window.simulate_prompt_answer("End on Quit");
-            window.run_until_parked();
-            assert!(next_action(&mut receiver).is_none());
-            set(window, Some(vec!["work".into()]));
-            open(window, &key);
-            click(window, "popover-handoff-take");
-            window.simulate_prompt_answer("End on Quit");
-            window.run_until_parked();
-            assert!(!next_action(&mut receiver).unwrap().keep());
         });
     }
 
@@ -2665,102 +2563,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn show_handoff_notice(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
         // Unlike the connection status, a result should survive incoming
         // Screen snapshots while a command is producing output.
-        self.handoff_notice = Some((message, Instant::now() + Duration::from_secs(8)));
+        self.notice = Some((message, Instant::now() + Duration::from_secs(8)));
         cx.notify();
-    }
-
-    fn held_desktop_id(&self, key: &ScreenKey) -> Option<&str> {
-        let state = self.handoff.as_ref()?;
-        let model = self.model.as_ref()?;
-        if state.owner() != model.lifecycle_token()
-            || model.holder(key) != Some(model.window())
-            || state.pending() == Some(key)
-            || state.kept(key) != Some(true)
-        {
-            return None;
-        }
-        state.desktop_id()
-    }
-
-    fn handoff_menu_entry(&self, model: &WindowWorkspace, key: &ScreenKey) -> MenuEntry {
-        let Some(action) = self
-            .handoff
-            .as_ref()
-            .and_then(|state| state.action(model, key))
-        else {
-            let detail = match &self.handoff {
-                None => "Waiting for the local helper",
-                Some(state) if state.pending().is_some() => "A Screen handoff is pending",
-                Some(state) if state.desktop_id().is_none() => {
-                    "Cannot read helper status. Retrying…"
-                }
-                Some(_) => "Requires a local Screen with a terminal",
-            };
-            return MenuEntry::new("handoff-unavailable", "Handoff unavailable", |_, _, _| {})
-                .detail(detail)
-                .enabled(false);
-        };
-        if action.keep() {
-            MenuEntry::new(
-                "handoff-keep",
-                "Keep Running After Quit",
-                move |this, _, cx| this.submit_handoff(action.clone(), cx),
-            )
-            .detail("Reopen Splitty to return to these live terminals")
-        } else {
-            MenuEntry::new("handoff-take", "End on Quit…", move |this, window, cx| {
-                this.confirm_handoff_take(action.clone(), window, cx)
-            })
-            .detail("End its terminals when Splitty quits")
-        }
-    }
-
-    fn confirm_handoff_take(
-        &mut self,
-        action: HandoffAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        prompt::set_theme(&self.appearance, cx);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Stop keeping this Screen after quit?",
-            Some("Its terminals stay open now and will end when you quit Splitty."),
-            &["Cancel", "End on Quit"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let confirmed = answer.await.ok() == Some(1);
-            let _ = this.update_in(cx, |this, window, cx| {
-                if confirmed {
-                    this.submit_handoff(action, cx);
-                }
-                this.focus_current(window, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn submit_handoff(&mut self, action: HandoffAction, cx: &mut Context<Self>) {
-        let current = self
-            .handoff
-            .as_ref()
-            .zip(self.model.as_ref())
-            .filter(|_| self.pending_close.is_none() && cx.try_global::<HandoffDesktop>().is_some())
-            .filter(|(state, model)| {
-                state.action(model, action.screen()).as_ref() == Some(&action)
-            });
-        if let Some((state, _)) = current {
-            self.send_captured(state.owner(), Command::Handoff(action), cx);
-        } else {
-            self.show_handoff_notice(
-                "Screen or handoff state changed. Reopen its menu.".into(),
-                cx,
-            );
-        }
     }
 
     /// A Screen's commands, the same from its row and its More button.
@@ -2826,22 +2633,8 @@ impl Workspace {
                 ));
             }
         }
-        if !remote && cx.try_global::<HandoffDesktop>().is_some() {
-            entries.push(self.handoff_menu_entry(model, key).separated());
-            if let Some(id) = self.held_desktop_id(key).map(str::to_owned) {
-                let screen = key.clone();
-                entries.push(MenuEntry::new(
-                    "handoff-copy-id",
-                    "Copy Desktop ID",
-                    move |this, _, cx| {
-                        if this.held_desktop_id(&screen) == Some(id.as_str()) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
-                            this.show_handoff_notice("Desktop ID copied.".into(), cx);
-                        }
-                    },
-                ));
-            }
-        }
+        let host = model.host(key.source_id());
+        let leaves = host.map(|host| self.what_detaching_leaves(host.action_target().target()));
         let screen = key.clone();
         let close = MenuEntry::new(
             "close",
@@ -2853,10 +2646,9 @@ impl Workspace {
             move |this, window, cx| this.request_close_screen(screen.clone(), window, cx),
         )
         .separated();
-        entries.push(if remote {
-            close.detail("Keeps running on the host")
-        } else {
-            close
+        entries.push(match leaves.filter(|_| remote) {
+            Some(leaves) => close.detail(leaves),
+            None => close,
         });
         if remote {
             let ready = model.opened().iter().any(|entry| {
@@ -2875,7 +2667,12 @@ impl Workspace {
                         }
                     },
                 )
-                .detail("Ends its terminals on the host")
+                .detail(
+                    match host.is_some_and(|host| host.action_target().is_desktop()) {
+                        true => "Closes it in the app that is open there",
+                        false => "Ends its terminals on the host",
+                    },
+                )
                 .danger()
                 .enabled(token.is_some()),
             );
@@ -2905,13 +2702,6 @@ impl Workspace {
             window,
             cx,
         );
-        if cx.try_global::<HandoffDesktop>().is_some()
-            && self
-                .lifecycle_token()
-                .is_some_and(|owner| owner.source_id() == key.source_id())
-        {
-            self.tag_drawer_popover("handoff-screen");
-        }
     }
 
     fn can_place_screen(
@@ -3213,6 +3003,9 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .overflow_hidden();
+            // A host, and then the apps that are open on it.
+            let mut parts = Vec::new();
+            let mut first = local;
             let mut remote_groups = div()
                 .id("drawer-remote-groups")
                 .relative()
@@ -3226,19 +3019,17 @@ impl Workspace {
                     .source(key.source_id())
                     .map(SourceWorkspace::source_token);
                 if group != Some(key.source_id()) {
-                    if let Some(previous) = group {
-                        let block = self.render_drawer_group(
-                            previous,
-                            group_header,
-                            group_rows,
-                            window,
-                            cx,
-                        );
-                        if previous == local {
+                    parts.push((group_header, group_rows));
+                    let machine = window_model.machine(key.source_id());
+                    if window_model.machine(first) != machine {
+                        let parts = std::mem::take(&mut parts);
+                        let block = self.render_drawer_group(first, parts, window, cx);
+                        if first == local {
                             list = list.child(block);
                         } else {
                             remote_groups = remote_groups.child(block);
                         }
+                        first = key.source_id();
                     }
                     group = Some(key.source_id());
                     let source = key.source_id();
@@ -3253,21 +3044,14 @@ impl Workspace {
                     if remote {
                         let title = window_model
                             .source_target(key.source_id())
-                            .map(|target| {
-                                owner
-                                    .and_then(|owner| self.hosts.accepted_alias(owner, target))
-                                    .unwrap_or_else(|| match target.rsplit_once('@') {
-                                        Some((user, host)) if !user.is_empty() => host,
-                                        _ => target,
-                                    })
-                            })
-                            .map(super::hosts::display)
-                            .unwrap_or_else(|| "Host".into());
+                            .map_or_else(|| "Host".into(), |target| self.host_title(target));
                         if let Some(group) =
                             super::hosts::HostGroupTarget::capture(window_model, key.source_id())
                         {
-                            let counts =
-                                port_counts.get(group.target()).copied().unwrap_or_default();
+                            let counts = port_counts
+                                .get(group.machine())
+                                .copied()
+                                .unwrap_or_default();
                             group_header =
                                 self.render_drawer_host(group, title, counts, window, cx);
                         }
@@ -3347,19 +3131,7 @@ impl Workspace {
                 });
                 let unread_summary = self.screen_unread_summary(&key);
                 let state = match entry.state() {
-                    splitty_client_core::workspace::OpenedScreenState::Ready => self
-                        .handoff
-                        .as_ref()
-                        .filter(|status| {
-                            !remote && status.owner() == window_model.lifecycle_token()
-                        })
-                        .and_then(|status| {
-                            if status.pending() == Some(&key) {
-                                Some("Updating…")
-                            } else {
-                                (status.kept(&key) == Some(true)).then_some("Kept")
-                            }
-                        }),
+                    splitty_client_core::workspace::OpenedScreenState::Ready => None,
                     splitty_client_core::workspace::OpenedScreenState::Loading => Some("Loading"),
                     splitty_client_core::workspace::OpenedScreenState::Missing => Some("Missing"),
                     // The caption of its host says so for all of its Screens.
@@ -3399,6 +3171,7 @@ impl Workspace {
                 };
                 let is_folded = self.drawer_collapsed.contains(&key);
                 let mark = self.render_assistant_row(&Target::Screen(key.clone()), is_folded, cx);
+                let devices = self.render_device_mark(&key, card_muted);
                 let mut row = div()
                     .id(SharedString::from(format!("drawer-screen-{key}")))
                     .children(mark)
@@ -3636,7 +3409,12 @@ impl Workspace {
                                     }
                                 });
                             });
-                    row = row.child(div().flex_1().min_w_0().child(select_button));
+                    // The names of devices give way before that of the Screen.
+                    let name = div().min_w_0().child(select_button);
+                    row = row.child(match devices {
+                        Some(_) => name.flex_auto(),
+                        None => name.flex_1(),
+                    });
                 }
                 // Rows in sight say themselves what is unread. One dot on the
                 // Screen stands for them while they are folded away.
@@ -3678,16 +3456,10 @@ impl Workspace {
                             .text_size(chrome_rems(NOTE_TEXT))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(card_muted)
-                            .when(state == "Kept", |badge| {
-                                badge
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(Icon::new(IconName::Pin).size(chrome_rems(12.)))
-                            })
                             .child(state),
                     );
                 }
+                row = row.children(devices);
                 if actions_visible && can_collapse {
                     let collapsed = self.drawer_collapsed.contains(&key);
                     let collapse_key = key.clone();
@@ -4352,7 +4124,13 @@ impl Workspace {
                 }
             }
             if let Some(source) = group {
-                let block = self.render_drawer_group(source, group_header, group_rows, window, cx);
+                parts.push((group_header, group_rows));
+                let source = if window_model.machine(source).is_some() {
+                    first
+                } else {
+                    source
+                };
+                let block = self.render_drawer_group(source, parts, window, cx);
                 if source == local {
                     list = list.child(block);
                 } else {

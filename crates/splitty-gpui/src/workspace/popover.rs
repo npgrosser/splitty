@@ -9,8 +9,7 @@ use super::ports::OpenOrigin;
 use super::*;
 use gpui_kit::base::DeferredPopover;
 use splitty_client_core::external_links::WebUrl;
-use splitty_client_core::hub::HostManagementRequest;
-use splitty_client_core::hub::OWN_MACHINE;
+use splitty_client_core::hub::{desktop_of, machine_of, HostManagementRequest, OWN_MACHINE};
 use splitty_client_core::ports::{ForwardRequest, ForwardState, MappingKey};
 use splitty_client_core::workspace::HostActionTarget;
 
@@ -57,6 +56,8 @@ pub(super) struct MenuEntry {
     enabled: bool,
     danger: bool,
     separator_before: bool,
+    /// Stands above this entry, which is the first of its kind.
+    heading: Option<SharedString>,
     /// The panel stays open: the entry changes what it shows.
     keep_open: bool,
     actions: Vec<RowAction>,
@@ -78,6 +79,7 @@ impl MenuEntry {
             enabled: true,
             danger: false,
             separator_before: false,
+            heading: None,
             keep_open: false,
             actions: Vec::new(),
             run: Rc::new(run),
@@ -641,7 +643,10 @@ impl Workspace {
         true
     }
 
-    fn popover_create_target(&self, target: &str) -> Option<(HostActionTarget, SourceToken)> {
+    pub(super) fn popover_create_target(
+        &self,
+        target: &str,
+    ) -> Option<(HostActionTarget, SourceToken)> {
         let model = self.model.as_ref()?;
         let action = model
             .hosts()
@@ -683,6 +688,10 @@ impl Workspace {
             else {
                 continue;
             };
+            if desktop_of(&target).is_some() {
+                // Its Screens stand in the panel of the host.
+                continue;
+            }
             // A typed target is one for SSH and is meant before everything else.
             // The own daemon is found by its name alone.
             let own = target == OWN_MACHINE;
@@ -793,7 +802,11 @@ impl Workspace {
             .map(|pending| pending.label());
         let waiting = opening.clone();
         let opening = opening.is_some();
+        let is_desktop = desktop_of(target).is_some();
         let mut lifecycle = None;
+        // The app that is open on this host and comes next, how many have come,
+        // and what stands above the first of its Screens.
+        let (mut beside, mut count, mut heading) = (None, 0, None);
         for row in self.project_host_rows() {
             match row {
                 HostRow::Host {
@@ -836,11 +849,22 @@ impl Workspace {
                         },
                         match indicator {
                             HostIndicator::Failed => Tone::Danger,
-                            HostIndicator::Offline => Tone::Warning,
+                            HostIndicator::Offline | HostIndicator::Closed => Tone::Warning,
                             _ => Tone::Muted,
                         },
                     ));
                     lifecycle = action;
+                }
+                HostRow::Host { target: row, .. } if machine_of(&row) == target => {
+                    let model = self.model.as_ref();
+                    let place = model.and_then(|m| m.host(m.source_for_target(&row)?));
+                    let is_open = !place.is_some_and(|place| self.desktop_has_closed(place));
+                    beside = is_open.then_some(row);
+                    count += usize::from(is_open);
+                    heading = Some(match count {
+                        0 | 1 => "Open in Splitty there".to_owned(),
+                        count => format!("Open in Splitty there ({count})"),
+                    });
                 }
                 HostRow::Screen {
                     target: row,
@@ -849,16 +873,24 @@ impl Workspace {
                     detail,
                     route,
                     opened,
-                } if row == target => {
+                } if row == target || beside.as_ref() == Some(&row) => {
+                    let is_beside = row != target;
                     if matches!(id.as_str(), "empty-live" | "catalog-status" | "unknown") {
-                        content.notes.push(format!("{label}. {detail}.").into());
+                        let is_empty = id == "empty-live" && self.has_desktop_screens(target);
+                        if !is_beside && !is_empty {
+                            content.notes.push(format!("{label}. {detail}.").into());
+                        }
                         continue;
                     }
-                    let key = SharedString::from(format!("screen-{id}"));
+                    // Two services may give the same ID.
+                    let key = SharedString::from(match desktop_of(&row).filter(|_| is_beside) {
+                        Some(instance) => format!("screen-{instance}-{id}"),
+                        None => format!("screen-{id}"),
+                    });
                     let mut entry = if opened {
                         let screen = self.model.as_ref().and_then(|model| {
                             model
-                                .source_for_target(target)
+                                .source_for_target(&row)
                                 .and_then(|source| model.source(source))
                                 .map(|source| source.screen_key(&id))
                         });
@@ -871,7 +903,7 @@ impl Workspace {
                         .meta("Open here")
                         .action(
                             IconName::Unplug,
-                            "Detach: keeps running on the host",
+                            format!("Detach. {}", self.what_detaching_leaves(&row)),
                             move |this, window, cx| {
                                 if let Some(screen) = detach.clone() {
                                     this.request_close_screen(screen, window, cx);
@@ -886,8 +918,8 @@ impl Workspace {
                         .keep_open()
                         .enabled(!opening)
                     } else {
-                        let known = self.known_host_screen(target, &id);
-                        let (host, screen) = (target.to_owned(), id.clone());
+                        let known = self.known_host_screen(&row, &id);
+                        let (host, screen) = (row.clone(), id.clone());
                         MenuEntry::new(key, label, move |this, window, cx| {
                             if let Some(owner) = owner {
                                 this.begin_cached_host_open(
@@ -903,8 +935,11 @@ impl Workspace {
                         .enabled(known && !opening)
                     };
                     entry = entry.icon(IconName::Terminal);
+                    if is_beside {
+                        entry.heading = heading.take().map(Into::into);
+                    }
                     let detail = screen_detail(&detail);
-                    let detail = if self.host_screen_blocked(target, &id) {
+                    let detail = if self.host_screen_blocked(&row, &id) {
                         let waiting = super::program_status::WAITING;
                         Some(detail.map_or_else(
                             || waiting.to_owned(),
@@ -925,7 +960,11 @@ impl Workspace {
             content.title = Some(display(target).into());
             content.status = Some(("Not in the host list".into(), Tone::Muted));
         }
-        if !content.entries.is_empty() {
+        if content
+            .entries
+            .first()
+            .is_some_and(|entry| entry.heading.is_none())
+        {
             content.caption = Some("Screens".into());
         }
         let mut first = true;
@@ -1062,12 +1101,16 @@ impl Workspace {
             }
         }
         if let Some(group) = open_group {
+            let (label, detail) = match is_desktop {
+                true => ("Detach all", self.what_detaching_leaves(target)),
+                false => ("Close host", "Its Screens keep running"),
+            };
             content.entries.push(separated(
-                MenuEntry::new("close-host", "Close host", move |this, _, cx| {
+                MenuEntry::new("close-host", label, move |this, _, cx| {
                     this.close_host(&group, cx)
                 })
                 .icon(IconName::Unplug)
-                .detail("Its Screens keep running")
+                .detail(detail)
                 .enabled(!opening),
             ));
         }
@@ -1099,7 +1142,7 @@ impl Workspace {
                 .separated_if(!self.hosts.is_saved(target)),
             );
         }
-        if target != OWN_MACHINE {
+        if target != OWN_MACHINE && !is_desktop {
             content.entries.push(
                 MenuEntry::new(
                     "host-settings",
@@ -1108,6 +1151,19 @@ impl Workspace {
                 )
                 .icon(IconName::SlidersHorizontal)
                 .separated_if(!self.hosts.is_saved(target)),
+            );
+        }
+        if is_desktop {
+            let address = target.to_owned();
+            let label = format!("Show {}", self.host_title(machine_of(target)));
+            content.entries.push(
+                MenuEntry::new("its-host", label, move |this, window, cx| {
+                    this.show_its_host(&address, window, cx)
+                })
+                .icon(IconName::Server)
+                .detail("What is open there now, and new Screens")
+                .keep_open()
+                .separated(),
             );
         }
         content.entries.push(
@@ -1134,11 +1190,11 @@ impl Workspace {
             .ports
             .rows(self.model.as_ref())
             .into_iter()
-            .filter(|row| row.key().target() == group.target())
+            .filter(|row| row.key().target() == group.machine())
             .collect();
         let mut content = PopoverContent {
             title: Some("Ports".into()),
-            subtitle: Some(display(group.target()).into()),
+            subtitle: Some(display(group.machine()).into()),
             ..PopoverContent::default()
         };
         let note = match snapshot {
@@ -1168,7 +1224,7 @@ impl Workspace {
             .iter()
             .any(|row| Some(row.key().remote()) == typed_port(&query));
         if let Some(port) = typed_port(&query).filter(|_| !listed) {
-            if let Ok(key) = MappingKey::new(group.target(), port) {
+            if let Ok(key) = MappingKey::new(group.machine(), port) {
                 let host = group.clone();
                 content.entries.push(
                     MenuEntry::new(
@@ -1347,7 +1403,7 @@ impl Workspace {
     ) -> PopoverContent {
         use splitty_client_core::hub::{is_administrative_port, ShareRequest, ShareState};
         let query = self.popover_query(popover, cx);
-        let host = display(group.target());
+        let host = self.host_title(group.machine());
         let mut content = PopoverContent {
             title: Some("Shared local ports".into()),
             subtitle: Some(host.clone().into()),
@@ -1365,7 +1421,7 @@ impl Workspace {
                 }
             }
         }
-        let target = group.target().to_owned();
+        let target = group.machine().to_owned();
         let typed = typed_share(&query);
         if let Some((local, remote)) = typed {
             let listed =
@@ -1649,11 +1705,11 @@ impl Workspace {
         };
         popover.focus_visible = true;
         let entry = enabled[popover.selected];
-        let separators = entries[..=entry]
+        let between = entries[..=entry]
             .iter()
-            .filter(|entry| entry.separator_before)
-            .count();
-        popover.scroll.scroll_to_item(entry + separators);
+            .map(|entry| usize::from(entry.separator_before) + usize::from(entry.heading.is_some()))
+            .sum::<usize>();
+        popover.scroll.scroll_to_item(entry + between);
         cx.notify();
     }
 
@@ -1687,7 +1743,7 @@ impl Workspace {
                 dot.bg(rgb(self.appearance.warning))
             }
             HostIndicator::Failed => dot.bg(rgb(self.appearance.danger)),
-            HostIndicator::Offline => dot.bg(muted).opacity(0.6),
+            HostIndicator::Offline | HostIndicator::Closed => dot.bg(muted).opacity(0.6),
             HostIndicator::Idle => dot.border(chrome_rems(1.5)).border_color(muted),
         }
     }
@@ -1862,6 +1918,11 @@ impl Workspace {
                 if let Some(caption) = content.caption.clone() {
                     list = list.child(menu_style::caption(colors, caption));
                 }
+            }
+            if let Some(heading) = entry.heading {
+                let selector = format!("popover-heading-{heading}");
+                let heading = menu_style::caption(colors, heading);
+                list = list.child(heading.debug_selector(move || selector.clone()));
             }
             list = list.child(row);
         }

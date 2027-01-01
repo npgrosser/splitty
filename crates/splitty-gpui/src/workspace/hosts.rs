@@ -6,8 +6,8 @@ use gpui_kit::base::{FocusableExt as _, Selectable as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 use splitty_client_core::hub::{
-    HostDirectoryState, HostManagementAction, HostManagementOutcome, HostManagementResult,
-    HubUpdate, RememberedScreens, OWN_MACHINE,
+    desktop_of, machine_of, HostDirectoryState, HostManagementAction, HostManagementOutcome,
+    HostManagementResult, HubUpdate, RememberedScreens, OWN_MACHINE,
 };
 use splitty_client_core::workspace::{
     CatalogState, HostActionTarget, HostUpdatePlan, HostUpdateState, SourceStatus,
@@ -59,6 +59,15 @@ impl HostGroupTarget {
 
     pub(super) fn target(&self) -> &str {
         &self.target
+    }
+
+    /// The host, also of an app that is open on it.
+    pub(super) fn machine(&self) -> &str {
+        machine_of(&self.target)
+    }
+
+    pub(super) fn is_desktop(&self) -> bool {
+        desktop_of(&self.target).is_some()
     }
 }
 
@@ -544,7 +553,7 @@ impl Workspace {
         if before == Some(source) || before.is_some_and(|id| !groups.contains(&id)) {
             return false;
         }
-        let Some(target) = model.source_target(source).map(str::to_owned) else {
+        let Some(target) = model.machine(source).map(str::to_owned) else {
             return false;
         };
         groups.remove(index);
@@ -554,7 +563,7 @@ impl Workspace {
         groups.insert(at, source);
         let mut order: Vec<_> = groups
             .iter()
-            .filter_map(|source| model.source_target(*source).map(str::to_owned))
+            .filter_map(|source| model.machine(*source).map(str::to_owned))
             .collect();
         if let Some(snapshot) = self.hosts.snapshot() {
             for target in &snapshot.directory().order {
@@ -621,7 +630,8 @@ impl Workspace {
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    fn render_host_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// An app that is open on a host has Screens. Its ports are those of the host.
+    fn render_host_tabs(&self, is_desktop: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = self.lifecycle_token();
         let mut tabs = div().flex().items_center().gap_2().px_4().py_2().edged_or(
             &self.appearance,
@@ -633,6 +643,10 @@ impl Workspace {
             (HostSection::Host, "Screens", IconName::PanelsTopLeft),
             (HostSection::Ports, "Ports", IconName::SlidersHorizontal),
         ] {
+            if is_desktop && section == HostSection::Ports {
+                continue;
+            }
+            let is_shown = is_desktop || self.hosts.section == section;
             tabs = tabs.child(
                 Button::new(label)
                     .focus_ring(focus_visible(cx))
@@ -641,7 +655,7 @@ impl Workspace {
                     .ghost()
                     .label(label)
                     .icon(Icon::new(icon))
-                    .selected(self.hosts.section == section)
+                    .selected(is_shown)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.lifecycle_token() == owner {
                             this.hosts.section = section;
@@ -653,7 +667,7 @@ impl Workspace {
                     })),
             );
         }
-        if self.hosts.section == HostSection::Host {
+        if is_desktop || self.hosts.section == HostSection::Host {
             tabs = tabs.child(div().flex_1()).child(
                 Button::new("hosts-unopened")
                     .focus_ring(focus_visible(cx))
@@ -682,11 +696,19 @@ impl Workspace {
     }
 
     pub(super) fn known_host_screen(&self, target: &str, id: &str) -> bool {
+        let place = self.model.as_ref();
+        let place = place.and_then(|model| model.host(model.source_for_target(target)?));
+        if place.is_some_and(|place| self.desktop_has_closed(place)) {
+            return false;
+        }
         self.model
             .as_ref()
             .and_then(|m| m.source_for_target(target).and_then(|s| m.source(s)))
             .and_then(SourceWorkspace::live_catalog)
             .is_some_and(|rows| rows.iter().any(|s| s.id.as_str() == id))
+            || self
+                .open_desktop(target)
+                .is_some_and(|open| open.screens.iter().any(|s| s.id == id))
             || self.hosts.snapshot().is_some_and(|snapshot| {
                 snapshot
                     .directory()
@@ -743,6 +765,13 @@ impl Workspace {
         !screens.is_empty() && self.begin_host_open(owner, target, screens, true, window, cx)
     }
 
+    /// Whether the open panel offers the Screens of this address: those of an
+    /// app that is open on a host stand in the panel of the host as well.
+    fn panel_lists(&self, address: &str) -> bool {
+        let shown = self.drawer_popover_host();
+        shown.is_some_and(|shown| shown == address || shown == machine_of(address))
+    }
+
     /// Returns whether the Screens open now or once the host is ready.
     fn begin_host_open(
         &mut self,
@@ -754,8 +783,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.lifecycle_token() != Some(owner)
-            || !(self.destination == Destination::Hosts
-                || self.drawer_popover_host() == Some(target.as_str()))
+            || !(self.destination == Destination::Hosts || self.panel_lists(&target))
         {
             return false;
         }
@@ -813,7 +841,7 @@ impl Workspace {
         };
         let in_browser = self.destination == Destination::Hosts
             && self.hosts.selected.as_deref() == Some(pending.target.as_str());
-        if !in_browser && self.drawer_popover_host() != Some(pending.target.as_str()) {
+        if !in_browser && !self.panel_lists(&pending.target) {
             return;
         }
         let Some(source) = model.source_for_target(&pending.target) else {
@@ -836,8 +864,12 @@ impl Workspace {
         if matches!(host.status(), SourceStatus::Offline | SourceStatus::Closing)
             && pending.observed
         {
-            self.hosts.command_error =
-                Some("The screen could not be opened. Retry its host connection.".into());
+            let told = host.diagnostic();
+            let told = told.filter(|_| host.action_target().is_desktop());
+            self.hosts.command_error = Some(told.map_or_else(
+                || "The screen could not be opened. Retry its host connection.".into(),
+                |told| display(told.message()),
+            ));
             return;
         }
         if host.status() == SourceStatus::Ready && host.catalog_state() == CatalogState::Failed {
@@ -1231,14 +1263,17 @@ impl Workspace {
         {
             return false;
         }
+        // An app that is open on a host has no ports of its own.
+        let shown = match section {
+            HostSection::Host => target.target(),
+            HostSection::Ports => target.machine(),
+        };
         let Some(_index) = self
             .project_host_rows()
             .iter()
             .position(|row| match (section, row) {
                 (HostSection::Host, HostRow::Host { target: row, .. })
-                | (HostSection::Ports, HostRow::PortHeader { target: row, .. }) => {
-                    row == target.target()
-                }
+                | (HostSection::Ports, HostRow::PortHeader { target: row, .. }) => row == shown,
                 _ => false,
             })
         else {
@@ -1250,7 +1285,7 @@ impl Workspace {
                 return false;
             }
         }
-        self.focus_host_section(target.target().to_owned(), section, window, cx);
+        self.focus_host_section(shown.to_owned(), section, window, cx);
         true
     }
 
@@ -1493,7 +1528,7 @@ impl Workspace {
             .as_ref()
             .into_iter()
             .flat_map(WindowWorkspace::hosts)
-            .map(|host| host.action_target().target().to_owned())
+            .map(|host| host.action_target().machine().to_owned())
             .filter(|target| !entries.iter().any(|(known, _)| known == target))
             .collect();
         temporary.sort();
@@ -1525,10 +1560,20 @@ impl Workspace {
                 entries.push((key.target().to_owned(), None));
             }
         }
+        // An app that is open on a host comes right after it.
+        let entries = entries.into_iter().flat_map(|(target, host)| {
+            let desktops = self.desktops_on(&target).into_iter();
+            std::iter::once((target, host)).chain(desktops.map(|address| (address, None)))
+        });
         for (target, host) in entries {
+            let is_desktop = desktop_of(&target).is_some();
+            let open = self.open_desktop(&target);
             let saved = host.is_some();
             let alias = host.as_ref().and_then(|host| host.alias.clone());
-            let title = display(alias.as_deref().unwrap_or(&target));
+            let title = match is_desktop {
+                true => self.host_title(&target),
+                false => display(alias.as_deref().unwrap_or(&target)),
+            };
             let assigned = self
                 .model
                 .as_ref()
@@ -1539,6 +1584,7 @@ impl Workspace {
                     owner,
                     target: target.clone(),
                 }),
+                Some(host) if self.desktop_has_closed(host) => None,
                 Some(host) if host.can_retry() => {
                     Some(HostAction::Retry(host.action_target().clone()))
                 }
@@ -1576,10 +1622,16 @@ impl Workspace {
                 Some(HostUpdateState::Updating) => "Updating…",
                 Some(HostUpdateState::Unconfirmed) => "Update unconfirmed · Retry to inspect",
                 _ => match presentation.map(|host| host.status()) {
+                    None if is_desktop => "Open there",
                     None => "Not connected",
                     Some(SourceStatus::Connecting) => "Connecting…",
                     Some(SourceStatus::Reconnecting) => "Reconnecting…",
                     Some(SourceStatus::Ready) => "Connected",
+                    Some(SourceStatus::Offline)
+                        if presentation.is_some_and(open_desktops::has_closed) =>
+                    {
+                        "Closed"
+                    }
                     Some(SourceStatus::Offline) => "Offline",
                     Some(SourceStatus::Closing) => "Closing…",
                 },
@@ -1588,9 +1640,12 @@ impl Workspace {
             let own = target == OWN_MACHINE;
             let (version, older) = match own {
                 true => (self.own_daemon_version(), self.older_own_daemon().is_some()),
+                // An app is updated where it is open.
                 false => (
-                    presentation.and_then(|host| host.daemon_version()),
-                    presentation.is_some_and(backend_updates::older_host),
+                    presentation
+                        .and_then(|host| host.daemon_version())
+                        .or_else(|| open.map(|open| open.version.as_str())),
+                    !is_desktop && presentation.is_some_and(backend_updates::older_host),
                 ),
             };
             let version = version.map(version_label);
@@ -1631,6 +1686,8 @@ impl Workspace {
                         "Runs on this computer · Connect to update it".into()
                     } else if own {
                         "Runs on this computer for connections over SSH".into()
+                    } else if is_desktop {
+                        "Connects when you open one of its Screens".into()
                     } else if saved {
                         "Reachability has not been checked".into()
                     } else {
@@ -1656,7 +1713,7 @@ impl Workspace {
                     detail = explanation.into();
                 }
             }
-            if !saved && presentation.is_some() {
+            if !saved && !is_desktop && presentation.is_some() {
                 detail = format!("Current connection work · {detail}");
             }
             if presentation
@@ -1814,6 +1871,17 @@ impl Workspace {
                             opened: false,
                         });
                     }
+                } else if let Some(open) = open {
+                    for screen in &open.screens {
+                        rows.push(HostRow::Screen {
+                            target: target.clone(),
+                            id: screen.id.clone(),
+                            label: display(screen.name.as_deref().unwrap_or(&screen.id)),
+                            detail: format!("Live Screen · {} panes", screen.panes),
+                            route: None,
+                            opened: false,
+                        });
+                    }
                 } else {
                     for screen in host.as_ref().into_iter().flat_map(|host| &host.screens) {
                         rows.push(HostRow::Screen {
@@ -1844,6 +1912,10 @@ impl Workspace {
                         opened: false,
                     });
                 }
+            }
+            if is_desktop {
+                // Its ports are those of the host.
+                continue;
             }
             let port_owner = self
                 .ports
@@ -2070,6 +2142,13 @@ impl Workspace {
                 });
                 if let Some(group) = open_group {
                     let weak = weak.clone();
+                    let (label, told) = match group.is_desktop() {
+                        true => ("Detach all", self.what_detaching_leaves(target)),
+                        false => (
+                            "Close host",
+                            "Take the host out of this window; its Screens keep running",
+                        ),
+                    };
                     actions = actions.child(
                         Button::new(SharedString::from(format!("host-close-{target}")))
                             .focus_ring(focus_visible(cx))
@@ -2080,8 +2159,8 @@ impl Workspace {
                             .xsmall()
                             .h(chrome_rems(24.))
                             .ghost()
-                            .label("Close host")
-                            .tooltip("Take the host out of this window; its Screens keep running")
+                            .label(label)
+                            .tooltip(told)
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |this, cx| this.close_host(&group, cx));
                             }),
@@ -2418,7 +2497,10 @@ impl Workspace {
                                 .h(chrome_rems(24.))
                                 .ghost()
                                 .icon(Icon::new(IconName::Unplug))
-                                .tooltip("Detach from this window; keep running on the host")
+                                .tooltip(format!(
+                                    "Detach from this window. {}",
+                                    self.what_detaching_leaves(target)
+                                ))
                                 .accessibility_label(format!("Detach {label} from this window"))
                                 .on_click(move |_, window, cx| {
                                     let _ = weak.update(cx, |this, cx| {
@@ -2514,6 +2596,11 @@ impl Workspace {
                     _ => None,
                 })
             });
+        let is_desktop = selected.and_then(desktop_of).is_some();
+        let section = match is_desktop {
+            true => HostSection::Host,
+            false => self.hosts.section,
+        };
         let query = self
             .hosts
             .search
@@ -2545,7 +2632,7 @@ impl Workspace {
             if !format!("{title} {target}").to_lowercase().contains(&query) {
                 continue;
             }
-            let list_title = if alias.is_none() {
+            let list_title = if alias.is_none() && desktop_of(target).is_none() {
                 display(match target.rsplit_once('@') {
                     Some((user, host)) if !user.is_empty() => host,
                     _ => target.as_str(),
@@ -2584,7 +2671,13 @@ impl Workspace {
                                     .items_center()
                                     .gap_2()
                                     .text_size(chrome_rems(12.5))
-                                    .child(Icon::new(IconName::Server).size(chrome_rems(13.)))
+                                    .child(
+                                        Icon::new(match desktop_of(&target) {
+                                            Some(_) => IconName::Monitor,
+                                            None => IconName::Server,
+                                        })
+                                        .size(chrome_rems(13.)),
+                                    )
                                     .child(
                                         div()
                                             .min_w_0()
@@ -2626,17 +2719,17 @@ impl Workspace {
                 HostRow::Host { target, .. } => Some(target.as_str()) == selected,
                 HostRow::Screen { target, opened, .. } => {
                     Some(target.as_str()) == selected
-                        && self.hosts.section == HostSection::Host
+                        && section == HostSection::Host
                         && (!self.hosts.unopened_only || !opened)
                 }
                 HostRow::PortHeader { target, .. } => {
-                    Some(target.as_str()) == selected && self.hosts.section == HostSection::Ports
+                    Some(target.as_str()) == selected && section == HostSection::Ports
                 }
                 HostRow::Port { row, .. } => {
-                    Some(row.key().target()) == selected && self.hosts.section == HostSection::Ports
+                    Some(row.key().target()) == selected && section == HostSection::Ports
                 }
                 HostRow::PortPending { key, .. } => {
-                    Some(key.target()) == selected && self.hosts.section == HostSection::Ports
+                    Some(key.target()) == selected && section == HostSection::Ports
                 }
             })
             .cloned()
@@ -2797,7 +2890,7 @@ impl Workspace {
             }
         }
         let empty_screens =
-            content.is_empty() && selected.is_some() && self.hosts.section == HostSection::Host;
+            content.is_empty() && selected.is_some() && section == HostSection::Host;
         let count = content.len();
         let weak = cx.entity().downgrade();
         let catalog = uniform_list("host-catalog", count, move |range, window, cx| {
@@ -2819,7 +2912,7 @@ impl Workspace {
             .flex_1().min_h_0().min_w_0().w_full().flex().flex_col().px_4()
             .children(port_header)
             .when(
-                self.hosts.section == HostSection::Ports && !ports_status.is_empty(),
+                section == HostSection::Ports && !ports_status.is_empty(),
                 |view| {
                     view.child(
                         div()
@@ -2971,7 +3064,7 @@ impl Workspace {
                 },
             )
             .when(
-                self.hosts.section == HostSection::Ports && self.ports.error.is_some(),
+                section == HostSection::Ports && self.ports.error.is_some(),
                 |view| {
                     view.child(
                         div().px_4().py_1().text_size(chrome_rems(12.)).when_some(
@@ -3045,7 +3138,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .children(header)
-                            .child(self.render_host_tabs(cx))
+                            .child(self.render_host_tabs(is_desktop, cx))
                             .child(list),
                     ),
             )

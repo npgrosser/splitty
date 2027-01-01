@@ -1,6 +1,7 @@
 //! File explorer, shell profiles and agent launchers for one captured tab.
 use super::*;
 use gpui_kit::Modifiers;
+use splitty_client_core::hub::machine_of;
 use splitty_client_core::shell_profiles::{AgentCli, AgentLaunch, TabProgram};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -977,7 +978,10 @@ impl Workspace {
                 if remote {
                     entries = entries.child(menu_style::caption(
                         colors,
-                        format!("SSH · {}", hosts::display(self.selected_model()?.target()?)),
+                        format!(
+                            "SSH · {}",
+                            self.host_title(machine_of(self.selected_model()?.target()?))
+                        ),
                     ));
                 } else {
                     entries = entries

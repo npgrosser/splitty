@@ -18,6 +18,7 @@ mod tools;
 mod writing;
 use super::*;
 use crate::terminal::{pasted, Pasted, PastedFile};
+use crate::workspace::open_desktops::over_ssh;
 use crate::workspace::shell_profiles::agent_color;
 use agentctl_protocol::Activity;
 use gpui_kit::component::input::{InlineTokenClickEvent, Paste};
@@ -57,7 +58,7 @@ pub(super) fn working(s: &Session) -> bool {
         && s.state.source != Some(StateSource::Cached)
 }
 
-fn clock(time: OffsetDateTime) -> String {
+pub(in crate::workspace) fn clock(time: OffsetDateTime) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
@@ -2260,7 +2261,7 @@ pub(super) fn agent_header(
                 .debug_selector(|| "agent-host".into())
                 // The drawer names it as well, so it gives way first.
                 .when(compact, |host| host.flex_shrink(10_000.).truncate())
-                .child(format!("SSH · {}", hosts::display(host))),
+                .child(over_ssh(host)),
         );
     }
     let title = backend.map_or("Agent", backend_name);

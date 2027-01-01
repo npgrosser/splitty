@@ -24,6 +24,8 @@ enum Sign {
     Missing,
     Reconnecting,
     Offline,
+    /// The app there is closed, or keeps its Screens to itself.
+    Closed,
     /// The host is there, but what it has cannot be read.
     Unread,
     Silent(Silence),
@@ -150,6 +152,7 @@ impl Workspace {
         let opened = model.opened().into_iter().find(|entry| entry.key() == &key);
         match host.status() {
             SourceStatus::Closing => None,
+            SourceStatus::Offline if self.desktop_has_closed(host) => Some(Sign::Closed),
             SourceStatus::Offline => Some(Sign::Offline),
             SourceStatus::Ready if host.can_retry_catalog() => Some(Sign::Unread),
             _ if opened?.state() == OpenedScreenState::Missing => Some(Sign::Missing),
@@ -160,24 +163,26 @@ impl Workspace {
     /// Whether the shown Screen has no content and waits for none.
     pub(super) fn waits_for_nothing(&self) -> bool {
         let sign = self.host_sign();
-        matches!(sign, Some(Sign::Ended | Sign::Offline | Sign::Unread))
+        let ends = [Sign::Ended, Sign::Offline, Sign::Closed, Sign::Unread];
+        sign.is_some_and(|sign| ends.contains(&sign))
     }
 
     /// What the sign says, with the reason below it.
     fn sign_words(&self, sign: Sign, host: Option<&HostPresentation>) -> (String, Option<String>) {
-        let name = host.map(|host| hosts::display(host.action_target().target()));
+        let name = host.map(|host| hosts::display(host.action_target().machine()));
         let name = name.unwrap_or_default();
         let words = match sign {
             Sign::Ended => "The terminal service has ended".into(),
             Sign::Missing => "This Screen is missing on its host. Detach it from Screens.".into(),
             Sign::Reconnecting => format!("Reconnecting to {name}…"),
             Sign::Offline => format!("{name} is offline"),
+            Sign::Closed => format!("No longer open on {name}"),
             Sign::Unread => format!("The Screens of {name} could not be read"),
             Sign::Silent(Silence::Host) => format!("{name} does not answer"),
             Sign::Silent(Silence::Service) => "The terminal service does not answer".into(),
         };
         let diagnostic = host.and_then(|host| match sign {
-            Sign::Offline => host.diagnostic(),
+            Sign::Offline | Sign::Closed => host.diagnostic(),
             Sign::Unread => host.catalog_error(),
             _ => None,
         });
@@ -203,9 +208,12 @@ impl Workspace {
             (Sign::Ended, _) => Some(("Restart Splitty", !restart::is_starting(cx), None)),
             (Sign::Offline, Some(host)) => Some(("Reconnect", host.can_retry(), target)),
             (Sign::Unread, Some(_)) => Some(("Try again", true, target)),
+            // The app may have been started again there.
+            (Sign::Closed, Some(_)) => Some(("Show host", true, target)),
             _ => None,
         };
         let waits = matches!(sign, Sign::Reconnecting | Sign::Silent(_));
+        let is_closed = sign == Sign::Closed;
         let color = rgb(self.appearance.secondary);
         let sign = menu_style::panel(&self.appearance)
             .debug_selector(|| "host-sign".into())
@@ -246,6 +254,9 @@ impl Workspace {
                     .label(label)
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| match &target {
+                        Some(host) if is_closed => {
+                            this.show_its_host(host.target(), window, cx);
+                        }
                         Some(host) => {
                             this.host_action(hosts::HostAction::Retry(host.clone()), cx);
                         }

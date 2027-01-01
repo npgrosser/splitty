@@ -44,13 +44,16 @@ async fn conditional_daemon_shutdown_is_owner_only_and_bound_to_the_accepting_in
         .unwrap();
 }
 
-pub(super) async fn framed(
-    state: &TestState,
-    role: Role,
-) -> (
+type Framed = (
     splitty_transport::peer::Peer,
     tokio::task::JoinHandle<std::io::Result<()>>,
-) {
+);
+
+pub(super) async fn framed(state: &TestState, role: Role) -> Framed {
+    framed_from(state, role, "").await
+}
+
+async fn framed_from(state: &TestState, role: Role, device: &str) -> Framed {
     use splitty_transport::{negotiation, peer, queue, wire};
     let (client, server) = tokio::io::duplex(128 * 1024);
     let (read, write) = tokio::io::split(server);
@@ -61,6 +64,7 @@ pub(super) async fn framed(
         service,
         crate::native::Assignment {
             role,
+            device: device.to_owned(),
             ..Default::default()
         },
     ));
@@ -571,6 +575,78 @@ async fn standalone_session_creation_is_refused_after_welcome() {
 
 #[tokio::test]
 async fn framed_native_welcomes_before_replies_and_enforces_the_fixed_role_catalog() {
+    enforce_the_fixed_role_catalog(Role::Remote).await;
+}
+
+/// access-control, Devices At An Open Desktop (The hosts of the app).
+#[tokio::test]
+async fn a_device_reaches_nothing_that_a_client_at_a_host_does_not_reach() {
+    enforce_the_fixed_role_catalog(Role::Device).await;
+}
+
+/// access-control, Devices At An Open Desktop (Settings from afar), and
+/// server-modes, Devices Shown In The App.
+#[tokio::test]
+async fn a_device_changes_no_settings_and_the_application_hears_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = ScriptedHost::new(dir.path());
+    let mut state = state(ADDR, dir.path());
+    let service = Arc::get_mut(&mut state.service).unwrap();
+    service.hub = Arc::new(hub(&host, dir.path()));
+    Arc::get_mut(&mut service.client_state).unwrap().hub = Some(service.hub.clone());
+    let (mut app, app_task) = framed(&state, Role::Main).await;
+    next_text(&mut app, "mux.welcome").await;
+    let (mut device, device_task) = framed_from(&state, Role::Device, "lap\u{202e}top\n").await;
+    next_text(&mut device, "mux.welcome").await;
+    let told = next_text(&mut app, "desktop.devices").await;
+    assert_eq!(told["devices"][0]["name"], "laptop");
+    assert_eq!(told["devices"][0]["sessions"], json!([]));
+    // One that connects later hears what has been before.
+    let (mut later, later_task) = framed(&state, Role::Main).await;
+    next_text(&mut later, "mux.welcome").await;
+    let told = next_text(&mut later, "desktop.devices").await;
+    assert_eq!(told["devices"][0]["name"], "laptop");
+
+    let before = state.config.read().unwrap().clone();
+    framed_call(&device, 1, "home.get", json!({}));
+    assert_eq!(framed_reply(&mut device).await.status, 200);
+    let change = json!({"body":{"remote":{"reachOpenScreens":false}}});
+    framed_call(&device, 2, "home.update", change);
+    assert_eq!(framed_reply(&mut device).await.status, 403);
+    assert_eq!(*state.config.read().unwrap(), before);
+
+    // An agent without questions is started by the application only.
+    let launch = json!({"type":"mux.op","screenId":"s","op":{"type":"new_agent_tab",
+        "paneId":"p","launch":{"agent":"codex","expert":true}}});
+    let kind = splitty_transport::wire::Kind::Text;
+    device.sender.json(kind, &launch).unwrap();
+    let ended = tokio::time::timeout(WAIT, async {
+        while let Some(message) = device.recv().await {
+            if message.frame.kind == kind {
+                let value: Value = message.frame.decode().unwrap();
+                assert_ne!(
+                    value["type"], "desktop.devices",
+                    "only the application hears"
+                );
+            }
+        }
+    });
+    ended.await.expect("the connection ends");
+    device.shutdown().await;
+    assert!(device_task.await.unwrap().is_err());
+    let told = next_text(&mut app, "desktop.devices").await;
+    assert_eq!(
+        told,
+        json!({"type":"desktop.devices","devices":[]}),
+        "it has used nothing"
+    );
+    app.shutdown().await;
+    later.shutdown().await;
+    app_task.await.unwrap().unwrap();
+    later_task.await.unwrap().unwrap();
+}
+
+async fn enforce_the_fixed_role_catalog(role: Role) {
     let dir = tempfile::tempdir().unwrap();
     let host = ScriptedHost::new(dir.path());
     let mut state = state(ADDR, dir.path());
@@ -625,7 +701,7 @@ async fn framed_native_welcomes_before_replies_and_enforces_the_fixed_role_catal
         snapshot
     }
     let before = management_state(&state).await;
-    let (mut peer, server) = framed(&state, Role::Remote).await;
+    let (mut peer, server) = framed(&state, role).await;
     framed_call(&peer, 1, "mux.status", json!({}));
     let welcome = peer.recv().await.unwrap();
     assert_eq!(welcome.frame.kind, splitty_transport::wire::Kind::Text);
@@ -650,9 +726,6 @@ async fn framed_native_welcomes_before_replies_and_enforces_the_fixed_role_catal
             json!({})
         } else {
             let body = match operation.operation {
-                Operation::DesktopHandoffUpdate => {
-                    json!({"screen":"original","keep":true,"revision":1,"session":"local-shell"})
-                }
                 Operation::SshAnswer => json!({"id":"f".repeat(64),"answer":"yes"}),
                 Operation::AssistantSkillsUpdate => {
                     json!({"action":"save","skill":{"name":"mail","description":"d","text":"t"}})

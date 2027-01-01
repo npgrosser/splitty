@@ -12,6 +12,21 @@ pub mod relay;
 
 use splitty_core::daemon::{self, DaemonInfo};
 
+/// The desktop apps that are open for this account and admit devices.
+pub(crate) async fn open_desktops() -> Vec<splitty_remote::handshake::OpenDesktop> {
+    #[cfg(unix)]
+    return crate::native::helper::desktop::open_desktops().await;
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+/// Where a client is that has come over SSH, as far as the SSH server says.
+pub(crate) fn client_address() -> String {
+    let connection = std::env::var("SSH_CONNECTION").unwrap_or_default();
+    let address = connection.split_whitespace().next();
+    address.unwrap_or_default().to_owned()
+}
+
 /// Read-only discovery. A stale observation must never remove a replacement's
 /// record; only the instance-locked daemon lifecycle may rewrite discovery.
 pub(crate) fn running_daemon() -> Result<Option<DaemonInfo>, String> {

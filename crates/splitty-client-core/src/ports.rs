@@ -15,7 +15,7 @@ use splitty_core::native_api::forwards::{
     ForwardInfo as ActiveForward, ForwardPreferences as Preferences, ForwardState as ActiveState,
     SavedForward,
 };
-use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
+use splitty_remote::ssh::{machine_of, SshTarget, OWN_MACHINE};
 use splitty_transport::budget::{Charged, Lease};
 use std::{
     collections::BTreeMap,
@@ -211,8 +211,7 @@ impl ForwardRequest {
     pub(crate) fn valid_origin(&self, window: &WindowWorkspace) -> bool {
         self.terminal().is_none_or(|terminal| {
             window.accepts_terminal(terminal)
-                && window.source_target(terminal.source_token().source_id())
-                    == Some(self.key.target())
+                && window.machine(terminal.source_token().source_id()) == Some(self.key.target())
         })
     }
 }
@@ -420,10 +419,15 @@ impl ForwardSnapshot {
             let Some(source) = window.source(host.action_target().source_id()) else {
                 continue;
             };
-            let Some(target) = source.target() else {
+            // Those of a desktop app that is open on a host are the host's.
+            let Some(target) = source.target().map(machine_of) else {
                 continue;
             };
-            if let Some(catalog) = source.port_catalog() {
+            // The host itself tells later changes, so its names come first.
+            let beside = window.source_for_target(target);
+            let beside = beside.filter(|_| source.target() != Some(target));
+            let beside = beside.and_then(|id| window.source(id)?.port_catalog());
+            if let Some(catalog) = source.port_catalog().filter(|_| beside.is_none()) {
                 for saved in catalog.ports() {
                     let Ok(key) = MappingKey::new(target, saved.port) else {
                         continue;

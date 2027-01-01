@@ -26,6 +26,17 @@ pub enum SessionMessage {
     #[serde(rename = "ssh.prompts.changed")]
     SshPromptsChanged,
 
+    /// Who is connected to the service of a desktop app from another device,
+    /// and who was last. Only on local main connections, after the welcome when
+    /// there is something to tell and after each change (`server-modes`,
+    /// Devices Shown In The App).
+    #[serde(rename = "desktop.devices", rename_all = "camelCase")]
+    DesktopDevices {
+        devices: Vec<Device>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<DepartedDevice>,
+    },
+
     /// The answer to `mux.extract_template`: the template, or why there is
     /// none.
     #[serde(rename = "mux.template_extracted", rename_all = "camelCase")]
@@ -103,6 +114,26 @@ pub enum Editor {
     Zed,
 }
 
+/// A device that is connected to the service of a desktop app.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    /// What it says about itself: at most 64 characters of plain text.
+    pub name: String,
+    /// The sessions that it has attached.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+}
+
+/// A device that is not connected any more.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepartedDevice {
+    pub name: String,
+    /// When it left, in UTC Unix milliseconds.
+    pub until: u64,
+}
+
 /// Why a `file.offer` ended for a connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -137,6 +168,29 @@ mod tests {
         assert_eq!(
             wire(SessionMessage::SshPromptsChanged),
             json!({"type":"ssh.prompts.changed"})
+        );
+        let device = |sessions: &[&str]| Device {
+            name: "laptop".into(),
+            sessions: sessions.iter().map(ToString::to_string).collect(),
+        };
+        assert_eq!(
+            wire(SessionMessage::DesktopDevices {
+                devices: vec![device(&["s1"])],
+                left: None,
+            }),
+            json!({"type":"desktop.devices",
+                "devices":[{"name":"laptop","sessions":["s1"]}]})
+        );
+        assert_eq!(
+            wire(SessionMessage::DesktopDevices {
+                devices: vec![],
+                left: Some(DepartedDevice {
+                    name: "laptop".into(),
+                    until: 2
+                }),
+            }),
+            json!({"type":"desktop.devices", "devices":[],
+                "left":{"name":"laptop","until":2}})
         );
         assert_eq!(
             wire(SessionMessage::TemplateExtracted {

@@ -70,7 +70,10 @@ const AGENTS: &[SettingsField] = &[
     SettingsField::AgentsShowSubagentResults,
     SettingsField::AgentsShowChatEvents,
 ];
-const REMOTE: &[SettingsField] = &[SettingsField::AutoForwardPorts];
+const REMOTE: &[SettingsField] = &[
+    SettingsField::ReachOpenScreens,
+    SettingsField::AutoForwardPorts,
+];
 const NOTIFICATIONS: &[SettingsField] = &[
     SettingsField::NotificationEnabled,
     SettingsField::NotificationToasts,
@@ -95,6 +98,7 @@ fn is_switch(field: SettingsField) -> bool {
         SettingsField::DrawerPinned
             | SettingsField::ScrollToBottom
             | SettingsField::AutoForwardPorts
+            | SettingsField::ReachOpenScreens
             | SettingsField::TabsShowSplit
             | SettingsField::TabsShowFloat
             | SettingsField::TabsShowMaximize
@@ -1097,6 +1101,7 @@ impl SettingsView {
             | SettingsField::ReconnectHosts
             | SettingsField::RunHtml
             | SettingsField::AutoForwardPorts
+            | SettingsField::ReachOpenScreens
             | SettingsField::TabsShowSplit
             | SettingsField::TabsShowFloat
             | SettingsField::TabsShowMaximize
@@ -1956,6 +1961,7 @@ fn field_label(field: SettingsField) -> &'static str {
         SettingsField::DrawerWidth => "Drawer width",
         SettingsField::ReconnectHosts => "Hosts reconnected at start",
         SettingsField::AutoForwardPorts => "Forward new ports",
+        SettingsField::ReachOpenScreens => "Access from other devices",
         SettingsField::TabsShowSplit => "Split buttons",
         SettingsField::TabsShowFloat => "Float button",
         SettingsField::TabsShowMaximize => "Minimize and maximize buttons",
@@ -2031,6 +2037,9 @@ fn field_description(field: SettingsField) -> &'static str {
         SettingsField::DrawerWidth => "Width of the Screen drawer",
         SettingsField::ReconnectHosts => "Chosen per host under Hosts",
         SettingsField::AutoForwardPorts => "When a program on a host starts listening",
+        SettingsField::ReachOpenScreens => {
+            "A Splitty connected to this computer over SSH sees and uses the Screens open here"
+        }
         SettingsField::TabsShowSplit => "Show the split buttons in each group's tab bar",
         SettingsField::TabsShowFloat => "Show the float button in each group's tab bar",
         SettingsField::TabsShowMaximize => {

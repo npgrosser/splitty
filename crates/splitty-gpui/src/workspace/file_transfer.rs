@@ -207,7 +207,7 @@ impl Workspace {
     fn file_origin(&self, source: SourceToken) -> String {
         self.model
             .as_ref()
-            .and_then(|model| model.source_target(source.source_id()))
+            .and_then(|model| model.machine(source.source_id()))
             .map(super::hosts::display)
             .unwrap_or_else(|| "this computer".into())
     }

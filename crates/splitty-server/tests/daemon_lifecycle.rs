@@ -2484,9 +2484,6 @@ fn remote_handshake_reports_a_daemon_that_cannot_start() {
     assert_eq!(usage["code"], "usage");
 }
 
-/// Only the signed sibling used by desktop-handoff proves that the packaged
-/// hub carries the replacements. Keep the daemon and bridge local and change
-/// only the versions in their handshake. No SSH command reaches the network.
 /// remote-hosts, Daemon Of The Own Machine. Smoke: only the real binary finds
 /// the daemon by its record, runs itself as its bridge and shows that no `ssh`
 /// is started.
@@ -2592,6 +2589,9 @@ async fn the_desktop_opens_the_screens_of_the_own_daemon_without_ssh() {
     assert!(!sandbox.path("ssh-called").exists());
 }
 
+/// Only the signed sibling that the desktop app starts proves that the packaged
+/// hub carries the replacements. Keep the daemon and bridge local and change
+/// only the versions in their handshake. No SSH command reaches the network.
 #[tokio::test]
 async fn desktop_helper_offers_only_available_host_updates() {
     use splitty_remote::{owner::Owner, ssh::SshTarget};

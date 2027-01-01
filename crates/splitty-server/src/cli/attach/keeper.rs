@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use super::input::{DetachKey, Utf8Input};
 use super::session::Event;
-use super::target::Pane;
+use super::target::{Pane, Place};
 use super::Outcome;
 use crate::cli::CliError;
 
@@ -45,6 +45,7 @@ pub fn panes(found: &[Found]) -> Vec<Pane> {
                     hello.program.clone()
                 },
                 cwd,
+                place: Place::Keeper,
             }
         })
         .collect()

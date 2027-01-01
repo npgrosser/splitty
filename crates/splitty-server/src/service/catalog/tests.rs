@@ -204,12 +204,32 @@ fn remote_roles_cannot_use_the_assigned_backend_to_obtain_hub_authority() {
             args: Map::new(),
         };
         assert_eq!(request.validate(Role::Remote), Err(Rejection::Forbidden));
+        assert_eq!(request.validate(Role::Device), Err(Rejection::Forbidden));
     }
     let request = br#"{"operation":"session.send","args":{"id":"terminal-1","body":{"data":"printf hello\n"}}}"#;
     assert!(
         parse_request(request, Role::Remote).is_ok(),
         "intended terminal authority stays available on its assigned service"
     );
+}
+
+/// access-control, Devices At An Open Desktop.
+#[test]
+fn a_device_has_what_a_client_at_a_host_has_except_for_changes_of_settings() {
+    for description in OPERATIONS {
+        let request = Request {
+            operation: description.operation,
+            args: Map::new(),
+        };
+        let is_forbidden = |role| request.validate(role) == Err(Rejection::Forbidden);
+        let changes_settings = description.operation == Operation::HomeUpdate;
+        assert_eq!(
+            is_forbidden(Role::Device),
+            is_forbidden(Role::Remote) || changes_settings,
+            "{}",
+            description.name
+        );
+    }
 }
 
 #[test]

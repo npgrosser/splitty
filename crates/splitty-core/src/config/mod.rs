@@ -134,6 +134,12 @@ pub fn run_dir() -> PathBuf {
     run_dir_for(config_dir_override())
 }
 
+/// The one of a server that was given no configuration directory, such as that
+/// of a desktop app.
+pub fn default_run_dir() -> PathBuf {
+    run_dir_for(None)
+}
+
 fn run_dir_for(config_override: Option<PathBuf>) -> PathBuf {
     match config_override {
         Some(dir) => dir.join("run"),

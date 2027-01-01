@@ -6,7 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{OnceLock, RwLock},
+    sync::RwLock,
 };
 
 use super::effects::Effect;
@@ -19,15 +19,11 @@ use crate::ids::*;
 /// Callback run with the new state after every successful dispatch.
 type OnChange = Box<dyn Fn(&WorkspaceState) + Send + Sync>;
 
-type TransitionGuard =
-    Box<dyn Fn(&WorkspaceState, &WorkspaceState) -> Result<(), MuxError> + Send + Sync>;
-
 /// Thread-safe store for workspace state.
 /// Store's only job: lock → reduce → store → unlock. Zero business logic.
 pub struct Store {
     state: RwLock<WorkspaceState>,
     on_change: Option<OnChange>,
-    transition_guard: OnceLock<TransitionGuard>,
     /// The number of applied changes, for whoever waits for the next one.
     changes: tokio::sync::watch::Sender<u64>,
 }
@@ -42,7 +38,6 @@ impl Store {
         Self {
             state: RwLock::new(state),
             on_change: None,
-            transition_guard: OnceLock::new(),
             changes: tokio::sync::watch::Sender::new(0),
         }
     }
@@ -57,15 +52,6 @@ impl Store {
     /// Used for persisting state to disk in daemon mode.
     pub fn set_on_change(&mut self, cb: impl Fn(&WorkspaceState) + Send + Sync + 'static) {
         self.on_change = Some(Box::new(cb));
-    }
-
-    /// Install once before admitting clients. Run under the same lock as
-    /// inspect so a lifetime change cannot race a layout change.
-    pub fn set_transition_guard(
-        &self,
-        guard: impl Fn(&WorkspaceState, &WorkspaceState) -> Result<(), MuxError> + Send + Sync + 'static,
-    ) {
-        assert!(self.transition_guard.set(Box::new(guard)).is_ok());
     }
 
     pub fn inspect<R>(&self, read: impl FnOnce(&WorkspaceState) -> R) -> R {
@@ -103,12 +89,6 @@ impl Store {
                 return Err(e);
             }
         };
-        if let Some(check) = self.transition_guard.get() {
-            if let Err(error) = check(&rollback, &new_state) {
-                *state = rollback;
-                return Err(error);
-            }
-        }
         *state = new_state;
         let inspected = inspect(&rollback, &state);
         if let Some(ref cb) = self.on_change {

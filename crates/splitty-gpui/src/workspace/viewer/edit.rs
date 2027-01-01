@@ -16,6 +16,7 @@ use gpui_kit::component::input::{EditorState, InputEvent, InputState, Search, Ta
 use splitty_client_core::document::{
     Browse, Editable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
 };
+use splitty_client_core::hub::machine_of;
 use splitty_client_core::native_workspace::ViewerWritten;
 
 /// So long a file that is to be edited may take until a pane shows it.
@@ -222,7 +223,9 @@ impl Edit {
 
 impl Workspace {
     fn place_of(&self, key: &PaneKey) -> Option<Place> {
+        // An app that is open on a host has the files of the host.
         let host = self.model_for_source(key.source_id())?.target();
+        let host = host.map(machine_of);
         let (_, _, record) = self.viewer_record(key)?;
         match &record.source {
             ViewerSource::File { path, more } if more.is_empty() => {
@@ -278,7 +281,8 @@ impl Workspace {
         let Some(model) = self.model_for_source(key.source_id()) else {
             return;
         };
-        let place = (model.target().map(str::to_owned), path.clone());
+        let host = model.target().map(machine_of);
+        let place = (host.map(str::to_owned), path.clone());
         let now = cx.background_executor().now();
         self.edits.wanted.push((place, now));
         self.open_folder_file(key, path, true, cx);

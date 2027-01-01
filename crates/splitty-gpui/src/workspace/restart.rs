@@ -80,7 +80,7 @@ impl Workspace {
                                     format!("Splitty could not be started again: {error}");
                                 cx.notify();
                             } else {
-                                view.show_handoff_notice(
+                                view.show_notice(
                                     format!("Could not open a new desktop. {error}"),
                                     cx,
                                 );

@@ -376,7 +376,6 @@ impl Update {
             Update::Forwards(_)
                 | Update::HostDirectory(_)
                 | Update::RememberedScreens(_)
-                | Update::Handoff(_)
                 | Update::Shares(_)
                 | Update::SshPrompts(_)
                 | Update::HostReconnectFailed { .. }
@@ -397,7 +396,6 @@ impl Update {
             Update::Forwards(_)
             | Update::HostDirectory(_)
             | Update::RememberedScreens(_)
-            | Update::Handoff(_)
             | Update::Shares(_)
             | Update::NotificationSettings { .. }
             | Update::ShellProfiles(_)
@@ -411,7 +409,6 @@ impl Update {
             Update::Forwards(snapshot) => Update::Forwards(snapshot.clone()),
             Update::HostDirectory(update) => Update::HostDirectory(update.clone()),
             Update::RememberedScreens(list) => Update::RememberedScreens(list.clone()),
-            Update::Handoff(state) => Update::Handoff(state.clone()),
             Update::Shares(list) => Update::Shares(list.clone()),
             Update::SshPrompts(list) => Update::SshPrompts(list.clone()),
             Update::HostReconnectFailed { target } => Update::HostReconnectFailed {

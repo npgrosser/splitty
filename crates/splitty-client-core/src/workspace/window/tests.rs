@@ -360,6 +360,57 @@ fn unarranged_groups_follow_first_open_not_browse_order() {
     );
 }
 
+/// remote-screens, Screens Of An Open Desktop.
+#[test]
+fn an_open_desktop_belongs_to_its_host_and_is_none_itself() {
+    let mut window = WindowWorkspace::new(Uuid::new_v4());
+    let owner = window.lifecycle_token();
+    let address = |host: &str, digit: &str| format!("{host}/{}", digit.repeat(32));
+    for refused in ["vm1/", "vm1/abc", "vm1//a", &address("@this-computer", "a")] {
+        assert!(window.admit_remote(owner, refused).is_err(), "{refused}");
+    }
+    let desktop = remote(&mut window, &address("vm1", "a"));
+    let other = remote(&mut window, "vm2");
+    let host = remote(&mut window, "vm1");
+    let beside = remote(&mut window, &address("vm1", "b"));
+    for id in [desktop, other, host, beside] {
+        catalog(&mut window, id, &["same"]);
+    }
+    // In this order, and each is another Screen.
+    let opened = [desktop, other, beside, host].map(|id| open(&mut window, id, "same"));
+    let order = |window: &WindowWorkspace| -> Vec<SourceId> {
+        let opened = window.opened().into_iter();
+        opened.map(|entry| entry.key.source_id()).collect()
+    };
+    assert_eq!(order(&window), [host, desktop, beside, other]);
+    window.set_host_order(owner, &["vm2".into()]).unwrap();
+    assert_eq!(order(&window), [other, host, desktop, beside]);
+    assert!(window
+        .set_host_order(owner, &[address("vm1", "a")])
+        .is_err());
+
+    assert_eq!(window.machine(desktop), Some("vm1"));
+    assert_eq!(window.ssh_target(desktop), Some("vm1"));
+    assert_eq!(window.source(desktop).unwrap().ssh_target(), Some("vm1"));
+    assert!(!window.is_on_this_computer(desktop));
+    for (id, is_host) in [(host, true), (desktop, false)] {
+        let action = window.host(id).unwrap().action_target().clone();
+        let source = window.execution_token(id).unwrap();
+        let creates = window.validate_remote_screen_creation(&action, source);
+        assert_eq!(creates.is_ok(), is_host, "{creates:?}");
+    }
+    let names = |window: &WindowWorkspace| -> Vec<String> {
+        window.open_hosts().map(str::to_owned).collect()
+    };
+    assert_eq!(
+        names(&window),
+        ["vm2", "vm1"],
+        "another start comes back to these"
+    );
+    window.detach(owner, &opened[3]).unwrap();
+    assert_eq!(names(&window), ["vm2"]);
+}
+
 #[test]
 fn retained_failed_catalog_cannot_admit_new_reference_but_keeps_existing_navigation() {
     let mut window = WindowWorkspace::new(Uuid::new_v4());

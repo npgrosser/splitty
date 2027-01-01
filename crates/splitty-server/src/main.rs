@@ -70,37 +70,15 @@ impl RemovedArgs {
 }
 
 #[cfg(unix)]
-use splitty_server::native::helper::handoff;
+use splitty_server::native::helper::desktop;
 
 #[cfg(unix)]
 #[derive(Subcommand)]
 enum DesktopAction {
     Open,
     Start,
-    Resume {
-        instance: String,
-    },
     #[command(hide = true)]
     Worker,
-}
-
-#[cfg(unix)]
-#[derive(Subcommand)]
-enum HandoffAction {
-    /// Retain the current desktop Screen and start the daemon if necessary
-    Keep {
-        #[arg(long)]
-        screen: Option<String>,
-    },
-    /// Return the Screen to its connected desktop
-    Take {
-        #[arg(long)]
-        screen: Option<String>,
-    },
-    /// Print the broker's live Screen catalog as JSON
-    List,
-    /// Attach to one retained terminal (Ctrl+\ to detach)
-    Attach { instance: String, session: String },
 }
 
 #[derive(Subcommand)]
@@ -115,17 +93,14 @@ enum Commands {
     /// answer. `main` serves it before anything else starts.
     #[command(name = "agent-text", hide = true)]
     AgentText,
+    /// The private service of a desktop app (internal). It keeps the name that
+    /// it had when Screens could be handed over, so that an app and a `splitty`
+    /// of different versions start each other.
     #[cfg(unix)]
-    #[command(hide = true)]
-    DesktopHandoff {
+    #[command(name = "desktop-handoff", hide = true)]
+    DesktopService {
         #[command(subcommand)]
         action: DesktopAction,
-    },
-    /// Keep, list or access desktop Screens
-    #[cfg(unix)]
-    Handoff {
-        #[command(subcommand)]
-        action: HandoffAction,
     },
     #[command(flatten)]
     JobControl(cli::jobs::Commands),
@@ -382,6 +357,12 @@ enum Commands {
     RemoteBridge {
         #[arg(long, value_parser = ["native-v1"])]
         transport: String,
+        /// Reach the desktop app of this instance instead of the daemon
+        #[arg(long, value_name = "INSTANCE")]
+        desktop: Option<String>,
+        /// What the desktop app shows as the name of the client's computer
+        #[arg(long, requires = "desktop", value_name = "NAME")]
+        device: Option<String>,
     },
 
     /// Serve the host side of a reverse forward (internal)
@@ -666,7 +647,7 @@ async fn async_main() {
 
     let owns_stdout = match &cli.command {
         #[cfg(unix)]
-        Commands::DesktopHandoff { .. } | Commands::Handoff { .. } => true,
+        Commands::DesktopService { .. } => true,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Commands::Agentctl(_) => true,
         Commands::Daemon {
@@ -694,52 +675,17 @@ async fn async_main() {
 
     match cli.command {
         #[cfg(unix)]
-        Commands::DesktopHandoff { action } => {
+        Commands::DesktopService { action } => {
             let result = match action {
-                DesktopAction::Open => handoff::open().await,
-                DesktopAction::Start => handoff::launch(None).await,
-                DesktopAction::Resume { instance } => handoff::launch(Some(instance)).await,
-                DesktopAction::Worker => handoff::worker().await,
+                DesktopAction::Open => desktop::open().await,
+                DesktopAction::Start => desktop::start().await,
+                DesktopAction::Worker => desktop::worker().await,
             };
             if let Err(e) = result {
-                eprintln!("desktop handoff: {e}");
+                eprintln!("desktop service: {e}");
                 std::process::exit(1);
             }
             std::process::exit(0);
-        }
-        #[cfg(unix)]
-        Commands::Handoff { action } => {
-            let result = match action {
-                HandoffAction::Keep { screen } => {
-                    handoff::transfer(screen, true).await.map(|instance| {
-                        println!("Screen kept. Reopen Splitty to resume. Desktop ID: {instance}")
-                    })
-                }
-                HandoffAction::Take { screen } => handoff::transfer(screen, false)
-                    .await
-                    .map(|_| println!("Screen returned. It will close when the desktop quits.")),
-                HandoffAction::List => handoff::list().await.map(|catalog| println!("{catalog}")),
-                HandoffAction::Attach { instance, session } => {
-                    match handoff::attach(instance, session.clone()).await {
-                        Ok(stream) => {
-                            handle_ctl(async {
-                                let outcome = cli::attach::handoff(stream, session).await?;
-                                if let Some(note) = outcome.note() {
-                                    eprint!("\r\n{note}\n");
-                                }
-                                Ok(())
-                            })
-                            .await;
-                            Ok(())
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-            };
-            if let Err(e) = result {
-                eprintln!("handoff: {e}");
-                std::process::exit(1);
-            }
         }
         #[cfg(all(feature = "wsl-agents", target_os = "linux"))]
         Commands::DesktopAgents => {
@@ -1223,8 +1169,17 @@ async fn async_main() {
             // additionally serialize through the existing endpoint lock.
             handle_daemon(DaemonAction::Start {}).await;
         }
-        Commands::RemoteBridge { transport: _ } => {
-            if let Err(reason) = splitty_server::host::bridge::run().await {
+        Commands::RemoteBridge {
+            transport: _,
+            desktop,
+            device,
+        } => {
+            use splitty_server::host::bridge::{run, Service};
+            let service = desktop.map_or(Service::Daemon, |instance| Service::Desktop {
+                instance,
+                device,
+            });
+            if let Err(reason) = run(service).await {
                 eprintln!("{reason}");
                 std::process::exit(1);
             }
@@ -2009,9 +1964,6 @@ async fn run_daemon(lock_fd: i32) {
         ));
     }
 
-    let broker = handoff::start_broker()
-        .await
-        .map_err(|error| tracing::warn!(%error,"desktop handoff unavailable"));
     emit_line!("{DAEMON_READY} pid={}", std::process::id());
     let _ = nix::unistd::dup2(2, 1);
     tracing::info!("splitty daemon serving {}", client_path.display());
@@ -2021,10 +1973,6 @@ async fn run_daemon(lock_fd: i32) {
     };
     if let Err(error) = splitty_server::native::listen(bound.listener, service, shutdown).await {
         tracing::error!(%error, "native daemon listener ended");
-    }
-    if let Ok(broker) = broker {
-        broker.abort();
-        let _ = broker.await;
     }
     jobs.release().await;
 

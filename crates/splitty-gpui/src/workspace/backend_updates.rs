@@ -10,10 +10,12 @@ pub(super) fn older_host(host: &HostPresentation) -> bool {
     host.update_state() == HostUpdateState::Idle && host.daemon_older_than(APP)
 }
 
-/// The hosts that are another machine. The daemon of this one has a notice of
-/// its own, which needs no connection.
+/// The daemons of other machines. The one of this machine has a notice of its
+/// own, which needs no connection. An app that is open on a host is updated there.
 pub(super) fn other_hosts(model: &WindowWorkspace) -> impl Iterator<Item = &HostPresentation> {
-    let hosts = model.hosts();
+    let hosts = model
+        .hosts()
+        .filter(|host| !host.action_target().is_desktop());
     hosts.filter(|host| host.action_target().target() != OWN_MACHINE)
 }
 
@@ -59,7 +61,7 @@ impl Workspace {
             return None;
         }
         let local = cx
-            .try_global::<HandoffDesktop>()
+            .try_global::<OwnService>()
             .and_then(|_| model.older_backend(APP));
         let own = self.older_own_daemon();
         let mut offers = 0;
@@ -71,7 +73,8 @@ impl Workspace {
                 older += 1;
             }
         }
-        if local.is_none() && own.is_none() && offers + older == 0 {
+        let visit = self.visit(cx).is_some();
+        if local.is_none() && own.is_none() && offers + older == 0 && !visit {
             return None;
         }
         let owner = model.lifecycle_token();
@@ -161,7 +164,7 @@ impl Workspace {
                     })),
             );
         }
-        Some(row.into_any_element())
+        Some(row.children(self.render_visit(cx)).into_any_element())
     }
 
     fn inspect_backend(
@@ -171,7 +174,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(desktop) = cx.try_global::<HandoffDesktop>().copied() else {
+        let Some(service) = cx.try_global::<OwnService>().copied() else {
             return;
         };
         if !self.backend_is_current(owner, from) || restart::is_starting(cx) {
@@ -182,13 +185,13 @@ impl Workspace {
             "Local backend {} is older than Splitty {APP}",
             hosts::version_label(&from)
         );
-        let (detail, buttons): (_, &[&str]) = match desktop {
-            HandoffDesktop::ExplicitWsl => (
+        let (detail, buttons): (_, &[&str]) = match service {
+            OwnService::ExplicitWsl => (
                 "This desktop uses a custom WSL backend. Supply the updated executable in that distribution and add --fresh-desktop to your WSL launch options. Existing terminals stay here.",
                 &["OK"],
             ),
-            HandoffDesktop::Bundled => (
-                "Your terminals still use the backend that started them. Open a separate desktop with the installed backend for new work. Your Screens stay here.\n\nIf you quit this desktop, only local Screens marked Kept stay running. Reopening them brings back their original backend.",
+            OwnService::Bundled => (
+                "Your terminals still use the backend that started them. Open a separate desktop with the installed backend for new work. Your Screens stay here.\n\nIf you quit this desktop, its Screens end. Those that an earlier version keeps running go on until you close them.",
                 &["Cancel", "Open new desktop"],
             ),
         };
@@ -199,7 +202,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.focus_current(window, cx);
                 if confirmed
-                    && desktop == HandoffDesktop::Bundled
+                    && service == OwnService::Bundled
                     && this.backend_is_current(owner, &from)
                 {
                     this.open_fresh_desktop(cx);

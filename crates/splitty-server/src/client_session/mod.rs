@@ -6,6 +6,7 @@
 //!
 //! Sub-modules:
 //! - [`codec`] — binary and JSON wire format encoding/decoding.
+//! - [`devices`] — who uses the Screens of a desktop app from elsewhere.
 //! - [`editor`] and [`files`] — editor requests and file offers from pane
 //!   processes to the windows attached to their session.
 //! - [`handler`] — per-connection message loop (upgrade, dispatch, cleanup).
@@ -20,6 +21,7 @@
 //!   `viewer.anchor` / `viewer.review`, their annotations' anchors and review.
 
 pub mod codec;
+pub mod devices;
 pub mod editor;
 pub mod files;
 mod handler;
@@ -30,7 +32,7 @@ pub mod reviews;
 pub mod sender;
 pub mod viewer;
 
-pub use connection::{connect, connect_admitted, connect_with, Connection, Input, Message};
+pub use connection::{connect, connect_admitted, connect_with, Connection, Input, Message, Party};
 mod connection;
 
 use std::collections::HashMap;
@@ -56,6 +58,7 @@ pub struct ClientState {
     pub file_offers: Arc<files::FileOffers>,
     /// The processes waiting for a review of a viewer pane.
     pub reviews: Arc<reviews::Reviews>,
+    pub devices: Arc<devices::Devices>,
     pub jobs: Arc<crate::jobs::Jobs>,
     pub clients: Mutex<HashMap<String, ClientEntry>>,
     pub mux_store: Arc<Store>,
@@ -103,6 +106,7 @@ impl ClientState {
             editor_requests: Arc::new(editor::EditorRequests::default()),
             file_offers: Arc::new(files::FileOffers::default()),
             reviews: Arc::new(reviews::Reviews::default()),
+            devices: Arc::default(),
             jobs,
             clients: Mutex::new(HashMap::new()),
             mux_store,

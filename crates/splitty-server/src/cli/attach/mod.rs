@@ -2,14 +2,13 @@
 //! as one more client of the session protocol next to the windows that show
 //! it. The server keeps owning the session; detaching leaves it running.
 //!
-//! The server is the daemon of this machine, reached like `remote-bridge`
-//! reaches it (verified private Unix socket). `SPLITTY_SOCK` is not used, so the pane list and the stream
-//! always come from the same server. Without a daemon, the terminal controls a
+//! The servers are the daemon of this machine and the desktop apps that are
+//! open on it, reached like `remote-bridge` reaches them (verified private Unix
+//! sockets). `SPLITTY_SOCK` is not used. Their panes come in one list, and each
+//! one names the server that has it. Without a daemon, the terminal controls a
 //! session keeper of this machine directly, until a starting daemon takes it
 //! over and the attach continues through the daemon.
 
-#[cfg(unix)]
-mod handoff;
 mod input;
 #[cfg(unix)]
 mod keeper;
@@ -18,11 +17,10 @@ mod target;
 #[cfg(unix)]
 mod terminal;
 
-#[cfg(unix)]
-pub use handoff::handoff;
 pub use input::DetachKey;
 
 use super::CliError;
+use target::{Chosen, Place};
 
 /// What `splitty attach` was asked for.
 pub struct Options {
@@ -59,8 +57,9 @@ impl Outcome {
     }
 }
 
-const NO_DAEMON: &str =
-    "no running Splitty daemon found (splitty attach uses daemon.json, or the keepers of this machine)";
+const NO_SERVER: &str =
+    "no Splitty to attach to (splitty attach uses the daemon, the Splitty that \
+     is open here, or the keepers of this machine)";
 
 /// Attach until the session or the user ends it.
 pub async fn run(options: Options) -> Result<Outcome, CliError> {
@@ -85,47 +84,99 @@ async fn run_in_terminal(options: Options) -> Result<Outcome, CliError> {
     if !terminal::is_terminal() {
         return Err(CliError::Failed("splitty attach needs a terminal".into()));
     }
-    let Some(info) = native_daemon()? else {
-        return run_on_keeper(options).await;
-    };
     let connector = crate::native::client::Connector::default();
-    let mut api = connector.local(&info).await.map_err(native_error)?;
-    let reply = api
-        .request(
-            crate::service::catalog::Operation::MuxState,
-            serde_json::Map::new(),
-        )
-        .await
-        .map_err(native_error)?;
-    if reply.status != 200 {
-        return Err(CliError::Failed(reply.body.chars().take(4096).collect()));
+    let daemon = native_daemon()?;
+    let mut panes = Vec::new();
+    if let Some(info) = &daemon {
+        let daemon = connector.local(info).await.map_err(native_error)?;
+        panes.extend(panes_of(daemon, &Place::Daemon).await?);
     }
-    let decoded = splitty_transport::codec::reserve_json(
-        reply.body.as_bytes(),
-        &api.sender().context().budget,
-        false,
-    )
-    .map_err(native_error)?;
-    let state = serde_json::from_str(&reply.body).map_err(native_error)?;
-    api.shutdown().await;
-    let panes = target::panes(&state);
-    let session_id = session_for(options.target.as_deref(), &panes, pick)?;
-    drop((panes, state, reply, decoded));
+    // Without a daemon the keepers wait for the next one.
+    let kept = match &daemon {
+        Some(_) => Vec::new(),
+        None => splitty_core::keeper::client::find(&splitty_core::keeper::dir::keepers_dir()),
+    };
+    panes.extend(keeper::panes(&kept));
+    // One that closes meanwhile or does not answer is left out.
+    let desktops = crate::native::helper::desktop::open_desktops().await;
+    for desktop in &desktops {
+        if let Ok(client) = connector.desktop(&desktop.instance, &guest_name()).await {
+            let place = Place::Desktop(desktop.instance.clone());
+            panes.extend(panes_of(client, &place).await.unwrap_or_default());
+        }
+    }
+    if daemon.is_none() && kept.is_empty() && desktops.is_empty() {
+        return Err(CliError::Failed(NO_SERVER.into()));
+    }
+    let chosen = session_for(options.target.as_deref(), &panes, pick)?;
+    drop(panes);
+    let session_id = chosen.session_id;
     refuse_own_session(&session_id, std::env::var("SPLITTY_SESSION_ID").ok())?;
-    let client = connector.local(&info).await.map_err(native_error)?;
-    show_native(client, session_id, options.detach_key).await
+    let client = match (chosen.place, &daemon) {
+        (Place::Desktop(instance), _) => connector.desktop(&instance, &guest_name()).await,
+        (Place::Keeper, _) => return run_on_keeper(kept, session_id, options.detach_key).await,
+        // A full id that nobody lists is for the daemon to check.
+        (Place::Daemon, Some(info)) => connector.local(info).await,
+        (Place::Daemon, None) => {
+            let unknown = format!("no kept session is `{session_id}`");
+            return Err(CliError::Failed(unknown));
+        }
+    };
+    show_native(
+        client.map_err(native_error)?,
+        session_id,
+        options.detach_key,
+    )
+    .await
+}
+
+/// What the user of a desktop app sees of this terminal: from where it has come
+/// over SSH, if it has.
+#[cfg(unix)]
+fn guest_name() -> String {
+    match crate::host::client_address() {
+        address if address.is_empty() => "splitty attach".to_owned(),
+        address => address,
+    }
+}
+
+#[cfg(unix)]
+async fn panes_of(
+    mut api: crate::native::client::Client,
+    place: &Place,
+) -> Result<Vec<target::Pane>, CliError> {
+    let listed = async {
+        let reply = api
+            .request(
+                crate::service::catalog::Operation::MuxState,
+                serde_json::Map::new(),
+            )
+            .await
+            .map_err(native_error)?;
+        if reply.status != 200 {
+            return Err(CliError::Failed(reply.body.chars().take(4096).collect()));
+        }
+        let _decoded = splitty_transport::codec::reserve_json(
+            reply.body.as_bytes(),
+            &api.sender().context().budget,
+            false,
+        )
+        .map_err(native_error)?;
+        let state = serde_json::from_str(&reply.body).map_err(native_error)?;
+        Ok(target::panes(&state, place))
+    };
+    let listed = listed.await;
+    api.shutdown().await;
+    listed
 }
 
 /// Without a daemon: a keeper of this machine, controlled directly.
 #[cfg(unix)]
-async fn run_on_keeper(options: Options) -> Result<Outcome, CliError> {
-    let found = splitty_core::keeper::client::find(&splitty_core::keeper::dir::keepers_dir());
-    if found.is_empty() {
-        return Err(CliError::Failed(NO_DAEMON.into()));
-    }
-    let panes = keeper::panes(&found);
-    let session_id = session_for(options.target.as_deref(), &panes, pick)?;
-    refuse_own_session(&session_id, std::env::var("SPLITTY_SESSION_ID").ok())?;
+async fn run_on_keeper(
+    found: Vec<splitty_core::keeper::client::Found>,
+    session_id: String,
+    detach_key: DetachKey,
+) -> Result<Outcome, CliError> {
     let found = found
         .into_iter()
         .find(|keeper| keeper.hello.session_id == session_id)
@@ -138,7 +189,7 @@ async fn run_on_keeper(options: Options) -> Result<Outcome, CliError> {
         .map_err(|e| CliError::Failed(format!("cannot put the terminal into raw mode: {e}")))?;
     let mut events = terminal::events().map_err(|e| CliError::Failed(e.to_string()))?;
     let mut screen = terminal::Screen::new(std::io::stdout(), alternate);
-    let ended = keeper::run(claimed, options.detach_key, size, &mut events, &mut screen).await;
+    let ended = keeper::run(claimed, detach_key, size, &mut events, &mut screen).await;
     let outcome = match ended {
         Ok(keeper::Ended::Outcome(outcome)) => Ok(outcome),
         Ok(keeper::Ended::TakenOver) => match daemon_after_takeover().await {
@@ -153,7 +204,7 @@ async fn run_on_keeper(options: Options) -> Result<Outcome, CliError> {
                         client,
                         session::Attach {
                             session_id,
-                            detach_key: options.detach_key,
+                            detach_key,
                             size: terminal::size(&std::io::stdout()).unwrap_or(size),
                             skip_replay: true,
                         },
@@ -248,14 +299,14 @@ async fn run_native(
     session::run(attach, sink, source, events, screen).await
 }
 
-/// The session a target names, or without one the session of the pane the
-/// user picks. Never the pane the command runs in by default
+/// The session a target names and where it is, or without one that of the pane
+/// the user picks. Never the pane the command runs in by default
 /// (`SPLITTY_PANE_ID`): attaching to it would show the session inside itself.
 fn session_for(
     target: Option<&str>,
     panes: &[target::Pane],
-    pick: impl FnOnce(&[target::Pane]) -> Result<String, CliError>,
-) -> Result<String, CliError> {
+    pick: impl FnOnce(&[target::Pane]) -> Result<Chosen, CliError>,
+) -> Result<Chosen, CliError> {
     match target {
         Some(target) => target::resolve(target, panes),
         None => pick(panes),
@@ -274,11 +325,11 @@ fn refuse_own_session(session_id: &str, own: Option<String>) -> Result<(), CliEr
 
 /// The session of the pane the user picks from the numbered list.
 #[cfg(unix)]
-fn pick(panes: &[target::Pane]) -> Result<String, CliError> {
+fn pick(panes: &[target::Pane]) -> Result<Chosen, CliError> {
     use std::io::{BufRead, Write};
 
     if panes.is_empty() {
-        return Err(CliError::Failed("the server has no terminal panes".into()));
+        return Err(CliError::Failed("there are no terminal panes".into()));
     }
     let mut stdout = std::io::stdout();
     let _ = write!(
@@ -294,7 +345,7 @@ fn pick(panes: &[target::Pane]) -> Result<String, CliError> {
         .read_line(&mut answer)
         .map_err(|e| CliError::Failed(e.to_string()))?;
     target::pick(&answer, panes)
-        .map(|pane| pane.session_id.clone())
+        .map(target::Pane::chosen)
         .ok_or_else(|| CliError::Failed("no pane picked".into()))
 }
 
@@ -303,8 +354,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_daemon_names_local_discovery() {
-        assert_eq!(NO_DAEMON, "no running Splitty daemon found (splitty attach uses daemon.json, or the keepers of this machine)");
+    fn without_anything_to_attach_to_the_ways_are_named() {
+        assert_eq!(NO_SERVER, "no Splitty to attach to (splitty attach uses the daemon, the Splitty that is open here, or the keepers of this machine)");
     }
 
     #[test]
@@ -315,15 +366,19 @@ mod tests {
             screen: "dev".into(),
             title: "-".into(),
             cwd: "-".into(),
+            place: Place::Keeper,
         };
         let panes = [pane];
         let picked = session_for(None, &panes, |offered| {
             assert_eq!(offered.len(), 1, "the list offers every pane");
-            Ok("sess-picked".into())
+            Ok(Chosen {
+                place: Place::Daemon,
+                session_id: "sess-picked".into(),
+            })
         });
-        assert_eq!(picked.expect("picked"), "sess-picked");
+        assert_eq!(picked.expect("picked").session_id, "sess-picked");
         let named = session_for(Some("3f9a"), &panes, |_| panic!("a target needs no list"));
-        assert_eq!(named.expect("named"), "sess-a");
+        assert_eq!(named.expect("named"), panes[0].chosen());
     }
 
     #[test]

@@ -112,6 +112,7 @@ pub async fn run(ensure_daemon: bool) -> Result<Handshake, Error> {
             }),
         },
         screens,
+        desktops: super::open_desktops().await,
     })
 }
 

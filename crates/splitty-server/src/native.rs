@@ -1,7 +1,7 @@
 //! Native carrier adapter for the shared service. Backend, role and resource
 //! assignment are supplied by the composition root, never by a peer envelope.
 use crate::{
-    client_session::{self, Message},
+    client_session::{self, Message, Party},
     service::{
         self,
         catalog::{self, Cancellation, Role},
@@ -28,6 +28,8 @@ pub(crate) mod relay;
 
 pub struct Assignment {
     pub role: Role,
+    /// With [`Role::Device`] what it says about itself.
+    pub device: String,
     pub purpose: wire::Purpose,
     pub generation: u32,
     pub domain: Arc<admission::Domain>,
@@ -36,6 +38,7 @@ impl Default for Assignment {
     fn default() -> Self {
         Self {
             role: Role::Main,
+            device: String::new(),
             purpose: wire::Purpose::Direct,
             generation: 1,
             domain: admission::Domain::new(),
@@ -161,11 +164,16 @@ where
     };
     negotiation::offer(&mut read, &mut write, &context.budget, &ready).await?;
     let stream = opening.admit().map_err(busy)?;
+    let party = match assignment.role {
+        Role::Main => Party::Application,
+        Role::Remote => Party::Client,
+        Role::Device => Party::Device(assignment.device),
+    };
     let mut session = client_session::connect_admitted(
         state.client_state.clone(),
         context.clone(),
         stream.clone(),
-        assignment.role == Role::Main,
+        party,
     );
     let mut peer = peer::Peer::start(read, write, &ready, context.clone());
     let result = run(&state, assignment.role, &mut peer, &mut session).await;
@@ -287,6 +295,11 @@ async fn run(
                             let validated = catalog::validate_session(bytes, &sender.context().budget).map_err(invalid)?;
                             if role != Role::Main && validated["type"] == "hub.catalog.observe" {
                                 return Err(invalid("host observations require local hub authority"));
+                            }
+                            // As the bridge to a host does for its client. What
+                            // connects here need not have come through a bridge.
+                            if role == Role::Device && relay::launches_with_extra_rights(&validated) {
+                                return Err(invalid("agent launch unavailable to a device"));
                             }
                             drop(validated);
                             std::str::from_utf8(bytes).map_err(invalid)?;

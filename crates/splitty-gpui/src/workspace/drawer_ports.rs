@@ -38,6 +38,8 @@ pub(super) enum HostIndicator {
     /// Offline with an error that a retry does not resolve.
     Failed,
     Offline,
+    /// The app whose Screens these are is not open there any more.
+    Closed,
     /// No connection attempt.
     Idle,
 }
@@ -59,7 +61,7 @@ impl HostIndicator {
     pub(super) fn unreachable(self) -> bool {
         matches!(
             self,
-            Self::Failed | Self::Offline | Self::Reconnecting | Self::Connecting
+            Self::Failed | Self::Offline | Self::Closed | Self::Reconnecting | Self::Connecting
         )
     }
 
@@ -70,6 +72,7 @@ impl HostIndicator {
             Self::Reconnecting => Some("reconnecting…"),
             Self::Failed => Some("failed"),
             Self::Offline => Some("offline"),
+            Self::Closed => Some("closed"),
             Self::Connected | Self::Idle => None,
         }
     }
@@ -81,6 +84,7 @@ impl HostIndicator {
             Self::Reconnecting => "reconnecting",
             Self::Failed => "failed",
             Self::Offline => "offline",
+            Self::Closed => "closed",
             Self::Idle => "not connected",
         }
     }
@@ -90,6 +94,9 @@ impl HostIndicator {
 /// diagnostic is not retryable counts as failed (provisional mapping: the
 /// native model has no separate failed phase).
 pub(super) fn host_indicator(host: Option<&HostPresentation>) -> HostIndicator {
+    if host.is_some_and(open_desktops::has_closed) {
+        return HostIndicator::Closed;
+    }
     HostIndicator::from_status(
         host.map(HostPresentation::status),
         host.and_then(HostPresentation::diagnostic)
@@ -114,7 +121,17 @@ impl Workspace {
         let muted: Hsla = rgb(self.appearance.muted).into();
         let available = self.drawer_host_actions_available();
         let anchor: SharedString = format!("host-{source}").into();
-        let create_action = self.render_remote_create_action(&group, window, cx);
+        let is_desktop = group.is_desktop();
+        let create_action =
+            (!is_desktop).then(|| self.render_remote_create_action(&group, window, cx));
+        // The ports are those of the host, which has them at its own line.
+        let has_ports = !is_desktop
+            || model.is_some_and(|model| {
+                let host = model.source_for_target(group.machine());
+                let opened = model.opened();
+                !(opened.iter()).any(|entry| Some(entry.key().source_id()) == host)
+            });
+        let name = self.host_title(group.target());
         let host_open = self.drawer_popover_host() == Some(group.target());
         let ports_open = self.ports_popover_open(&group);
         // Offered while the pointer is on the caption; the host's panel has
@@ -130,11 +147,14 @@ impl Workspace {
                 cx,
             )
             .debug_selector(move || format!("drawer-host-close-{source}"))
-            .accessibility_label(format!(
-                "Close {}; its Screens keep running",
-                super::hosts::display(group.target())
-            ))
-            .tooltip("Close host: its Screens keep running")
+            .accessibility_label(match is_desktop {
+                true => format!("Detach the Screens: {name}"),
+                false => format!("Close {name}; its Screens keep running"),
+            })
+            .tooltip(match is_desktop {
+                true => format!("Detach all. {}", self.what_detaching_leaves(group.target())),
+                false => "Close host: its Screens keep running".into(),
+            })
             .child(Icon::new(IconName::Unplug).size(chrome_rems(PORTS_ICON)))
             .xsmall()
             .flex_none()
@@ -162,11 +182,10 @@ impl Workspace {
                 cx,
             )
             .debug_selector(move || format!("drawer-host-{source}"))
-            .accessibility_label(format!(
-                "Screens on {}, {}",
-                super::hosts::display(group.target()),
-                indicator.label()
-            ))
+            .accessibility_label(match is_desktop {
+                true => format!("{name}, {}", indicator.label()),
+                false => format!("Screens on {name}, {}", indicator.label()),
+            })
             .small()
             .flex_1()
             .min_w_0()
@@ -240,15 +259,14 @@ impl Workspace {
             cx,
         )
         .debug_selector(move || format!("drawer-ports-{source}"))
-        .accessibility_label(match (count, forwarded) {
-            (count, 0) => format!(
-                "Ports on {}: {count} found",
-                super::hosts::display(group.target())
-            ),
-            (count, forwarded) => format!(
-                "Ports on {}: {count} found, {forwarded} forwarded",
-                super::hosts::display(group.target())
-            ),
+        .accessibility_label({
+            let host = self.host_title(group.machine());
+            match (count, forwarded) {
+                (count, 0) => format!("Ports on {host}: {count} found"),
+                (count, forwarded) => {
+                    format!("Ports on {host}: {count} found, {forwarded} forwarded")
+                }
+            }
         })
         .tooltip("Open a port in the browser")
         .child(
@@ -319,8 +337,8 @@ impl Workspace {
                     .child(self.anchor_probe(anchor))
                     .child(caption)
                     .children(close)
-                    .child(ports)
-                    .child(create_action),
+                    .children(has_ports.then_some(ports))
+                    .children(create_action),
             )
             .into_any_element()
     }

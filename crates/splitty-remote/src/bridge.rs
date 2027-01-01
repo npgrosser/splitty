@@ -287,15 +287,23 @@ impl NativeBridge {
         Self::open_with_ssh(&ssh, server, capacity, expected).await
     }
 
+    /// The bridge that `line` starts on `target`.
     pub async fn open_context(
         target: &SshTarget,
-        server: &Server,
+        line: &CommandLine,
         capacity: (admission::Carrier, admission::Opening),
         context: queue::Context,
         expected: negotiation::Expected<'_>,
     ) -> io::Result<Self> {
         let ssh = Ssh::stdio_only(target.clone()).with_context(context);
-        Self::open_with_ssh(&ssh, server, capacity, expected).await
+        Self::spawn_context(
+            ssh.run_line(line),
+            capacity,
+            expected,
+            ssh.context(),
+            |_| {},
+        )
+        .await
     }
 
     pub(crate) async fn open_with_ssh(
@@ -540,6 +548,16 @@ pub fn command_line(server: &Server) -> CommandLine {
         .word("native-v1")
 }
 
+/// The same to the desktop app with this instance, which shows `device` as the
+/// name of this client's computer.
+pub fn desktop_command_line(server: &Server, instance: &str, device: &str) -> CommandLine {
+    command_line(server)
+        .word("--desktop")
+        .value(instance)
+        .word("--device")
+        .value(device)
+}
+
 /// `ssh <options> <target> -- '<server>' remote-bridge`, on the own machine
 /// without the `ssh`.
 fn open_command(ssh: &Ssh, server: &Server) -> Command {
@@ -643,6 +661,23 @@ mod tests {
                 .to_owned(),
         ]);
         assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn a_bridge_to_an_open_desktop_names_it_and_this_computer() {
+        let server = Server::Installed {
+            path: "/home/me/splitty".into(),
+            config_dir: None,
+        };
+        let line = desktop_command_line(&server, &"a".repeat(32), "my laptop; reboot");
+        assert_eq!(
+            line.as_str(),
+            format!(
+                "'/home/me/splitty' remote-bridge --transport native-v1 --desktop '{}' \
+                 --device 'my laptop; reboot'",
+                "a".repeat(32)
+            )
+        );
     }
 
     #[cfg(unix)]

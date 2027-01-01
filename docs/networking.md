@@ -32,9 +32,10 @@ the selected system SSH client.
 
 | Use | UI / client to backend | TCP listener for Splitty UI | Session lifetime |
 | --- | --- | --- | --- |
-| Desktop, local | Owned pipes to a relay, then a private socket | None | Only kept Screens survive a normal quit |
+| Desktop, local | Owned pipes to a relay, then a private socket | None | End when the app quits |
 | Separate local daemon | Private Unix client socket, for example with `splitty attach` | None | Keeper-backed sessions outlive clients and ordinary daemon restarts |
 | Desktop, Screens of a separate local daemon | The local backend's hub: native stream over the pipes of a child process, then the daemon's private client socket | None | Like those of an SSH host |
+| Desktop, app that is [open on another computer](open-screens.md) | Like an SSH host, but to the private socket of that app's backend | None; uses the existing SSH service | End when the app quits there |
 | Desktop, SSH host | The local backend's hub: native stream over SSH exec stdin/stdout, then the host's private client socket | None; uses the existing SSH service | Host sessions survive client exit and connection loss |
 
 Closing a pane deliberately can end its session. Closing a remote view or losing
@@ -43,8 +44,10 @@ shutdown, and `daemon stop --end-sessions` deliberately ends kept sessions.
 
 ## The local desktop backend
 
-The app starts or resumes a private desktop backend. A [kept Screen](desktop-handoff.md)
-can keep that backend running across an app update. A separate local daemon
+The app starts a private desktop backend of its own, which ends with it. While it
+is open, a client that has logged in to the same account over SSH [reaches its
+Screens](open-screens.md) through the backend's private socket, unless the
+access is turned off. A separate local daemon
 remains independent. The app lists its Screens and opens them on request. See
 [Back at the computer](remote.md#back-at-the-computer).
 

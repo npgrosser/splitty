@@ -35,7 +35,7 @@ fn project_window_title(model: &WindowWorkspace, alias: impl Fn(&str) -> Option<
         .and_then(|entry| entry.name().map(str::to_owned))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| key.screen_id().to_owned());
-    let host = model.source_target(key.source_id()).map(|target| {
+    let host = model.machine(key.source_id()).map(|target| {
         alias(target)
             .filter(|alias| !alias.is_empty())
             .unwrap_or_else(|| target.to_owned())

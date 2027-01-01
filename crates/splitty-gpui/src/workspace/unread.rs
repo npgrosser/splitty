@@ -171,7 +171,7 @@ impl Workspace {
         let Some(model) = &self.model else {
             return;
         };
-        let host = model.source_target(source.source_id()).map(|target| {
+        let host = model.machine(source.source_id()).map(|target| {
             if target == splitty_client_core::hub::OWN_MACHINE {
                 return super::hosts::OWN_DAEMON;
             }

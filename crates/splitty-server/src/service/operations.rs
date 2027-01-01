@@ -471,6 +471,23 @@ async fn change_home_settings(
     }
 }
 
+/// Whether other devices get in by now. The applications of an account share
+/// this setting, so this one goes along with what another has set.
+pub(crate) fn reaches_open_screens(state: &ServiceState) -> bool {
+    let is_on = splitty_core::config::reaches_open_screens(&state.config_path);
+    let settings = {
+        let mut config = state.config.write().unwrap();
+        if config.remote.reach_open_screens == is_on {
+            return is_on;
+        }
+        config.remote.reach_open_screens = is_on;
+        serde_json::to_value(&*config).unwrap_or(json!({}))
+    };
+    let changed = splitty_core::protocol::ServerEvent::settings_changed(settings);
+    state.client_state.broadcast_events(&[changed], None);
+    is_on
+}
+
 /// Settings that were saved take effect in the running server: the shell
 /// profiles, with the shells `detection` found, the settings themselves and
 /// the PTY size policy.
@@ -489,6 +506,7 @@ pub(crate) fn apply_home_settings(
         ),
     );
     *state.config.write().unwrap() = updated;
+    state.config_changes.send_replace(());
 }
 
 // ── Shell Profiles ─────────────────────────────────────────────────────────

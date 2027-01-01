@@ -18,6 +18,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   `each_codex_item_reconciles_its_own_text_on_rejoin` checks two items on one
   resumed stream for duplicate or missing words. The tests simulate the replay.
 
+- **Two apps on one computer overwrite each other's saved forwards** (2027-01-01, seen in the code during
+  `reach-desktop-screens`). Each service reads `remote-forwards.json` and `remote-reverse-forwards.json` when it
+  starts, and writes the whole file from memory with every change. With two apps open, a rule that one has saved is
+  gone after the other one has saved something. To see it, save a forward in each and restart both. The port names
+  (`port-catalog.json`) are read again before each change; the same would do here. Two changes in the same moment
+  still lose one, of the port names and of `config.toml` as well, since no lock spans the processes.
+
 - **A daemon restart forgets a status that lies more than a megabyte of output back** (2027-01-01,
   `wait-for-jobs`). The new daemon has no record of its own and reads the status again from the output
   that the keeper holds. A program that reports `done`, prints more than that without another report and
@@ -868,10 +875,9 @@ that area touches them.
   fail in 136 repeats, 96 of them eight at a time. Not investigated.
 - **Fixed (2027-01-01): two test runs of `splitty-server` at once took each other's ports.** `free_port` handed out
   the same ones from 20000 on in every process. Each process now starts at a place of its own in the range.
-- `keep_survives_launcher_loss_and_broker_restart_until_a_new_desktop_takes_it_back` in `splitty-server`
-  (`tests/screen_handoff.rs`) failed once in a full run under load (2026-12-24): `handoff attach` had shown
-  the replay and passed the input on, and ended with status 1 after `Ctrl+\`. It passed five times alone.
-  Again with status 1 on 2027-01-01, and ten times alone without a failure.
+- An attachment in the process tests of `splitty-server` ended with status 1 after `Ctrl+\` twice in a full run
+  under load (2026-12-24 and 2027-01-01), after it had shown the replay and passed the input on. The test of then is
+  gone; those in `tests/desktop_service.rs` attach the same way. It passed fifteen times alone.
 - `keeper::process::tests::input_is_answered_and_an_exit_waits_for_nothing_but_its_acknowledgement` in
   `splitty-core` failed once under load (2026-12-24) and passed 112 times after that. It collects frames up to
   `OutputEnded` and expects the `InputResult` among them. The program exits right after it read the input, so the

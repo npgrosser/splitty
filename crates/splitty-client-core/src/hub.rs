@@ -4,8 +4,9 @@ use splitty_core::native_api::{
     directory::{valid_version, Directory},
     Operation,
 };
+pub use splitty_remote::handshake::OpenDesktop;
 use splitty_remote::ssh::SshTarget;
-pub use splitty_remote::ssh::OWN_MACHINE;
+pub use splitty_remote::ssh::{desktop_of, machine_of, OWN_MACHINE};
 use splitty_transport::budget::Charged;
 use std::{
     collections::{HashSet, VecDeque},

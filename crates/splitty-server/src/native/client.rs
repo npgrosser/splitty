@@ -427,33 +427,51 @@ impl Connector {
         attach_service(result, service).await
     }
 
-    /// The handoff broker already authenticated and selected one terminal.
-    /// No discovery or fallback to a general-purpose endpoint on this path.
     #[cfg(unix)]
-    pub(crate) async fn handoff(&self, stream: tokio::net::UnixStream) -> io::Result<Client> {
+    pub async fn local(&self, info: &splitty_core::daemon::DaemonInfo) -> io::Result<Client> {
+        self.local_open(info, self.admit()?, |_| {}).await
+    }
+    /// The open desktop app of this instance, which shows `device` as what uses
+    /// its Screens.
+    #[cfg(unix)]
+    pub async fn desktop(&self, instance: &str, device: &str) -> io::Result<Client> {
+        let (stream, desktop) = super::helper::desktop::enter(instance, device).await?;
+        self.entered(stream, &desktop).await
+    }
+    #[cfg(unix)]
+    pub(crate) async fn entered(
+        &self,
+        stream: tokio::net::UnixStream,
+        desktop: &splitty_remote::handshake::OpenDesktop,
+    ) -> io::Result<Client> {
         let Pending {
             carrier,
             opening,
             context,
         } = self.admit()?;
+        let daemon = splitty_remote::handshake::RunningDaemon::from(desktop);
+        if !daemon.supports_native()
+            || !daemon.supports_mux(splitty_core::protocol::PROTOCOL_VERSION)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the open Splitty has an incompatible transport or mux protocol",
+            ));
+        }
+        let expected = negotiation::Expected {
+            instance: Some(&desktop.instance),
+            purpose: &wire::Purpose::Direct,
+            mux_protocol: desktop.protocol,
+            preparation: wire::HANDSHAKE_TIMEOUT,
+        };
         self.negotiate(
             stream.into_split(),
-            negotiation::Expected {
-                instance: None,
-                purpose: &wire::Purpose::Direct,
-                mux_protocol: splitty_core::protocol::PROTOCOL_VERSION,
-                preparation: wire::HANDSHAKE_TIMEOUT,
-            },
+            expected,
             &mut Some((carrier, opening)),
             context,
             |_| {},
         )
         .await
-    }
-
-    #[cfg(unix)]
-    pub async fn local(&self, info: &splitty_core::daemon::DaemonInfo) -> io::Result<Client> {
-        self.local_open(info, self.admit()?, |_| {}).await
     }
     #[cfg(unix)]
     async fn local_open(

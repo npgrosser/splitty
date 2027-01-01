@@ -605,6 +605,25 @@ async fn accepted_directory_and_owner_admit_one_deliberate_attempt_without_polli
     assert_eq!(remotes.hosts.len(), 1);
     assert_eq!(remotes.hosts[0].action, first);
     assert!(window.host(first.source_id()).unwrap().is_browsing());
+    // A desktop app that is open there is reached through the host.
+    let desktop = |host: &str| format!("{host}/{}", "d".repeat(32));
+    for refused in [desktop("unknown.test"), "known.test/d".into()] {
+        let refused = remotes.connect(&mut window, owner, &refused, &snapshot);
+        assert!(refused.is_err());
+    }
+    remotes
+        .connect(&mut window, owner, &desktop("known.test"), &snapshot)
+        .unwrap();
+    assert_eq!(remotes.hosts.len(), 2);
+    let beside = remotes.hosts[1].action.clone();
+    assert_eq!(beside.machine(), "known.test");
+    remotes.hosts[1].setup = Some(Box::pin(async {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "test cancellation",
+        ))
+    }));
+    remotes.release_browse(&mut window, &beside).unwrap();
     // Replace the never-polled backend future: this admission test intentionally
     // cannot invoke SSH. Cleanup still follows the real retained lifetime.
     remotes.hosts[0].setup = Some(Box::pin(async {
@@ -1959,6 +1978,138 @@ async fn a_connection_that_has_lasted_is_opened_again_at_once() {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// remote-screens, Screens Of An Open Desktop.
+#[tokio::test]
+async fn a_host_names_the_desktop_apps_that_are_open_there() {
+    use serde_json::json;
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let own = local.ready().instance.clone();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let (open, later) = ("a".repeat(32), "b".repeat(32));
+    for (target, sees) in [
+        ("vm1", true),
+        // It runs beside this app, which is the one that is open there.
+        (OWN_MACHINE, false),
+        (&format!("vm1/{open}"), false),
+    ] {
+        let client = service.connect().await.unwrap();
+        let mut host = admitted(&service, &mut window, target);
+        let id = host.action.source_id();
+        window.test_bind_remote_client(id, &client);
+        let owner = window.source(id).unwrap().source_token();
+        host.setup = None;
+        host.source = Some(SourceRuntime::new(client, owner));
+        let desktop = |instance: &str, screens| {
+            json!({"instance":instance,"version":"0.8.0","protocol":1,"transportVersion":1,
+                "pid":1,"startedAt":"1","screens":screens})
+        };
+        let screens = json!([{"id":"d1","name":"build","panes":1}]);
+        let named =
+            |desktops: &[serde_json::Value]| json!({"type":"host.desktops","desktops":desktops});
+        let two = [desktop(&own, json!([])), desktop(&open, screens.clone())];
+        for message in [
+            json!({"type":"remote.ready","target":target}),
+            json!({"type":"mux.welcome","capabilities":["workspace-catalog-v1"]}),
+            named(&two),
+        ] {
+            let event = Event::ui_test_json(owner.connection_id(), &message);
+            let event = Box::new(event.await.unwrap());
+            host_event(&mut host, &mut window, event, &own).unwrap();
+        }
+        let shown = |window: &WindowWorkspace| {
+            let desktops = window.host(id).unwrap().desktops().iter();
+            let shown = desktops.map(|open| (open.instance.clone(), open.screens.len()));
+            shown.collect::<Vec<_>>()
+        };
+        let expected = match sees {
+            true => vec![(open.clone(), 1)],
+            false => vec![],
+        };
+        assert_eq!(shown(&window), expected, "{target}");
+        // The list is always the whole one, and ends with the connection.
+        let message = named(&[desktop(&later, json!([]))]);
+        let event = Event::ui_test_json(owner.connection_id(), &message);
+        let event = Box::new(event.await.unwrap());
+        assert!(
+            host_event(&mut host, &mut window, event, &own)
+                .unwrap()
+                .changed
+                || !sees
+        );
+        assert_eq!(shown(&window).len(), usize::from(sees));
+        window.disconnect(id).unwrap();
+        assert!(shown(&window).is_empty());
+        host.source.take().unwrap().client.finish().await.unwrap();
+    }
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// remote-screens, Screens Of An Open Desktop (Access is allowed again).
+#[tokio::test]
+async fn an_app_that_its_host_names_again_comes_back() {
+    use serde_json::json;
+    let _fixture_slot = CLIENT_FIXTURES.acquire().await.unwrap();
+    let (service, path) = service();
+    let local = service.connect().await.unwrap();
+    let client = service.connect().await.unwrap();
+    let mut window = WindowWorkspace::new(local.connection_id());
+    let mut remotes = Remotes::new(&service);
+    let mut host = admitted(&service, &mut window, "vm1");
+    let action = host.action.clone();
+    window.test_bind_remote_client(action.source_id(), &client);
+    let owner = window.source(action.source_id()).unwrap().source_token();
+    host.setup = None;
+    host.source = Some(SourceRuntime::new(client, owner));
+    remotes.hosts.push(host);
+    let instances = ["a", "b", "c"].map(|digit| digit.repeat(32));
+    let places = [
+        (format!("vm1/{}", instances[0]), "desktop_closed"),
+        // Another one has closed, and a third cannot be used.
+        (format!("vm1/{}", instances[1]), "desktop_closed"),
+        (format!("vm1/{}", instances[2]), "incompatible"),
+        (format!("vm2/{}", instances[0]), "desktop_closed"),
+    ];
+    let places = places.map(|(target, code)| {
+        let mut place = admitted(&service, &mut window, &target);
+        place.setup = None;
+        let id = place.action.source_id();
+        window.ui_test_offline(id).unwrap();
+        window.ui_test_refused(id, code, false).unwrap();
+        remotes.hosts.push(place);
+        id
+    });
+    let states = |window: &WindowWorkspace| places.map(|id| window.host(id).unwrap().status());
+    let desktop = |instance: &String| {
+        json!({"instance":instance,"version":"0.8.0","protocol":1,"transportVersion":1,
+            "pid":1,"startedAt":"1","screens":[]})
+    };
+    let named = [&instances[0], &instances[2]].map(desktop);
+    for message in [
+        json!({"type":"remote.ready","target":"vm1"}),
+        json!({"type":"mux.welcome","capabilities":["workspace-catalog-v1"]}),
+        json!({"type":"host.desktops","desktops":named}),
+    ] {
+        assert_eq!(states(&window), [SourceStatus::Offline; 4]);
+        let event = Event::ui_test_json(owner.connection_id(), &message);
+        let event = Box::new(event.await.unwrap());
+        remotes.handle(&mut window, Step::Event(action.clone(), Ok(Some(event))));
+    }
+    let offline = SourceStatus::Offline;
+    let expected = [SourceStatus::Connecting, offline, offline, offline];
+    assert_eq!(states(&window), expected);
+    for host in &mut remotes.hosts {
+        host.setup = None;
+    }
+    remotes.finish(&mut window).await.unwrap();
+    local.finish().await.unwrap();
+    service.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// The local service tells when a host stops to answer. Nothing else changes
 /// until it does again or the connection ends.
 #[tokio::test]
@@ -1979,7 +2130,7 @@ async fn a_window_shows_which_host_does_not_answer() {
     let connection = owner.connection_id();
     let mut say = async |window: &mut WindowWorkspace, json| {
         let event = Event::ui_test_json(connection, &json).await.unwrap();
-        host_event(&mut host, window, Box::new(event))
+        host_event(&mut host, window, Box::new(event), "")
             .unwrap()
             .changed
     };
@@ -2758,7 +2909,7 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
     let ready = json!({"type":"remote.ready","target":"agent.test","agentBridge":1,
         "agentLaunchers":["unknown","codex","codex"]});
     let event = Event::ui_test_json(connection, &ready).await.unwrap();
-    host_event(&mut host, &mut window, Box::new(event)).unwrap();
+    host_event(&mut host, &mut window, Box::new(event), "").unwrap();
     assert!(window
         .source(id)
         .unwrap()
@@ -2767,7 +2918,7 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
     assert!(host.agents.is_none());
     let welcome = json!({"type":"mux.welcome","capabilities":["workspace-catalog-v1"]});
     let event = Event::ui_test_json(connection, &welcome).await.unwrap();
-    host_event(&mut host, &mut window, Box::new(event)).unwrap();
+    host_event(&mut host, &mut window, Box::new(event), "").unwrap();
     assert!(host.agents.is_some());
     assert_eq!(
         window.source(id).unwrap().remote_agent_launchers(),
@@ -2817,12 +2968,12 @@ async fn agent_bridge_requires_both_preludes_and_fails_independently_of_the_term
     let stale = Event::ui_test_json(uuid::Uuid::new_v4(), &malformed)
         .await
         .unwrap();
-    host_event(&mut host, &mut window, Box::new(stale)).unwrap();
+    host_event(&mut host, &mut window, Box::new(stale), "").unwrap();
     assert!(host.agents.is_some());
     let pending = program(false);
     let current = Event::ui_test_json(connection, &malformed).await.unwrap();
     assert!(
-        host_event(&mut host, &mut window, Box::new(current))
+        host_event(&mut host, &mut window, Box::new(current), "")
             .unwrap()
             .changed
     );

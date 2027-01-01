@@ -436,6 +436,9 @@ pub enum Running {
     /// Use this client's server and install nothing: for the own machine
     /// ([`prepare_own`]).
     Ask,
+    /// Use the server that a connection to the host uses and install nothing:
+    /// for a desktop app that is open there.
+    Find,
 }
 
 /// The server for the own machine: the one its daemon runs from, as on a host,
@@ -451,7 +454,7 @@ pub async fn prepare_own<E: Executor>(
 ) -> Result<Prepared, InstallError> {
     let payload_for = |kernel: &str, arch: &str| match running {
         Running::Install => payload_for(kernel, arch),
-        Running::Keep | Running::Ask => Ok(None),
+        Running::Keep | Running::Ask | Running::Find => Ok(None),
     };
     let mut prepared = prepare(executor, version, running, payload_for, on_install).await?;
     // An update without a server to install is left to the one in the `PATH`, as
@@ -524,11 +527,15 @@ pub async fn prepare<E: Executor>(
     let installed = server(version);
     // The running daemon's own server, where it is another version's.
     let kept = match running {
-        Running::Keep => probe.daemon.clone().filter(|running| running != version),
+        Running::Keep | Running::Find => probe.daemon.clone().filter(|running| running != version),
         Running::Install | Running::Ask => None,
     };
 
-    let Some(payload) = payload_for(&probe.kernel, &probe.arch)? else {
+    let payload = match running {
+        Running::Find => None,
+        _ => payload_for(&probe.kernel, &probe.arch)?,
+    };
+    let Some(payload) = payload else {
         // Without a payload, a server of this version that another client
         // installed (and verified) is still the best choice.
         let (server, kept) = if probe.marker.as_deref().is_some_and(is_sha256) {

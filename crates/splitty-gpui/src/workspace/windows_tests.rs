@@ -908,6 +908,9 @@ fn a_window_whose_screens_end_nothing_closes_them_without_a_question() {
     run(&mut app, WindowId::FIRST, KeyCommand::NewWindow);
     model.ui_test_open_window(SECOND).unwrap();
     model.ui_test_move_screen(&keys[1], SECOND).unwrap();
+    // A device that uses a Screen of the app is asked about when that ends.
+    let laptop = serde_json::json!([{"name": "laptop", "sessions": ["s-work"]}]);
+    model.ui_test_devices(&laptop, &serde_json::Value::Null);
     model_for(&mut app, &model, WindowId::FIRST);
     model_for(&mut app, &model, SECOND);
     sent(&mut commands);

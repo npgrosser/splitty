@@ -28,6 +28,8 @@ pub type BroadcastFn = Arc<dyn Fn(&[ServerEvent], Arc<ClientSender>) + Send + Sy
 /// Handles the mux.* protocol for a single client session.
 pub struct MuxHandler {
     hub_decisions: bool,
+    /// Whether the connection may start agents and read their conversations.
+    agents: bool,
     store: Arc<Store>,
     sender: Arc<ClientSender>,
     effect_runner: Arc<EffectRunner>,
@@ -70,6 +72,7 @@ impl MuxHandler {
     ) -> Self {
         Self {
             hub_decisions: false,
+            agents: false,
             store,
             sender,
             effect_runner,
@@ -86,10 +89,15 @@ impl MuxHandler {
         self
     }
 
+    pub(super) fn with_agents(mut self, enabled: bool) -> Self {
+        self.agents = enabled;
+        self
+    }
+
     /// Greet the connection with the capabilities available to it.
     pub async fn send_welcome(&self) {
         let mut welcome = ServerEvent::mux_welcome(self.hub_decisions);
-        if self.hub_decisions && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
+        if self.agents && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
             if let ServerEvent::MuxWelcome { capabilities, .. } = &mut welcome {
                 capabilities.push("agent-tabs-v1".into());
                 for cli in splitty_core::mux::effect_runner::installed_agents() {
@@ -461,7 +469,7 @@ impl MuxHandler {
                 };
 
                 if let ScreenOp::NewAgentTab { launch, .. } = &screen_op {
-                    if !self.hub_decisions
+                    if !self.agents
                         || !splitty_core::mux::effect_runner::installed_agents()
                             .contains(&launch.cli)
                     {
@@ -742,9 +750,10 @@ mod tests {
         ];
         let store = layout_store();
         let others = Default::default();
-        for local_hub in [false, true] {
+        // The application, a device at its Screens, and a host without agents.
+        for (local_hub, agents) in [(true, true), (false, true), (false, false)] {
             let (handler, mut sent) = window(&store, "welcome", &others);
-            let handler = handler.with_hub_decisions(local_hub);
+            let handler = handler.with_hub_decisions(local_hub).with_agents(agents);
             handler.send_welcome().await;
             let welcome = next_text(&mut sent);
             let mut expected: Vec<&str> = base.to_vec();
@@ -753,7 +762,7 @@ mod tests {
             }
             expected.extend(rest);
             let mut expected: Vec<_> = expected.into_iter().map(str::to_string).collect();
-            if local_hub && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
+            if agents && cfg!(all(target_os = "linux", feature = "wsl-agents")) {
                 expected.push("agent-tabs-v1".to_string());
                 for cli in splitty_core::mux::effect_runner::installed_agents() {
                     expected.push(format!("agent-tab-{}-v1", cli.id()));

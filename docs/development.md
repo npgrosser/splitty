@@ -96,8 +96,7 @@ linking.
 
 `crates/splitty-gpui` builds one executable, `splitty-gpui`. On Linux and macOS
 ordinary startup requires the matching sibling `splitty` binary. On Windows
-it uses the static Linux server in WSL. Both support [keeping Screens
-running after quit](desktop-handoff.md). Its local terminals look for
+it uses the static Linux server in WSL. Its local terminals look for
 two things beside the executable, where it was started from: the `splitty`
 command, which they get on their `PATH`, and the `shell-integration/` folder.
 Every package ships both. The servers for remote hosts are built into the

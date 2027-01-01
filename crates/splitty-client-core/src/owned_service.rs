@@ -12,44 +12,26 @@ use std::{
     },
     time::Duration,
 };
-use uuid::Uuid;
 
 /// How often a backend in WSL is started before its silence is an error.
 const WSL_STARTS: usize = 8;
 
-/// Ordinary startup reuses an available private desktop. Test workspaces
-/// always start fresh and explicit recovery requires an exact instance.
+/// How the app gets its private service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DesktopHandoff {
+pub enum DesktopService {
+    /// An ordinary launch takes over one that waits for an application.
     Open,
+    /// A fresh start and the workspace of a test never do.
     Start,
-    Resume(Uuid),
 }
 
-impl DesktopHandoff {
-    pub fn resume(instance: &str) -> io::Result<Self> {
-        Uuid::parse_str(instance)
-            .ok()
-            .filter(|id| id.simple().to_string() == instance)
-            .map(Self::Resume)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--resume-desktop requires an instance ID of 32 lowercase hexadecimal digits",
-                )
-            })
-    }
-
-    fn arguments(self) -> Vec<String> {
-        match self {
-            Self::Open => vec!["desktop-handoff".into(), "open".into()],
-            Self::Start => vec!["desktop-handoff".into(), "start".into()],
-            Self::Resume(id) => vec![
-                "desktop-handoff".into(),
-                "resume".into(),
-                id.simple().to_string(),
-            ],
-        }
+impl DesktopService {
+    fn arguments(self) -> [String; 2] {
+        let how = match self {
+            Self::Open => "open",
+            Self::Start => "start",
+        };
+        ["desktop-handoff", how].map(String::from)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -70,7 +52,7 @@ pub struct WslLaunch {
     distro: String,
     backend: String,
     config_dir: Option<String>,
-    handoff: Option<DesktopHandoff>,
+    desktop: Option<DesktopService>,
 }
 impl WslLaunch {
     pub fn new(distro: String, backend: String, config_dir: Option<String>) -> io::Result<Self> {
@@ -91,11 +73,11 @@ impl WslLaunch {
             distro,
             backend,
             config_dir,
-            handoff: None,
+            desktop: None,
         })
     }
-    pub fn with_handoff(mut self, handoff: Option<DesktopHandoff>) -> Self {
-        self.handoff = handoff;
+    pub fn with_desktop(mut self, desktop: Option<DesktopService>) -> Self {
+        self.desktop = desktop;
         self
     }
     pub fn distro(&self) -> &str {
@@ -127,7 +109,7 @@ impl WslLaunch {
         command
     }
     /// Run the local agent adapter in the same distribution as the PTYs.
-    /// This pipe never owns or resumes a desktop.
+    /// This pipe never owns a desktop.
     pub fn agent_command(&self) -> std::process::Command {
         let mut args = self.prefix();
         args.push("desktop-agents".into());
@@ -135,8 +117,8 @@ impl WslLaunch {
     }
     fn arguments(&self) -> Vec<String> {
         let mut arguments = self.prefix();
-        if let Some(handoff) = self.handoff {
-            arguments.extend(handoff.arguments());
+        if let Some(desktop) = self.desktop {
+            arguments.extend(desktop.arguments());
         } else {
             arguments.extend(
                 [
@@ -161,7 +143,7 @@ pub enum LocalBackend {
     Embedded,
     /// Starts the sibling CLI on Unix. On Windows startup first resolves
     /// this into a WSL launch in the selected distribution.
-    Handoff(DesktopHandoff),
+    Desktop(DesktopService),
     Wsl(WslLaunch),
     /// A WSL target still being prepared on its own thread.
     Preparing(WslPreparation),
@@ -171,10 +153,10 @@ pub enum LocalBackend {
 }
 
 impl LocalBackend {
-    pub fn handoff(&self) -> Option<DesktopHandoff> {
+    pub fn desktop(&self) -> Option<DesktopService> {
         match self {
-            Self::Handoff(request) => Some(*request),
-            Self::Wsl(launch) => launch.handoff,
+            Self::Desktop(request) => Some(*request),
+            Self::Wsl(launch) => launch.desktop,
             Self::Embedded | Self::Preparing(_) => None,
             #[cfg(not(target_os = "windows"))]
             Self::RemoteOnly(_) => None,
@@ -323,10 +305,7 @@ impl Drop for WslPreparation {
 pub(crate) enum OwnedService {
     #[cfg(not(target_os = "windows"))]
     Embedded(crate::EmbeddedService),
-    Owned {
-        owner: Arc<Owner>,
-        handoff: bool,
-    },
+    Owned(Arc<Owner>),
 }
 #[cfg(not(target_os = "windows"))]
 impl From<crate::EmbeddedService> for OwnedService {
@@ -335,18 +314,12 @@ impl From<crate::EmbeddedService> for OwnedService {
     }
 }
 impl OwnedService {
-    /// An owner-backed workspace supports per-Screen retention. This is
-    /// independent of the hub's remembered remote Screens.
-    pub fn is_handoff(&self) -> bool {
-        matches!(self, Self::Owned { handoff: true, .. })
-    }
-
     /// Whether a workspace that is empty at first gets a local Screen.
     pub fn has_terminals(&self) -> bool {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.has_terminals(),
-            Self::Owned { .. } => true,
+            Self::Owned(_) => true,
         }
     }
 
@@ -363,18 +336,18 @@ impl OwnedService {
                 Ok(crate::EmbeddedService::remote_only(parts).into())
             }
             #[cfg(not(target_os = "windows"))]
-            LocalBackend::Handoff(request) => {
+            LocalBackend::Desktop(request) => {
                 let command = request.command(&std::env::current_exe()?);
-                Self::start_owner(command, true, stop).await
+                Self::start_owner(command, stop).await
             }
             #[cfg(target_os = "windows")]
-            LocalBackend::Embedded | LocalBackend::Handoff(_) => Err(io::Error::new(
+            LocalBackend::Embedded | LocalBackend::Desktop(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Windows workspace requires a WSL backend",
             )),
             LocalBackend::Wsl(launch) => {
                 let command = || WslLaunch::command(launch.arguments()).into();
-                Self::start_silent_owner(command, launch.handoff.is_some(), stop).await
+                Self::start_silent_owner(command, stop).await
             }
         }
     }
@@ -384,22 +357,17 @@ impl OwnedService {
     /// does not.
     async fn start_silent_owner(
         command: impl Fn() -> tokio::process::Command,
-        handoff: bool,
         stop: &AtomicBool,
     ) -> io::Result<Self> {
         for _ in 1..WSL_STARTS {
-            match Self::start_owner(command(), handoff, stop).await {
+            match Self::start_owner(command(), stop).await {
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
                 started => return started,
             }
         }
-        Self::start_owner(command(), handoff, stop).await
+        Self::start_owner(command(), stop).await
     }
-    async fn start_owner(
-        command: tokio::process::Command,
-        handoff: bool,
-        stop: &AtomicBool,
-    ) -> io::Result<Self> {
+    async fn start_owner(command: tokio::process::Command, stop: &AtomicBool) -> io::Result<Self> {
         let context = queue::Context::default();
         if stop.load(Ordering::Acquire) {
             context.close();
@@ -420,7 +388,7 @@ impl OwnedService {
                         owner.close_result().await?;
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "workspace startup cancelled"));
                     }
-                    return Ok(Self::Owned { owner, handoff });
+                    return Ok(Self::Owned(owner));
                 }
                 _ = tokio::time::sleep(Duration::from_millis(16)) => {
                     if stop.load(Ordering::Acquire) { context.close(); }
@@ -432,7 +400,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.connect().await,
-            Self::Owned { owner, .. } => owner
+            Self::Owned(owner) => owner
                 .open_context(None, false, queue::Context::default().watched(), |_| {})
                 .await
                 .map(Client::from_owned),
@@ -460,7 +428,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.host_stream(target, update, context, progress).await,
-            Self::Owned { owner, .. } => owner
+            Self::Owned(owner) => owner
                 .open_context(Some(target), update, context, progress)
                 .await
                 .map(Client::from_owned),
@@ -477,7 +445,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.api_stream_with_context(context).await,
-            Self::Owned { owner, .. } => owner
+            Self::Owned(owner) => owner
                 .open_context(None, false, context, |_| {})
                 .await
                 .map(ApiStream::from),
@@ -485,16 +453,16 @@ impl OwnedService {
     }
     /// The app ends, so a service that stands still is no longer waited for.
     pub fn end_soon(&self) {
-        if let Self::Owned { owner, .. } = self {
+        if let Self::Owned(owner) = self {
             owner.end_soon();
         }
     }
-    /// The app quits, and what the user does not keep ends.
+    /// The app quits, and its Screens end.
     pub async fn quit(self) -> io::Result<()> {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.close().await,
-            Self::Owned { owner, .. } => owner.quit().await,
+            Self::Owned(owner) => owner.quit().await,
         }
     }
     /// Only the connection ends. A helper that is still there waits for
@@ -503,7 +471,7 @@ impl OwnedService {
         match self {
             #[cfg(not(target_os = "windows"))]
             Self::Embedded(service) => service.close().await,
-            Self::Owned { owner, .. } => owner.close_result().await,
+            Self::Owned(owner) => owner.close_result().await,
         }
     }
 }
@@ -528,36 +496,33 @@ impl OwnedService {
             .arg("__LAST_WORDS__")
             .arg(heard);
         let stop = AtomicBool::new(false);
-        Self::start_owner(command, true, &stop).await.unwrap()
+        Self::start_owner(command, &stop).await.unwrap()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+    use uuid::Uuid;
 
     #[test]
     #[cfg(not(target_os = "windows"))]
-    fn handoff_uses_only_the_packaged_cli_beside_the_app() {
+    fn the_service_is_only_the_packaged_cli_beside_the_app() {
         let application = std::path::Path::new("/test package/bin/splitty-gpui");
-        for (request, expected) in [
-            (DesktopHandoff::Open, vec!["desktop-handoff", "open"]),
-            (DesktopHandoff::Start, vec!["desktop-handoff", "start"]),
-            (
-                DesktopHandoff::resume(INSTANCE).unwrap(),
-                vec!["desktop-handoff", "resume", INSTANCE],
-            ),
+        for (request, how) in [
+            (DesktopService::Open, "open"),
+            (DesktopService::Start, "start"),
         ] {
             let command = request.command(application);
             assert_eq!(command.as_std().get_program(), "/test package/bin/splitty");
-            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), expected);
+            let arguments: Vec<_> = command.as_std().get_args().collect();
+            assert_eq!(arguments, ["desktop-handoff", how]);
         }
     }
 
     #[test]
-    fn handoff_preserves_selected_and_explicit_wsl_launch_targets() {
-        let selected = sample_launch().with_handoff(Some(DesktopHandoff::Open));
+    fn the_service_starts_in_the_selected_or_named_distribution() {
+        let selected = sample_launch().with_desktop(Some(DesktopService::Open));
         assert_eq!(
             selected.arguments(),
             [
@@ -576,7 +541,7 @@ mod tests {
             Some("/tmp/custom configuration".into()),
         )
         .unwrap()
-        .with_handoff(Some(DesktopHandoff::resume(INSTANCE).unwrap()));
+        .with_desktop(Some(DesktopService::Start));
         assert_eq!(
             explicit.agent_command().get_args().collect::<Vec<_>>(),
             [
@@ -599,8 +564,7 @@ mod tests {
                 "SPLITTY_CONFIG_DIR=/tmp/custom configuration",
                 "/opt/cli $x/splitty",
                 "desktop-handoff",
-                "resume",
-                INSTANCE,
+                "start",
             ]
         );
     }
@@ -772,9 +736,7 @@ open('silent', 'w').close()
 while os.read(0, 4096): pass";
         command.args(["-I", "-c", service]).arg(&scratch);
         let stop = Arc::new(AtomicBool::new(false));
-        let service = OwnedService::start_owner(command, false, &stop)
-            .await
-            .unwrap();
+        let service = OwnedService::start_owner(command, &stop).await.unwrap();
         let ended = async {
             while !scratch.join("silent").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -806,7 +768,7 @@ while os.read(0, 4096): pass";
             command
         };
         let stop = AtomicBool::new(false);
-        let error = OwnedService::start_silent_owner(command, false, &stop).await;
+        let error = OwnedService::start_silent_owner(command, &stop).await;
         assert_ne!(error.err().unwrap().kind(), io::ErrorKind::TimedOut);
         assert_eq!(std::fs::read_to_string(&starts).unwrap(), "xx");
     }
@@ -831,7 +793,7 @@ while os.read(0, 4096): pass";
         });
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            OwnedService::start_owner(command, false, &stop),
+            OwnedService::start_owner(command, &stop),
         )
         .await
         .unwrap();

@@ -5,7 +5,7 @@
 //! forward and the relay that serves it.
 
 use futures::future::BoxFuture;
-use splitty_remote::bridge::NativeBridge;
+use splitty_remote::bridge::{command_line, desktop_command_line, NativeBridge};
 use splitty_remote::handshake::Handshake;
 use splitty_remote::handshake::RunningDaemon;
 use splitty_remote::install::{self, Prepared, Running, Server};
@@ -101,9 +101,13 @@ impl Connector for SshConnector {
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<NativeBridge, HubError>> {
         Box::pin(async move {
+            let line = match target.desktop() {
+                Some(instance) => desktop_command_line(server, instance, &computer_name()),
+                None => command_line(server),
+            };
             NativeBridge::open_context(
-                target,
-                server,
+                &target.machine(),
+                &line,
                 capacity,
                 context.clone(),
                 negotiation::Expected {
@@ -168,6 +172,16 @@ impl Connector for SshConnector {
             Ok(Box::new(tunnel) as Box<dyn Forwarding>)
         })
     }
+}
+
+/// What the user of another computer sees of this one.
+fn computer_name() -> String {
+    #[cfg(unix)]
+    let name = nix::unistd::gethostname().ok();
+    #[cfg(not(unix))]
+    let name = std::env::var_os("COMPUTERNAME");
+    name.and_then(|name| name.into_string().ok())
+        .unwrap_or_default()
 }
 
 impl SshConnector {

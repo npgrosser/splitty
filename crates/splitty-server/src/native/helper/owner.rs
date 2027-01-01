@@ -202,7 +202,7 @@ async fn serve(
                                         peer.sender.json(Kind::Text, &Closed { r#type: "closed", id, message: "stream cancelled before opening", retryable: false })?;
                                         continue;
                                     }
-                                    let target = match target.map(|target| splitty_remote::ssh::SshTarget::parse(&target)).transpose() {
+                                    let target = match target.map(|target| splitty_remote::ssh::SshTarget::address(&target)).transpose() {
                                         Ok(target) if !update || target.is_some() => target,
                                         _ => { peer.sender.json(Kind::Text, &Closed { r#type: "closed", id, message: "invalid owner host target", retryable: false })?; continue; }
                                     };

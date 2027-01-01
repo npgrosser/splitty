@@ -42,6 +42,19 @@ pub enum HubError {
     #[error("No Splitty daemon is running on {host}.")]
     NoDaemon { host: String },
 
+    /// The desktop app has quit there, or no longer admits other devices.
+    #[error("Splitty was closed on {host}, or lets no other device in.")]
+    DesktopClosed { host: String },
+
+    #[error(
+        "The Splitty that is open on {host} has version {version}, which this one cannot use."
+    )]
+    DesktopIncompatible {
+        host: String,
+        version: String,
+        is_later: bool,
+    },
+
     #[error(
         "{host} runs Splitty {version} (protocol {protocol}); this Splitty {}.",
         needed(*protocol, *ours)
@@ -159,6 +172,7 @@ pub enum Code {
     Incompatible,
     MigrationUnavailable,
     Bridge,
+    DesktopClosed,
     /// Only in the answers of `/api/remote/forwards`: the forward's `ssh`
     /// ran, but the forward failed.
     Forward,
@@ -180,6 +194,7 @@ impl Code {
             Code::Incompatible => "incompatible",
             Code::MigrationUnavailable => "migration_unavailable",
             Code::Bridge => "bridge",
+            Code::DesktopClosed => "desktop_closed",
             Code::Forward => "forward",
             Code::Internal => "internal",
         }
@@ -516,6 +531,22 @@ impl HubError {
                 None,
             ),
             HubError::NoDaemon { .. } => Failure::new(Code::Daemon, self.to_string(), None),
+            HubError::DesktopClosed { .. } => {
+                Failure::new(Code::DesktopClosed, self.to_string(), None)
+            }
+            HubError::DesktopIncompatible {
+                version, is_later, ..
+            } => {
+                let hint = match is_later {
+                    true => "Update this Splitty.".to_owned(),
+                    false => format!("Update the one on {host} and start it again."),
+                };
+                Failure {
+                    version: Some(version.clone()),
+                    update: Some(UpdateAvailability::decided(false, false)),
+                    ..Failure::new(Code::Incompatible, self.to_string(), Some(hint))
+                }
+            }
             HubError::Incompatible {
                 version,
                 protocol,
@@ -1089,6 +1120,7 @@ mod tests {
             Code::Incompatible,
             Code::MigrationUnavailable,
             Code::Bridge,
+            Code::DesktopClosed,
             Code::Forward,
             Code::Internal,
         ] {
@@ -1130,6 +1162,7 @@ mod tests {
             Code::HostKey,
             Code::Incompatible,
             Code::MigrationUnavailable,
+            Code::DesktopClosed,
         ] {
             assert!(!Failure::new(code, String::new(), None).retryable);
         }

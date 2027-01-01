@@ -8,11 +8,23 @@ individual features are in the [GPUI runbook](gpui-spike.md).
 
 ## Local Screen lifetime
 
-One ordinary launch starts or resumes a private helper through the sibling CLI
-or the selected WSL backend. See [Keep Screens running after quit](desktop-handoff.md).
-Only explicitly kept Screens survive quit. Remembered SSH Screens restore independently.
-Workspace smoke runs and explicit `--fresh-desktop` launches use a fresh helper
-and leave existing desktops alone. An ordinary launch can still resume a kept one.
+One ordinary launch starts a private helper through the sibling CLI or the
+selected WSL backend, or takes one over that waits after a crash. Local Screens
+end with the app. Remembered SSH Screens restore independently. Workspace smoke
+runs and explicit `--fresh-desktop` launches use a fresh helper and leave
+existing desktops alone.
+
+## The app that is open on a host
+
+Other devices reach the Screens of an open app over SSH, see [Your open Screens
+on another device](open-screens.md). On the reaching side the app is one more
+source beside its host, with the address `<host>/<instance>`
+(`workspace/open_desktops.rs`): a group of its own below that of the host, its
+Screens in the host's panel and on the Hosts page, no new Screen and no ports of
+its own. Names and ports go by the machine (`WindowWorkspace::machine`,
+`Workspace::host_title`). On the side that is reached, `workspace/devices.rs`
+marks the Screens with the devices that have them open, says who was there, and
+asks before the app ends under somebody.
 
 ## Agent sessions
 
@@ -231,11 +243,11 @@ provisional choices are NSP-2 and NSP-3 in `openspec/open-decisions.md`.
 When the service ends under a running application, every window keeps what it
 shows and says so with the sign of a host that is away
 (`workspace/host_sign.rs`). The button there starts the application again
-(`workspace/restart.rs`, `startup::start_again`): the same file and options
-without `--resume-desktop`, on macOS through `open -n` for a bundle. The old
+(`workspace/restart.rs`, `startup::start_again`): the same file and options,
+on macOS through `open -n` for a bundle. The old
 instance ends once the new one runs. Where only the connection to the helper
 broke, the helper waits for that with all of its Screens
-(`docs/desktop-handoff.md`). The provisional choices are RSL-1 to RSL-3 and
+(`docs/open-screens.md`). The provisional choices are RSL-1 to RSL-3 and
 DWC-1 to DWC-3.
 
 The page is drawn in the appearance the last window applied. The settings

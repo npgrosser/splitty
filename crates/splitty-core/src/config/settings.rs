@@ -386,7 +386,7 @@ impl Default for ViewerSettings {
 }
 
 /// Screens of other hosts (`remote-screens`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSettings {
     /// Forward a port that starts listening on a connected host without
@@ -399,6 +399,24 @@ pub struct RemoteSettings {
     /// can ask for a password before anything else was done.
     #[serde(default)]
     pub reconnect_hosts: Vec<String>,
+    /// Whether the Screens of an open desktop app can be reached from another
+    /// device that has logged in to this account over SSH (`server-modes`, Open
+    /// Desktop On Other Devices). On by default, since an option that has to be
+    /// turned on first is missed when it is needed.
+    #[serde(default = "default_reach_open_screens")]
+    pub reach_open_screens: bool,
+}
+fn default_reach_open_screens() -> bool {
+    true
+}
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            auto_forward_ports: false,
+            reconnect_hosts: Vec::new(),
+            reach_open_screens: default_reach_open_screens(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -888,12 +906,42 @@ pub fn load_from(path: &Path) -> HomeConfig {
     )
 }
 
+/// Stands beside the settings while [`RemoteSettings::reach_open_screens`] is
+/// off, and only it says so. An earlier version writes the settings without
+/// what it does not know, already when it starts, and two applications can
+/// write them at the same time: neither lets a device in again that way.
+const ACCESS_OFF: &str = "reach-open-screens.off";
+
+/// What [`RemoteSettings::reach_open_screens`] is by now for everybody who
+/// shares the settings at `path`.
+pub fn reaches_open_screens(path: &Path) -> bool {
+    let off = fs::symlink_metadata(path.with_file_name(ACCESS_OFF));
+    matches!(off, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Only for who changes this setting. Whoever saves another one may have read
+/// it before it was changed.
+fn set_reaches_open_screens(path: &Path, on: bool) -> Result<(), ConfigError> {
+    let off = path.with_file_name(ACCESS_OFF);
+    if !on {
+        let why = "Access from other devices is off. Without this file it is on.\n";
+        fs::write(off, why)?;
+    } else if !reaches_open_screens(path) {
+        fs::remove_file(off)?;
+    }
+    Ok(())
+}
+
 /// [`load_from`] with the shells `detection` found.
 fn load_with(path: &Path, detection: &DetectionResult) -> HomeConfig {
-    let mut cfg = fs::read_to_string(path)
-        .ok()
-        .and_then(|data| parse_toml_to_config(&data, detection).ok())
-        .unwrap_or_else(|| HomeConfig::with_detection(detection));
+    let stored = fs::read_to_string(path).unwrap_or_default();
+    let mut cfg = parse_toml_to_config(&stored, detection)
+        .unwrap_or_else(|_| HomeConfig::with_detection(detection));
+    if !cfg.remote.reach_open_screens {
+        // Written by hand. It moves to its own place.
+        let _ = set_reaches_open_screens(path, false);
+    }
+    cfg.remote.reach_open_screens &= reaches_open_screens(path);
     cfg.validate_with(detection);
     cfg
 }
@@ -940,7 +988,11 @@ fn toml_value_to_json(val: toml::Value) -> Value {
 
 /// Converts `HomeConfig` to a TOML string with snake_case keys.
 fn config_to_toml_string(config: &HomeConfig) -> Result<String, ConfigError> {
-    let json_val = serde_json::to_value(config)?;
+    let mut json_val = serde_json::to_value(config)?;
+    // See [`ACCESS_OFF`].
+    if let Some(remote) = json_val["remote"].as_object_mut() {
+        remote.remove("reachOpenScreens");
+    }
     let snake_val = transform_keys(json_val, &camel_to_snake);
     let toml_val: toml::Value = serde_json::from_value(snake_val)?;
     let s = toml::to_string_pretty(&toml_val)?;
@@ -959,7 +1011,6 @@ pub fn save_to(config: &HomeConfig, path: &Path) -> Result<(), ConfigError> {
     }
 
     let toml_str = config_to_toml_string(config)?;
-
     let tmp = path.with_extension("toml.tmp");
     fs::write(&tmp, &toml_str)?;
     fs::rename(&tmp, path)?;
@@ -990,11 +1041,15 @@ pub fn update_at_with(
 ) -> Result<HomeConfig, ConfigError> {
     let cfg = load_with(path, detection);
     validate_patch(&partial, &HomeConfig::with_detection(detection))?;
+    let reaches = partial["remote"]["reachOpenScreens"].as_bool();
     let mut base = serde_json::to_value(&cfg)?;
     deep_merge(&mut base, partial);
     let mut cfg: HomeConfig = serde_json::from_value(base)?;
     cfg.validate_with(detection);
     save_to(&cfg, path)?;
+    if let Some(on) = reaches {
+        set_reaches_open_screens(path, on)?;
+    }
     Ok(cfg)
 }
 
@@ -1733,6 +1788,48 @@ mod tests {
         // A value of the wrong type is not taken; the file falls back to the defaults.
         fs::write(&path, "[remote]\nauto_forward_ports = \"yes\"\n").unwrap();
         assert!(!load_from(&path).remote.auto_forward_ports);
+    }
+
+    #[test]
+    fn only_who_changes_the_access_from_other_devices_changes_it() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let set = |on: bool| {
+            let partial = serde_json::json!({"remote": {"reachOpenScreens": on}});
+            let changed = update_at(&path, partial).unwrap();
+            assert_eq!(changed.remote.reach_open_screens, on);
+        };
+        let reaches = || {
+            let whole = load_from(&path).remote.reach_open_screens;
+            assert_eq!(reaches_open_screens(&path), whole);
+            whole
+        };
+        assert!(reaches(), "where nobody has chosen");
+        for on in [false, true] {
+            let before = load_from(&path);
+            assert_ne!(before.remote.reach_open_screens, on);
+            set(on);
+            set(on);
+            // One that has read the settings before writes them only now, as does
+            // an earlier version, or they are damaged.
+            save_to(&before, &path).unwrap();
+            assert_eq!(reaches(), on);
+            assert!(!fs::read_to_string(&path).unwrap().contains("reach"));
+            fs::write(&path, "no settings").unwrap();
+            assert_eq!(reaches(), on);
+            fs::write(&path, "[remote]\nreach_open_screens = true\n").unwrap();
+            assert_eq!(reaches(), on);
+            let other = serde_json::json!({"remote": {"autoForwardPorts": on}});
+            update_at(&path, other).unwrap();
+            assert_eq!(reaches(), on);
+        }
+        for by_hand in ["reach_open_screens", "reachOpenScreens"] {
+            set(true);
+            fs::write(&path, format!("[remote]\n{by_hand} = false\n")).unwrap();
+            assert!(!load_from(&path).remote.reach_open_screens);
+            fs::write(&path, "").unwrap();
+            assert!(!reaches(), "it stays off");
+        }
     }
 
     #[test]

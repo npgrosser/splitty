@@ -7,7 +7,7 @@ model {
       metadata { module 'splitty_client_core::api_stream' }
     }
     owned_service = component 'owned_service' {
-      description 'Unix embedded startup and validated WSL launch targets with preparation on a worker thread. Ordinary desktop startup opens or resumes a private helper through the sibling CLI or the selected WSL backend. One owned backend supplies separate session/API streams, explicit one-attempt host update intent and joined observed cleanup.'
+      description 'Unix embedded startup and validated WSL launch targets with preparation on a worker thread. Ordinary desktop startup starts a private helper, or takes over one that waits for a lost application, through the sibling CLI or the selected WSL backend. One owned backend supplies separate session/API streams, explicit one-attempt host update intent and joined observed cleanup.'
       metadata { module 'splitty_client_core::owned_service' }
     }
     api_stream -> splitty.core.native_api 'Validate operation role and arguments against the shared contract'
@@ -30,13 +30,13 @@ model {
     owned_service -> splitty.core.protocol 'Verify the helper mux version'
     native_workspace -> owned_service 'Open and join local and deliberately requested host streams through existing service ownership'
     native_workspace -> client_hub 'Schedule owner-bound host metadata jobs and passive directory updates independently of terminal and settings streams'
-    native_workspace -> api_stream 'Retain local hub API setup through cancellation and serialize Screen handoff reads and changes on the local desktop'
+    native_workspace -> api_stream 'Retain local hub API setup through cancellation'
     native_workspace -> splitty.transport.queue 'Revoke retained host and local API setup before joining owned cleanup'
     native_workspace -> splitty.transport.budget 'Retain charged host progress and diagnostics across source publication'
     native_workspace -> splitty.transport.negotiation 'Classify typed host preparation failures after retained setup completes'
     native_workspace -> splitty.remote.ssh 'Validate exact known host targets before deliberate connection'
     native_workspace -> splitty.transport.wire 'Validate host readiness and preserve charged transport close reasons'
-    native_workspace -> splitty.core.native_api 'Report the stored Screens a connected host no longer lists and read or change the local helper\'s retained Screens'
+    native_workspace -> splitty.core.native_api 'Report the stored Screens a connected host no longer lists'
     local_service -> api_stream 'Keep one auxiliary stream and retained jobs across cancellation'
     local_service -> splitty.transport.budget 'Retain bounded assigned-backend version metadata'
     local_service -> splitty.core.native_api 'Use shared home settings, metadata and theme operation authority'
@@ -83,7 +83,6 @@ model {
     }
     native_workspace -> splitty.server.hub 'Gate the real forwarding service adapter for worker concurrency tests'
     native_workspace -> splitty.server.client_session 'Offer a file from a real session in the file transfer test'
-    native_workspace -> splitty.server.service 'Exercise Screen retention across an interrupted API reply'
     native_workspace -> splitty.remote.bridge 'Type the fixture connector without opening remote Screen transports'
     native_workspace -> splitty.remote.handshake 'Type the forbidden fixture handshake and daemon operations'
     native_workspace -> splitty.remote.install 'Type the forbidden fixture preparation and daemon operations'
@@ -180,7 +179,7 @@ model {
     client_notifications -> splitty.core.protocol 'Read the notice switch names; send an existing typed notification through the fixture live bus'
 
     client_workspace = component 'client_workspace' {
-      description 'Source-qualified view keys and immutable execution tokens; common local all-catalog or remote explicit-open SourceWorkspace collections, WindowWorkspace global selection, exact displayed retained-terminal focus admission including offline sources, and aggregate admission, side-effect-free local or live-opened remote Screen rename validation, capability-gated service-owned local Screen order with mutation-watermarked catalog refresh and window-owned remote reference order available offline, bounded host-update offers and captured confirmation facts, canonical tiled/floating Screen projections, bounded coherent cross-Screen route collection, exact captured remote creation with per-host unresolved reservations and no-replay observation across connection replacement, revocable follow consumed at final selection, captured transfer, floating action and exact tab placement settlement, ordered relative Screen and captured group navigation, captured template replacement with separate pending presentation and full-scope close impact assessment. Each source also keeps the program status root records of its current connection after a greeting that announced them, bounded, charged and cleared with the connection, resolved only to the bound panes and listed Screens of that source; the window keeps in memory which done or failed records the user saw. A client with several windows keeps, beside the selection of the window in view, every other window\'s selection and the window that holds each opened Screen; each window reads a projection of the model with its own selection, pruned to the Screens it holds, and a Screen changes windows without any source hearing of it.'
+      description 'Source-qualified view keys and immutable execution tokens; common local all-catalog or remote explicit-open SourceWorkspace collections, WindowWorkspace global selection, exact displayed retained-terminal focus admission including offline sources, and aggregate admission, side-effect-free local or live-opened remote Screen rename validation, capability-gated service-owned local Screen order with mutation-watermarked catalog refresh and window-owned remote reference order available offline, bounded host-update offers and captured confirmation facts, canonical tiled/floating Screen projections, bounded coherent cross-Screen route collection, exact captured remote creation with per-host unresolved reservations and no-replay observation across connection replacement, revocable follow consumed at final selection, captured transfer, floating action and exact tab placement settlement, ordered relative Screen and captured group navigation, captured template replacement with separate pending presentation and full-scope close impact assessment. Each source also keeps the program status root records of its current connection after a greeting that announced them, bounded, charged and cleared with the connection, resolved only to the bound panes and listed Screens of that source; the window keeps in memory which done or failed records the user saw. A client with several windows keeps, beside the selection of the window in view, every other window\'s selection and the window that holds each opened Screen; each window reads a projection of the model with its own selection, pruned to the Screens it holds, and a Screen changes windows without any source hearing of it. A desktop app that is open on a host is a source of its own beside that host, whose machine, forwards and place it shares and which alone gets new Screens and is remembered. The model also has the devices that use the Screens of this app.'
       metadata { module 'splitty_client_core::workspace' }
     }
 
@@ -209,6 +208,7 @@ model {
     client_workspace -> splitty.transport.budget 'Retain charged remote catalogs, derived template plans and shared window staging permits'
     client_workspace -> splitty.remote.ssh 'Validate exact admitted host identities without rewriting them'
     client_workspace -> splitty.remote.tunnel 'Compare observed service versions with the app for display only'
+    client_workspace -> splitty.remote.handshake 'Keep the desktop apps that a host names as open on it'
     client_workspace -> splitty.core.native_api 'Bound remote catalog decoding before typed allocation'
     native_workspace -> client_templates 'Route identified library requests and results'
     native_workspace -> splitty.core.template 'Seed isolated saved-template fixtures in runtime tests'
@@ -229,6 +229,7 @@ model {
     client_hub -> splitty.core.native_api 'Use the shared directory, host metadata operations and their reply types'
     client_hub -> splitty.remote.ssh 'Validate canonical target identities without opening SSH'
     client_hub -> splitty.remote.tunnel 'Compare the version of the own daemon with the app for display only'
+    client_hub -> splitty.remote.handshake 'Hand on the type of a desktop app that is open on a host'
     client_hub -> splitty.transport.budget 'Retain charged snapshots and admit validation scratch'
     client_hub -> splitty.transport.wire 'Exercise bounded native directory replies in tests'
     client_hub -> splitty.core.daemon 'Describe an owned fake native endpoint in directory tests'

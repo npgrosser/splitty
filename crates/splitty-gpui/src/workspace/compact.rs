@@ -7,7 +7,8 @@ use super::drawer::{drawer_pane_groups, split_title_icon};
 use super::drawer_ports::host_indicator;
 use super::popover::{MenuEntry, PopoverAnchor, PopoverKind};
 use super::*;
-use splitty_client_core::workspace::ScreenState;
+use splitty_client_core::hub::desktop_of;
+use splitty_client_core::workspace::{HostActionTarget, HostPresentation, ScreenState};
 
 /// The smallest side of what a finger is meant to hit.
 pub(super) const TOUCH: f32 = 44.;
@@ -426,16 +427,6 @@ impl Workspace {
         (title, note)
     }
 
-    /// The name the user gave a host, or its name without the account.
-    fn host_title(&self, target: &str) -> String {
-        let alias = self
-            .lifecycle_token()
-            .and_then(|owner| self.hosts.accepted_alias(owner, target));
-        hosts::display(
-            alias.unwrap_or_else(|| target.rsplit_once('@').map_or(target, |(_, host)| host)),
-        )
-    }
-
     fn render_compact_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = &self.appearance;
         let mut list = div()
@@ -447,11 +438,14 @@ impl Workspace {
         if let Some(model) = &self.model {
             let opened = model.opened();
             // The hosts in the order of their Screens, then those without one.
+            // An app that is open there stands in the panel of its host.
+            let hosts = model.hosts().map(HostPresentation::action_target);
+            let hosts = hosts.filter(|host| !host.is_desktop());
             let mut sources = Vec::new();
             for source in opened
                 .iter()
                 .map(|entry| entry.key().source_id())
-                .chain(model.hosts().map(|host| host.action_target().source_id()))
+                .chain(hosts.map(HostActionTarget::source_id))
             {
                 if !sources.contains(&source) {
                     sources.push(source);
@@ -519,7 +513,7 @@ impl Workspace {
         let target = model.source_target(source)?.to_owned();
         let title = self.host_title(&target);
         let ready = self.execution_token(source).is_some();
-        let new = target.clone();
+        let new = (desktop_of(&target).is_none()).then(|| title.clone());
         Some(
             div()
                 .id(SharedString::from(format!("compact-host-{source}")))
@@ -552,11 +546,11 @@ impl Workspace {
                         cx,
                     )
                 }))
-                .child(
+                .children(new.map(|host| {
                     self.touch_button(
                         SharedString::from(format!("compact-new-screen-{source}")),
                         IconName::Plus,
-                        &format!("New Screen on {}", hosts::display(&new)),
+                        &format!("New Screen on {host}"),
                     )
                     .debug_selector(move || format!("compact-new-screen-{source}"))
                     .disabled(!ready)
@@ -564,8 +558,8 @@ impl Workspace {
                         cx.stop_propagation();
                         this.create_screen_on(source, window, cx);
                         this.compact_list = false;
-                    })),
-                ),
+                    }))
+                })),
         )
     }
 

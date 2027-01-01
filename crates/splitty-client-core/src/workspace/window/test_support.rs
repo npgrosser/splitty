@@ -281,6 +281,26 @@ impl WindowWorkspace {
         Ok(())
     }
 
+    /// What a ready host says about the desktop apps that are open there.
+    #[doc(hidden)]
+    pub fn ui_test_host_desktops(&mut self, id: SourceId, desktops: &serde_json::Value) {
+        let action = self.host(id).expect("host").action_target().clone();
+        let desktops = splitty_remote::handshake::desktops_from(desktops);
+        let desktops = ConnectionBudget::default().charge(0, false, || desktops);
+        let desktops = desktops.unwrap();
+        self.host_mut(&action).expect("host").desktops = Some(Arc::new(desktops));
+    }
+
+    /// What the service of this app says about the devices that use it.
+    #[doc(hidden)]
+    pub fn ui_test_devices(&mut self, devices: &serde_json::Value, left: &serde_json::Value) {
+        let mut message = serde_json::json!({"type":"desktop.devices","devices":devices});
+        if !left.is_null() {
+            message["left"] = left.clone();
+        }
+        assert!(self.set_devices(&message), "other devices than before");
+    }
+
     #[doc(hidden)]
     pub fn ui_test_fail_backend_version(&mut self) {
         self.set_backend_version(

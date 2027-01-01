@@ -1,6 +1,7 @@
 //! Immutable host action captures and bounded presentation readers. Actual
 //! preparation/read/cleanup futures remain in the native worker.
 use super::*;
+use splitty_remote::handshake::OpenDesktop;
 use splitty_transport::{budget::Charged, wire::Progress};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,6 +17,15 @@ impl HostActionTarget {
     }
     pub fn target(&self) -> &str {
         &self.target
+    }
+    /// The machine of this host, which is also that of a desktop app that is
+    /// open there.
+    pub fn machine(&self) -> &str {
+        machine_of(&self.target)
+    }
+    /// Whether this is a desktop app that is open on a host.
+    pub fn is_desktop(&self) -> bool {
+        desktop_of(&self.target).is_some()
     }
     pub fn source_id(&self) -> SourceId {
         self.source
@@ -73,6 +83,8 @@ pub struct HostPresentation {
     pub(crate) update_state: HostUpdateState,
     pub(crate) daemon_version: Option<Arc<Charged<String>>>,
     pub(crate) silent: bool,
+    /// The desktop apps that the host has named last.
+    pub(crate) desktops: Option<Arc<Charged<Vec<OpenDesktop>>>>,
 }
 /// Who does not answer. The connection is still there, and what was typed
 /// arrives when they do.
@@ -97,6 +109,14 @@ impl HostPresentation {
     pub fn daemon_older_than(&self, app: &str) -> bool {
         self.daemon_version()
             .is_some_and(|version| splitty_remote::tunnel::older(version, app))
+    }
+    /// The desktop apps that are open on this host, with their Screens. None
+    /// while it is not connected. All of it is untrusted text of the host.
+    pub fn desktops(&self) -> &[OpenDesktop] {
+        let desktops = self.desktops.as_deref();
+        desktops
+            .filter(|_| self.status == SourceStatus::Ready)
+            .map_or(&[], |desktops| &desktops.value)
     }
     pub fn update_offer(&self) -> Option<&HostUpdateOffer> {
         self.update_offer.as_deref().map(|offer| &offer.value)

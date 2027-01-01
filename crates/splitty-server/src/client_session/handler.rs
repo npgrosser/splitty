@@ -13,9 +13,11 @@
 
 use std::sync::Arc;
 
-use super::Message;
+use super::{Message, Party};
 use rand::Rng;
+use splitty_core::protocol::session::SessionMessage;
 use splitty_transport::queue;
+use tokio::sync::watch;
 
 use super::codec;
 use super::mux_handler::{self, MuxHandler};
@@ -34,9 +36,10 @@ pub(super) async fn run(
     mut read: queue::Receiver<Message>,
     sender: Arc<ClientSender>,
     client_state: Arc<ClientState>,
-    local_hub: bool,
+    party: Party,
 ) {
-    let hub = client_state.hub.as_ref().filter(|_| local_hub);
+    let hub = client_state.hub.as_ref();
+    let hub = hub.filter(|_| matches!(party, Party::Application));
     let mut closing = sender.closing();
     if *closing.borrow() {
         return;
@@ -67,7 +70,8 @@ pub(super) async fn run(
             client_state.jobs.clone(),
             client_state.reviews.clone(),
         )
-        .with_hub_decisions(hub.is_some()),
+        .with_hub_decisions(hub.is_some())
+        .with_agents(!matches!(party, Party::Client)),
     );
 
     // `viewer.read`, `viewer.anchor` and `viewer.review`, answered off this
@@ -95,6 +99,12 @@ pub(super) async fn run(
         );
     }
 
+    // The application shows who uses its Screens from elsewhere.
+    let guest = match &party {
+        Party::Device(name) => Some(client_state.devices.enter(name)),
+        Party::Application | Party::Client => None,
+    };
+    let mut device_changes = hub.map(|_| client_state.devices.changes());
     let mut hub_changes = hub.map(|hub| hub.changes());
     // The SSH questions of this process's hub, for local hub authority only.
     // Questions already pending are announced after the greeting.
@@ -117,23 +127,14 @@ pub(super) async fn run(
     loop {
         tokio::select! {
             _ = closing.changed() => break,
-            changed = async {
-                match hub_changes.as_mut() {
-                    Some(changes) => changes.changed().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if changed.is_err() { hub_changes = None; }
-                else if sender.try_send_json(&splitty_core::protocol::session::SessionMessage::HubChanged).is_err() { break; }
+            () = next_change(&mut hub_changes) => {
+                if sender.try_send_json(&SessionMessage::HubChanged).is_err() { break; }
             },
-            changed = async {
-                match prompt_changes.as_mut() {
-                    Some(changes) => changes.changed().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if changed.is_err() { prompt_changes = None; }
-                else if sender.try_send_json(&splitty_core::protocol::session::SessionMessage::SshPromptsChanged).is_err() { break; }
+            () = next_change(&mut prompt_changes) => {
+                if sender.try_send_json(&SessionMessage::SshPromptsChanged).is_err() { break; }
+            },
+            () = next_change(&mut device_changes) => {
+                if sender.try_send_json(&client_state.devices.message()).is_err() { break; }
             },
             msg = read.recv() => {
                 let (msg, _incoming_bytes) = match msg {
@@ -235,6 +236,7 @@ pub(super) async fn run(
                                 drop(_incoming_bytes);
                                 connection.handle_charged(_decoded.charge(req)).await;
                                 if changes_streams {
+                                    if let Some(guest) = &guest { guest.attached(connection.attached_sessions()); }
                                     client_state.editor_requests.sessions(&client_id, connection.attached_sessions()).await;
                                     client_state.file_offers.sessions(&client_id, connection.attached_sessions()).await;
                                 }
@@ -273,6 +275,17 @@ pub(super) async fn run(
     }
 
     tracing::info!("client disconnected: {}", client_id);
+}
+
+/// The next change, of a kind that this connection is told of.
+async fn next_change<T>(changes: &mut Option<watch::Receiver<T>>) {
+    if let Some(followed) = changes {
+        if followed.changed().await.is_ok() {
+            return;
+        }
+        *changes = None;
+    }
+    std::future::pending().await
 }
 
 /// Generate a 32-character hex client ID (16 random bytes).

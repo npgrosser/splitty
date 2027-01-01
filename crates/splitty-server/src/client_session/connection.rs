@@ -13,6 +13,17 @@ pub enum Message {
     Close,
 }
 
+/// Who is at the other end, as the one that admits it knows.
+#[derive(Debug)]
+pub enum Party {
+    /// The application of this service, with authority over its hub.
+    Application,
+    Client,
+    /// A client on the device of this name, which uses the Screens of an open
+    /// desktop app.
+    Device(String),
+}
+
 pub struct Connection {
     pub input: Input,
     pub output: queue::Receiver<Message>,
@@ -33,14 +44,14 @@ pub fn connect_with(
         .begin(assignment)
         .and_then(|pending| pending.admit())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::WouldBlock, e))?;
-    Ok(connect_admitted(state, context, stream, true))
+    Ok(connect_admitted(state, context, stream, Party::Application))
 }
 
 pub fn connect_admitted(
     state: Arc<ClientState>,
     context: queue::Context,
     stream: admission::Stream,
-    local_hub: bool,
+    party: Party,
 ) -> Connection {
     let (input, incoming) = context.channel(queue::QUEUE_ITEMS);
     let (sender, output) = ClientSender::with_context(context.clone());
@@ -48,7 +59,7 @@ pub fn connect_admitted(
     let task_sender = sender.clone();
     let worker = tokio::spawn(async move {
         let _stream = stream;
-        handler::run(incoming, task_sender, state, local_hub).await;
+        handler::run(incoming, task_sender, state, party).await;
     });
     Connection {
         input: Input { tx: input, context },

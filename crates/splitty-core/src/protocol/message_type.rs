@@ -73,6 +73,8 @@ pub enum MessageType {
     HubChanged,
     #[serde(rename = "ssh.prompts.changed")]
     SshPromptsChanged,
+    #[serde(rename = "desktop.devices")]
+    DesktopDevices,
     #[serde(rename = "mux.template_extracted")]
     MuxTemplateExtracted,
     #[serde(rename = "mux.close_assessed")]
@@ -115,6 +117,10 @@ pub enum MessageType {
     /// The only one that comes during the relay.
     #[serde(rename = "remote.silent")]
     RemoteSilent,
+
+    /// What the bridge on a host adds to the messages of the daemon there.
+    #[serde(rename = "host.desktops")]
+    HostDesktops,
 
     /// A type this build does not know.
     #[serde(other)]
@@ -188,6 +194,10 @@ mod tests {
             )),
             HubChanged => session(SessionMessage::HubChanged),
             SshPromptsChanged => session(SessionMessage::SshPromptsChanged),
+            DesktopDevices => session(SessionMessage::DesktopDevices {
+                devices: vec![],
+                left: None,
+            }),
             MuxTemplateExtracted => session(SessionMessage::TemplateExtracted {
                 request_id: "r1".into(),
                 template: None,
@@ -240,6 +250,7 @@ mod tests {
             RemoteError => json!({"type":"remote.error","code":"auth","message":"x",
                 "retryable":true}),
             RemoteSilent => json!({"type":"remote.silent","silent":true}),
+            HostDesktops => json!({"type":"host.desktops","desktops":[]}),
             Unknown => json!({"type":"future.message"}),
         }
     }
@@ -277,6 +288,7 @@ mod tests {
             Command,
             HubChanged,
             SshPromptsChanged,
+            DesktopDevices,
             MuxTemplateExtracted,
             MuxCloseAssessed,
             EditorRequest,
@@ -295,6 +307,7 @@ mod tests {
             RemoteReady,
             RemoteError,
             RemoteSilent,
+            HostDesktops,
             Unknown,
         ];
         for kind in all {

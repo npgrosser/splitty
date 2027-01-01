@@ -900,12 +900,12 @@ pub fn run() -> anyhow::Result<()> {
     )?;
     if help {
         println!(
-            "splitty-gpui [--fresh-desktop | --resume-desktop INSTANCE] [--reconnect-host HOST]... [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nChoose Keep Running After Quit on a local Screen to keep its terminals alive. Reopen Splitty to resume them. Other local Screens end on quit.\n--fresh-desktop starts a separate desktop for this launch and leaves any waiting desktops available.\n--resume-desktop INSTANCE reconnects to an existing helper after its desktop exits. Use the same configuration and, on Windows, the same WSL distribution. INSTANCE is 32 lowercase hexadecimal digits.\n--reconnect-host HOST connects that host at the start and opens the Screens that were last open there. Splitty adds it for the open hosts when it starts itself again.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
+            "splitty-gpui [--fresh-desktop] [--reconnect-host HOST]... [--wsl-distro NAME --wsl-backend PATH --wsl-config-dir PATH] [--workspace-smoke] [--probe | --smoke] [--web-spike] [--screenshot PATH]\nLocal workspace with terminal splits and tabs.\nLocal Screens end when you quit. After a crash the next launch within two minutes brings them back.\n--fresh-desktop starts a separate desktop for this launch and leaves one that waits after a crash available.\n--reconnect-host HOST connects that host at the start and opens the Screens that were last open there. Splitty adds it for the open hosts when it starts itself again.\nOn Windows, without WSL arguments the app uses the remembered or default WSL distribution and installs its backend there. The three WSL arguments together name an explicit target instead, with absolute Linux paths in an existing distribution, and install nothing. WSL itself is never installed. --workspace-smoke exercises its real sessions, layout and keyboard routing. --probe opens the legacy terminal/Markdown fixture. --smoke checks that fixture and exits. --web-spike selects the fixture with optional CEF.\nDrag a tab into the tab row for exact placement, or into the pane body for a split. The tab row scrolls horizontally. Keys that run no command, Ctrl+C among them, remain terminal input.\n--screenshot requires --smoke and the capture feature. Native Linux capture remains unavailable.\n\n{}",
             key_help(splitty_client_core::keymap::Platform::current())
         );
         return Ok(());
     }
-    let handoff = backend.handoff();
+    let desktop = backend.desktop();
     // Started without a WSL target, the Windows workspace chooses a
     // distribution and installs the backend that ships beside the executable.
     // That starts now, on a thread of its own, so WSL boots while the window
@@ -913,14 +913,14 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     let backend = match backend {
         splitty_client_core::owned_service::LocalBackend::Embedded
-        | splitty_client_core::owned_service::LocalBackend::Handoff(_)
+        | splitty_client_core::owned_service::LocalBackend::Desktop(_)
             if !probe =>
         {
             splitty_client_core::owned_service::LocalBackend::Preparing(
                 splitty_client_core::owned_service::WslPreparation::spawn(move |progress| {
                     let launch = startup::wsl::prepare(progress)?;
                     startup::set_wsl_launch(&launch);
-                    Ok(launch.with_handoff(handoff))
+                    Ok(launch.with_desktop(desktop))
                 })?,
             )
         }
@@ -963,15 +963,15 @@ pub fn run() -> anyhow::Result<()> {
             async {}
         })
         .detach();
-        if handoff.is_some() {
+        if desktop.is_some() {
             cx.set_global(
                 if matches!(
                     &backend,
                     splitty_client_core::owned_service::LocalBackend::Wsl(_)
                 ) {
-                    workspace::HandoffDesktop::ExplicitWsl
+                    workspace::OwnService::ExplicitWsl
                 } else {
-                    workspace::HandoffDesktop::Bundled
+                    workspace::OwnService::Bundled
                 },
             );
         }

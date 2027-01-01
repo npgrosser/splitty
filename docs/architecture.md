@@ -1736,23 +1736,32 @@ Actions wait for each other in `State.next`. Whatever is under way, such as a pi
 
 ### Local Screen lifetime
 
-The [desktop](desktop-handoff.md) uses an embedded runtime in a detached helper.
-On ordinary startup, `desktop-handoff open` tries local instance directories in
-stable order with a bounded discovery budget, first with a claim that only a helper
-accepts whose application was lost, then with one for kept Screens. The private
-helper authorizes such a request only while it has no owner. A successful
-claim recovers the whole desktop. If no claim succeeds, the launcher creates a
-fresh helper. Recovery by ID targets only that instance. The desktop's
-`--fresh-desktop` option requests `desktop-handoff start` directly for one
-launch. The version notice can start such a desktop alongside the original.
-Recovery after service loss drops that option. SSH Screen restoration
-runs independently of this choice.
+The desktop uses an embedded runtime in a detached helper (`native::helper::desktop`).
+On ordinary startup, `desktop-handoff open` tries the 64 local instance directories
+with the newest sockets, with a bounded discovery budget, first with a claim that only a helper
+accepts whose application was lost, then with one that a helper of an earlier
+version accepts for Screens that it has kept beyond a quit. The private helper
+authorizes such a request only while it has no owner. A successful claim recovers
+the whole desktop. If no claim succeeds, the launcher creates a fresh helper. The
+desktop's `--fresh-desktop` option requests `desktop-handoff start` directly for
+one launch. The version notice can start such a desktop alongside the original.
+Recovery after service loss drops that option. Where there are more directories,
+those of killed helpers, whose lock nobody holds, are removed first. SSH Screen restoration runs
+independently of this choice.
 
-The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect. A change to Screen lifetime is serialized with owner departure and checked under the mux lock. A transition guard prevents new terminals entering a held Screen, moving a held terminal elsewhere or inheriting a previous grant after closure.
+The launcher relays the native owner stream. The helper owns the control socket, mux, virtual terminals and PTYs throughout. At most one desktop owner can connect.
 
-The local drawer reads `desktopHandoff.get` and sends `desktopHandoff.update` with a Screen revision and a member session. Only the local main connection has this authority. The helper validates both at the lifetime decision, shared with the CLI.
+An application that quits writes the control frame `Closed` with the code `closed` (`Owner::quit`), also when the system ends it and the toolkit announces that (`Life::end` in `main.rs`). It does not after a failure of its own (`Worker::fail`). The helper then ends with its Screens and jobs. After any other end of the owner's connection (`desktop::lifetime`) it goes on with everything for two minutes, in which the next launch can take it over, and for as long as a device is connected; the two minutes start anew when the last one leaves. The loss of an owner that stayed for less than ten seconds does not extend the time, so that a Screen which brings each application down does not keep the desktop alive. The next owner need not wait for the end of what the last one had open, such as the connection to a host that does not answer (`helper::owner::Gone`). It learns which hosts that one had open and connects them again (`Hub::next_application`, see the remembered Screens below), so the helper also waits when hosts are all that was open. A helper crash ends its terminals.
 
-The daemon brokers verified same-account connections on `run/h/b`. It queries live helpers at `run/d/<instance>/s` and keeps no shell spawn records for them. A broker attachment has access to one retained terminal and cannot request a workspace or owner connection. Returning the Screen requires its connected desktop and no remaining broker attachment to it. An application that quits writes the control frame `Closed` with the code `closed` (`Owner::quit`), also when the system ends it and the toolkit announces that (`Life::end` in `main.rs`). It does not after a failure of its own (`Worker::fail`). The helper then revokes job grants, closes private Screens and awaits the next owner if any retained Screen remains. After any other end of the owner's connection (`Lifetime::lose`) it goes on with everything for two minutes, in which the next launch can take it over, and departs in the same way after that. The loss of an owner that stayed for less than ten seconds does not extend the time, so that a Screen which brings each application down does not keep the desktop alive. The next owner need not wait for the end of what the last one had open, such as the connection to a host that does not answer (`helper::owner::Gone`). It learns which hosts that one had open and connects them again (`Hub::next_application`, see the remembered Screens below), so the helper also waits when hosts are all that was open. A daemon restart leaves the helper running. A helper crash ends its terminals.
+### Devices at an open desktop
+
+Somebody who has logged in to the account over SSH reaches the Screens of the app that is open there. They stay with its helper: nothing is handed over and the daemon relays nothing. The helper's private socket `run/d/<instance>/s` is the one entrance (`desktop::entrance`), behind the checks of a daemon's endpoint. A length-prefixed JSON request asks for the version, the protocol and the Screens (`describe`), or turns the connection into that of a client on another device (`enter`, with the name of the device). There is no file that says a desktop runs: whoever answers is open. While `remote.reachOpenScreens` is off, both are refused. Only the file `reach-open-screens.off` beside the settings says so (`config::reaches_open_screens`). Turning it off ends the connections of devices. The helper also rereads the setting every three seconds while one is connected, since another application of the account may have changed it.
+
+Such a connection has the role `Device`: the operations of a client at a host without those that change settings, checked by the service itself. `client_session::devices` keeps who is connected and which sessions each has attached, and the device that left last. It tells the application with `desktop.devices`. A name is what the other side says about itself; it is cut to plain text and decides nothing.
+
+`remote-handshake` names the open desktops of the account as `desktops`, and the bridge to the daemon looks every three seconds and sends `host.desktops` when something has changed (`host::bridge`). A client reaches one with `remote-bridge --desktop <instance> --device <name>`. In the hub this is a host stream with the target `<host>/<instance>` (`SshTarget::with_desktop`), a form that no SSH target has (`hub::reach_desktop`): it finds the server that is installed there, starts and updates nothing, and records nothing. Forwards, shares and answers to SSH questions are those of the host (`SshTarget::machine`). When the desktop is not found any more, the stream ends with `desktop_closed`, and no client tries again.
+
+`splitty attach` asks the same entrance and lists the panes of the daemon and of the open desktops together.
 
 ### Managed-job restore
 
@@ -1771,10 +1780,10 @@ Ordinary embedded and daemon startup use the following lifetime rules.
 
 | Mode | `serverMode` | Behavior |
 |------|-------------|----------|
-| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The helper closes ordinary Screens when the app quits, or two minutes after it was lost, and retains explicitly kept Screens until closed or returned. |
+| **Embedded** | `"embedded"` | The app owns the backend. Window clients can detach without ending it. The helper closes all Screens when the app quits, or two minutes after it was lost and the last device has left. |
 | **Daemon** | `"daemon"` | Server runs as background process. State persisted to `state.json` after every dispatch. Sessions run in keepers, which outlive the daemon and which the next daemon adopts; only sessions whose keeper is gone are respawned |
 
-The desktop app connects to a private helper over framed pipes without a terminal-service TCP listener. Startup leaves independent daemons and keeper sockets alone. The hub of an app's service (`hub::own`) adds a running daemon to the directory of hosts, with its version and its Screens and under the reserved target `@this-computer`: it asks with the commands for a host, which run in a local `sh` instead of `ssh` and without the variables that name another service. A daemon that this version cannot use is named without its Screens, and only while it is older, since an update helps there. A connection that has reached the daemon makes that answer void and announces a change, so that no window goes on naming the version that an update has replaced. The app compares the version with its own (`HostDirectorySnapshot::older_own_daemon`) and leads to the update, which is the one of a host. A connection to that target goes the way of a host, except that it installs and starts nothing, apart from an update that the user confirms, and that forwards and shares are refused. Answers name it in fields of their own (`ownDaemon`, `ownScreens`), since a client of an older version refuses a list of hosts that has it; the client joins them again. Choosing to keep a Screen uses the local daemon to broker same-account access. Ending retention goes directly to the private helper, which still checks the Screen, membership and active attachments when the broker has stopped.
+The desktop app connects to a private helper over framed pipes without a terminal-service TCP listener. Startup leaves independent daemons and keeper sockets alone. The hub of an app's service (`hub::own`) adds a running daemon to the directory of hosts, with its version and its Screens and under the reserved target `@this-computer`: it asks with the commands for a host, which run in a local `sh` instead of `ssh` and without the variables that name another service. A daemon that this version cannot use is named without its Screens, and only while it is older, since an update helps there. A connection that has reached the daemon makes that answer void and announces a change, so that no window goes on naming the version that an update has replaced. The app compares the version with its own (`HostDirectorySnapshot::older_own_daemon`) and leads to the update, which is the one of a host. A connection to that target goes the way of a host, except that it installs and starts nothing, apart from an update that the user confirms, and that forwards and shares are refused. Answers name it in fields of their own (`ownDaemon`, `ownScreens`), since a client of an older version refuses a list of hosts that has it; the client joins them again.
 
 **`PATH`.** Started from the Dock, the Finder or a Linux desktop launcher, the native app has the launcher's `PATH` (macOS: launchd's `/usr/bin:/bin:/usr/sbin:/sbin`), not the one the user's shell startup builds, and so has everything it starts without a shell: `ssh` and the `ProxyCommand` of the user's SSH configuration (such as `gcloud` from `/opt/homebrew/bin`), and the embedded server's managed jobs. Terminals are not affected; their login shells set their own. The app does not adopt the login shell's `PATH` (a finding in `docs/issues/openspec-baseline-findings.md`). A daemon has the `PATH` of whatever started it.
 
@@ -1913,7 +1922,7 @@ reservation or polling fallback. Initial reads, explicit refresh, supported
 Automatic restoration remains separate from Start. The form separates shared host names and catalog removal from local port, binding and restoration settings. Shared edits require a live host connection and its catalogue capability; local-only settings remain editable without that connection.
 The hub owns automatic forwarding.
 
-The host daemon owns a separate durable `port-catalog.json`: port numbers and service names shared by all its clients, including manually entered services outside Splitty terminal process trees. `port-catalog-v1` advertises `ports.save`/`ports.remove`; the authenticated source connection receives `ports.result` only after private atomic persistence. `ports.catalog` carries complete revisioned snapshots after welcome and each change; clients reject older revisions within a connection. These events never feed auto-forward discovery. Invalid files are reported without overwriting them. Legacy local labels are editable as an explicit migration source; merely connecting never replaces a shared name.
+The services of an account share a separate durable `port-catalog.json`, which each reads again every two seconds while clients are connected, and before it changes it: port numbers and service names shared by all clients, including manually entered services outside Splitty terminal process trees. `port-catalog-v1` advertises `ports.save`/`ports.remove`; the authenticated source connection receives `ports.result` only after private atomic persistence. `ports.catalog` carries complete revisioned snapshots after welcome and each change; clients reject older revisions within a connection. These events never feed auto-forward discovery. Invalid files are reported without overwriting them. Legacy local labels are editable as an explicit migration source; merely connecting never replaces a shared name.
 
 Local forwarding preferences additionally keep `bind` (default `127.0.0.1`) and `autoLocal` (default false for legacy saved rules). Explicit numeric local ports remain exact. Automatic rules try the remote port and then an available port; a running tunnel always rebuilds at its established port and binding. A deliberate binding to a LAN/VPN IP or wildcard exposes the raw service on that interface; changing an active binding requires Stop. Open/copy addresses derive from the confirmed binding, not an arbitrary URL in a response. Wildcards use loopback for local browser access; other computers use the forwarding computer's reachable address and local port. On WSL, binding occurs in the backend network namespace; host networking/firewall configuration still governs external access.
 
@@ -1995,7 +2004,7 @@ entries are the same as before. The list itself is one file for all desktops of 
 configuration, written under the lock of the host metadata (`hosts::lock`). When
 another application takes the helper over after a loss, the answers with the list
 name those hosts (`lostHosts`). A quit or the end of the wait drops them (`depart`
-in `handoff/lifetime.rs`). An application that starts the next one itself, because
+in `helper/desktop/lifetime.rs`). An application that starts the next one itself, because
 its service has ended, passes its hosts as `--reconnect-host`
 (`WindowWorkspace::hosts_left`, `startup::options_again`), since the helper may be
 gone. Every host that is to come back waits in one queue, because only four are

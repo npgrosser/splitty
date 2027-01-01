@@ -1,6 +1,6 @@
 //! Which session `splitty attach` shows: one named by a pane or session id, or
 //! by a unique prefix of either, or one picked from a numbered list of the
-//! server's panes.
+//! panes of all servers.
 
 use serde_json::Value;
 
@@ -10,6 +10,23 @@ use crate::cli::CliError;
 /// characters are short to type and rarely ambiguous within one workspace.
 const MIN_PREFIX: usize = 4;
 
+/// Which server has a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Daemon,
+    /// A session keeper that no daemon controls.
+    Keeper,
+    /// The desktop app of this instance, which is open here.
+    Desktop(String),
+}
+
+/// A session and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    pub place: Place,
+    pub session_id: String,
+}
+
 /// A pane bound to a session, as the workspace lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pane {
@@ -18,12 +35,22 @@ pub struct Pane {
     pub screen: String,
     pub title: String,
     pub cwd: String,
+    pub place: Place,
+}
+
+impl Pane {
+    pub fn chosen(&self) -> Chosen {
+        Chosen {
+            place: self.place.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
 }
 
 /// The panes of `state` (`GET /api/mux/state`) that are bound to a session:
 /// screen by screen in the workspace's order, each screen's panes in layout
 /// order, its floating windows last.
-pub fn panes(state: &Value) -> Vec<Pane> {
+pub fn panes(state: &Value, place: &Place) -> Vec<Pane> {
     let Some(screens) = state["screens"].as_object() else {
         return Vec::new();
     };
@@ -66,6 +93,7 @@ pub fn panes(state: &Value) -> Vec<Pane> {
                 screen: name.clone(),
                 title: text(&pane["title"]),
                 cwd: text(&pane["cwd"]),
+                place: place.clone(),
                 id,
             });
         }
@@ -92,14 +120,18 @@ fn text(value: &Value) -> String {
 }
 
 /// The session `target` names: a pane or session id, a prefix of at least
-/// four characters that matches one pane, or a full id the workspace does not
-/// list (a session without a pane), which the server then checks.
-pub fn resolve(target: &str, panes: &[Pane]) -> Result<String, CliError> {
-    if let Some(pane) = panes
-        .iter()
-        .find(|p| p.id == target || p.session_id == target)
-    {
-        return Ok(pane.session_id.clone());
+/// four characters that matches one pane, or a full id that nobody lists (a
+/// session without a pane), which the daemon then checks.
+pub fn resolve(target: &str, panes: &[Pane]) -> Result<Chosen, CliError> {
+    let exact = panes.iter();
+    let exact = exact.filter(|p| p.id == target || p.session_id == target);
+    let exact: Vec<&Pane> = exact.collect();
+    // Two services may give the same id.
+    if let Some(pane) = exact.first() {
+        return match exact.iter().all(|other| other.chosen() == pane.chosen()) {
+            true => Ok(pane.chosen()),
+            false => Err(ambiguous(target, &exact)),
+        };
     }
     if target.chars().count() < MIN_PREFIX {
         return Err(CliError::Failed(format!(
@@ -111,16 +143,21 @@ pub fn resolve(target: &str, panes: &[Pane]) -> Result<String, CliError> {
         .filter(|p| p.id.starts_with(target) || p.session_id.starts_with(target))
         .collect();
     match matches.as_slice() {
-        [pane] => Ok(pane.session_id.clone()),
-        [] if looks_like_an_id(target) => Ok(target.to_owned()),
+        [pane] => Ok(pane.chosen()),
+        [] if looks_like_an_id(target) => Ok(Chosen {
+            place: Place::Daemon,
+            session_id: target.to_owned(),
+        }),
         [] => Err(CliError::Failed(format!(
             "no pane or session matches `{target}`"
         ))),
-        several => Err(CliError::Failed(format!(
-            "`{target}` matches several panes:\n{}",
-            table(several.iter().copied(), false)
-        ))),
+        several => Err(ambiguous(target, several)),
     }
+}
+
+fn ambiguous(target: &str, panes: &[&Pane]) -> CliError {
+    let table = table(panes.iter().copied(), false).concat();
+    CliError::Failed(format!("`{target}` matches several panes:\n{table}"))
 }
 
 /// A full UUID, as the server generates ids.
@@ -130,7 +167,16 @@ fn looks_like_an_id(target: &str) -> bool {
 
 /// The numbered list `splitty attach` shows without a target.
 pub fn list(panes: &[Pane]) -> String {
-    table(panes.iter(), true)
+    let mut out = String::new();
+    let mut last = None;
+    for (pane, row) in panes.iter().zip(table(panes.iter(), true)) {
+        if matches!(pane.place, Place::Desktop(_)) && last != Some(&pane.place) {
+            out.push_str("Open in Splitty:\n");
+        }
+        last = Some(&pane.place);
+        out.push_str(&row);
+    }
+    out
 }
 
 /// The pane an answer to the list picks.
@@ -139,7 +185,8 @@ pub fn pick<'a>(answer: &str, panes: &'a [Pane]) -> Option<&'a Pane> {
     panes.get(number.checked_sub(1)?)
 }
 
-fn table<'a>(panes: impl Iterator<Item = &'a Pane>, numbered: bool) -> String {
+/// One line for each pane.
+fn table<'a>(panes: impl Iterator<Item = &'a Pane>, numbered: bool) -> Vec<String> {
     let rows: Vec<[String; 5]> = panes
         .enumerate()
         .map(|(index, pane)| {
@@ -162,7 +209,7 @@ fn table<'a>(panes: impl Iterator<Item = &'a Pane>, numbered: bool) -> String {
             *width = (*width).max(cell.chars().count());
         }
     }
-    let mut out = String::new();
+    let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
         let mut line = String::from(" ");
         for (index, (cell, width)) in row.iter().zip(widths).enumerate() {
@@ -181,10 +228,9 @@ fn table<'a>(panes: impl Iterator<Item = &'a Pane>, numbered: bool) -> String {
             }
             line.push_str("  ");
         }
-        out.push_str(line.trim_end());
-        out.push('\n');
+        lines.push(format!("{}\n", line.trim_end()));
     }
-    out
+    lines
 }
 
 #[cfg(test)]
@@ -204,6 +250,7 @@ mod tests {
             screen: "Work\nInjected".into(),
             title: "title\u{1b}[2J\u{202e}".into(),
             cwd: "/work\u{009b}31m".into(),
+            place: Place::Daemon,
         };
         let shown = list(&[pane]);
         assert_eq!(shown.lines().count(), 1);
@@ -241,7 +288,7 @@ mod tests {
 
     #[test]
     fn panes_follow_the_screen_order_and_the_layout() {
-        let panes = panes(&state());
+        let panes = panes(&state(), &Place::Daemon);
         let ids: Vec<&str> = panes.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, [C, B, A]);
         assert_eq!(panes[0].screen, "-");
@@ -253,27 +300,43 @@ mod tests {
                 screen: "dev".into(),
                 title: "claude".into(),
                 cwd: "/code".into(),
+                place: Place::Daemon,
             }
         );
     }
 
     #[test]
     fn a_target_names_a_pane_or_session_by_id_or_unique_prefix() {
-        let panes = panes(&state());
-        assert_eq!(resolve(A, &panes).expect("pane id"), "sess-a");
-        assert_eq!(resolve("sess-c", &panes).expect("session id"), "sess-c");
-        assert_eq!(resolve("c0de", &panes).expect("pane prefix"), "sess-c");
-        assert_eq!(resolve("sess-b", &panes).expect("exact"), "sess-b");
+        let panes = panes(&state(), &Place::Daemon);
+        let resolve = |target| resolve(target, &panes).expect(target).session_id;
+        assert_eq!(resolve(A), "sess-a", "a pane id");
+        assert_eq!(resolve("sess-c"), "sess-c", "a session id");
+        assert_eq!(resolve("c0de"), "sess-c", "a prefix of a pane");
+        assert_eq!(resolve("sess-b"), "sess-b");
         let full = "0a0b0c0d-0000-4000-8000-00000000000f";
-        assert_eq!(
-            resolve(full, &panes).expect("a session without a pane"),
-            full
-        );
+        assert_eq!(resolve(full), full, "a session without a pane");
+    }
+
+    #[test]
+    fn panes_of_an_open_desktop_have_a_heading_and_count_with_the_others() {
+        let desktop = |digit: &str| Place::Desktop(digit.repeat(32));
+        let mut all = panes(&state(), &Place::Daemon);
+        for (index, place) in [(1, desktop("a")), (2, desktop("b"))] {
+            all[index].place = place;
+        }
+        let shown = list(&all);
+        let lines: Vec<_> = shown.lines().collect();
+        assert!(lines[0].starts_with(" 1  -  "), "{shown}");
+        assert_eq!([lines[1], lines[3]], ["Open in Splitty:"; 2], "{shown}");
+        assert!(lines[2].starts_with(" 2  dev") && lines[4].starts_with(" 3  dev"));
+        assert_eq!(pick("3", &all).map(Pane::chosen), Some(all[2].chosen()));
+        assert_eq!(resolve("sess-a", &all).unwrap().place, desktop("b"));
+        assert!(resolve("3f9a", &all).is_err(), "a prefix counts across all");
     }
 
     #[test]
     fn ambiguous_short_and_unknown_targets_fail() {
-        let panes = panes(&state());
+        let panes = panes(&state(), &Place::Daemon);
         let Err(CliError::Failed(message)) = resolve("3f9a", &panes) else {
             panic!("an ambiguous prefix must fail");
         };
@@ -287,7 +350,7 @@ mod tests {
 
     #[test]
     fn the_list_is_numbered_and_an_answer_picks_a_pane() {
-        let panes = panes(&state());
+        let panes = panes(&state(), &Place::Daemon);
         let list = list(&panes);
         let lines: Vec<&str> = list.lines().collect();
         assert_eq!(lines.len(), 3, "{list}");

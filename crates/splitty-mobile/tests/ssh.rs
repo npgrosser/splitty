@@ -18,11 +18,13 @@ use splitty_mobile::{
 };
 use splitty_remote::{
     askpass::{self, Prompt},
+    handshake::RunningDaemon,
+    install::Server,
     ssh::{run_checked, CommandLine, ConnectionCause, SshError, SshTarget},
     tunnel::PortReservation,
 };
 use splitty_server::hub::Connector as _;
-use splitty_transport::queue;
+use splitty_transport::{admission, queue};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -72,6 +74,8 @@ struct State {
     logins: Logins,
     /// Every login the host was offered, in order.
     offered: Mutex<Vec<String>>,
+    /// The commands it was asked to run.
+    lines: Mutex<Vec<String>>,
     /// One per connection that logged in.
     sessions: Mutex<Vec<server::Handle>>,
     /// Stops the sockets, as a lost network does.
@@ -94,6 +98,7 @@ impl Host {
         let state = Arc::new(State {
             logins,
             offered: Mutex::default(),
+            lines: Mutex::default(),
             sessions: Mutex::default(),
             sockets: Mutex::default(),
         });
@@ -280,6 +285,7 @@ impl server::Handler for Peer {
     ) -> Result<(), Self::Error> {
         let channel = self.channels.remove(&id).expect("an open channel");
         let line = String::from_utf8(line.to_vec()).unwrap();
+        self.state.lines.lock().unwrap().push(line.clone());
         session.channel_success(id)?;
         tokio::spawn(run(line, id, channel, session.handle()));
         Ok(())
@@ -894,6 +900,56 @@ async fn a_forward_carries_connections_until_it_is_stopped() {
     host.hang_up().await;
     let reason = timeout(WAIT, forward.ended()).await.unwrap();
     assert!(reason.contains("connection"), "{reason}");
+}
+
+/// remote-screens, Screens Of An Open Desktop.
+#[tokio::test]
+async fn an_app_that_is_open_on_a_host_is_reached_over_the_login_of_the_host() {
+    let (app, host) = App::known().await;
+    app.run(&host, "true").await.unwrap();
+    // It ends at once. What counts is how it was asked for.
+    let server = Server::Installed {
+        path: "false".into(),
+        config_dir: None,
+    };
+    let instance = "d".repeat(32);
+    let daemon = RunningDaemon {
+        pid: 7,
+        instance: Some(instance.clone()),
+        transport_version: None,
+        legacy: false,
+        legacy_migration: None,
+        version: "0.8.0".into(),
+        protocol: 1,
+        started_at: String::new(),
+        keeps_sessions: false,
+        started: false,
+    };
+    let desktop = host.target.with_desktop(&instance).unwrap();
+    for (target, rest) in [
+        (
+            &desktop,
+            format!(" --desktop '{instance}' --device 'Phone'"),
+        ),
+        (&host.target, String::new()),
+    ] {
+        let admission = admission::Admission::global();
+        let assignment =
+            admission::Assignment::new(admission::Backend::new(), admission::Domain::new());
+        let capacity = (
+            admission.carrier().unwrap(),
+            admission.begin(assignment).unwrap(),
+        );
+        let context = queue::Context::default();
+        let bridge = app
+            .connector
+            .bridge(target, &server, &daemon, capacity, &context);
+        assert!(timeout(WAIT, bridge).await.unwrap().is_err());
+        let asked = host.state.lines.lock().unwrap().pop().unwrap();
+        let line = format!("'false' remote-bridge --transport native-v1{rest}");
+        assert_eq!(asked, line);
+    }
+    assert_eq!(host.connections(), 1, "the user logs in once");
 }
 
 #[tokio::test]

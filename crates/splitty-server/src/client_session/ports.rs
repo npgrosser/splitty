@@ -67,6 +67,20 @@ impl PortWatch {
         self
     }
 
+    async fn catalog(&self) -> ServerEvent {
+        let mut catalog = self.catalog.lock().await;
+        catalog.refresh();
+        catalog.event()
+    }
+
+    /// The catalog, if another service of the account has changed it.
+    async fn news(&self) -> Option<ServerEvent> {
+        let mut catalog = self.catalog.lock().await;
+        let known = catalog.revision;
+        catalog.refresh();
+        (catalog.revision != known).then(|| catalog.event())
+    }
+
     async fn scan(&self) -> Vec<ListeningPort> {
         let scan = self.scan.clone();
         match tokio::task::spawn_blocking(move || scan()).await {
@@ -86,7 +100,7 @@ pub(super) async fn greet(client_state: &Arc<ClientState>, sender: &ClientSender
     let watch = &client_state.ports;
     // Discovery keeps its existing greeting order for older clients.
     if !watch.enabled {
-        let _ = sender.send_event(&watch.catalog.lock().await.event()).await;
+        let _ = sender.send_event(&watch.catalog().await).await;
         return;
     }
     let mut state = watch.state.lock().await;
@@ -98,11 +112,11 @@ pub(super) async fn greet(client_state: &Arc<ClientState>, sender: &ClientSender
     let _ = sender
         .send_event(&ServerEvent::ports_changed(state.sent.clone()))
         .await;
-    let _ = sender.send_event(&watch.catalog.lock().await.event()).await;
+    let _ = sender.send_event(&watch.catalog().await).await;
 }
 
 /// Check every [`INTERVAL`] until no client is connected, and send every
-/// client the list when it changed.
+/// client the list and the catalog when they changed.
 async fn check(client_state: Arc<ClientState>) {
     let watch = &client_state.ports;
     loop {
@@ -119,12 +133,13 @@ async fn check(client_state: Arc<ClientState>) {
             state.running = false;
             return;
         }
+        let mut events = Vec::from_iter(watch.news().await);
         let ports = watch.scan().await;
-        if ports == state.sent {
-            continue;
+        if ports != state.sent {
+            state.sent = ports;
+            events.push(ServerEvent::ports_changed(state.sent.clone()));
         }
-        state.sent = ports;
-        client_state.broadcast_events(&[ServerEvent::ports_changed(state.sent.clone())], None);
+        client_state.broadcast_events(&events, None);
     }
 }
 
@@ -186,7 +201,24 @@ impl Catalog {
     fn event(&self) -> ServerEvent {
         ServerEvent::port_catalog(self.ports.clone(), self.error.clone(), self.revision)
     }
+    /// The daemon and the desktop apps of an account have one file, and each
+    /// may have changed it.
+    fn refresh(&mut self) {
+        let Some(directory) = self.directory.clone() else {
+            return;
+        };
+        let mut stored = Self::load(directory);
+        if stored.error.is_some() {
+            // What was known stays in sight.
+            stored.ports.clone_from(&self.ports);
+        }
+        if (&stored.ports, &stored.error) != (&self.ports, &self.error) {
+            let revision = self.revision + 1;
+            *self = Self { revision, ..stored };
+        }
+    }
     fn update(&mut self, port: u16, name: Option<String>) -> Result<(), String> {
+        self.refresh();
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -283,6 +315,21 @@ mod catalog_tests {
         loaded.update(8000, None).unwrap();
         assert_eq!(Catalog::load(dir.path().join("config")).ports, loaded.ports);
         assert_eq!(loaded.ports[0].name, "Web");
+
+        // The first one goes on from what the other one has written.
+        catalog.update(9000, Some("Docs".into())).unwrap();
+        let names = |catalog: &Catalog| -> Vec<String> {
+            catalog.ports.iter().map(|row| row.name.clone()).collect()
+        };
+        assert_eq!(names(&catalog), ["Web", "Docs"]);
+        let before = loaded.revision;
+        loaded.refresh();
+        assert_eq!(
+            (names(&loaded), loaded.revision),
+            (names(&catalog), before + 1)
+        );
+        loaded.refresh();
+        assert_eq!(loaded.revision, before + 1, "nothing is new");
     }
     #[test]
     fn failed_write_and_invalid_file_preserve_prior_data() {

@@ -60,7 +60,12 @@ fn settings() -> impl Iterator<Item = SettingsField> {
     fields.filter(|field| {
         !matches!(
             field,
-            RunHtml | ReconnectHosts | AutoForwardPorts | AgentsEnabled | BackgroundImage
+            RunHtml
+                | ReconnectHosts
+                | AutoForwardPorts
+                | ReachOpenScreens
+                | AgentsEnabled
+                | BackgroundImage
         )
     })
 }

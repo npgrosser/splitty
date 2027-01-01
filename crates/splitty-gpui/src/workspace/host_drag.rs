@@ -10,16 +10,24 @@ pub(super) struct HostDrag {
     view: EntityId,
 }
 
+/// The groups of hosts from above, each by its first source: an app that is open
+/// on a host goes along with it.
 pub(super) fn opened_host_groups(model: &WindowWorkspace) -> Vec<SourceId> {
-    let local = model.local_source().source_id();
-    let mut groups = Vec::new();
+    let mut groups: Vec<SourceId> = Vec::new();
     for entry in model.opened() {
         let source = entry.key().source_id();
-        if source != local && !groups.contains(&source) {
+        if model.machine(source).is_some() && group_of(model, &groups, source).is_none() {
             groups.push(source);
         }
     }
     groups
+}
+
+/// The one of `groups` with the machine of `source`.
+fn group_of(model: &WindowWorkspace, groups: &[SourceId], source: SourceId) -> Option<SourceId> {
+    let machine = model.machine(source);
+    let mut groups = groups.iter().copied();
+    groups.find(|id| model.machine(*id) == machine)
 }
 
 impl Workspace {
@@ -28,11 +36,16 @@ impl Workspace {
         group: HostGroupTarget,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let source = group.source_id();
+        let id = group.source_id();
+        let source = self.model.as_ref().and_then(|model| {
+            let groups = opened_host_groups(model);
+            group_of(model, &groups, id)
+        });
+        let source = source.unwrap_or(id);
         let owner = group.owner();
         let weak = cx.entity().downgrade();
         div()
-            .id(SharedString::from(format!("host-drag-caption-{source}")))
+            .id(SharedString::from(format!("host-drag-caption-{id}")))
             .flex()
             .flex_1()
             .min_w_0()
@@ -161,11 +174,12 @@ impl Workspace {
         }
     }
 
+    /// What belongs to `source`, and then what is beside it on the same machine:
+    /// a line and the Screens below it each.
     pub(super) fn render_drawer_group(
         &self,
         source: SourceId,
-        header: AnyElement,
-        screens: Stateful<Div>,
+        parts: Vec<(AnyElement, Stateful<Div>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -222,8 +236,10 @@ impl Workspace {
                 .absolute()
                 .inset_0(),
             )
-            .child(FadingRow::new(header, &self.drawer_scroll))
-            .child(screens);
+            .children(parts.into_iter().flat_map(|(header, screens)| {
+                let header = FadingRow::new(header, &self.drawer_scroll);
+                [header.into_any_element(), screens.into_any_element()]
+            }));
         if motion.lifted {
             screen_drag::RaisedInClip::new(block).into_any_element()
         } else {

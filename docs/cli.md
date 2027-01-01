@@ -45,7 +45,7 @@ On Windows the app starts `desktop-backend --transport native-v1 --backend embed
 
 ## `splitty attach`
 
-Show a session of the daemon in the terminal you are in, for example over a plain SSH login, without the UI:
+Show a session of the daemon or of the open desktop app in the terminal you are in, for example over a plain SSH login, without the UI:
 
 ```bash
 splitty attach                 # pick a pane from a numbered list
@@ -56,6 +56,8 @@ ssh -t me@192.0.2.10 splitty attach  # from another machine
 From another machine, this needs `splitty` on the host's `PATH`. The copy Splitty installs on a host is not on it: it lives in `~/.local/share/splitty/remote/<version>/`, and that path changes with every update.
 
 What you type goes to the session, and its output comes back; windows that show the same session keep showing it. **Ctrl+\\** detaches (`--detach-key ctrl-]` picks another key) and leaves the session running. When its process exits, `attach` prints the exit code and ends. Attaching takes over the PTY size, as the size badge in a window does, and the window gets it back once you detach and type there.
+
+The list has the panes of the daemon and below them, under a heading of its own, those of the app that is open for the account, unless its [setting](open-screens.md#on-the-computer) is off. A pane of the app ends with the app.
 
 `attach` verifies the private client endpoint and server instance recorded in `daemon.json`. Without a daemon it controls a session's keeper directly, and a daemon started meanwhile takes over without the terminal noticing. It needs a terminal (`ssh -t`), runs on Linux and macOS, and is refused under an agent grant.
 

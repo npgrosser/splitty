@@ -80,14 +80,9 @@ pub(super) struct OpenHosts {
     now: BTreeSet<String>,
     /// Those of applications that were lost.
     lost: BTreeSet<String>,
-    /// The application has quit. What it wrote may still arrive.
-    has_quit: bool,
 }
 impl OpenHosts {
     pub(super) fn follow(&mut self, host: &splitty_core::native_api::remembered::HostScreens) {
-        if self.has_quit {
-            return;
-        }
         if host.closed || host.screens.is_empty() {
             self.now.remove(&host.target);
             self.lost.remove(&host.target);
@@ -97,14 +92,7 @@ impl OpenHosts {
     }
     /// Another application is there. What is still open is that of a lost one.
     pub(super) fn hand_on(&mut self) {
-        self.has_quit = false;
         self.lost.append(&mut self.now);
-    }
-    pub(super) fn quit(&mut self) {
-        *self = Self {
-            has_quit: true,
-            ..Self::default()
-        };
     }
     pub(super) fn lost(&self) -> Vec<String> {
         self.lost.iter().take(MAX_SCREENS).cloned().collect()

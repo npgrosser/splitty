@@ -572,7 +572,8 @@ impl SourceWorkspace {
     /// How SSH reaches the machine of these Screens, if it is another one.
     pub fn ssh_target(&self) -> Option<&str> {
         self.target()
-            .filter(|target| *target != splitty_remote::ssh::OWN_MACHINE)
+            .map(splitty_remote::ssh::machine_of)
+            .filter(|machine| *machine != splitty_remote::ssh::OWN_MACHINE)
     }
     pub fn target(&self) -> Option<&str> {
         match &self.policy {

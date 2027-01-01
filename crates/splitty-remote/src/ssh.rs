@@ -44,12 +44,17 @@ pub type CapturedOutput = Charged<Output>;
 /// Shared native target ceiling, applied before trimming, copying or diagnostics.
 pub const MAX_TARGET_BYTES: usize = 4096;
 
-/// A validated SSH destination.
+/// A validated SSH destination, or a desktop app that is open there.
 ///
 /// Construction is the validation: holding one of these means the value is safe
 /// to pass to `ssh` in the destination position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget(String);
+
+/// What separates the target of a machine from the instance of a desktop app
+/// that is open on it. No SSH target has one, so none is the same, and a version
+/// that does not know it refuses it.
+const DESKTOP: char = '/';
 
 /// The variable that gives the server a configuration directory of its own
 /// (the server's `SPLITTY_CONFIG_DIR`).
@@ -76,6 +81,9 @@ pub enum TargetError {
 
     #[error("SSH target {0:?} is not a valid [user@]host[:port]")]
     Malformed(String),
+
+    #[error("{0:?} names no open desktop")]
+    Desktop(String),
 }
 
 impl SshTarget {
@@ -123,6 +131,16 @@ impl SshTarget {
         Ok(Self(value.to_string()))
     }
 
+    /// A machine, or a desktop app that is open on it: `<target>/<instance>`.
+    /// [`Self::parse`] takes only the former, as everything that is kept about
+    /// a host does.
+    pub fn address(raw: &str) -> Result<Self, TargetError> {
+        match raw.rsplit_once(DESKTOP) {
+            Some((machine, instance)) => Self::parse(machine)?.with_desktop(instance),
+            None => Self::parse(raw),
+        }
+    }
+
     pub fn own_machine() -> Self {
         Self(OWN_MACHINE.to_owned())
     }
@@ -131,25 +149,45 @@ impl SshTarget {
         self.0 == OWN_MACHINE
     }
 
+    /// The address of a desktop app that is open on this machine. The daemon of
+    /// the own machine has none beside it: the app that asks is the open one.
+    pub fn with_desktop(&self, instance: &str) -> Result<Self, TargetError> {
+        let address = format!("{}{DESKTOP}{instance}", machine_of(&self.0));
+        match valid_instance(instance) && !self.is_own_machine() {
+            true => Ok(Self(address)),
+            false => Err(TargetError::Desktop(address)),
+        }
+    }
+
+    /// The instance of the desktop app that this names.
+    pub fn desktop(&self) -> Option<&str> {
+        desktop_of(&self.0)
+    }
+
+    /// The machine alone, which is what SSH reaches.
+    pub fn machine(&self) -> Self {
+        Self(machine_of(&self.0).to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// For messages: the target as the user named it, or what it is.
+    /// For messages: the machine as the user named it, or what it is.
     pub fn name(&self) -> &str {
         match self.is_own_machine() {
             true => "this computer",
-            false => &self.0,
+            false => machine_of(&self.0),
         }
     }
 
     /// OpenSSH takes a port as `-p`, never as part of its destination.
     pub fn destination(&self) -> String {
-        let (user, host) = self
-            .0
+        let machine = machine_of(&self.0);
+        let (user, host) = machine
             .rsplit_once('@')
-            .map_or(("", self.0.as_str()), |(user, host)| {
-                (&self.0[..user.len() + 1], host)
+            .map_or(("", machine), |(user, host)| {
+                (&machine[..user.len() + 1], host)
             });
         let host = if let Some(ipv6) = host.strip_prefix('[') {
             ipv6.split_once(']').expect("validated IPv6").0
@@ -161,10 +199,8 @@ impl SshTarget {
 
     /// The port the target names, for a client that is no `ssh` command line.
     pub fn port(&self) -> Option<&str> {
-        let host = self
-            .0
-            .rsplit_once('@')
-            .map_or(self.0.as_str(), |(_, host)| host);
+        let machine = machine_of(&self.0);
+        let host = machine.rsplit_once('@').map_or(machine, |(_, host)| host);
         if host.starts_with('[') {
             host.split_once(']')
                 .and_then(|(_, tail)| tail.strip_prefix(':'))
@@ -172,6 +208,26 @@ impl SshTarget {
             host.split_once(':').map(|(_, port)| port)
         }
     }
+}
+
+/// The machine in the text of a valid target.
+pub fn machine_of(target: &str) -> &str {
+    target
+        .split_once(DESKTOP)
+        .map_or(target, |(machine, _)| machine)
+}
+
+/// Whether this can name a running service: 32 lowercase hexadecimal digits.
+pub fn valid_instance(instance: &str) -> bool {
+    instance.len() == 32
+        && instance
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The instance of the open desktop that the text of a valid target names.
+pub fn desktop_of(target: &str) -> Option<&str> {
+    target.split_once(DESKTOP).map(|(_, instance)| instance)
 }
 
 fn is_user_char(c: char) -> bool {
@@ -1175,6 +1231,38 @@ mod tests {
         }
         let missing = io::Error::from(io::ErrorKind::NotFound);
         assert!(matches!(SshError::from_start(missing), SshError::Spawn(_)));
+    }
+
+    /// Only an address names an open desktop, and SSH never gets to see it.
+    #[test]
+    fn an_open_desktop_is_addressed_by_its_machine_and_its_instance() {
+        let instance = "0123456789abcdef0123456789abcdef";
+        for machine in ["vm1", "me@vm1:2222", "me@[::1]:22"] {
+            let machine = SshTarget::parse(machine).unwrap();
+            let desktop = machine.with_desktop(instance).unwrap();
+            assert_eq!(desktop.as_str(), format!("{}/{instance}", machine.as_str()));
+            assert_eq!(SshTarget::address(desktop.as_str()).unwrap(), desktop);
+            assert_eq!(desktop.desktop(), Some(instance));
+            assert_eq!(desktop.machine(), machine);
+            assert_eq!(desktop.name(), machine.as_str());
+            assert_eq!(desktop.destination(), machine.destination());
+            assert_eq!(desktop.port(), machine.port());
+            assert!(SshTarget::parse(desktop.as_str()).is_err());
+            assert_eq!(SshTarget::address(machine.as_str()).unwrap(), machine);
+            assert_eq!(machine.desktop(), None);
+        }
+        for refused in [
+            "vm1/".to_owned(),
+            format!("/{instance}"),
+            format!("vm1/{}", &instance[1..]),
+            format!("vm1/{}", instance.to_uppercase()),
+            format!("vm1/{instance}/{instance}"),
+            format!("-oProxyCommand=x/{instance}"),
+            format!("{OWN_MACHINE}/{instance}"),
+            format!("vm1/{instance} "),
+        ] {
+            assert!(SshTarget::address(&refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

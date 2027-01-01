@@ -4,6 +4,7 @@ use super::*;
 mod resources;
 use crate::web_view::WebView;
 use splitty_client_core::document::html_assets::{self, contains, parent, Request};
+use splitty_client_core::hub::machine_of;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     LazyLock,
@@ -306,7 +307,8 @@ impl Workspace {
         let path = entry.name.as_deref()?;
         let source = entry.source;
         let folder = entry.trust_folder.as_deref()?;
-        let host = self.selected_model()?.target().unwrap_or("Local");
+        let host = self.selected_model()?.target().map(machine_of);
+        let host = host.map_or_else(|| "Local".into(), hosts::display);
         let mut panel = div()
             .flex()
             .flex_none()

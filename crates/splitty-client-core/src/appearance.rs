@@ -199,6 +199,7 @@ impl AppearanceSnapshot {
             F::DrawerWidth => V::Number(f64::from(self.drawer().sidebar_width)),
             F::ReconnectHosts => V::List(self.settings.remote.reconnect_hosts.clone()),
             F::AutoForwardPorts => V::Bool(self.settings.remote.auto_forward_ports),
+            F::ReachOpenScreens => V::Bool(self.settings.remote.reach_open_screens),
             F::TabsShowSplit => V::Bool(self.settings.native_tabs.show_split),
             F::TabsShowFloat => V::Bool(self.settings.native_tabs.show_float),
             F::TabsShowMaximize => V::Bool(self.settings.native_tabs.show_maximize),

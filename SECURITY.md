@@ -51,6 +51,17 @@ and lifetime boundaries summarized here.
   the final directory stays `0700`, and socket/lock files stay `0600`.
   Symlinks, foreign-owned directories and non-sticky world-writable ancestors
   are refused. A group writer can still disrupt path availability.
+- While the desktop app is open, the private socket of its backend admits
+  clients of the same account beside the app, above all one that has logged in
+  over SSH: they see and use its Screens
+  ([Your open Screens on another device](docs/open-screens.md)). The checks are
+  those of a daemon's socket. Such a client reads and writes terminals,
+  scratchpads and viewer documents. It gets nothing of the app's hosts, forwards,
+  SSH questions and skills, and changes no settings
+  (`crates/splitty-server/src/service/catalog.rs`, `Role::Device`).
+  `remote.reachOpenScreens` turns this off for running apps as well. That is a
+  choice and no boundary, since every process of the account can change the
+  settings. People who share an account see each other's open Screens.
 - Remote connections use SSH exec stdio to the host's private native socket.
   Validated targets cannot inject SSH options. Native negotiation verifies
   the expected daemon instance and protocol before application input.

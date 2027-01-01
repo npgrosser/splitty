@@ -114,7 +114,9 @@ impl OpenScreenMemory {
         let mut current = HashMap::new();
         for host in window.hosts() {
             let action = host.action_target();
-            let Some(source) = window.source(action.source_id()) else {
+            // A desktop app that is open on a host ends with its Screens.
+            let source = window.source(action.source_id());
+            let Some(source) = source.filter(|_| !action.is_desktop()) else {
                 continue;
             };
             let open: Vec<_> = source
@@ -198,6 +200,17 @@ mod tests {
         assert!(memory.observe(&window).is_empty(), "a move writes nothing");
         // The window that held it closes; its heir holds it now.
         window.close_window(SECOND, WindowId::FIRST).unwrap();
+        assert!(memory.observe(&window).is_empty());
+    }
+
+    #[test]
+    fn the_screens_of_an_open_desktop_are_not_remembered() {
+        let mut window = WindowWorkspace::new(Uuid::new_v4());
+        let desktop = format!("one.test/{}", "a".repeat(32));
+        window.ui_test_remote_terminal_fixture(&desktop).unwrap();
+        let mut memory = OpenScreenMemory::default();
+        assert!(memory.observe(&window).is_empty());
+        memory.keep(&desktop);
         assert!(memory.observe(&window).is_empty());
     }
 

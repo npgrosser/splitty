@@ -104,7 +104,7 @@ fn state_on(
     TestState {
         service: Arc::new(crate::service::State {
             instance: crate::service::new_instance(),
-            desktop_handoff: Default::default(),
+            config_changes: Default::default(),
             owner_shutdown: Arc::new(tokio::sync::Notify::new()),
             // Hosts and their remembered Screens stay in the test's directory.
             hub: Arc::new(Hub::new(
@@ -1648,7 +1648,7 @@ async fn next_ports(socket: &mut Socket) -> serde_json::Value {
 /// mux-protocol, Listening Ports: right after its `mux.welcome` a client gets
 /// the list, also when it is empty; every client gets the whole list again
 /// when it changes; a client that connects later gets the list the others
-/// hold.
+/// hold. So it is with the names that another service of the account saves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clients_get_the_listening_ports_after_their_welcome_and_on_change() {
     run_clients_get_the_listening_ports_after_their_welcome_and_on_change().await;
@@ -1663,7 +1663,8 @@ async fn run_clients_get_the_listening_ports_after_their_welcome_and_on_change()
         Arc::new(move || listed.lock().expect("listed").clone())
     };
     let served = Served::start_with(hub(&host, dir.path()), |addr| {
-        state_with(addr, dir.path(), Some(PortWatch::with_scan(true, scan)))
+        let watch = PortWatch::with_scan(true, scan).with_catalog(dir.path().into());
+        state_with(addr, dir.path(), Some(watch))
     })
     .await;
 
@@ -1691,6 +1692,12 @@ async fn run_clients_get_the_listening_ports_after_their_welcome_and_on_change()
     listed.lock().expect("listed").clear();
     assert_eq!(next_ports(&mut first).await, json!([]));
     assert_eq!(next_ports(&mut second).await, json!([]));
+
+    let named = json!({"version": 1, "ports": [{"port": 5173, "name": "Web"}]});
+    std::fs::write(dir.path().join("port-catalog.json"), named.to_string()).expect("file");
+    for client in [&mut first, &mut second] {
+        while json_of(next(client).await)["ports"] != named["ports"] {}
+    }
 }
 
 /// mux-protocol, Listening Ports: where the scan does not exist, nothing is

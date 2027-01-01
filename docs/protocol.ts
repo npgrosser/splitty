@@ -41,42 +41,39 @@
 type OwnershipMode = "client-owned" | "server-owned";
 
 /**
- * Desktop helper. Local main connections only. The instance is
- * assigned when the helper starts and stays stable across desktop relaunches. Host relays and control/grant sockets have no such API.
- * desktopHandoff.get takes no arguments. desktopHandoff.update takes the
- * body below. Both return the current retained IDs on this helper.
+ * The private socket of a desktop app's helper, run/d/<instance>/s, for
+ * processes of the same account. A 4-byte big-endian byte count precedes the
+ * one JSON request of a connection (up to 4096 bytes) and its reply (up to
+ * 1 MiB). describe asks which Screens are open and ends there. After enter the
+ * connection is that of a client on another device (role Device: what a client
+ * at a host may do, without changes of settings), and after resume that of an
+ * application, which takes over a desktop whose own one was lost. A desktop
+ * that admits no devices (remote.reachOpenScreens) refuses the first two, and
+ * one of an earlier version does not know them.
  */
-interface DesktopHandoffStatus {
-  instance: string;
-  screens: string[];
-}
+type DesktopRequest =
+  | { op: "describe" }
+  | { op: "enter"; instance: string; device: string }
+  | { op: "resume"; instance: string; lost?: true };
 
-interface DesktopHandoffUpdate {
-  screen: string;
-  /** A session on the Screen when the menu opened. */
-  session: string;
-  revision: number;
-  keep: boolean;
-}
-
-/**
- * Private same-account Unix sockets. A 4-byte big-endian byte count precedes
- * each JSON request (up to 4096 bytes) and reply (up to 1 MiB).
- * The daemon broker run/h/b rejects resume. The launcher connects to the
- * exact helper at run/d/<instance>/s to resume. After success, attach uses
- * the scoped terminal protocol and resume uses the desktop owner protocol.
- * No daemon restore record is created. Query list after a lost response.
- */
-type HandoffRequest =
-  | { op: "list" }
-  | { op: "keep" | "take"; instance: string; screen: string; origin?: string | null; revision?: number }
-  | { op: "attach"; instance: string; session: string }
-  | { op: "resume"; instance: string };
-
-interface HandoffReply {
+interface DesktopReply {
   instance: string | null;
   error: string | null;
-  screens: Array<{ instance: string; screen: string; name: string | null; sessions: string[] }>;
+  /** Always empty. An application of an earlier version reads it. */
+  screens: [];
+  desktop?: OpenDesktop;
+}
+
+/** A desktop app that is open on a computer, as remote-handshake names it in
+ * `desktops`, oldest first. Untrusted data of that host. */
+interface OpenDesktop {
+  instance: string; // 32 lowercase hex characters
+  version: string;
+  protocol: number;
+  transportVersion: number;
+  pid: number;
+  startedAt: string;
+  screens: { id: string; name?: string; panes: number }[];
 }
 
 // --- Layout Tree ---
@@ -2088,6 +2085,10 @@ type ClientCommand =
 // the daemon and its keeper-backed sessions continue. Reconnect is client-owned.
 // An explicit, confirmed update intent applies to one attempt only and requires
 // verified instance identity, keepers and the matching installed replacement.
+//
+// The target `<host>/<instance>` is that of a desktop app that is open on the
+// host (see HostDesktops). Its stream starts and updates nothing there, and ends
+// with `desktop_closed` once the app is closed or admits no devices any more.
 // ============================================================================
 
 /** Ordered preparation phases; install/update/started occur only when needed. */
@@ -2289,6 +2290,8 @@ type RemoteErrorCode =
   | "incompatible" //     the daemon's protocol is outside the window; it keeps running
   | "migration_unavailable" // legacy migration cannot be verified; no update is offered
   | "bridge" //           remote-bridge ended before the daemon's first message
+  | "desktop_closed" //   the app with this address is not open any more, or admits
+  //                      no devices; retryable false
   | "forward" //          only from /api/remote/forwards: the forward failed, or the
   //                      host's SSH configuration forwards ports itself
   | "internal"; //        a local problem (no ssh client, no free port)
@@ -2324,6 +2327,14 @@ interface LegacyMigrationOffer {
 }
 
 type RemoteHubMessage = RemoteReady | RemoteError | RemoteSilent;
+
+/** From the bridge on a host to a daemon, after mux.welcome and after each
+ * change: the apps that are open there now, at most 8 with 200 Screens each.
+ * The bridge looks every three seconds. Absent from older bridges. */
+interface HostDesktops {
+  type: "host.desktops";
+  desktops: OpenDesktop[];
+}
 
 /**
  * PUT /api/remote/host-preferences
@@ -3370,6 +3381,19 @@ interface HubDirectory {
 /** Sent only on the local service connection; no application frames are
  * injected into a host relay after remote.ready. Refresh passive reads. */
 interface HubChanged { type: "hub.changed" }
+
+/** Local main connections of a desktop app: who uses its Screens from another
+ * device. After the welcome when there is something to tell, then after each
+ * change. Times are UTC Unix milliseconds. A name is what the device says about
+ * itself, at most 64 characters of plain text, and decides nothing. */
+interface DesktopDevices {
+  type: "desktop.devices";
+  devices: { name: string; /** What it has attached. */ sessions: string[] }[];
+  /** The one that left last after it had attached something, until a device of
+   * this name is back. */
+  /* `until` is in UTC Unix milliseconds. */
+  left?: { name: string; until: number };
+}
 
 /** hub-auto-forward-v1 (local main connections): with remote.autoForwardPorts
  * on, the hub forwards a port that appears in a host's ports.changed after

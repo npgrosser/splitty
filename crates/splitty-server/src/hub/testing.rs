@@ -131,6 +131,8 @@ pub struct ScriptedHost {
     welcome: &'static str,
     has_screens: bool,
     daemon: Arc<Mutex<Option<Daemon>>>,
+    /// The desktop apps that are open, as the handshake names them.
+    desktops: Arc<Mutex<Vec<serde_json::Value>>>,
     asked: Arc<Mutex<Vec<String>>>,
     bridge_pid: Arc<Mutex<Option<u32>>>,
     /// When set, a forward's `ssh` fails with status 255 and this error
@@ -175,6 +177,7 @@ impl ScriptedHost {
             welcome: WELCOME,
             has_screens: true,
             daemon: Arc::default(),
+            desktops: Arc::default(),
             asked: Arc::default(),
             bridge_pid: Arc::default(),
             forward_fails: None,
@@ -297,6 +300,19 @@ impl ScriptedHost {
             legacy_migration: None,
         });
         self
+    }
+
+    /// A desktop app is open with the Screen "d1".
+    pub fn with_open_desktop(self, instance: &str, protocol: u32) -> Self {
+        let desktop = serde_json::json!({"instance":instance,"version":VERSION,
+            "protocol":protocol,"transportVersion":wire::VERSION,"pid":5,"startedAt":"1",
+            "screens":[{"id":"d1","name":"build","panes":1}]});
+        self.desktops.lock().expect("desktops").push(desktop);
+        self
+    }
+
+    pub fn close_desktops(&self) {
+        self.desktops.lock().expect("desktops").clear();
     }
 
     /// Its daemon has no Screens.
@@ -477,7 +493,9 @@ impl Connector for ScriptedHost {
                     .into())
                 }
                 Prepare::Installs(arch) => {
-                    on_install(arch);
+                    if running != Running::Find {
+                        on_install(arch);
+                    }
                     arch
                 }
                 Prepare::SshFails(stderr) => {
@@ -512,7 +530,7 @@ impl Connector for ScriptedHost {
                     marker: None,
                     daemon: None,
                 },
-                uploaded: matches!(self.prepare, Prepare::Installs(_)),
+                uploaded: matches!(self.prepare, Prepare::Installs(_)) && running != Running::Find,
                 had_payload: true,
                 kept: None,
             })
@@ -546,11 +564,17 @@ impl Connector for ScriptedHost {
                 )
                 .into());
             }
+            let desktops = self.desktops.lock().expect("desktops").clone();
             if !ensure_daemon && self.daemon.lock().expect("daemon").is_none() {
-                let answer = br#"{"handshake":2,"server":{"version":"0.1.0","protocol":1,"path":"/p","transportVersions":[1]},"daemon":{"running":false},"screens":[]}"#;
+                let answer = serde_json::json!({
+                    "handshake": 2,
+                    "server": {"version":"0.1.0","protocol":1,"path":"/p","transportVersions":[1]},
+                    "daemon": {"running":false}, "screens": [], "desktops": desktops,
+                });
+                let answer = serde_json::to_vec(&answer).expect("JSON");
                 return Ok(handshake::parse_budgeted(
                     target.as_str(),
-                    answer,
+                    &answer,
                     &context.budget,
                 )?);
             }
@@ -582,6 +606,7 @@ impl Connector for ScriptedHost {
                     "keepsSessions": daemon.keeps_sessions, "started": started,
                 },
                 "screens": screens,
+                "desktops": desktops,
             });
             let answer = serde_json::to_vec(&answer).expect("JSON");
             Ok(handshake::parse_budgeted(
@@ -641,14 +666,17 @@ impl Connector for ScriptedHost {
 
     fn bridge<'a>(
         &'a self,
-        _target: &'a SshTarget,
+        target: &'a SshTarget,
         _server: &'a Server,
         daemon: &'a RunningDaemon,
         capacity: (admission::Carrier, admission::Opening),
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<NativeBridge, HubError>> {
         Box::pin(async move {
-            self.ask("bridge".to_owned());
+            self.ask(match target.desktop() {
+                Some(_) => format!("bridge {}", target.as_str()),
+                None => "bridge".to_owned(),
+            });
             let mut command = if let Some(script) = self.bridge {
                 let mut command = tokio::process::Command::new("sh");
                 command.args(["-c", script]);

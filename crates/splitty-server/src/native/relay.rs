@@ -149,10 +149,7 @@ pub(crate) fn validate_input(
                 Ok(value) => {
                     // The host daemon sees its own verified local bridge peer.
                     // Enforce the SSH restriction here, on both relay hops.
-                    if value["type"] == "mux.op"
-                        && value["op"]["type"] == "new_agent_tab"
-                        && (!agents || value["op"]["launch"]["expert"] != false)
-                    {
+                    if launches_with_extra_rights(&value) || (!agents && launches_agent(&value)) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "agent launch unavailable on this stream",
@@ -215,6 +212,16 @@ pub(crate) fn validate_input(
             "unsupported remote client frame",
         )),
     }
+}
+
+fn launches_agent(message: &serde_json::Value) -> bool {
+    message["type"] == "mux.op" && message["op"]["type"] == "new_agent_tab"
+}
+
+/// Whether `message` starts an agent that asks for nothing. Only the
+/// application on this machine does.
+pub(crate) fn launches_with_extra_rights(message: &serde_json::Value) -> bool {
+    launches_agent(message) && message["op"]["launch"]["expert"] != false
 }
 
 #[cfg(test)]

@@ -334,7 +334,7 @@ mod tests {
     use super::{
         Command, Destination, HostActionTarget, Update, WindowWorkspace, WorkerCommand, Workspace,
     };
-    use crate::workspace::{hosts::HostRow, restart, HandoffDesktop};
+    use crate::workspace::{hosts::HostRow, restart, OwnService};
     use gpui_kit::{
         px, size, AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
         TestAppContext, VisualTestContext,
@@ -441,13 +441,9 @@ mod tests {
         id
     }
 
-    fn show_notices(
-        window: &mut VisualTestContext,
-        view: &Entity<Workspace>,
-        desktop: HandoffDesktop,
-    ) {
+    fn show_notices(window: &mut VisualTestContext, view: &Entity<Workspace>, service: OwnService) {
         window.update(|window, cx| {
-            cx.set_global(desktop);
+            cx.set_global(service);
             view.update(cx, |workspace, cx| {
                 workspace.destination = Destination::Screens;
                 workspace.drawer_visible = false;
@@ -488,11 +484,11 @@ mod tests {
     #[test]
     fn a_fresh_desktop_is_explicit_and_never_ends_the_original() {
         with_host(false, |window, view, _, _| {
-            show_notices(window, &view, HandoffDesktop::Bundled);
+            show_notices(window, &view, OwnService::Bundled);
             click_notice(window, "local-backend-notice");
             let (title, detail) = window.pending_prompt().unwrap();
             assert!(title.contains("0.2.4") && title.contains(env!("CARGO_PKG_VERSION")));
-            assert!(detail.contains("Kept"));
+            assert!(detail.contains("its Screens end"));
             window.simulate_prompt_answer("Cancel");
             window.run_until_parked();
 
@@ -520,7 +516,7 @@ mod tests {
                     );
                     if failed {
                         assert!(workspace
-                            .handoff_notice
+                            .notice
                             .as_ref()
                             .unwrap()
                             .0
@@ -536,13 +532,13 @@ mod tests {
     #[test]
     fn an_override_or_expired_local_version_cannot_start_another_desktop() {
         with_host(false, |window, view, _, _| {
-            show_notices(window, &view, HandoffDesktop::ExplicitWsl);
+            show_notices(window, &view, OwnService::ExplicitWsl);
             click_notice(window, "local-backend-notice");
             assert!(window.pending_prompt().unwrap().1.contains("custom WSL"));
             window.simulate_prompt_answer("OK");
             window.run_until_parked();
 
-            show_notices(window, &view, HandoffDesktop::Bundled);
+            show_notices(window, &view, OwnService::Bundled);
             click_notice(window, "local-backend-notice");
             window.update(|_, cx| {
                 view.update(cx, |workspace, cx| {
@@ -577,7 +573,7 @@ mod tests {
                             .unwrap();
                     });
                 });
-                show_notices(window, &view, HandoffDesktop::Bundled);
+                show_notices(window, &view, OwnService::Bundled);
                 if version == env!("CARGO_PKG_VERSION") {
                     assert!(window.debug_bounds("host-version-notice").is_none());
                 }
@@ -637,7 +633,7 @@ mod tests {
                     )));
                 });
             });
-            show_notices(window, &view, HandoffDesktop::Bundled);
+            show_notices(window, &view, OwnService::Bundled);
             review_host(window, &view, &mut receiver);
             let id = request_from_row(window, &view, &mut receiver);
             assert!(window.debug_bounds("dialog-0").is_none());

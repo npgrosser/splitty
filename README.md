@@ -14,7 +14,7 @@
 ## Features
 
 - [**Workspace**](docs/guide.md) — Screens, tabs, split panes, layout templates
-- [**Remote development**](docs/remote.md) — Persistent SSH sessions, port forwarding, file transfers
+- [**Remote development**](docs/remote.md) — Persistent SSH sessions, [your open Screens on another device](docs/open-screens.md), port forwarding, file transfers
 - [**Coding agents**](docs/agent-sessions.md) — Terminal and chat views, agent inbox, background jobs
 - [**Files and reviews**](docs/files-and-editors.md) — File explorer, document previews, Git diffs, inline comments
 

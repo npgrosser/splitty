@@ -73,6 +73,7 @@ fn edit(field: F) -> SettingsEdit {
             F::DrawerPinned => V::Bool(false),
             F::ReconnectHosts => V::List(vec!["vm1".into()]),
             F::AutoForwardPorts => V::Bool(true),
+            F::ReachOpenScreens => V::Bool(false),
             F::TabsShowSplit | F::TabsShowFloat | F::TabsShowMaximize => V::Bool(false),
             F::TabsCloseButton => V::Text("active".into()),
             F::TabsLocked | F::AgentsOpenInChat => V::Bool(true),

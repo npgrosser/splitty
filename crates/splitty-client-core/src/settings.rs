@@ -40,6 +40,8 @@ pub enum SettingsField {
     DrawerWidth,
     ReconnectHosts,
     AutoForwardPorts,
+    /// Whether other devices reach the Screens of the open app.
+    ReachOpenScreens,
     /// The native app's own tab bars (`nativeTabs`).
     TabsShowSplit,
     TabsShowFloat,
@@ -67,7 +69,7 @@ pub enum SettingsField {
     NotificationProgramStatus,
 }
 impl SettingsField {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::ThemeMode,
         Self::InterfaceStyle,
         Self::WindowDecoration,
@@ -95,6 +97,7 @@ impl SettingsField {
         Self::DrawerWidth,
         Self::ReconnectHosts,
         Self::AutoForwardPorts,
+        Self::ReachOpenScreens,
         Self::TabsShowSplit,
         Self::TabsShowFloat,
         Self::TabsShowMaximize,
@@ -157,6 +160,7 @@ impl SettingsField {
             Self::DrawerWidth => "drawer.sidebarWidth",
             Self::ReconnectHosts => "remote.reconnectHosts",
             Self::AutoForwardPorts => "remote.autoForwardPorts",
+            Self::ReachOpenScreens => "remote.reachOpenScreens",
             Self::TabsShowSplit => "nativeTabs.showSplit",
             Self::TabsShowFloat => "nativeTabs.showFloat",
             Self::TabsShowMaximize => "nativeTabs.showMaximize",
@@ -216,6 +220,7 @@ impl SettingsField {
                 | Self::ScrollToBottom
                 | Self::ReconnectHosts
                 | Self::AutoForwardPorts
+                | Self::ReachOpenScreens
                 | Self::TabsShowSplit
                 | Self::TabsShowFloat
                 | Self::TabsShowMaximize
@@ -269,6 +274,7 @@ impl SettingsEdit {
                 F::DrawerPinned
                 | F::ScrollToBottom
                 | F::AutoForwardPorts
+                | F::ReachOpenScreens
                 | F::TabsShowSplit
                 | F::TabsShowFloat
                 | F::TabsShowMaximize
@@ -655,7 +661,7 @@ mod tests {
                 .into_iter()
                 .filter(|field| field.domain() == SettingsDomain::Appearance)
                 .count(),
-            40
+            41
         );
     }
 

@@ -1527,7 +1527,7 @@ impl Workspace {
         if let OpenOrigin::Drawer(group) = &origin {
             if group.owner() != owner
                 || !self.ports.can_manage()
-                || group.target() != key.target()
+                || group.machine() != key.target()
                 || !self
                     .model
                     .as_ref()
@@ -1686,7 +1686,7 @@ impl Workspace {
                 }
                 Some(OpenOrigin::Drawer(group)) => {
                     handle.terminal().is_none()
-                        && group.target() == result.key().target()
+                        && group.machine() == result.key().target()
                         && self
                             .model
                             .as_ref()
@@ -1810,7 +1810,7 @@ impl Workspace {
         else {
             return;
         };
-        let Some(target) = model.source_target(terminal.source_token().source_id()) else {
+        let Some(target) = model.machine(terminal.source_token().source_id()) else {
             return;
         };
         let Some(remote) = url.port_or_known_default() else {

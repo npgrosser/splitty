@@ -609,7 +609,7 @@ impl Workspace {
             .as_deref()
             .unwrap_or("Terminal");
         let label = match origin.target() {
-            Some(target) => format!("{} · {}", hosts::display(target), hosts::display(&label)),
+            Some(target) => format!("{} · {}", self.host_title(target), hosts::display(&label)),
             None => hosts::display(&label),
         };
         let (_, title) = drawer::split_title_icon(title);

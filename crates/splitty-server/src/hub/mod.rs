@@ -130,7 +130,9 @@ pub trait Connector: Send + Sync {
         context: &'a splitty_transport::queue::Context,
     ) -> BoxFuture<'a, Result<(), HubError>>;
 
-    /// Start `splitty remote-bridge` on the host with `server`.
+    /// Start `splitty remote-bridge` on the host with `server`. `target` may
+    /// name a desktop app that is open there, which is then at the other end
+    /// instead of the daemon; everything else gets the target of a machine.
     fn bridge<'a>(
         &'a self,
         target: &'a SshTarget,
@@ -268,8 +270,8 @@ struct ReadyDaemon<'a> {
     started: bool,
 }
 
-/// A stream that reached the host: its bridge delivered the daemon's first
-/// message.
+/// A stream that reached the host: its bridge delivered the first message of the
+/// daemon, or of the open desktop app that is meant.
 struct Reached {
     target: SshTarget,
     bridge: NativeBridge,
@@ -359,11 +361,6 @@ impl Hub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = admission::Domain::new();
         self.open_hosts().hand_on();
-    }
-
-    /// Nobody comes back to the hosts that the application had open.
-    pub(crate) fn forget_open_hosts(&self) {
-        self.open_hosts().quit();
     }
 
     /// Whether the application has a host open, or a lost one had.
@@ -680,16 +677,23 @@ impl Hub {
         progress: mpsc::Sender<Charged<Progress>>,
         context: &splitty_transport::queue::Context,
     ) -> Result<Reached, HubError> {
-        let authentication = self.authentication.for_target(target.as_str());
+        let machine = target.machine();
+        let authentication = self.authentication.for_target(machine.as_str());
         let own = target.is_own_machine();
         let reached = authentication
-            .scope(self.reach_authenticated(
-                target,
-                update,
-                progress,
-                context,
-                authentication.clone(),
-            ))
+            .scope(async {
+                let answers = authentication.clone();
+                match target.desktop() {
+                    Some(_) => {
+                        self.reach_desktop(target, &progress, context, answers)
+                            .await
+                    }
+                    None => {
+                        self.reach_authenticated(target, update, progress, context, answers)
+                            .await
+                    }
+                }
+            })
             .await;
         if reached.is_err() {
             authentication.invalidate();
@@ -743,14 +747,12 @@ impl Hub {
         Ok((prepared, handshake))
     }
 
-    async fn reach_authenticated(
+    /// Capacity for one more stream to `target`, which keeps its quota apart
+    /// from that of others.
+    fn begin(
         &self,
-        target: SshTarget,
-        update: bool,
-        progress: mpsc::Sender<Charged<Progress>>,
-        context: &splitty_transport::queue::Context,
-        authentication: Arc<splitty_remote::askpass::Session>,
-    ) -> Result<Reached, HubError> {
+        target: &SshTarget,
+    ) -> Result<(admission::Carrier, admission::Opening), HubError> {
         // Trusted hub/domain quota keys, shared by every active stream to a
         // host. Weak entries disappear when the last connection/opening ends.
         let admission = admission::Admission::global();
@@ -780,16 +782,82 @@ impl Hub {
         let opening = admission
             .begin(admission::Assignment::new(backend, domain))
             .map_err(|e| HubError::Capacity(e.to_string()))?;
+        Ok((carrier, opening))
+    }
+
+    /// The Screens of a desktop app that is open on a host. Nothing is started,
+    /// installed or changed for that, neither there nor in what is kept here.
+    async fn reach_desktop(
+        &self,
+        target: SshTarget,
+        progress: &mpsc::Sender<Charged<Progress>>,
+        context: &splitty_transport::queue::Context,
+        authentication: Arc<splitty_remote::askpass::Session>,
+    ) -> Result<Reached, HubError> {
+        let capacity = self.begin(&target)?;
+        let machine = target.machine();
+        let host = machine.name().to_owned();
+        report(
+            progress,
+            context,
+            Step::Daemon,
+            format_args!("Looking for the Splitty that is open on {host}..."),
+        )?;
+        let (connector, running) = (&self.connector, Running::Find);
+        let prepared = connector
+            .prepare(&machine, running, Box::new(|_| {}), context)
+            .await?;
+        let handshake = connector
+            .handshake(&machine, &prepared, false, context)
+            .await?;
+        let (handshake, metadata) = handshake.into_parts();
+        let mut open = handshake.desktops.into_iter();
+        let desktop = open.find(|open| target.desktop() == Some(&open.instance));
+        let desktop = desktop.ok_or_else(|| HubError::DesktopClosed { host: host.clone() })?;
+        let daemon = RunningDaemon::from(&desktop);
+        if !can_use(&daemon) {
+            let version = desktop.version;
+            let is_later = is_later(&daemon);
+            return Err(HubError::DesktopIncompatible {
+                host,
+                version,
+                is_later,
+            });
+        }
+        report(
+            progress,
+            context,
+            Step::Bridge,
+            format_args!("Opening the bridge to {host}..."),
+        )?;
+        let bridge = connector
+            .bridge(&target, &prepared.server, &daemon, capacity, context)
+            .await?;
+        let (bridge, first) = greeted(&host, bridge).await?;
+        Ok(Reached {
+            target,
+            bridge,
+            first,
+            daemon,
+            update: failure::UpdateAvailability::decided(false, false),
+            screens: desktop.screens,
+            _metadata: metadata,
+            _authentication: authentication,
+        })
+    }
+
+    async fn reach_authenticated(
+        &self,
+        target: SshTarget,
+        update: bool,
+        progress: mpsc::Sender<Charged<Progress>>,
+        context: &splitty_transport::queue::Context,
+        authentication: Arc<splitty_remote::askpass::Session>,
+    ) -> Result<Reached, HubError> {
+        let capacity = self.begin(&target)?;
         let host = target.name().to_owned();
-        let report = |step: Step, message: std::fmt::Arguments<'_>| -> Result<(), HubError> {
-            let report = context
-                .budget
-                .display(&message, true)
-                .map_err(HubError::NativeBridge)?
-                .map(|message| Progress { step, message });
-            let _ = progress.try_send(report);
-            Ok(())
-        };
+        let report =
+            |step, message: std::fmt::Arguments<'_>| report(&progress, context, step, message);
 
         let on_install = || -> Box<dyn FnOnce(&str) + Send> {
             let install_progress = progress.clone();
@@ -910,10 +978,8 @@ impl Hub {
                 &handshake.server.version
             };
             let update_availability = failure::UpdateAvailability::new(daemon, replacement);
-            // The window's protocol is this server's: the UI comes from it. A
-            // daemon outside the window keeps running untouched.
-            if !compatible(daemon.protocol, PROTOCOL_VERSION) || !daemon.supports_native() {
-                let transport = Some(u32::from(wire::VERSION));
+            // A daemon that this client cannot use keeps running untouched.
+            if !can_use(daemon) {
                 return Err(HubError::Incompatible {
                     host,
                     version: daemon.version.clone(),
@@ -921,8 +987,7 @@ impl Hub {
                     keeps_sessions: daemon.keeps_sessions,
                     update_available: update_availability.available,
                     ours: PROTOCOL_VERSION,
-                    is_later: daemon.protocol > PROTOCOL_VERSION
-                        || daemon.transport_version > transport,
+                    is_later: is_later(daemon),
                     screens: handshake.screens,
                 });
             }
@@ -930,67 +995,17 @@ impl Hub {
                 Step::Bridge,
                 format_args!("Opening the bridge to {host}..."),
             )?;
-            let mut bridge = self
+            let bridge = self
                 .connector
                 .bridge(
                     &target,
                     &prepared.server,
                     daemon,
-                    (carrier, opening),
+                    capacity,
                     context,
                 )
                 .await?;
-            // The daemon greets every connection with `mux.welcome`. Until it
-            // arrives, a bridge that ends failed, and its error output says why.
-            let first = match tokio::time::timeout(BRIDGE_TIMEOUT, bridge.recv()).await {
-                Ok(Some(frame)) => frame,
-                Ok(None) => {
-                    let (protocol, ended) = bridge.finish().await;
-                    let protocol = match protocol {
-                        Err(error) if splitty_remote::bridge::protocol_failure(&error) => {
-                            return Err(HubError::NativeBridge(error))
-                        }
-                        result => result,
-                    };
-                    if ended
-                        .status
-                        .as_ref()
-                        .is_ok_and(|status| status.code() == Some(255))
-                    {
-                        return Err(HubError::Bridge(bridge_failure(&host, ended)));
-                    }
-                    if let Err(error) = protocol {
-                        return Err(HubError::NativeBridge(error));
-                    }
-                    return Err(HubError::Bridge(bridge_failure(&host, ended)));
-                }
-                Err(_) => {
-                    let _ = bridge.finish().await;
-                    return Err(HubError::BridgeSilent {
-                        host,
-                        seconds: BRIDGE_TIMEOUT.as_secs(),
-                    });
-                }
-            };
-            #[derive(serde::Deserialize)]
-            struct Welcome<'a> {
-                #[serde(rename = "type")]
-                kind: &'a str,
-            }
-            let welcome = first.frame.kind == Kind::Text
-                && first
-                    .frame
-                    .application()
-                    .ok()
-                    .and_then(|(_, bytes)| serde_json::from_slice::<Welcome<'_>>(bytes).ok())
-                    .is_some_and(|message| message.kind == "mux.welcome");
-            if !welcome {
-                let _ = bridge.finish().await;
-                return Err(HubError::NativeBridge(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the native host did not begin with mux.welcome",
-                )));
-            }
+            let (bridge, first) = greeted(&host, bridge).await?;
             Ok(Reached {
                 target,
                 bridge,
@@ -1008,6 +1023,92 @@ impl Hub {
             allocation: Box::new(metadata.take().expect("failed metadata reservation")),
         })
     }
+}
+
+/// Tells the client how far its stream has come.
+fn report(
+    progress: &mpsc::Sender<Charged<Progress>>,
+    context: &splitty_transport::queue::Context,
+    step: Step,
+    message: std::fmt::Arguments<'_>,
+) -> Result<(), HubError> {
+    let report = context
+        .budget
+        .display(&message, true)
+        .map_err(HubError::NativeBridge)?
+        .map(|message| Progress { step, message });
+    let _ = progress.try_send(report);
+    Ok(())
+}
+
+/// The window's protocol is this server's: the UI comes from it.
+fn can_use(daemon: &RunningDaemon) -> bool {
+    compatible(daemon.protocol, PROTOCOL_VERSION) && daemon.supports_native()
+}
+
+/// Whether it speaks a later protocol or transport than this server.
+fn is_later(daemon: &RunningDaemon) -> bool {
+    let transport = Some(u32::from(wire::VERSION));
+    daemon.protocol > PROTOCOL_VERSION || daemon.transport_version > transport
+}
+
+/// The bridge with the first message that came through it.
+async fn greeted(
+    host: &str,
+    mut bridge: NativeBridge,
+) -> Result<(NativeBridge, Charged<Incoming>), HubError> {
+    // The daemon greets every connection with `mux.welcome`. Until it
+    // arrives, a bridge that ends failed, and its error output says why.
+    let first = match tokio::time::timeout(BRIDGE_TIMEOUT, bridge.recv()).await {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            let (protocol, ended) = bridge.finish().await;
+            let protocol = match protocol {
+                Err(error) if splitty_remote::bridge::protocol_failure(&error) => {
+                    return Err(HubError::NativeBridge(error))
+                }
+                result => result,
+            };
+            if ended
+                .status
+                .as_ref()
+                .is_ok_and(|status| status.code() == Some(255))
+            {
+                return Err(HubError::Bridge(bridge_failure(host, ended)));
+            }
+            if let Err(error) = protocol {
+                return Err(HubError::NativeBridge(error));
+            }
+            return Err(HubError::Bridge(bridge_failure(host, ended)));
+        }
+        Err(_) => {
+            let _ = bridge.finish().await;
+            return Err(HubError::BridgeSilent {
+                host: host.to_owned(),
+                seconds: BRIDGE_TIMEOUT.as_secs(),
+            });
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct Welcome<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    let welcome = first.frame.kind == Kind::Text
+        && first
+            .frame
+            .application()
+            .ok()
+            .and_then(|(_, bytes)| serde_json::from_slice::<Welcome<'_>>(bytes).ok())
+            .is_some_and(|message| message.kind == "mux.welcome");
+    if !welcome {
+        let _ = bridge.finish().await;
+        return Err(HubError::NativeBridge(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the native host did not begin with mux.welcome",
+        )));
+    }
+    Ok((bridge, first))
 }
 
 /// The daemon the handshake found running or started.
@@ -1226,17 +1327,7 @@ mod tests {
         let mut fields: Vec<_> = file.as_object().expect("an object").keys().collect();
         fields.sort();
         assert_eq!(fields, ["screens", "version"]);
-
-        hub.forget_open_hosts();
-        // What the one that has quit wrote last arrives after its end.
-        assert!(write(&hub, "vm1", &["a"], false).is_empty());
-        hub.next_application();
-        let list = hub.remembered_screens();
-        assert!(list.lost_hosts.is_empty() && !hub.has_open_hosts());
-        assert_eq!(list.screens.len(), 5);
-        write(&hub, "vm1", &["a"], false);
-        hub.next_application();
-        assert_eq!(hub.remembered_screens().lost_hosts, ["vm1"]);
+        assert!(hub.has_open_hosts());
     }
 
     #[cfg(unix)]
