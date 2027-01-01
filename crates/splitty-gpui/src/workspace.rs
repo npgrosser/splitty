@@ -4062,6 +4062,15 @@ impl Workspace {
         queued: VecDeque<ClosePlan>,
         cx: &mut Context<Self>,
     ) {
+        // Its stop ends the start, and whatever has come of that by then.
+        if confirmed
+            && plan.target == CloseTarget::Window
+            && self.model.is_none()
+            && self.startup.starts_backend()
+        {
+            self.end_application(cx);
+            return;
+        }
         match admit_close(&self.commands, plan, confirmed) {
             Ok(mut pending) => {
                 pending.queued = queued;

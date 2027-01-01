@@ -84,6 +84,12 @@ impl Startup {
         )
     }
 
+    /// The backend is being started. That can take several attempts, and
+    /// nothing reads what the window asks for meanwhile.
+    pub(super) fn starts_backend(&self) -> bool {
+        matches!(self, Self::Phase(StartupPhase::StartingBackend(_)))
+    }
+
     pub(super) fn text(&self) -> StartupText {
         match self {
             Self::Opening => StartupText {

@@ -14,6 +14,9 @@ use std::{
 };
 use uuid::Uuid;
 
+/// How often a backend in WSL is started before its silence is an error.
+const WSL_STARTS: usize = 8;
+
 /// Ordinary startup reuses an available private desktop. Test workspaces
 /// always start fresh and explicit recovery requires an exact instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,10 +373,27 @@ impl OwnedService {
                 "Windows workspace requires a WSL backend",
             )),
             LocalBackend::Wsl(launch) => {
-                let command = WslLaunch::command(launch.arguments()).into();
-                Self::start_owner(command, launch.handoff.is_some(), stop).await
+                let command = || WslLaunch::command(launch.arguments()).into();
+                Self::start_silent_owner(command, launch.handoff.is_some(), stop).await
             }
         }
+    }
+    /// A start through WSL can stay without any answer: its way into Linux
+    /// needs a large piece of memory there, and where none is free at that
+    /// moment nobody hears of it. Another start gets through, a longer wait
+    /// does not.
+    async fn start_silent_owner(
+        command: impl Fn() -> tokio::process::Command,
+        handoff: bool,
+        stop: &AtomicBool,
+    ) -> io::Result<Self> {
+        for _ in 1..WSL_STARTS {
+            match Self::start_owner(command(), handoff, stop).await {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+                started => return started,
+            }
+        }
+        Self::start_owner(command(), handoff, stop).await
     }
     async fn start_owner(
         command: tokio::process::Command,
@@ -769,6 +789,26 @@ while os.read(0, 4096): pass";
         service.close().await.unwrap();
         assert!(asked.elapsed() < Duration::from_secs(3));
         std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_start_without_an_answer_is_made_again() {
+        let scratch = tempfile::tempdir().unwrap();
+        let starts = scratch.path().join("starts");
+        // The first says nothing, and the second ends at once.
+        let program = "import os,sys,time\n\
+            with open(sys.argv[1], 'a') as f: f.write('x')\n\
+            if os.path.getsize(sys.argv[1]) == 1: time.sleep(60)";
+        let command = || {
+            let mut command = tokio::process::Command::new("python3");
+            command.args(["-I", "-c", program]).arg(&starts);
+            command
+        };
+        let stop = AtomicBool::new(false);
+        let error = OwnedService::start_silent_owner(command, false, &stop).await;
+        assert_ne!(error.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(std::fs::read_to_string(&starts).unwrap(), "xx");
     }
 
     #[cfg(target_os = "linux")]
