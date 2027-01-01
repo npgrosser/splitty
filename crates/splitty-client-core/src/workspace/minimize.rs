@@ -385,7 +385,7 @@ impl ScreenModel {
         }
         if self.selected_tabs.get(slot).is_some_and(|tab| tab == pane) {
             self.waiting.remove(&next);
-            self.selected_tabs.insert(slot.to_owned(), next);
+            self.show_tab(slot.to_owned(), next);
         }
         self.maximized_slot = None;
         self.cancel_move_focus();

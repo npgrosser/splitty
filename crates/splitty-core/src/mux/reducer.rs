@@ -2027,9 +2027,12 @@ fn remove_pane_from_slot(slot: &mut LayoutNode, pane_id: &PaneId) {
         ..
     } = slot
     {
+        let index = pane_ids.iter().position(|id| id == pane_id);
         pane_ids.retain(|id| id != pane_id);
         if active_pane_id.as_ref() == Some(pane_id) {
-            *active_pane_id = pane_ids.first().cloned();
+            // The tab that takes its place, or the one before the last.
+            let next = index.and_then(|index| pane_ids.get(index));
+            *active_pane_id = next.or(pane_ids.last()).cloned();
         }
     }
 }
@@ -5880,6 +5883,24 @@ mod tests {
             state.panes.values().filter(|p| p.viewer.is_some()).count(),
             4
         );
+    }
+
+    /// workspace-model, Active Pane of a Stack.
+    #[test]
+    fn a_removed_active_tab_gives_way_to_its_neighbour() {
+        for (closed, next) in [("p1", "p2"), ("p2", "p3"), ("p3", "p2")] {
+            let mut slot =
+                LayoutNode::new_slot("slot".into(), ["p1", "p2", "p3"].map(PaneId::from).to_vec());
+            if let LayoutNode::Slot { active_pane_id, .. } = &mut slot {
+                *active_pane_id = Some(closed.into());
+            }
+            remove_pane_from_slot(&mut slot, &closed.into());
+            assert!(
+                matches!(&slot, LayoutNode::Slot { active_pane_id, .. }
+                    if active_pane_id == &Some(PaneId::from(next))),
+                "{closed} gives way to {next}"
+            );
+        }
     }
 
     /// viewer-panes, Viewer Pane Lifetime (Origin closed); workspace-model,

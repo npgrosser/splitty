@@ -7,6 +7,7 @@ mod identity;
 mod maximize;
 pub use maximize::MaximizeTarget;
 mod minimize;
+mod recent;
 pub use minimize::MinimizedEntry;
 mod ports;
 pub use ports::{ObservedPort, PortObservation};
@@ -355,6 +356,9 @@ pub struct ScreenModel {
     pending_focus: Option<String>,
     pending_move: Option<PendingMove>,
     selected_tabs: HashMap<String, String>,
+    /// The tabs that this window has shown, the last one at the end (see
+    /// `recent`).
+    recent_tabs: Vec<String>,
     /// The window shows the focused pane alone (`WindowWorkspace::set_compact`).
     compact: bool,
     /// The tabs chosen while the window was compact, by slot. They stay this
@@ -423,6 +427,7 @@ impl ScreenModel {
             pending_focus: None,
             pending_move: None,
             selected_tabs: HashMap::new(),
+            recent_tabs: Vec::new(),
             compact: false,
             compact_tabs: HashMap::new(),
             tab_selection_supported: false,
@@ -481,8 +486,7 @@ impl ScreenModel {
             }
             _ => preview.arranged = Some((op.clone(), preview.server.root.clone())),
         }
-        self.snapshot = Some(Arc::new(next));
-        self.reconcile_selection();
+        self.replace_snapshot(Arc::new(next));
     }
 
     /// Lay the still unconfirmed changes over a state the service reported.
@@ -529,8 +533,7 @@ impl ScreenModel {
         let Some(preview) = self.preview.take() else {
             return false;
         };
-        self.snapshot = Some(preview.server);
-        self.reconcile_selection();
+        self.replace_snapshot(preview.server);
         true
     }
 
@@ -752,7 +755,7 @@ impl ScreenModel {
         } else if changed {
             self.compact_tabs.remove(&slot);
         }
-        self.selected_tabs.insert(slot, pane_id.to_owned());
+        self.show_tab(slot, pane_id.to_owned());
         self.focused_pane = Some(pane_id.to_owned());
         self.waiting.remove(pane_id);
         changed
@@ -763,6 +766,8 @@ impl ScreenModel {
         for pane in tabs.chain(&last.focused_pane) {
             self.select_tab(pane);
         }
+        // Not with what the service had in front.
+        self.recent_tabs.clone_from(&last.recent_tabs);
         self.maximized_slot.clone_from(&last.maximized_slot);
         self.keep_minimized(last);
         self.note_missed(last);
@@ -906,9 +911,8 @@ impl ScreenModel {
                 next.insert(pane_id.clone(), session_id.clone());
             }
         }
-        self.snapshot = Some(screen);
         self.install_routes(next);
-        self.reconcile_selection();
+        self.replace_snapshot(screen);
         if let Some(pane_id) = self
             .pending_focus
             .as_ref()
@@ -1480,7 +1484,12 @@ impl ScreenModel {
     }
 
     fn reconcile_selection(&mut self) {
-        let Some(screen) = self.snapshot.as_ref() else {
+        self.reconcile_selection_since(None);
+    }
+
+    /// `last` is the state that the present one has replaced.
+    fn reconcile_selection_since(&mut self, last: Option<&ScreenState>) {
+        let Some(screen) = self.snapshot.clone() else {
             return;
         };
         let focused_slot = self.focused_pane.as_ref().and_then(|focused| {
@@ -1488,6 +1497,9 @@ impl ScreenModel {
             let (slot, _) = tabs.find(|(_, shown)| *shown == focused)?;
             Some(slot.clone())
         });
+        if let Some(last) = last {
+            self.go_back(&screen, last);
+        }
         let mut valid_slots = HashSet::new();
         reconcile_node(&screen.root, &mut self.selected_tabs, &mut valid_slots);
         for floating in &screen.floating {
@@ -1497,13 +1509,13 @@ impl ScreenModel {
             .retain(|slot_id, _| valid_slots.contains(slot_id));
         self.compact_tabs
             .retain(|slot_id, _| valid_slots.contains(slot_id));
-        if let Some(back) = self.minimized.follow(screen) {
-            if let Some(slot) = find_slot(screen, back.as_str()) {
+        if let Some(back) = self.minimized.follow(&screen) {
+            if let Some(slot) = find_slot(&screen, back.as_str()) {
                 self.selected_tabs
                     .insert(slot.id().to_string(), back.to_string());
             }
         }
-        let open = self.minimized.open(screen);
+        let open = self.minimized.open(&screen);
         // A group in sight shows one of its tabs that are.
         for group in open.groups() {
             reconcile_node(group, &mut self.selected_tabs, &mut valid_slots);

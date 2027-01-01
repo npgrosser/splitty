@@ -625,7 +625,8 @@ its canonical `Arc<ScreenState>`, local tab/focus choices, an optional maximized
 canonical slot ID, the groups and tabs put aside and pane/session routes. Maximization
 (`workspace/maximize.rs`) borrows its slot, from either tiled or floating roots,
 as the sole presentation root; it sends no layout operation and maintains no
-second tree. Groups put aside (`workspace/minimize.rs`) are slot IDs with their tabs, by
+second tree. The order in which it showed its tabs (`workspace/recent.rs`) decides which one
+follows when the shown tab leaves its group. Groups put aside (`workspace/minimize.rs`) are slot IDs with their tabs, by
 which one is found again when `arrange_panes` renames the groups, and a tab put
 aside alone is its pane ID, whichever group holds it. While there are any, the model
 keeps a copy of the tiled root and the floating entries without

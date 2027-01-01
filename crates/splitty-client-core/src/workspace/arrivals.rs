@@ -58,7 +58,7 @@ impl ScreenModel {
                 self.focused_pane = Some(document.clone());
             }
             self.waiting.remove(&document);
-            self.selected_tabs.insert(slot.id().to_string(), document);
+            self.show_tab(slot.id().to_string(), document);
         }
     }
 
@@ -95,7 +95,7 @@ impl ScreenModel {
         if self.focused_pane.as_deref() == Some(document) {
             self.focused_pane = Some(terminal.clone());
         }
-        self.selected_tabs.insert(slot, terminal);
+        self.show_tab(slot, terminal);
         true
     }
 
@@ -394,6 +394,82 @@ mod tests {
         arrive(&mut model, alone, &[]);
         model.focus_pane(&plan);
         assert_eq!(model.terminal_in_use(), None, "both are gone");
+    }
+
+    /// The window takes over the state after pane `pane` was closed.
+    fn close(model: &mut ScreenModel, pane: &str) {
+        let closed = after(model, json!({"type": "close_pane", "paneId": pane}));
+        arrive(model, closed, &[]);
+    }
+
+    /// workspace-model, Active Pane of a Stack.
+    #[test]
+    fn a_closed_tab_gives_way_to_the_one_shown_before() {
+        // The documents are further tabs of the group; `c` is their origin in
+        // another group, so that only the order they were shown in counts.
+        let with_tabs = || {
+            let mut model = window();
+            let tabs = ["/x", "/y"].map(|path| open(&mut model, "a", path, &[]));
+            let mut screen = model.server_snapshot().unwrap().clone();
+            screen.revision += 1;
+            for tab in &tabs {
+                let tab = screen.panes.get_mut(&tab.as_str().into()).unwrap();
+                tab.viewer.as_mut().unwrap().origin_pane_id = Some("c".into());
+            }
+            arrive(&mut model, serde_json::to_value(screen).unwrap(), &[]);
+            (model, tabs)
+        };
+        let (mut model, [x, y]) = with_tabs();
+        for tab in ["a", "b", &x, &y, "b", &y] {
+            model.select_tab(tab);
+        }
+        close(&mut model, &y);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+        assert_eq!(model.focused_pane(), Some("b"), "with the keyboard");
+        close(&mut model, "b");
+        assert_eq!(model.displayed_panes(), [x.as_str(), "c"]);
+
+        // A tab behind the one in front changes nothing.
+        let (mut model, [x, y]) = with_tabs();
+        model.select_tab("b");
+        close(&mut model, &y);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+
+        // What is put aside stays there, and a moved tab counts as gone.
+        model.select_tab(&x);
+        model.select_tab("a");
+        assert!(model.minimize_tab("group", &x));
+        let moved = after(&model, json!({"type": "float_pane", "paneId": "a"}));
+        arrive(&mut model, moved, &[]);
+        assert_eq!(model.displayed_panes()[0], "b");
+        assert!(model.is_minimized_tab(&x));
+    }
+
+    #[test]
+    fn a_closed_document_gives_way_to_its_terminal_first() {
+        let mut model = window();
+        model.select_tab("b");
+        let shot = open(&mut model, "b", "/shot.png", &[]);
+        model.select_tab("a");
+        model.select_tab(&shot);
+        close(&mut model, &shot);
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
+    }
+
+    /// The order is kept for a new connection.
+    #[test]
+    fn the_tab_shown_before_outlasts_a_lost_connection() {
+        let mut last = window();
+        let plan = open(&mut last, "a", "/plan.md", &[]);
+        for tab in [plan.as_str(), "b", "a"] {
+            last.select_tab(tab);
+        }
+        let mut model = window();
+        let state = serde_json::to_value(last.server_snapshot().unwrap()).unwrap();
+        arrive(&mut model, state, &[]);
+        model.follow_choices(&last);
+        close(&mut model, "a");
+        assert_eq!(model.displayed_panes(), ["b", "c"]);
     }
 
     #[test]
