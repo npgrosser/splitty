@@ -112,7 +112,7 @@ When the server spawns a terminal session, it SHALL pass the owner control socke
 - **THEN** the job receives only its own grant's `SPLITTY_AGENT_SOCK` and pane/screen/session identifiers, and neither the owner socket nor another grant's socket from that inheritance
 
 ### Requirement: Remote Access Through SSH Tunnel
-A remote service SHALL be reached through SSH with the system client and validated target, using an exec stream to its private client endpoint. A target MUST match `[user@]host[:port]` (bracketed IPv6 allowed); option-like targets, Unicode dash lookalikes, whitespace and controls MUST be rejected before SSH starts, by the hub with `remote.error` code `invalid_target`. No terminal-server TCP port or credential SHALL be required on the host. Command/stream connections SHALL disable configured local/remote/dynamic forwards, agent/X11 forwarding and PTYs. Deliberate forwarding connections SHALL retain their configured-forward checks and owned-process lifetime.
+A remote service SHALL be reached through SSH with the system client and validated target, using an exec stream to its private client endpoint. A target MUST match `[user@]host[:port]` (bracketed IPv6 allowed), and the address of an open desktop adds `/` and its instance of 32 lowercase hexadecimal digits, which SHALL NOT become a part of what SSH gets as its destination; option-like targets, Unicode dash lookalikes, whitespace and controls MUST be rejected before SSH starts, by the hub with `remote.error` code `invalid_target`. No terminal-server TCP port or credential SHALL be required on the host. Command/stream connections SHALL disable configured local/remote/dynamic forwards, agent/X11 forwarding and PTYs. Deliberate forwarding connections SHALL retain their configured-forward checks and owned-process lifetime.
 
 #### Scenario: Option-like target
 - **WHEN** a client opens a host stream for `-oProxyCommand=x`
@@ -148,7 +148,7 @@ Commands sent to the host SHALL be constant scripts; every dynamic value SHALL b
 - **THEN** the host-side check fails before the payload is unpacked, and nothing is installed
 
 ### Requirement: Remote Bridge Carries No Credential
-`splitty remote-bridge --transport native-v1` SHALL resolve the daemon on the host and reach its private client endpoint using filesystem and peer-user checks. It SHALL read no credential file and obtain no credential. Its stdin/stdout SHALL carry only the negotiated client transport, without any credential. The SSH channel establishes the remote user; no terminal-service TCP connection is made.
+`splitty remote-bridge --transport native-v1` SHALL resolve the daemon on the host, or the open desktop that it is given, and reach its private endpoint using filesystem and peer-user checks. It SHALL read no credential file and obtain no credential. Its stdin/stdout SHALL carry only the negotiated client transport, without any credential. The SSH channel establishes the remote user; no terminal-service TCP connection is made.
 
 #### Scenario: Nothing secret on the wire
 - **WHEN** a client relays a session through the remote bridge
@@ -397,7 +397,7 @@ A reverse forward MUST NOT be opened without the user's explicit request, unless
 - **THEN** the request is not served
 
 ### Requirement: Private Native Client Endpoint
-The daemon's client endpoint SHALL be distinct from control, grant and keeper sockets, with a 0700 parent directory and 0600 socket. Both peers SHALL verify the owning user on Linux/macOS. Unsafe owners, symlinks, non-sockets, unsupported filesystems, unreadable credentials and mismatched live instances SHALL be rejected without TCP fallback. No client endpoint path SHALL be injected into pane environments. The presence of group-write permission on an otherwise accepted owned ancestor SHALL NOT alone reject startup or connection. Private-directory identity SHALL bind sensitive filesystem operations so ancestor replacement cannot redirect writes, locks or cleanup. Shared ancestor permissions SHALL remain unchanged; neither a group name nor a current membership list grants an exception to ownership, peer or instance checks.
+The daemon's client endpoint and the private endpoint of a desktop's service SHALL be distinct from control, grant and keeper sockets, each with a 0700 parent directory and 0600 socket. Both peers SHALL verify the owning user on Linux/macOS. Unsafe owners, symlinks, non-sockets, unsupported filesystems, unreadable credentials and mismatched live instances SHALL be rejected without TCP fallback. No client endpoint path SHALL be injected into pane environments. The presence of group-write permission on an otherwise accepted owned ancestor SHALL NOT alone reject startup or connection. Private-directory identity SHALL bind sensitive filesystem operations so ancestor replacement cannot redirect writes, locks or cleanup. Shared ancestor permissions SHALL remain unchanged; neither a group name nor a current membership list grants an exception to ownership, peer or instance checks.
 
 #### Scenario: Unsafe endpoint
 - **WHEN** the endpoint or its private directory is a symlink, has an unsafe owner or cannot provide peer credentials
@@ -720,3 +720,30 @@ A job command with `--host` SHALL reach the host as the user who runs it, with t
 #### Scenario: Option-like target
 - **WHEN** a caller passes `--host -oProxyCommand=x`
 - **THEN** the command fails as a usage error before `ssh` starts
+
+### Requirement: Devices At An Open Desktop
+The private service of a desktop app admits devices while `remote.reachOpenScreens` is on. This is a deliberate widening: until now only the application itself got the content of its terminals, scratchpads and viewer documents. The reason is that whoever can log in to the account already has the rights of that user and can type into these terminals through the owner control socket, and that a daemon's private endpoint admits the same peers. The check is that of Private Native Client Endpoint. No TCP port is opened, and no device gets in without a login to the account.
+
+A device SHALL have the operations of a client at a host (see Remote Screen Hub Access and No Authority Expansion Through Native Transport), including agents and their conversations in these terminals, without changes of settings, which SHALL be refused. An agent that asks for nothing SHALL be started by the application only. It SHALL NOT reach the hosts, host metadata, forwards, shares, SSH questions or skills of the app, or learn of other devices. The service itself SHALL enforce this, whatever program connects. The control and grant sockets SHALL keep their routes, and no CLI command SHALL return a scratchpad or a viewer document.
+
+The setting is a choice of the user and no boundary between processes of the same account.
+
+#### Scenario: Settings from afar
+- **WHEN** a device sends a change of settings to the service of an open desktop
+- **THEN** it is refused and no setting changes, while reading them is allowed
+
+#### Scenario: An agent in a Screen of the app
+- **WHEN** a coding agent runs in a terminal of an open desktop, and a device has this terminal open
+- **THEN** the device shows its conversation and can answer, as at a host
+
+#### Scenario: The hosts of the app
+- **WHEN** a device asks an open desktop for its directory of hosts, its forwards or its SSH questions
+- **THEN** each request is refused, and no SSH process starts
+
+#### Scenario: Another user
+- **WHEN** a process of another user connects to the private endpoint of a desktop
+- **THEN** the connection closes without an answer
+
+#### Scenario: Turned off
+- **WHEN** the setting is off and a process of the same account asks the private endpoint for the Screens or for admission
+- **THEN** it learns neither their names nor their number and is not admitted

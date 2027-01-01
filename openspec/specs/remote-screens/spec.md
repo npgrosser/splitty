@@ -6,7 +6,7 @@ Defines remote screens: screens of a remote host shown next to local screens in 
 ## Requirements
 
 ### Requirement: Remote Screen Hub Endpoint
-An authorized native main client SHALL be able to open a host stream for a `target` through its assigned local service; no `/ws/remote` endpoint SHALL exist. For each host stream the hub SHALL:
+An authorized native main client SHALL be able to open a host stream for a `target` through its assigned local service; no `/ws/remote` endpoint SHALL exist. For each host stream the hub SHALL do the following, where for the address of an open desktop that desktop takes the place of the daemon (see Screens Of An Open Desktop):
 1. validate the target (see `access-control`, Remote Access Through SSH Tunnel);
 2. make sure the host has a server and a running daemon: install it where needed (see `remote-hosts`), run the format-2 handshake with `--ensure-daemon` and no port hint over the system `ssh`, whose questions reach the user only through the local service (see `remote-hosts`, SSH Questions Of The Local Service), and request no TCP forwarding. A daemon of another version SHALL be used only when its transport and mux protocols are supported; it is replaced only as Host Update allows, and otherwise reported `incompatible` with update guidance and no HTTP fallback;
 3. start `splitty remote-bridge --transport native-v1` on the host over SSH, using the installed server's absolute path when it installed one or found one installed;
@@ -17,7 +17,7 @@ Preparation progress SHALL travel once per stream. The steps are `install`, `dae
 
 Before the relay the hub SHALL send only these application text messages, after the host stream's acceptance:
 - exactly one `{"type": "remote.ready", "target", "daemon": {"version", "protocol", "keepsSessions", "started"}, "screens": [{"id", "name", "panes"}]}`, where `keepsSessions` is the handshake's (see `remote-hosts`, Remote Handshake);
-- or `{"type": "remote.error", "code", "message", "hint"?}`, after which it SHALL close the stream. `code` is one of `invalid_target`, `host_key`, `auth`, `unreachable`, `unsupported_host`, `install`, `daemon`, `incompatible`, `migration_unavailable`, `bridge` and `internal`.
+- or `{"type": "remote.error", "code", "message", "hint"?}`, after which it SHALL close the stream. `code` is one of `invalid_target`, `host_key`, `auth`, `unreachable`, `unsupported_host`, `install`, `daemon`, `incompatible`, `migration_unavailable`, `bridge`, `desktop_closed` and `internal`.
 
 After `remote.ready`, the hub SHALL send no application message of its own but `remote.silent` (see `mux-protocol`, Silent Connections); transport negotiation/liveness is outside this application stream. When the connection to the host ends, it SHALL close the host stream with the host-lost reason. When the stream closes, it SHALL end its `ssh` process. Each host stream SHALL use an SSH connection of its own. Once `remote.ready` is sent, the server SHALL record the target as a recent host (see `remote-hosts`, Known Hosts).
 
@@ -881,16 +881,16 @@ Connecting, retrying, updating and closing a host SHALL act on the host for the 
 - **THEN** the list of remembered remote screens is not written
 
 ### Requirement: Hosts Of A Lost Application
-The service of a desktop SHALL know which hosts its application has open: a host is open from a `remoteScreens.updateHost` with screens that are not `closed` until one that closes or forgets it. When the application is lost (see `screen-handoff`, Desktop without its application), the service SHALL name these hosts to the one that takes the desktop over, as `lostHosts`, a list of targets, in its answers to `remoteScreens.get` and `remoteScreens.updateHost`. It SHALL name them to every further application as long as each is lost, too, and SHALL leave out a host that one of them has closed or forgotten. After a quit, or once the desktop has waited in vain, it SHALL name none. The field SHALL be absent when there is nothing to name, and SHALL NOT be stored in `remote-screens.json`. Any other service SHALL NOT send it.
+The service of a desktop SHALL know which hosts its application has open: a host is open from a `remoteScreens.updateHost` with screens that are not `closed` until one that closes or forgets it. When the application is lost (see `server-modes`, Desktop Without Its Application), the service SHALL name these hosts to the one that takes the desktop over, as `lostHosts`, a list of targets, in its answers to `remoteScreens.get` and `remoteScreens.updateHost`. It SHALL name them to every further application as long as each is lost, too, and SHALL leave out a host that one of them has closed or forgotten. After a quit, or once the desktop has waited in vain, it SHALL name none. The field SHALL be absent when there is nothing to name, and SHALL NOT be stored in `remote-screens.json`. Any other service SHALL NOT send it.
 
-At its start a client SHALL connect, once, each host that `lostHosts` or its own start (see `server-modes`, Starting The Desktop App Again) names and whose remembered screens are not `closed`, and SHALL open those of them that the host still has, as for a host in `remote.reconnectHosts`. A name without such screens SHALL have no effect. Hosts beyond the number of opens that may be pending (see `client-connections`, Resource Admission) SHALL follow as soon as others have settled. The client SHALL report a host that it could not connect, also one that its directory no longer has, and SHALL keep its screens in the list.
+At its start a client SHALL connect, once, each host that `lostHosts` or its own start (see `server-modes`, Starting The App Again) names and whose remembered screens are not `closed`, and SHALL open those of them that the host still has, as for a host in `remote.reconnectHosts`. A name without such screens SHALL have no effect. Hosts beyond the number of opens that may be pending (see `client-connections`, Resource Admission) SHALL follow as soon as others have settled. The client SHALL report a host that it could not connect, also one that its directory no longer has, and SHALL keep its screens in the list.
 
 #### Scenario: After a crash
 - **WHEN** an application with screens of `vm1` open crashes, the list still holds screens of `vm2` from an earlier run, and another application takes the desktop over
 - **THEN** it connects `vm1` and opens its screens again, and `vm2` stays unconnected
 
 #### Scenario: After a quit
-- **WHEN** an application with screens of `vm1` open quits while a local Screen is kept, and another one takes the desktop over
+- **WHEN** an application with screens of `vm1` open quits, and another one is launched
 - **THEN** it connects `vm1` only if `remote.reconnectHosts` lists it
 
 #### Scenario: Closed before the crash
@@ -912,3 +912,43 @@ At its start a client SHALL connect, once, each host that `lostHosts` or its own
 #### Scenario: An older service
 - **WHEN** the service does not know `lostHosts`
 - **THEN** the client connects the hosts that `remote.reconnectHosts` lists and those that its own start names
+
+### Requirement: Screens Of An Open Desktop
+Where a connected host has open desktops (see `remote-hosts`, Open Desktops Of A Host), the client SHALL offer their Screens with that host and apart from those of its daemon, also when the daemon has none. Opening one SHALL open a host stream for the address of the desktop. Its Screens SHALL then follow the rules for the Screens of a host: progress, loss and reconnecting, detaching, terminating, and everything that can be done in them. These rules differ:
+- The stream SHALL start and update nothing on the host. It uses the answers that the user has given to SSH questions for that host.
+- The Screens SHALL form a group of their own that names the host and says that they belong to the app that is open there. It follows the group of its host. It SHALL offer no new Screen: New Screen at the host leads to its daemon, whose Screens outlast a lost connection.
+- The client SHALL store nothing about a desktop, neither as a host nor with its Screens. After a restart of the client the Screens are offered again.
+- Links and ports SHALL belong to the host: they use its forwards and its saved rules, whichever of the two a program runs in.
+- Without the desktop there is nothing to come back to. When it has closed or no longer admits devices, the hub SHALL report `remote.error` with the code `desktop_closed` and `retryable` false. The client SHALL say so over its Screens, keep their last picture until the user closes them, and SHALL NOT lead them to another desktop or to the daemon. It SHALL lead the user to what is open on that host by then. When the host names the same desktop again, its Screens SHALL come back.
+
+#### Scenario: Going on from a laptop
+- **WHEN** the user has left a computer with Splitty open, connects to it from a laptop and opens one of the Screens of the app
+- **THEN** the laptop shows it with its running programs and its history, beside what the daemon of that computer offers
+
+#### Scenario: The daemon has no Screens
+- **WHEN** the daemon of the host has no Screens and Splitty is open there with one
+- **THEN** the client offers this one
+
+#### Scenario: A new Screen
+- **WHEN** the user creates a Screen at that host from the laptop
+- **THEN** it belongs to the daemon and goes on when the app on the computer quits
+
+#### Scenario: The network drops
+- **WHEN** the connection is lost and comes back while the app is still open there
+- **THEN** the Screens come back as those of a host do
+
+#### Scenario: Splitty is closed there
+- **WHEN** the app on the computer quits while the laptop shows one of its Screens
+- **THEN** the laptop says that Splitty was closed there, keeps the last picture and does not try again
+
+#### Scenario: Another one is opened there
+- **WHEN** Splitty has been closed and opened again on the computer
+- **THEN** the laptop offers the Screens of the new one, and the old ones stay closed
+
+#### Scenario: Access is allowed again
+- **WHEN** the user turns the access off on the computer and on again while the laptop shows a Screen of the app and is connected to the host
+- **THEN** the laptop says that the app lets no device in, and then shows the Screen as before
+
+#### Scenario: Link to a development server
+- **WHEN** a program in a Screen of the app listens on port 5173, and the user opens its link on the laptop while the daemon's group has forwarded the same port
+- **THEN** the page opens through that forward, and there is no second one

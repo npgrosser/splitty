@@ -394,7 +394,7 @@ The guide SHALL explain listing existing jobs before launch, background placemen
 - **THEN** the CLI prints an error that the command is not available on this platform and exits with status 1
 
 ### Requirement: Attach Target Selection
-`<target>` SHALL name a pane or a session by its id, or by a prefix of at least 4 characters that matches exactly one pane or session id of the server; a target that matches none or several SHALL fail with a command error naming the candidates. Without a target, on a terminal, the command SHALL list the server's panes bound to a session, numbered, with screen name, pane title and working directory, and attach to the one the user picks. It SHALL NOT default to `SPLITTY_PANE_ID`. Plain-text pane listings SHALL render control and bidirectional formatting characters in metadata as visible replacement characters rather than terminal instructions or extra lines; JSON output SHALL retain JSON escaping.
+`<target>` SHALL name a pane or a session by its id, or by a prefix of at least 4 characters that matches exactly one pane or session id of the daemon and the open desktops of the account together (see Attach Server And Credential); a target that matches none or several SHALL fail with a command error naming the candidates. Without a target, on a terminal, the command SHALL list their panes bound to a session, numbered throughout, with screen name, pane title and working directory, and attach to the one the user picks. Where there are open desktops, their panes SHALL stand under a heading that says so. It SHALL NOT default to `SPLITTY_PANE_ID`. Plain-text pane listings SHALL render control and bidirectional formatting characters in metadata as visible replacement characters rather than terminal instructions or extra lines; JSON output SHALL retain JSON escaping.
 
 #### Scenario: Pane by prefix
 - **WHEN** a pane's id starts with `3f9a` and no other pane or session id does, and the user runs `splitty attach 3f9a`
@@ -421,7 +421,7 @@ The guide SHALL explain listing existing jobs before launch, background placemen
 - **THEN** the attach listing displays visible replacements and does not execute terminal instructions or forge extra rows
 
 ### Requirement: Attach Server And Credential
-`splitty attach` SHALL use the daemon recorded in the daemon info file, never `SPLITTY_SOCK`, and SHALL verify and negotiate its private client endpoint and use its native session stream, without a credential or TCP. `--addr` and `--token` SHALL be usage errors with status 2. It SHALL print no credential. Without a daemon it SHALL use the keepers of this machine (Attach Without A Daemon), and without those fail with a command error naming both ways.
+`splitty attach` SHALL use the daemon recorded in the daemon info file and the desktops that are open for the account and admit devices (see `server-modes`, Open Desktop On Other Devices), never `SPLITTY_SOCK`, and SHALL verify and negotiate their private endpoints and use their native session stream, without a credential or TCP. A desktop that does not answer SHALL be left out. `--addr` and `--token` SHALL be usage errors with status 2. It SHALL print no credential. Without a daemon it SHALL use the keepers of this machine as well (Attach Without A Daemon), and where there is none of the three fail with a command error naming these ways.
 
 #### Scenario: Daemon on this machine
 - **WHEN** a daemon runs and the user runs `splitty attach <pane-id>` outside any pane
@@ -429,8 +429,8 @@ The guide SHALL explain listing existing jobs before launch, background placemen
 - **AND** no token or ticket appears in its output
 
 #### Scenario: Inside a pane of an embedded server
-- **WHEN** `splitty attach` runs in a pane whose `SPLITTY_SOCK` names an embedded server while no daemon and no keeper runs
-- **THEN** the CLI prints `Error: no running Splitty daemon found (splitty attach uses daemon.json, or the keepers of this machine)` and exits with status 1
+- **WHEN** `splitty attach` runs in a pane whose `SPLITTY_SOCK` names an embedded server that admits no devices, while no daemon and no keeper runs
+- **THEN** the CLI prints `Error: no Splitty to attach to (splitty attach uses the daemon, the Splitty that is open here, or the keepers of this machine)` and exits with status 1
 
 #### Scenario: Explicit server
 - **WHEN** the user runs `splitty attach --addr 127.0.0.1:9900 --token <token> <pane-id>`
@@ -439,6 +439,10 @@ The guide SHALL explain listing existing jobs before launch, background placemen
 #### Scenario: On a host over SSH
 - **WHEN** the user runs `ssh -t me@192.0.2.10 splitty attach` and the host's daemon runs
 - **THEN** the CLI on the host shows the pick list of that daemon's panes and attaches over its private endpoint
+
+#### Scenario: Terminals of an open app
+- **WHEN** a user has logged in over SSH to a computer where Splitty is open with a pane that runs a build, and runs `splitty attach`
+- **THEN** the list holds that pane beside those of the daemon, and choosing it shows the build in the terminal and in the app at the same time
 
 ### Requirement: Attached Terminal
 While attached, the command SHALL keep the terminal in raw mode and show the session's buffered output, then its live output. Buffered output SHALL NOT perform clipboard operations or make the terminal answer report requests (see `terminal-sessions`, Client Handling of Session Streams). On ending, it SHALL restore the terminal's settings and turn off the alternate screen, a hidden cursor, mouse reporting, bracketed paste, focus reporting, application cursor and keypad modes and text attributes.
@@ -510,7 +514,7 @@ When the session's process exits, the command SHALL show the remaining output, r
 - **THEN** a daemon starts as with `splitty daemon start`
 
 ### Requirement: Attach Without A Daemon
-Without a running daemon, `splitty attach` SHALL list and resolve its targets among the live keepers of this machine (see `session-keepers`) and control the chosen keeper directly, without taking it over; a keeper another client controls SHALL fail with a command error. When a daemon takes the keeper over, the command SHALL continue through the daemon's session stream without showing the buffered output again.
+Without a running daemon, `splitty attach` SHALL list and resolve its targets also among the live keepers of this machine (see `session-keepers`) and control the chosen keeper directly, without taking it over; a keeper another client controls SHALL fail with a command error. When a daemon takes the keeper over, the command SHALL continue through the daemon's session stream without showing the buffered output again.
 
 #### Scenario: Attach while the daemon is stopped
 - **WHEN** the daemon was stopped with `splitty daemon stop` and the user runs `splitty attach <pane-id>`

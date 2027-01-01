@@ -104,7 +104,7 @@ After installing a version, the client SHALL remove every other version director
 - **THEN** both version directories remain, and the daemon keeps running
 
 ### Requirement: Remote Handshake
-`splitty remote-handshake --json` SHALL print one format-2 JSON object and no credential: the answering server's version, mux protocol, absolute path and transport versions; daemon running state, PID, version, protocol, instance, transportVersion, startedAt, keepsSessions and started; and its ordered screen summaries. When no daemon is running, the screen list SHALL be empty. `--ensure-daemon` SHALL start a missing private-endpoint daemon without a port hint, never stop/replace a running one. Failure SHALL go to stderr with status 1.
+`splitty remote-handshake --json` SHALL print one format-2 JSON object and no credential: the answering server's version, mux protocol, absolute path and transport versions; daemon running state, PID, version, protocol, instance, transportVersion, startedAt, keepsSessions and started; its ordered screen summaries; and as `desktops` the open desktops of the account (see Open Desktops Of A Host), each with version, protocol, instance, transportVersion, PID, startedAt and ordered screen summaries. When no daemon is running, the screen list SHALL be empty. `--ensure-daemon` SHALL start a missing private-endpoint daemon without a port hint, never stop/replace a running one. Failure SHALL go to stderr with status 1.
 
 #### Scenario: Handshake without a daemon
 - **WHEN** no daemon runs and no ensure option is given
@@ -134,7 +134,7 @@ The server SHALL have a protocol version, an integer that changes when the mux/s
 - **THEN** the handshake reports the daemon's protocol version as 1
 
 ### Requirement: Remote Bridge
-`splitty remote-bridge --transport native-v1` SHALL relay the negotiated native client connection between its inherited stdin/stdout and the verified daemon client endpoint on the host. Frames SHALL retain order and text/binary payloads, with a maximum of 16 MiB and rejection of invalid framing before application dispatch. Stdout SHALL contain only protocol bytes. EOF or a clean daemon close SHALL end with status 0; a missing daemon, failed ownership check or incompatible transport SHALL produce bounded stderr diagnostics and status 1.
+`splitty remote-bridge --transport native-v1` SHALL relay the negotiated native client connection between its inherited stdin/stdout and the verified daemon client endpoint on the host. With `--desktop <instance>` it SHALL relay it to that open desktop instead (see Open Desktops Of A Host), with `--device <name>` as the name of the client's computer, and SHALL need no daemon. Frames SHALL retain order and text/binary payloads, with a maximum of 16 MiB and rejection of invalid framing before application dispatch. Stdout SHALL contain only protocol bytes. EOF or a clean daemon close SHALL end with status 0; a missing daemon or desktop, failed ownership check or incompatible transport SHALL produce bounded stderr diagnostics and status 1.
 
 #### Scenario: Welcome through the bridge
 - **WHEN** a compatible daemon runs and native bridge negotiation completes
@@ -147,6 +147,14 @@ The server SHALL have a protocol version, an integer that changes when the mux/s
 #### Scenario: Remote path is not a local destination
 - **WHEN** the host reports a path in discovery
 - **THEN** only the host-side bridge resolves its configured endpoint and the client opens no local socket at the supplied path
+
+#### Scenario: Bridge to an open desktop
+- **WHEN** the bridge starts with the instance of an open desktop
+- **THEN** the first application event is the welcome of that desktop's service, also where no daemon runs
+
+#### Scenario: The desktop has closed
+- **WHEN** the bridge starts with an instance that is not open any more
+- **THEN** it says so on stderr and exits with status 1, without leading to the daemon or to another desktop
 
 ### Requirement: SSH Client
 The client SHALL reach hosts with the system's OpenSSH client: on Windows with `%SystemRoot%\System32\OpenSSH\ssh.exe` when that file exists and with `ssh` from `PATH` otherwise, on other systems with `ssh` from `PATH`. On Windows it SHALL start `ssh` without a console window. The user's SSH configuration, keys and agent of that client apply.
@@ -341,7 +349,7 @@ The native client SHALL show the questions of its local service, whether that se
 
 ### Requirement: Daemon Of The Own Machine
 
-Where the daemon that SSH clients of the same account use runs on the machine of the app's service, the app SHALL name it with its version, also while it has no Screens. Where it has Screens, the app SHALL offer them as Screens of this computer. It SHALL NOT open them by itself, and it SHALL NOT start or install a daemon for the offer. Opened, they SHALL follow the rules for the Screens of a host: detaching or closing the app leaves them running, a lost connection is built again, and other clients of the daemon can show them at the same time. The connection SHALL NOT use SSH and SHALL ask for no login. A Screen that the app has handed to that daemon itself (see `screen-handoff`) SHALL NOT be offered, and neither SHALL the Screens of a daemon that this version cannot use. Such a daemon SHALL be named only while it is older than the app's service, which can replace it.
+Where the daemon that SSH clients of the same account use runs on the machine of the app's service, the app SHALL name it with its version, also while it has no Screens. Where it has Screens, the app SHALL offer them as Screens of this computer. It SHALL NOT open them by itself, and it SHALL NOT start or install a daemon for the offer. Opened, they SHALL follow the rules for the Screens of a host: detaching or closing the app leaves them running, a lost connection is built again, and other clients of the daemon can show them at the same time. The connection SHALL NOT use SSH and SHALL ask for no login. The Screens of a daemon that this version cannot use SHALL NOT be offered. Such a daemon SHALL be named only while it is older than the app's service, which can replace it.
 
 While its version has lower SemVer precedence than the app, the app SHALL say so without being asked and without a connection, by the rules for a connected host (see `remote-screens`, Host Update). An unknown or unparseable version SHALL give no notice. Choosing the notice SHALL connect to the daemon and lead to its update. The app SHALL install, start and stop nothing before the user has confirmed that update, and afterwards it SHALL NOT go on naming the version that was replaced.
 
@@ -383,3 +391,30 @@ An address on the loopback interface in such a Screen SHALL mean the machine as 
 - **WHEN** the running daemon is older than the app's service and speaks a protocol that this version does not support
 - **THEN** the app says that it is older and offers none of its Screens
 - **AND** a daemon of such a protocol that is newer is not named
+
+### Requirement: Open Desktops Of A Host
+The server on a host SHALL find the desktop apps that are open there for its account and admit devices (see `server-modes`, Open Desktop On Other Devices) by asking their private services, which name their version, protocol, instance and Screens. It SHALL find them also where the app has a configuration directory of its own (see Host Server Apart From The Desktop App), and SHALL use nothing else of that app. It SHALL start nothing for this. One that refuses, does not answer within two seconds or runs a version without this access SHALL be left out.
+
+A bridge to the daemon SHALL tell its client of them with `host.desktops`, once after the daemon's welcome and again within a few seconds after one has opened, has closed or has other Screens. The bridge SHALL send this by itself, so it does not depend on the version of the daemon. A client SHALL leave out entries that are not valid, and everything beyond 8 desktops with 200 Screens each.
+
+The address of an open desktop is `<target>/<instance>`, with the SSH target of its host and 32 lowercase hexadecimal digits. Each open desktop is addressed by itself, and an app that starts again has another address.
+
+#### Scenario: App open beside the daemon
+- **WHEN** a client connects to a host whose daemon has two Screens while Splitty is open there with three
+- **THEN** the handshake names both lists, and the bridge says the same about the open app
+
+#### Scenario: The app is opened later
+- **WHEN** a client is connected to a host, and Splitty is opened there
+- **THEN** the client is told of it within a few seconds, without another login
+
+#### Scenario: Open app on a Mac
+- **WHEN** a client connects to a Mac on which the desktop app is open
+- **THEN** its Screens are offered, although the server that answers and the app have separate configuration directories
+
+#### Scenario: App of an earlier version
+- **WHEN** Splitty is open on the host in a version without this access
+- **THEN** nothing is offered for it, and the Screens of the daemon are there as before
+
+#### Scenario: A service that hangs
+- **WHEN** the service of an open app does not answer
+- **THEN** the handshake leaves it out and does not fail
