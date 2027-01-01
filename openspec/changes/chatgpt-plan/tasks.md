@@ -29,4 +29,4 @@
   - The lead then ran the built code against the real service with an account that has a plan. Renewing, a call and a verdict worked. A search came back empty, since the last event has no parts there. That is fixed.
 - [x] 4.2 Try it with a real account in the built window: sign in, a task with a check, a search, and sign out.
   - With a real account: signing in and tasks in the built window on Windows, and a renewal, a check and a search with the built code. Signing out in the middle of a question in the built window on Linux, with a stand-in for OpenAI.
-- [ ] 4.3 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.
+- [x] 4.3 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.
