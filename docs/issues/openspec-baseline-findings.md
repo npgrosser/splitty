@@ -269,11 +269,10 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   ports every two seconds still held the hub. So nobody had ended the `ssh` of its forwards, and each kept its
   connection and its local port, where the next app then found it taken. `Runtime::close` now ends them
   (`Hub::close`), also when the service gets a SIGTERM (`no_ssh_outlives_the_service_of_an_app`).
-- **A service that is killed leaves the `ssh` of its forwards behind** (reproduced on 2027-01-01 with a SIGKILL for
-  the private service of an app). `ssh -N -L` reads nothing from its parent and does not notice; that of a host
-  stream or a shared port ends with its standard input. It runs until its connection breaks. On Linux
-  `PR_SET_PDEATHSIG` would end it with the thread that started it, which then has to live as long as the forward;
-  macOS has no such thing.
+- **Fixed (2027-01-01): a service that was killed left the `ssh` of its forwards behind.** `ssh -N -L` reads nothing
+  from its parent and did not notice; that of a host stream or a shared port ends with its standard input. It now
+  joins the process group of a shell that kills the group once the service is gone (`tunnel::guard` in
+  `splitty-remote`). A service killed with a host, a terminal and a forward open left no process.
 - **Resolved by removal (2026-11-15, `remove-browser-access`).** Historical: **Fixed (2026-10-14): `splitty serve` ignored SIGTERM** (found while checking the remote screens by hand). Only
   Ctrl+C shut it down; a `kill` or a service manager's stop ended the process at once, and the hub's forward `ssh`
   processes lived on, holding their local ports, so the next server forwarded the same host port to another one.

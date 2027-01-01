@@ -276,7 +276,7 @@ pub enum PortTunnelError {
 }
 
 /// One port of a host forwarded by an `ssh -N` of its own. The `ssh` is
-/// killed when this is dropped.
+/// killed when this is dropped, and when this process is gone without that.
 pub struct PortTunnel {
     child: Worker,
     stderr: Option<JoinHandle<Diagnostic>>,
@@ -318,6 +318,10 @@ impl PortTunnel {
         let bind = local.bind_address();
         let mut command = port_command_at(ssh, port, remote, bind);
         command.arg(ssh.target().destination());
+        #[cfg(unix)]
+        command.process_group(
+            super::guard::group().map_err(|error| PortTunnelError::Ssh(SshError::Spawn(error)))?,
+        );
         // ssh -G can await. Recheck at the handoff, with IPv4 still held.
         local
             .check_forward_address()

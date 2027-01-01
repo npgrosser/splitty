@@ -3244,7 +3244,8 @@ async fn no_ssh_outlives_the_service_of_an_app() {
     let Some(lab) = lab() else { return };
     let port = free_local_port();
     let forward = serde_json::json!({"target": HOST, "port": port, "local": port}).to_string();
-    for quits in [true, false] {
+    // The app quits, or the service is told to end or killed.
+    for signal in [None, Some(Signal::SIGTERM), Some(Signal::SIGKILL)] {
         let command = lab.backend_of_an_app(&["desktop-handoff", "open"]);
         let protocol = splitty_core::protocol::PROTOCOL_VERSION;
         let owner = splitty_remote::owner::Owner::spawn(command.into(), protocol);
@@ -3260,17 +3261,16 @@ async fn no_ssh_outlives_the_service_of_an_app() {
         };
         let running = || fs::read(format!("/proc/{ssh}/cmdline")).ok();
         let before = running();
-        if quits {
-            owner.quit().await.unwrap();
-        } else {
-            kill(Pid::from_raw(service), Signal::SIGTERM).unwrap();
+        match signal {
+            None => owner.quit().await.unwrap(),
+            Some(signal) => kill(Pid::from_raw(service), signal).unwrap(),
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while running() == before && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         // Left alone if it does, it ends with the lab's host.
-        assert_ne!(running(), before, "its ssh runs on (quits: {quits})");
+        assert_ne!(running(), before, "its ssh runs on after {signal:?}");
     }
 }
 

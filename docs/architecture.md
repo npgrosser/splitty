@@ -1833,7 +1833,7 @@ The memory contract covers application-owned transport buffers, including retain
 | Agent grant socket | `control::jobs`, private per-grant Unix listener with job-only authority and peer UID check | Revocation ends access, not the job |
 | Keeper socket | `splitty-core::keeper`, private Unix listener with peer UID checks | Owns one daemon session across daemon replacement |
 | Text of answers | `splitty-agent`'s `host/writing/claude.rs`, private Unix listener with peer UID check; takes text and gives out recent text, no operation | Each process that hosts agents, and the daemon |
-| Forwarded development service | `tunnel::PortTunnel`, foreground owned SSH `-L 127.0.0.1:…:localhost:…` | Deliberate forward or opted-in saved rule; raw application traffic |
+| Forwarded development service | `tunnel::PortTunnel`, foreground owned SSH `-L 127.0.0.1:…:localhost:…` | Deliberate forward or opted-in saved rule; raw application traffic; ends with the service, also after a crash (`tunnel::guard`) |
 | Mobile app's forward | `splitty_mobile::connector`, a listener on `127.0.0.1` whose connections go over channels of the app's SSH connection | Only a forward the user starts; ends with the app |
 | Reverse share relay | `host::relay` binds host loopback IPv4/IPv6 behind its private Unix SSH relay | Deliberate share, host UID checks and heartbeat cleanup |
 

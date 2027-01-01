@@ -2,6 +2,8 @@
 
 pub mod exposure;
 mod forward;
+#[cfg(unix)]
+mod guard;
 mod reverse;
 mod supervisor;
 
