@@ -62,7 +62,7 @@ For Codex the resume report decides, then the name in the title. A title with on
 
 - **Hooks or a plugin in each CLI.** Hooks of a background session run in its worker, without the pane that displays it, so they do not answer the question for `claude agents`. They would also change the user's CLI configuration and miss sessions that already run.
 - **Starting every CLI through Splitty.** It would exclude sessions started by hand in any terminal, which is the common case.
-- **Existing tools.** Orca combines managed hooks with typing into the PTY, Ghostex observes records without hooks and also types, herdr reads process names and output, hcom and open-agent-bridge need their own launcher. None offers a library that tells which session an unmodified terminal shows. They confirm the direction: those that work with a running terminal type into it.
+- **Existing tools.** Some combine managed hooks with typing into the PTY, some observe records without hooks and also type, others read process names and output or need their own launcher. None offers a library that tells which session an unmodified terminal shows. They confirm the direction: those that work with a running terminal type into it.
 
 ### The library reads
 
