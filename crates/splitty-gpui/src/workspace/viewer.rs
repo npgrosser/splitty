@@ -621,6 +621,9 @@ impl Workspace {
             self.refresh_viewer_notes(key, cx);
         }
         let now = cx.background_executor().now();
+        let one_by_one = self
+            .selected_model()
+            .is_some_and(|model| model.html_files_supported());
         let shown: Vec<_> = due.iter().map(|due| due.0.clone()).collect();
         for (key, source, revision, ranged, media, file, others) in due {
             let entry = self
@@ -671,7 +674,7 @@ impl Workspace {
                 && !entry.reading
                 && ahead.is_none()
             {
-                entry.asset_request(&self.html_trust, now)
+                entry.asset_request(&self.html_trust, one_by_one, now)
             } else {
                 None
             };
@@ -682,6 +685,9 @@ impl Workspace {
                 entry.pictures.miss();
             }
             let picture = ahead.unwrap_or(entry.pictures.at);
+            let known = assets
+                .as_ref()
+                .and_then(|request| entry.assets.known_version(request));
             let command = Command::ReadViewer {
                 browse: None,
                 html_assets: assets.clone(),
@@ -693,11 +699,13 @@ impl Workspace {
                 pane: key.pane_id().to_owned(),
                 picture,
                 // A newer record is read whatever version the file has.
-                if_version: entry.version.clone().filter(|_| {
-                    assets.is_none()
-                        && ahead.is_none()
-                        && revision == entry.revision
-                        && entry.shown.is_some()
+                if_version: known.or_else(|| {
+                    entry.version.clone().filter(|_| {
+                        assets.is_none()
+                            && ahead.is_none()
+                            && revision == entry.revision
+                            && entry.shown.is_some()
+                    })
                 }),
             };
             if self
@@ -707,7 +715,7 @@ impl Workspace {
             {
                 let entry = self.viewers.get_mut(&key).expect("entry inserted");
                 entry.reading = true;
-                entry.assets.pending = assets;
+                entry.assets.pending = assets.map(Into::into);
                 entry.pictures.asked = picture;
                 if ahead.is_none() {
                     if revision != entry.revision {
@@ -749,6 +757,7 @@ impl Workspace {
         let can_browse = model.folders_supported();
         let can_load_assets = self.execution_token(key.source_id()) == Some(update.source)
             && model.html_assets_supported();
+        let one_by_one = model.html_files_supported();
         let revision = viewer.map(|viewer| viewer.revision);
         let in_view = self.viewers.get(&key).map_or(0, |entry| entry.pictures.at);
         let is_diff = viewer.is_some_and(|viewer| viewer.source.is_diff());
@@ -799,8 +808,13 @@ impl Workspace {
             _ if entry.folder.is_some() => return,
             other => other,
         };
-        if let ViewerContent::HtmlAssets { request, bytes } = content {
-            if entry.assets.pending.as_ref() != Some(&request) {
+        if let ViewerContent::HtmlAssets { request, result } = content {
+            if !entry
+                .assets
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.is(&request))
+            {
                 return;
             }
             entry.reading = false;
@@ -815,14 +829,17 @@ impl Workspace {
                 && self.html_trust.root(entry.source, &request.document)
                     == Some(request.root.as_str())
             {
-                if bytes.as_deref().is_err_and(|code| code == "changed") {
+                let result = result.as_ref().map_err(String::as_str).cloned();
+                if matches!(result, Err("changed")) {
                     // A concurrent write is not a failed grant. Request the
                     // latest HTML even when only a stylesheet has changed.
-                    entry.assets = Default::default();
+                    entry.assets = entry.assets.renewed();
                     entry.version = None;
                     entry.last_read = None;
                 } else {
-                    entry.accept_assets(&request, bytes.as_deref().ok(), cx);
+                    entry.accept_assets(&request, one_by_one, result, cx);
+                    // The next file need not wait for the next tick.
+                    self.sync_viewers(cx);
                 }
             }
             return cx.notify();
@@ -840,6 +857,7 @@ impl Workspace {
         let name = described.as_ref().map(|it| it.name.clone());
         if entry.name != name {
             entry.trust_folder = None;
+            entry.assets = Default::default();
             entry.changes.reset();
         }
         entry.name = name;
@@ -928,7 +946,7 @@ impl Workspace {
                 let Some(described) = described else {
                     return;
                 };
-                entry.assets = Default::default();
+                entry.assets = entry.assets.renewed();
                 entry.original =
                     (described.file && entry.pictures.place().is_none()).then(|| bytes.clone());
                 entry.version = Some(version.clone());
@@ -1520,11 +1538,10 @@ impl Workspace {
                             // Resolve only in-memory raster bytes, never a URL.
                             .on_link_click(|_, _, _, _| {})
                             .image_source({
-                                let images = entry.assets.images.clone();
+                                let files = entry.assets.files.clone();
+                                let place = entry.assets.place();
                                 move |uri| {
-                                    images
-                                        .get(uri.as_ref() as &str)
-                                        .cloned()
+                                    trust::Assets::image(&files, &place, uri.as_ref())
                                         .map(ImageSource::from)
                                         .unwrap_or_else(|| {
                                             ImageSource::Custom(Arc::new(|_, _| None))

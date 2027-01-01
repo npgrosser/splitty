@@ -2,12 +2,14 @@
 //! records nor an HTML document can create one.
 use super::*;
 mod resources;
-use crate::web_view::WebView;
+use crate::web_view::{html::Files, WebView};
+use resources::{Collection, Held, Kept, Missing};
 use splitty_client_core::document::html_assets::{self, contains, parent, Request};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    LazyLock,
-};
+use splitty_client_core::native_workspace::HtmlAsset;
+use std::sync::LazyLock;
+
+/// How often the service is asked for the same before it counts as refused.
+const MAX_FAILURES: u8 = 3;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Grant {
@@ -51,21 +53,128 @@ impl HtmlTrust {
     }
 }
 
+/// A question to the service. Whoever drops it waits for no further chunk.
+pub(super) struct Pending(Request);
+
+impl Pending {
+    pub(super) fn is(&self, request: &Request) -> bool {
+        self.0 == *request
+    }
+}
+
+impl From<Request> for Pending {
+    fn from(request: Request) -> Self {
+        Self(request)
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.ticket.give_up();
+    }
+}
+
+/// The local files of an HTML document. A service that can reads them one by
+/// one; an older one sends a map of them.
 #[derive(Default)]
 pub(super) struct Assets {
-    pub(super) pending: Option<Request>,
-    follow: Option<Vec<String>>,
+    pub(super) pending: Option<Pending>,
+    /// What the document names, once it is known that this is its version.
+    collection: Option<Collection>,
     /// Only a successful supplement verifies this exact file version. Even
     /// inline-only documents require a no-follow check on the owning server.
-    loaded: Option<(usize, usize)>,
+    is_loaded: bool,
     failures: u8,
-    pub(super) images: Arc<HashMap<String, Arc<Image>>>,
-    pub(super) embedded: Option<Arc<str>>,
+    /// The document's path below the granted folder.
+    place: Arc<str>,
+    pub(super) files: Arc<Files>,
+    missing: Vec<Missing>,
+    /// The files with their versions, also those of the document's version
+    /// before, which are only asked whether they have changed.
+    kept: Kept,
 }
 
 impl Assets {
     pub(super) fn verified(&self) -> bool {
-        self.loaded.is_some()
+        self.is_loaded
+    }
+
+    /// What is left for another version of the same document.
+    pub(super) fn renewed(&mut self) -> Self {
+        let mut old = std::mem::take(self);
+        let new = old.collection.take().map(|it| it.into_parts().0);
+        Self {
+            kept: resources::join(new.unwrap_or_default(), old.kept),
+            ..Self::default()
+        }
+    }
+
+    /// How much memory its files take, those of the version before included.
+    pub(super) fn size(&self) -> usize {
+        resources::size(&self.kept)
+    }
+
+    /// The image that the document names so.
+    pub(super) fn image(files: &Files, place: &str, source: &str) -> Option<Arc<Image>> {
+        let path = html_assets::locate(place, source).ok()?;
+        files.get(&path)?.image().cloned()
+    }
+
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn missing(&self) -> Vec<(&str, &str)> {
+        let missing = self.missing.iter();
+        missing
+            .map(|it| (it.source.as_str(), it.why.text()))
+            .collect()
+    }
+
+    pub(super) fn place(&self) -> Arc<str> {
+        self.place.clone()
+    }
+
+    /// The version of the file to ask for that the window has already.
+    pub(super) fn known_version(&self, request: &Request) -> Option<String> {
+        request.file.as_ref()?;
+        let path = self.collection.as_ref()?.next_path()?;
+        Some(self.kept.get(path)?.version().to_owned()).filter(|version| !version.is_empty())
+    }
+
+    /// Takes a single file, or why it is missing. Returns whether the service
+    /// has to be asked for it again.
+    fn take_file(&mut self, result: Result<HtmlAsset, &str>) -> bool {
+        let Some(collection) = &mut self.collection else {
+            return false;
+        };
+        let Some(path) = collection.next_path().map(str::to_owned) else {
+            return false;
+        };
+        let held = match result {
+            Ok(HtmlAsset::File(file)) => {
+                Held::new(&path, file.version().to_owned(), file.bytes()).ok_or("invalid")
+            }
+            Ok(HtmlAsset::Unchanged) => self.kept.get(&path).cloned().ok_or("unreadable"),
+            Ok(HtmlAsset::Map(_)) => Err("unreadable"),
+            Err("busy" | "not_sent") if self.failures + 1 < MAX_FAILURES => {
+                self.failures += 1;
+                return true;
+            }
+            Err(code) => Err(code),
+        };
+        self.failures = 0;
+        collection.settle(held);
+        false
+    }
+
+    /// Hands the files over once each is there or missing.
+    fn finish(&mut self) -> bool {
+        let Some(collection) = self.collection.take_if(|it| it.is_settled()) else {
+            return false;
+        };
+        self.files = Arc::new(collection.files());
+        (self.kept, self.missing) = collection.into_parts();
+        self.failures = 0;
+        self.is_loaded = true;
+        true
     }
 }
 
@@ -82,12 +191,18 @@ impl ViewerPane {
         self.assets = Assets::default();
     }
 
-    pub(super) fn asset_request(&self, grants: &HtmlTrust, now: Instant) -> Option<Request> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
+    /// The next question to the service about the document's files; `one_by_one`
+    /// if it reads each by itself.
+    pub(super) fn asset_request(
+        &self,
+        grants: &HtmlTrust,
+        one_by_one: bool,
+        now: Instant,
+    ) -> Option<Request> {
         if !self.html || self.assets.verified() || self.assets.pending.is_some() {
             return None;
         }
-        if self.assets.failures >= 3
+        if self.assets.failures >= MAX_FAILURES
             || (self.assets.failures > 0
                 && self
                     .last_read
@@ -98,48 +213,84 @@ impl ViewerPane {
         let path = self.name.as_deref()?;
         let root = grants.root(self.source, path)?;
         let text = self.text.as_deref()?;
+        let (sources, file) = match &self.assets.collection {
+            _ if !one_by_one => {
+                let sources = match &self.assets.collection {
+                    Some(collection) => collection.sources(),
+                    None => collect(text, root, path, html_assets::COUNT).sources(),
+                };
+                (sources, None)
+            }
+            Some(collection) => (Vec::new(), Some(collection.next()?)),
+            // The document itself comes first.
+            None => (Vec::new(), None),
+        };
         Some(Request {
             document: path.into(),
             document_version: self.version.clone()?,
             root: root.into(),
-            sources: self
-                .assets
-                .follow
-                .clone()
-                .unwrap_or_else(|| resources::sources(text, WebView::is_available())),
-            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+            sources,
+            file,
+            ticket: Default::default(),
         })
     }
 
-    pub(super) fn accept_assets(&mut self, request: &Request, bytes: Option<&[u8]>, cx: &mut App) {
-        let Some(text) = self.text.as_deref() else {
+    pub(super) fn accept_assets(
+        &mut self,
+        request: &Request,
+        one_by_one: bool,
+        result: Result<HtmlAsset, &str>,
+        cx: &mut App,
+    ) {
+        let Some(text) = self.text.clone() else {
             return;
         };
-        let prepared = bytes.and_then(|b| {
-            resources::prepare(text, &request.sources, b, self.assets.follow.is_none())
-        });
-        match prepared {
-            Some(resources::ResultSet::Follow(sources)) => self.assets.follow = Some(sources),
-            Some(resources::ResultSet::Ready {
-                images,
-                embedded,
-                loaded,
-            }) => {
-                self.assets.loaded = Some((loaded, request.sources.len()));
-                self.assets.embedded = embedded;
-                self.assets.images = Arc::new(images);
-                self.assets.follow = None;
-                self.keep_running(&request.document, cx);
+        let assets = &mut self.assets;
+        if request.file.is_some() {
+            if assets.take_file(result) {
+                return;
             }
-            None => {
-                self.assets.failures += 1;
-                if self.assets.failures >= 3 {
+        } else {
+            let limit = match one_by_one {
+                true => html_assets::FILES,
+                false => html_assets::COUNT,
+            };
+            let known = assets.collection.take();
+            let mut collection =
+                known.unwrap_or_else(|| collect(&text, &request.root, &request.document, limit));
+            // The whole map was asked for, or nothing but the document.
+            let taken = match result {
+                Ok(HtmlAsset::Map(map)) if !one_by_one => collection.settle_map(&map).ok(),
+                Ok(HtmlAsset::Map(_)) => Some(()),
+                _ => None,
+            };
+            if taken.is_none() {
+                assets.failures += 1;
+                if assets.failures >= MAX_FAILURES {
                     self.running = None;
                     self.choice = Default::default();
                 }
+                return;
             }
+            assets.failures = 0;
+            assets.place = below(&request.root, &request.document).into();
+            assets.collection = Some(collection);
+        }
+        if self.assets.finish() {
+            self.keep_running(&request.document, cx);
         }
     }
+}
+
+/// The path of a document below the folder that holds it.
+fn below<'a>(root: &str, document: &'a str) -> &'a str {
+    document
+        .strip_prefix(root)
+        .map_or(document, |path| path.trim_start_matches('/'))
+}
+
+fn collect(text: &str, root: &str, document: &str, limit: usize) -> Collection {
+    Collection::new(below(root, document), text, WebView::is_available(), limit)
 }
 
 #[derive(Clone)]
@@ -180,9 +331,9 @@ impl Workspace {
                 .trust_test_folder(source, parent(name).unwrap());
         }
         let request = entry
-            .asset_request(&self.html_trust, cx.background_executor().now())
+            .asset_request(&self.html_trust, false, cx.background_executor().now())
             .unwrap();
-        entry.accept_assets(&request, Some(b"{}"), cx);
+        entry.accept_assets(&request, false, Ok(HtmlAsset::Map(b"{}"[..].into())), cx);
     }
 
     fn trust_action(
@@ -253,7 +404,7 @@ impl Workspace {
         &self,
         key: &PaneKey,
         cx: &mut Context<Self>,
-        label: &'static str,
+        label: impl Into<SharedString>,
         id: &'static str,
         action: Action,
     ) -> AnyElement {
@@ -289,12 +440,11 @@ impl Workspace {
         Some(self.trust_control(
             key,
             cx,
-            if active && entry.assets.failures >= 3 {
-                "Trust failed"
-            } else if active {
-                "Trusted"
-            } else {
-                "Trust…"
+            match entry.assets.missing.len() {
+                _ if !active => "Trust…".into(),
+                _ if entry.assets.failures >= MAX_FAILURES => "Trust failed".into(),
+                0 => "Trusted".into(),
+                missing => SharedString::from(format!("Trusted · {missing} missing")),
             },
             "html-trust",
             Action::Panel(next),
@@ -319,24 +469,19 @@ impl Workspace {
             .child(format!("HTML trust · {host} · This window and connection"));
         let mut controls = div().flex().items_center().flex_wrap().gap_1();
         if let Some(grant) = self.html_trust.grant(source, path) {
-            let status = entry.assets.loaded.map_or_else(
-                || {
-                    if entry.text.is_none() || entry.failure.is_some() {
-                        "File unavailable".into()
-                    } else if entry.assets.failures >= 3 {
-                        "Could not verify the file. Revoke and trust again to retry.".into()
-                    } else {
-                        "Checking the file and loading resources…".into()
-                    }
-                },
-                |(loaded, count)| {
-                    if count == 0 {
-                        "File verified".into()
-                    } else {
-                        format!("{loaded} of {count} resources loaded")
-                    }
-                },
-            );
+            let assets = &entry.assets;
+            let (loaded, missing) = (assets.files.len(), assets.missing.len());
+            let status = if entry.text.is_none() || entry.failure.is_some() {
+                "File unavailable".into()
+            } else if assets.is_loaded && loaded + missing == 0 {
+                "File verified".into()
+            } else if assets.is_loaded {
+                format!("{loaded} of {} resources loaded", loaded + missing)
+            } else if assets.failures >= MAX_FAILURES {
+                "Could not verify the file. Revoke and trust again to retry.".into()
+            } else {
+                "Checking the file and loading resources…".into()
+            };
             let scope = if grant.file.is_some() {
                 "This file"
             } else {
@@ -346,6 +491,21 @@ impl Workspace {
                 "{scope} · {} and subfolders · {status}",
                 grant.root
             ));
+            if missing > 0 {
+                let lines = assets.missing.iter().map(|it| {
+                    let line = format!("{} · {}", hosts::display(&it.source), it.why.text());
+                    div().child(line)
+                });
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("html-missing-{key}")))
+                        .debug_selector(|| "html-missing".into())
+                        .max_h(chrome_rems(120.))
+                        .overflow_y_scroll()
+                        .text_color(cx.theme().muted_foreground)
+                        .children(lines),
+                );
+            }
             controls = controls.child(self.trust_control(
                 key,
                 cx,
@@ -433,14 +593,14 @@ mod tests {
         pane.assets.failures = 1;
         let now = std::time::Instant::now();
         pane.last_read = Some(now);
-        assert!(pane.asset_request(&grants, now).is_none());
+        assert!(pane.asset_request(&grants, true, now).is_none());
         let now = now + super::REREAD;
-        assert!(pane.asset_request(&grants, now).is_some());
+        assert!(pane.asset_request(&grants, true, now).is_some());
         pane.assets.failures = 3;
-        assert!(pane.asset_request(&grants, now).is_none());
-        pane.assets.embedded = Some("embedded".into());
+        assert!(pane.asset_request(&grants, true, now).is_none());
+        pane.assets.is_loaded = true;
         pane.revoke_html();
-        assert!(pane.assets.embedded.is_none());
+        assert!(!pane.assets.verified());
     }
 
     #[test]

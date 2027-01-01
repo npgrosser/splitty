@@ -209,6 +209,13 @@ impl SourceWorkspace {
     pub(crate) fn set_html_assets_supported(&mut self, value: bool) {
         self.html_assets_supported = value;
     }
+    /// The service reads each of them by itself.
+    pub fn html_files_supported(&self) -> bool {
+        self.html_files_supported
+    }
+    pub(crate) fn set_html_files_supported(&mut self, value: bool) {
+        self.html_files_supported = value;
+    }
     pub fn diffs_supported(&self) -> bool {
         self.diffs_supported
     }

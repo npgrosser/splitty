@@ -2,7 +2,8 @@
 //!
 //! What keeps the document to itself, besides its headers:
 //! - it has a scheme of its own, whose requests all go to [`Keeper::answer`],
-//!   which knows the document and, for the built-in player, its recording;
+//!   which knows the document with its files and, for the built-in player, its
+//!   recording;
 //! - content rules block every other request, and the engine is told that no
 //!   host may be reached at all;
 //! - every navigation, download and other program the document asks for is
@@ -14,7 +15,7 @@
 //!   one for the reading position is in a world of the app's own, which the
 //!   document cannot see.
 use super::{
-    super::policy::{headers, is_own_address, is_part_of_document, may_load, REMOVE_INTERFACES},
+    super::policy::{headers, is_part_of_document, may_load, player_headers, REMOVE_INTERFACES},
     *,
 };
 use objc2_foundation::{NSData, NSDictionary, NSHTTPURLResponse, NSSet};
@@ -108,10 +109,12 @@ async fn rules(main: MainThreadMarker) -> Result<Retained<WKContentRuleList>, Sh
 
 /// What the engine's callbacks know of the document.
 pub(super) struct Served {
-    /// The document's own address. Its host is random, so documents share no
-    /// origin.
+    /// Where the document and its files are. Its host is random, so documents
+    /// share no origin.
+    origin: String,
+    /// The document's own address there.
     address: String,
-    document: RefCell<Arc<str>>,
+    document: RefCell<HtmlDocument>,
     player: Option<media::Player>,
     requests: std::rc::Rc<RefCell<BTreeSet<usize>>>,
     /// Where it was read last, in the words of [`KEEP_POSITION`].
@@ -208,8 +211,8 @@ define_class!(
 );
 
 impl Keeper {
-    /// Answers a request with the document for its own address, and with an
-    /// empty refusal for any other.
+    /// Answers a request with the document or one of its files for its own
+    /// addresses, and with an empty refusal for any other.
     fn answer(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         let served = self.ivars();
         // SAFETY: the task has just started, so it takes an answer.
@@ -220,7 +223,7 @@ impl Keeper {
         if let Some(player) = served
             .player
             .as_ref()
-            .filter(|p| p.matches(&address, &served.address))
+            .filter(|p| p.matches(&address, &served.origin))
         {
             // SAFETY: this task has just started. Keep the task alive but
             // never deliver after the engine cancels it or its view is gone.
@@ -277,43 +280,48 @@ impl Keeper {
                 return;
             }
         }
-        let own = if served.player.is_some() {
-            address == served.address
-        } else {
-            is_own_address(&address, &served.address)
-        };
-        let (status, content, fields) = if own {
+        let document = served.document.borrow();
+        // A player has no address but the one, and its recording.
+        let is_known = served.player.is_none() || address == served.address;
+        let answer = document.answer(if is_known { &address } else { "" }, &served.origin);
+        let fields = answer.mime.map(|mime| {
             let headers = if served.player.is_some() {
-                super::super::policy::player_headers()
+                player_headers()
             } else {
-                headers()
+                headers(mime)
             };
             let (names, values): (Vec<_>, Vec<_>) = headers
                 .into_iter()
                 .map(|(name, value)| (NSString::from_str(name), NSString::from_str(value)))
                 .unzip();
             let names: Vec<&NSString> = names.iter().map(|name| &**name).collect();
-            let fields = NSDictionary::from_retained_objects(&names, &values);
-            let content = NSData::with_bytes(served.document.borrow().as_bytes());
-            (200, content, Some(fields))
-        } else {
-            (403, NSData::new(), None)
-        };
+            NSDictionary::from_retained_objects(&names, &values)
+        });
+        let (status, content) = (answer.status, NSData::with_bytes(answer.body));
+        // The engine may ask for more while it takes the answer.
+        drop(document);
         let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
             NSHTTPURLResponse::alloc(),
             &url,
-            status,
+            status as isize,
             Some(&NSString::from_str("HTTP/1.1")),
             fields.as_deref(),
         );
         let Some(response) = response else {
             return;
         };
-        // SAFETY: as above, in the order that the engine expects.
+        let id = std::ptr::from_ref(task) as usize;
+        served.requests.borrow_mut().insert(id);
+        // SAFETY: as above, in the order that the engine expects. It can stop
+        // the task during each of these, and takes nothing for it afterwards.
         unsafe {
             task.didReceiveResponse(&response);
-            task.didReceiveData(&content);
-            task.didFinish();
+            if served.requests.borrow().contains(&id) {
+                task.didReceiveData(&content);
+            }
+            if served.requests.borrow_mut().remove(&id) {
+                task.didFinish();
+            }
         }
     }
 
@@ -333,7 +341,7 @@ impl Keeper {
                         action.navigationType(),
                         WKNavigationType::Reload | WKNavigationType::BackForward
                     );
-                    may_load(&address, &self.ivars().address, again)
+                    may_load(&address, &self.ivars().origin, &self.ivars().address, again)
                 }
                 Some(_) => is_part_of_document(&address),
                 // It is for a window of its own.
@@ -379,13 +387,15 @@ fn turn_off_undocumented(
 /// Opens the document, which loads once its view has its place.
 pub(super) async fn open(
     main: MainThreadMarker,
-    document: Arc<str>,
+    document: HtmlDocument,
     player: Option<media::Player>,
     reports: Reports,
 ) -> Result<Shown, SharedString> {
     let rules = rules(main).await?;
+    let origin = format!("{SCHEME}://{}/", uuid::Uuid::new_v4().simple());
     let keeper = Keeper::alloc(main).set_ivars(Served {
-        address: format!("{SCHEME}://{}/", uuid::Uuid::new_v4().simple()),
+        address: document.address(&origin),
+        origin,
         document: RefCell::new(document),
         player,
         requests: Default::default(),
@@ -451,7 +461,7 @@ pub(super) async fn open(
 
 impl Keeper {
     /// Takes over another version, and returns whether it is one.
-    pub(super) fn replace(&self, document: &Arc<str>) -> bool {
+    pub(super) fn replace(&self, document: &HtmlDocument) -> bool {
         if self.ivars().player.is_some() {
             return false;
         }

@@ -1,7 +1,9 @@
 //! What a running document may do, the same for each engine.
 
 /// What the document may do, as its response says it. Everything it is made of
-/// has to be in it: inline, or as `data:` and `blob:` addresses.
+/// has to be in it, inline or as `data:` and `blob:` addresses, or a file that
+/// the app has read for it. Those are at the document's own origin, which only
+/// the app answers for. Its scripts cannot fetch them.
 ///
 /// Its own origin stays, so that `localStorage` works while the document is
 /// open. Every opened document has an address of its own and the engine
@@ -9,10 +11,10 @@
 /// which `form-action` keeps from going anywhere.
 const CONTENT_SECURITY_POLICY: &str = "\
 default-src 'none'; \
-script-src 'unsafe-inline' 'unsafe-eval' data: blob:; \
-style-src 'unsafe-inline' data: blob:; \
-img-src data: blob:; \
-font-src data: blob:; \
+script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; \
+style-src 'self' 'unsafe-inline' data: blob:; \
+img-src 'self' data: blob:; \
+font-src 'self' data: blob:; \
 media-src data: blob:; \
 worker-src data: blob:; \
 connect-src data: blob:; \
@@ -60,41 +62,42 @@ speaker-selection=(), storage-access=(), summarizer=(), translator=(), usb=(), \
 web-app-installation=(), web-share=(), window-management=(), writer=(), \
 xr-spatial-tracking=()";
 
-/// The headers of the document's response.
-pub(super) fn headers() -> [(&'static str, &'static str); 6] {
+/// The headers of the responses to a document: itself, and its files.
+pub(super) fn headers(mime: &'static str) -> [(&'static str, &'static str); 7] {
     [
-        ("Content-Type", "text/html; charset=utf-8"),
+        ("Content-Type", mime),
         ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
         ("Permissions-Policy", PERMISSIONS_POLICY),
         ("Referrer-Policy", "no-referrer"),
         ("X-DNS-Prefetch-Control", "off"),
         ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
     ]
 }
 
 /// Only built-in playback markup receives a same-origin media resource.
 /// Its scripts cannot make arbitrary requests or load host-supplied HTML.
-pub(super) fn player_headers() -> [(&'static str, &'static str); 6] {
-    let mut fields = headers();
+pub(super) fn player_headers() -> [(&'static str, &'static str); 7] {
+    let mut fields = headers("text/html; charset=utf-8");
     fields[1] = ("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin");
     fields
 }
 
-/// Whether the document may be loaded from this address. A document can give
-/// itself any address below its own, and is loaded there `again`: in place, or
-/// on a way back. Any other way there is a link to something that does not
-/// exist.
-pub(super) fn may_load(address: &str, own: &str, again: bool) -> bool {
+/// Whether the document at `own` may be loaded from this address. A document
+/// can give itself any address of its origin, and is loaded there `again`: in
+/// place, or on a way back. Any other way there is a link to something that does
+/// not exist.
+pub(super) fn may_load(address: &str, origin: &str, own: &str, again: bool) -> bool {
     if again {
-        is_own_address(address, own)
+        is_own_address(address, origin)
     } else {
         address.split(['?', '#']).next() == Some(own)
     }
 }
 
-/// Whether an address belongs to the document, whose own ends with a slash.
-pub(super) fn is_own_address(address: &str, own: &str) -> bool {
-    address.starts_with(own)
+/// Whether an address belongs to the document, whose origin ends with a slash.
+pub(super) fn is_own_address(address: &str, origin: &str) -> bool {
+    address.starts_with(origin)
 }
 
 /// Whether a frame may show this. Its content comes from the document then.
@@ -124,7 +127,11 @@ mod tests {
             if name == "sandbox" {
                 continue;
             }
+            let has_files = ["script-src", "style-src", "img-src", "font-src"].contains(&name);
             for source in words {
+                if source == "'self'" && has_files {
+                    continue;
+                }
                 assert!(
                     [
                         "'none'",
@@ -153,7 +160,7 @@ mod tests {
             assert!(!sandbox.contains(&way_out), "{way_out}");
         }
         // A header that breaks a line would end the headers early.
-        for (name, value) in headers() {
+        for (name, value) in headers("text/css") {
             assert!(!name.contains(['\r', '\n']) && !value.contains(['\r', '\n']));
         }
     }
@@ -161,21 +168,25 @@ mod tests {
     #[test]
     fn only_a_builtin_player_can_read_its_media_resource() {
         assert!(super::player_headers()[1].1.contains("media-src 'self'"));
-        assert!(!headers()[1].1.contains("media-src 'self'"));
-        assert!(headers()[1].1.contains("media-src data: blob:"));
+        let document = headers("text/html")[1].1;
+        assert!(!document.contains("media-src 'self'"));
+        assert!(document.contains("media-src data: blob:"));
     }
 
     #[test]
     fn a_document_is_loaded_from_its_own_address_only() {
-        let own = "https://0123.invalid/";
+        let origin = "https://0123.invalid/";
+        let own = "https://0123.invalid/docs/a%20b.html";
         for place in ["", "#part", "?tab=2", "?tab=2#part"] {
             let address = format!("{own}{place}");
-            assert!(may_load(&address, own, false) && may_load(&address, own, true));
+            assert!(may_load(&address, origin, own, false));
+            assert!(may_load(&address, origin, own, true));
         }
         // Where the document has moved itself to.
-        for place in ["chapter/2", "elsewhere?tab=2"] {
-            let address = format!("{own}{place}");
-            assert!(!may_load(&address, own, false) && may_load(&address, own, true));
+        for place in ["", "chapter/2", "elsewhere?tab=2", "docs/other.html"] {
+            let address = format!("{origin}{place}");
+            assert!(!may_load(&address, origin, own, false));
+            assert!(may_load(&address, origin, own, true));
         }
         for other in [
             "https://example.com/?https://0123.invalid/",
@@ -186,8 +197,8 @@ mod tests {
             "about:blank",
             "",
         ] {
-            assert!(!is_own_address(other, own), "{other}");
-            assert!(!may_load(other, own, false) && !may_load(other, own, true));
+            assert!(!is_own_address(other, origin), "{other}");
+            assert!(!may_load(other, origin, own, false) && !may_load(other, origin, own, true));
         }
     }
 

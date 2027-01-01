@@ -21,6 +21,8 @@ pub(crate) struct Document {
     /// What the engine was given of it, from its first version on. Of a page
     /// that is its address.
     pub versions: RefCell<Vec<String>>,
+    /// The document as it was given last, with its files.
+    pub html: RefCell<Option<HtmlDocument>>,
     /// The page, as the engine was given it last.
     pub site: RefCell<Option<Site>>,
     /// Where the page was sent since.
@@ -64,8 +66,10 @@ impl Document {
                 versions.push(player.page().to_string());
             }
             Content::Document(document) => {
-                if versions.last().map(String::as_str) != Some(&**document) {
-                    versions.push(document.to_string());
+                // An engine takes the same one only once.
+                if self.html.borrow().as_ref() != Some(document) {
+                    versions.push(document.text.to_string());
+                    self.html.replace(Some(document.clone()));
                 }
             }
             // An engine loads a page anew each time.
@@ -111,6 +115,7 @@ pub(super) fn open(
         }
         let document = Rc::new(Document {
             versions: RefCell::default(),
+            html: RefCell::default(),
             player: RefCell::default(),
             site: RefCell::default(),
             steps: RefCell::default(),

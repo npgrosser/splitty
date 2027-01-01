@@ -1526,6 +1526,7 @@ impl SourceRuntime {
                     workspace.set_changes_supported(offered(capability::VIEWER_CHANGES));
                     workspace.set_writes_supported(offered(capability::VIEWER_WRITE));
                     workspace.set_html_assets_supported(offered(capability::VIEWER_HTML_ASSETS));
+                    workspace.set_html_files_supported(offered(capability::VIEWER_HTML_FILES));
                     workspace.set_reviews_supported(
                         offered(capability::VIEWER_REVIEWS)
                             && offered(capability::VIEWER_ANNOTATIONS),

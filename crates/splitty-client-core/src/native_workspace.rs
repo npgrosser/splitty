@@ -68,7 +68,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 pub use viewers::{
-    AnnotationOp, ChangesData, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent,
+    AnnotationOp, ChangesData, FolderData, HtmlAsset, ReviewAnswered, ViewerAnchors, ViewerContent,
     ViewerReviewed, ViewerUpdate, ViewerWritten,
 };
 

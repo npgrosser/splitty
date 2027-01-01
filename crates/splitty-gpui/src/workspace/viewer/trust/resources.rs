@@ -1,63 +1,315 @@
-//! Replace literal references in the engine's copy only. A second, bounded
-//! request can include images and fonts named by a linked stylesheet.
+//! The local files that an HTML document names. They are found in its text, and
+//! a linked stylesheet adds images and fonts of its own. The document stays as
+//! it is: the engine and the rendered view look the files up by their paths.
 use super::*;
+use crate::web_view::html::{refer, File, Files, Reference};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use html_assets::Kind;
+use html_assets::{Kind, Unresolved};
 use regex::Regex;
-use std::ops::Range;
+use std::{borrow::Cow, collections::BTreeMap};
 
-const MAX_USES: usize = 256;
-const MAX_ADDED: usize = 2 * html_assets::TOTAL;
+/// How many missing files are told apart. Further ones change nothing.
+const MAX_MISSING: usize = 128;
 
-struct Reference {
-    range: Range<usize>,
-    source: String,
+/// Why a document does without a file that it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::workspace::viewer) enum Why {
+    NotFound,
+    Unreadable,
+    Content,
+    Kind,
+    Absolute,
+    Outside,
+    TooLarge,
+    /// The files before it have taken the room that a document has.
+    NoRoom,
+    TooMany,
+    /// A service that sends several at once does not say why one is missing.
+    NotSent,
 }
 
-fn local(source: &str) -> Option<Kind> {
-    if source.len() > html_assets::SRC_LIMIT
-        || source.starts_with('/')
-        || source.contains([':', '\\'])
-        || source.chars().any(char::is_control)
-    {
-        return None;
+impl Why {
+    fn of(code: &str, had_all_room: bool) -> Self {
+        match code {
+            "not_found" => Self::NotFound,
+            "too_large" if had_all_room => Self::TooLarge,
+            "too_large" => Self::NoRoom,
+            "invalid" => Self::Content,
+            _ => Self::Unreadable,
+        }
     }
-    html_assets::kind(source)
+
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::NotFound => "not found",
+            Self::Unreadable => "could not be read (links are not followed)",
+            Self::Content => "its content does not match its name",
+            Self::Kind => "this kind of file is not loaded",
+            Self::Absolute => "absolute paths are not loaded",
+            Self::Outside => "outside the trusted folder",
+            Self::TooLarge => "larger than 8 MiB",
+            Self::NoRoom => "over the limit of 32 MiB for one page",
+            Self::TooMany => "over the limit of files for one page",
+            Self::NotSent => {
+                "missing, or over this host's limits of 2 MiB per file and 4 MiB in all"
+            }
+        }
+    }
 }
 
-fn css_references(css: &str, offset: usize, sheet: &str, found: &mut Vec<Reference>) {
-    static URL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?is)/\*.*?\*/|\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^\s"')]+))\s*\)"#).unwrap()
-    });
-    let parent = sheet
-        .split(['?', '#'])
-        .next()
-        .and_then(|path| path.rsplit_once('/'));
-    for matched in URL.captures_iter(css) {
-        if found.len() >= MAX_USES {
-            break;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workspace::viewer) struct Missing {
+    pub source: String,
+    pub why: Why,
+}
+
+/// A file with the version that the service gave it.
+#[derive(Clone)]
+pub(super) struct Held {
+    version: String,
+    file: File,
+}
+pub(super) type Kept = BTreeMap<String, Held>;
+
+pub(super) fn size(kept: &Kept) -> usize {
+    kept.values().map(|held| held.file.bytes().len()).sum()
+}
+
+/// The files of two versions of a document, the `newer` ones first, as far as
+/// one document has room.
+pub(super) fn join(newer: Kept, older: Kept) -> Kept {
+    let mut left = html_assets::DOCUMENT_BYTES.saturating_sub(size(&newer));
+    let mut all = newer;
+    for (path, held) in older {
+        let bytes = held.file.bytes().len();
+        if all.len() < html_assets::FILES && bytes <= left && !all.contains_key(&path) {
+            left -= bytes;
+            all.insert(path, held);
         }
-        let Some(value) = (1..=3).find_map(|i| matched.get(i)) else {
-            continue;
+    }
+    all
+}
+
+/// What a document names, and what has come of it so far.
+pub(super) struct Collection {
+    /// The document's path below the granted folder.
+    document: String,
+    limit: usize,
+    wanted: Vec<Reference>,
+    /// How many of them are settled.
+    settled: usize,
+    left: usize,
+    held: Kept,
+    missing: Vec<Missing>,
+}
+
+impl Collection {
+    /// The files that the text names; only its images where no engine runs it.
+    pub(super) fn new(document: &str, html: &str, engine: bool, limit: usize) -> Self {
+        let mut this = Self {
+            document: document.to_owned(),
+            limit,
+            wanted: Vec::new(),
+            settled: 0,
+            left: html_assets::DOCUMENT_BYTES,
+            held: Kept::new(),
+            missing: Vec::new(),
         };
-        let src = value.as_str().trim();
-        if !matches!(local(src), Some(Kind::Image | Kind::Font)) {
-            continue;
-        }
-        let source = match parent {
-            Some((dir, _)) => format!("{dir}/{src}"),
-            None => src.to_owned(),
+        references(html, engine, &mut |source, kind| this.add(source, kind));
+        this
+    }
+
+    fn add(&mut self, source: &str, kind: Kind) {
+        let why = match refer(&self.document, source, kind) {
+            Ok(it) if self.wanted.iter().any(|known| known.path == it.path) => return,
+            Ok(it) if self.wanted.len() < self.limit => return self.wanted.push(it),
+            Ok(_) => Why::TooMany,
+            Err(Unresolved::NoFile) => return,
+            Err(Unresolved::Absolute) => Why::Absolute,
+            Err(Unresolved::Outside) => Why::Outside,
+            Err(Unresolved::Unsupported) => Why::Kind,
         };
-        if source.len() <= html_assets::SRC_LIMIT {
-            found.push(Reference {
-                range: offset + value.start()..offset + value.end(),
-                source,
+        self.miss(source, why);
+    }
+
+    fn miss(&mut self, source: &str, why: Why) {
+        let is_known = self.missing.iter().any(|it| it.source == source);
+        if !is_known && self.missing.len() < MAX_MISSING {
+            self.missing.push(Missing {
+                source: source.chars().take(200).collect(),
+                why,
             });
         }
     }
+
+    pub(super) fn sources(&self) -> Vec<String> {
+        self.wanted.iter().map(|it| it.source.clone()).collect()
+    }
+
+    /// The file to ask for next, and how large it may be.
+    pub(super) fn next(&self) -> Option<html_assets::Single> {
+        let next = self.wanted.get(self.settled)?;
+        Some(html_assets::Single {
+            source: next.source.clone(),
+            max_bytes: self.room() as u64,
+        })
+    }
+
+    pub(super) fn next_path(&self) -> Option<&str> {
+        self.wanted.get(self.settled).map(|it| it.path.as_str())
+    }
+
+    fn room(&self) -> usize {
+        self.left.min(html_assets::FILE_BYTES)
+    }
+
+    /// The file that was asked for is there, or is missing because of this.
+    pub(super) fn settle(&mut self, result: Result<Held, &str>) {
+        let Some(wanted) = self.wanted.get(self.settled).cloned() else {
+            return;
+        };
+        self.settled += 1;
+        let room = self.room();
+        let why = match result {
+            Ok(held) if held.file.bytes().len() <= room => {
+                self.left -= held.file.bytes().len();
+                if let Some(css) = held.file.stylesheet() {
+                    self.follow(&wanted.source, css);
+                }
+                self.held.insert(wanted.path, held);
+                return;
+            }
+            Ok(_) => Why::NoRoom,
+            Err(code) => Why::of(code, room == html_assets::FILE_BYTES),
+        };
+        self.miss(&wanted.source, why);
+    }
+
+    /// Adds what a stylesheet names, which starts from its own place.
+    fn follow(&mut self, sheet: &str, css: &str) {
+        let parent = sheet
+            .split(['?', '#'])
+            .next()
+            .and_then(|path| path.rsplit_once('/'));
+        css_references(css, &mut |source, kind| {
+            // Only what names a file has a place to start from.
+            let is_relative = html_assets::locate("", source) != Err(Unresolved::NoFile)
+                && !source.trim_start().starts_with('/');
+            match parent.filter(|_| is_relative) {
+                Some((dir, _)) => self.add(&format!("{dir}/{}", source.trim()), kind),
+                None => self.add(source, kind),
+            }
+        });
+    }
+
+    /// Settles all files at once by a map of them. Where a stylesheet adds some,
+    /// they are left, and take another map of all.
+    ///
+    /// # Errors
+    ///
+    /// Fails for what is no such map.
+    pub(super) fn settle_map(&mut self, reply: &[u8]) -> Result<(), serde_json::Error> {
+        let mut data = serde_json::from_slice::<HashMap<String, String>>(reply)?;
+        let asked = self.wanted.len();
+        self.left = html_assets::TOTAL;
+        // An earlier map lacked what stylesheets have added since.
+        self.held.clear();
+        self.missing.retain(|it| it.why != Why::NotSent);
+        self.settled = 0;
+        while self.settled < asked {
+            let Reference { source, path } = self.wanted[self.settled].clone();
+            let file = data
+                .remove(&source)
+                .filter(|it| it.len() <= 2 * html_assets::SINGLE)
+                .and_then(|it| STANDARD.decode(it).ok())
+                .filter(|bytes| bytes.len() <= self.left.min(html_assets::SINGLE))
+                .and_then(|bytes| File::new(&path, &bytes));
+            match file {
+                Some(file) => self.settle(Ok(Held {
+                    version: String::new(),
+                    file,
+                })),
+                None => {
+                    self.settled += 1;
+                    self.miss(&source, Why::NotSent);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_settled(&self) -> bool {
+        self.settled == self.wanted.len()
+    }
+
+    pub(super) fn files(&self) -> Files {
+        let files = self.held.iter();
+        files
+            .map(|(path, held)| (path.clone(), held.file.clone()))
+            .collect()
+    }
+
+    /// What has come so far, for another version of the document.
+    pub(super) fn into_parts(self) -> (Kept, Vec<Missing>) {
+        (self.held, self.missing)
+    }
 }
 
-fn references(html: &str, engine: bool) -> Vec<Reference> {
+impl Held {
+    /// What the service has sent for the file at `path`.
+    pub(super) fn new(path: &str, version: String, bytes: &[u8]) -> Option<Self> {
+        let file = File::new(path, bytes)?;
+        Some(Self { version, file })
+    }
+
+    pub(super) fn version(&self) -> &str {
+        &self.version
+    }
+}
+
+fn css_references(css: &str, found: &mut dyn FnMut(&str, Kind)) {
+    static URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)/\*.*?\*/|\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^\s"')]+))\s*\)"#).unwrap()
+    });
+    for matched in URL.captures_iter(css) {
+        let Some(value) = (1..=3).find_map(|i| matched.get(i)) else {
+            continue;
+        };
+        let source = value.as_str();
+        // An `@import` is not followed. Anything else is an image.
+        let path = source.split(['?', '#']).next().unwrap_or_default();
+        match html_assets::kind(path.trim_end()) {
+            Some(Kind::Style) => {}
+            Some(Kind::Font) => found(source, Kind::Font),
+            _ => found(source, Kind::Image),
+        }
+    }
+}
+
+/// The value of an attribute, in which characters can be written by name.
+fn unescape(value: &str) -> Cow<'_, str> {
+    static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"&(?:(amp|lt|gt|quot|apos)|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));").unwrap()
+    });
+    ENTITY.replace_all(value, |found: &regex::Captures<'_>| {
+        let number = |index, radix| {
+            let digits = found.get(index)?.as_str();
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+        };
+        let character = match found.get(1).map(|name| name.as_str()) {
+            Some("amp") => Some('&'),
+            Some("lt") => Some('<'),
+            Some("gt") => Some('>'),
+            Some("quot") => Some('"'),
+            Some(_) => Some('\''),
+            None => number(2, 10).or_else(|| number(3, 16)),
+        };
+        character.map_or_else(|| found[0].to_owned(), String::from)
+    })
+}
+
+/// Tells of each file that the text names, in its order.
+fn references(html: &str, engine: bool, found: &mut dyn FnMut(&str, Kind)) {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?is)<!--.*?-->|<([a-z][a-z0-9:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>"#).unwrap()
     });
@@ -66,7 +318,6 @@ fn references(html: &str, engine: bool) -> Vec<Reference> {
     });
     static END_SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</script\s*>").unwrap());
     static END_STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</style\s*>").unwrap());
-    let mut found = Vec::new();
     let mut cursor = 0;
     while let Some(tag) = TAG.captures_at(html, cursor) {
         let span = tag.get(0).unwrap();
@@ -81,7 +332,7 @@ fn references(html: &str, engine: bool) -> Vec<Reference> {
             };
             let attr_name = attr[1].to_ascii_lowercase();
             if attr_name == "style" && engine {
-                css_references(value.as_str(), span.start() + value.start(), "", &mut found);
+                css_references(&unescape(value.as_str()), found);
             } else if attr_name == "rel" {
                 stylesheet = value
                     .as_str()
@@ -96,23 +347,14 @@ fn references(html: &str, engine: bool) -> Vec<Reference> {
                 link = Some(value);
             }
         }
-        if let Some(value) = link {
-            let src = value.as_str().trim();
-            let wanted = match name.as_str() {
-                "img" => Some(Kind::Image),
-                "script" if engine => Some(Kind::Script),
-                "link" if engine && stylesheet => Some(Kind::Style),
-                _ => None,
-            };
-            if wanted.is_some() && local(src) == wanted && found.len() < MAX_USES {
-                found.push(Reference {
-                    range: span.start() + value.start()..span.start() + value.end(),
-                    source: src.into(),
-                });
-            }
-        }
-        if found.len() >= MAX_USES {
-            break;
+        let kind = match name.as_str() {
+            "img" => Some(Kind::Image),
+            "script" if engine => Some(Kind::Script),
+            "link" if engine && stylesheet => Some(Kind::Style),
+            _ => None,
+        };
+        if let Some((value, kind)) = link.zip(kind) {
+            found(&unescape(value.as_str()), kind);
         }
         // Never interpret strings in scripts as extra file requests.
         let end = match name.as_str() {
@@ -124,144 +366,28 @@ fn references(html: &str, engine: bool) -> Vec<Reference> {
             break;
         };
         if name == "style" && engine {
-            css_references(&html[cursor..close.start()], cursor, "", &mut found);
+            css_references(&html[cursor..close.start()], found);
         }
         cursor = close.end();
     }
-    found.sort_unstable_by_key(|r| r.range.start);
-    found
-}
-
-fn extend(sources: &mut Vec<String>, refs: Vec<Reference>) {
-    for reference in refs {
-        if sources.len() == html_assets::COUNT {
-            break;
-        }
-        if !sources.contains(&reference.source) {
-            sources.push(reference.source);
-        }
-    }
-}
-
-pub(super) fn sources(html: &str, engine: bool) -> Vec<String> {
-    let mut sources = Vec::new();
-    extend(&mut sources, references(html, engine));
-    sources
-}
-
-fn replace(
-    text: &str,
-    references: Vec<Reference>,
-    urls: &HashMap<String, String>,
-    left: &mut usize,
-) -> Option<String> {
-    let mut copy = String::new();
-    let mut cursor = 0;
-    for Reference { range, source } in references {
-        let Some(url) = urls.get(&source).filter(|url| url.len() <= *left) else {
-            continue;
-        };
-        *left -= url.len();
-        copy.push_str(&text[cursor..range.start]);
-        copy.push_str(url);
-        cursor = range.end;
-    }
-    if cursor == 0 {
-        return None;
-    }
-    copy.push_str(&text[cursor..]);
-    Some(copy)
-}
-
-pub(super) enum ResultSet {
-    Follow(Vec<String>),
-    Ready {
-        images: HashMap<String, Arc<Image>>,
-        embedded: Option<Arc<str>>,
-        loaded: usize,
-    },
-}
-
-pub(super) fn prepare(
-    html: &str,
-    sources: &[String],
-    reply: &[u8],
-    follow: bool,
-) -> Option<ResultSet> {
-    let mut data = serde_json::from_slice::<HashMap<String, String>>(reply).ok()?;
-    let mut remaining = html_assets::TOTAL;
-    let mut images = HashMap::new();
-    let mut urls = HashMap::new();
-    let mut sheets = Vec::new();
-    let mut next = sources.to_vec();
-    for src in sources {
-        let Some(encoded) = data
-            .remove(src)
-            .filter(|s| s.len() <= 2 * html_assets::SINGLE)
-        else {
-            continue;
-        };
-        let Ok(bytes) = STANDARD.decode(&encoded) else {
-            continue;
-        };
-        if bytes.len() > remaining.min(html_assets::SINGLE) {
-            continue;
-        }
-        let Some(mime) = html_assets::mime(src, &bytes) else {
-            continue;
-        };
-        remaining -= bytes.len();
-        if mime == "text/css" {
-            let css = String::from_utf8(bytes).ok()?;
-            let mut refs = Vec::new();
-            css_references(&css, 0, src, &mut refs);
-            if follow {
-                extend(&mut next, refs);
-            }
-            sheets.push((src, css));
-            continue;
-        }
-        let format = match mime {
-            "image/png" => Some(ImageFormat::Png),
-            "image/jpeg" => Some(ImageFormat::Jpeg),
-            "image/gif" => Some(ImageFormat::Gif),
-            "image/webp" => Some(ImageFormat::Webp),
-            _ => None,
-        };
-        if let Some(format) = format {
-            images.insert(src.clone(), Arc::new(Image::from_bytes(format, bytes)));
-        }
-        urls.insert(src.clone(), format!("data:{mime};base64,{encoded}"));
-    }
-    if next.len() > sources.len() {
-        return Some(ResultSet::Follow(next));
-    }
-    let mut css_left = MAX_ADDED;
-    for (src, css) in sheets {
-        let mut refs = Vec::new();
-        css_references(&css, 0, src, &mut refs);
-        let css = replace(&css, refs, &urls, &mut css_left).unwrap_or(css);
-        urls.insert(
-            src.clone(),
-            format!("data:text/css;base64,{}", STANDARD.encode(css)),
-        );
-    }
-    let mut left = MAX_ADDED;
-    let embedded = if crate::web_view::WebView::is_available() {
-        replace(html, references(html, true), &urls, &mut left).map(Arc::from)
-    } else {
-        None
-    };
-    Some(ResultSet::Ready {
-        images,
-        embedded,
-        loaded: urls.len(),
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare, references, replace, sources, HashMap, ResultSet};
+    use super::{html_assets, join, size, Collection, Held, Kept, Why, STANDARD};
+    use base64::Engine as _;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    fn held(path: &str, bytes: &[u8]) -> Held {
+        Held::new(path, "f-1".into(), bytes).unwrap()
+    }
+
+    fn missing(collection: &Collection) -> Vec<(&str, Why)> {
+        let missing = collection.missing.iter();
+        missing.map(|it| (it.source.as_str(), it.why)).collect()
+    }
+
     #[test]
     fn only_literal_references_of_the_right_kind_are_requested() {
         let html = r#"<img src='a.png'><IMG alt="src='fake'" SRC = ../b.webp>
@@ -270,48 +396,118 @@ mod tests {
           <script src="lib.js?v=3"></script><script src='bad.png'></script>
           <link href="theme/base.css" rel="stylesheet"><link href="ignored.css">
           <style>/*url(skip.png)*/ @font-face {src:url('fonts/a.woff2')}</style>
-          <div style="background:url(art.jpg)"></div>"#;
+          <div style="background:url(&quot;art.jpg&quot;)"></div><img src="./a.png?again">
+          <img src="c&amp;d&#x2e;png"><img src="chart.svg"><img src="../../up.png">"#;
+        let all = Collection::new("pages/a.html", html, true, 128);
         assert_eq!(
-            sources(html, true),
+            all.sources(),
             [
                 "a.png",
                 "../b.webp",
                 "lib.js?v=3",
                 "theme/base.css",
                 "fonts/a.woff2",
-                "art.jpg"
+                "art.jpg",
+                "c&d.png"
             ]
         );
-        assert_eq!(sources(html, false), ["a.png", "../b.webp"]);
+        assert_eq!(
+            missing(&all),
+            [
+                ("/etc/passwd", Why::Absolute),
+                ("bad.png", Why::Kind),
+                ("chart.svg", Why::Kind),
+                ("../../up.png", Why::Outside)
+            ]
+        );
+        let images = Collection::new("pages/a.html", html, false, 128);
+        assert_eq!(images.sources(), ["a.png", "../b.webp", "c&d.png"]);
+        let few = Collection::new("pages/a.html", html, true, 6);
+        assert_eq!(few.sources().len(), 6);
+        assert!(missing(&few).contains(&("c&d.png", Why::TooMany)));
     }
 
     #[test]
-    fn repeated_assets_are_bounded_and_typed() {
-        let mut urls = HashMap::new();
-        urls.insert("x.js".into(), "data:abc".to_string());
-        let html = "<script src='x.js'></script>".repeat(300);
-        let mut left = 20;
+    fn a_stylesheet_adds_files_from_its_own_place() {
+        let html = "<link rel=stylesheet href='../css/main.css?v=1'><img src=a.png>";
+        let mut all = Collection::new("pages/a.html", html, true, 128);
+        let css = "@import url(more.css); @font-face{src:url(../fonts/a.woff2)}
+            p{background:url(data:image/png;base64,AA==)} b{background:url(/abs.png)}
+            i{background:url(../pages/a.png)}";
+        assert_eq!(all.next_path(), Some("css/main.css"));
+        all.settle(Ok(held("css/main.css", css.as_bytes())));
+        assert_eq!(all.next_path(), Some("pages/a.png"));
+        all.settle(Ok(held("pages/a.png", PNG)));
+        assert_eq!(all.next_path(), Some("fonts/a.woff2"));
+        assert!(!all.is_settled());
+        all.settle(Err("not_found"));
+        assert!(all.is_settled() && all.next().is_none());
+        assert_eq!(all.files().len(), 2);
         assert_eq!(
-            replace(&html, references(&html, true), &urls, &mut left)
-                .unwrap()
-                .matches("data:abc")
-                .count(),
-            2
+            missing(&all),
+            [
+                ("/abs.png", Why::Absolute),
+                ("../css/../fonts/a.woff2", Why::NotFound)
+            ]
         );
-        let result = prepare(
-            &html,
-            &["x.js".into()],
-            br#"{"x.js":"/w==","extra.js":"YQ=="}"#,
-            true,
-        )
-        .unwrap();
-        assert!(matches!(
-            result,
-            ResultSet::Ready {
-                loaded: 0,
-                embedded: None,
-                ..
-            }
-        ));
+    }
+
+    #[test]
+    fn files_take_their_room_in_turn() {
+        let html: String = (0..6).map(|i| format!("<img src={i}.png>")).collect();
+        let mut all = Collection::new("a.html", &html, true, 128);
+        let mut large = PNG.to_vec();
+        large.resize(7 * 1024 * 1024, 0);
+        for (index, room) in [8, 8, 8, 8].into_iter().enumerate() {
+            assert_eq!(all.next().unwrap().max_bytes, room * 1024 * 1024);
+            all.settle(Ok(held(&format!("{index}.png"), &large)));
+        }
+        // Four of them leave 4 MiB.
+        assert_eq!(all.next().unwrap().max_bytes, 4 * 1024 * 1024);
+        all.settle(Err("too_large"));
+        // A smaller one still fits.
+        all.settle(Ok(held("5.png", PNG)));
+        assert!(all.is_settled());
+        assert_eq!(all.files().len(), 5);
+        assert_eq!(missing(&all), [("4.png", Why::NoRoom)]);
+        let mut first = Collection::new("a.html", &html, true, 128);
+        first.settle(Err("too_large"));
+        assert_eq!(missing(&first), [("0.png", Why::TooLarge)]);
+    }
+
+    #[test]
+    fn versions_that_follow_each_other_keep_no_more_than_one_has_room_for() {
+        let mut large = PNG.to_vec();
+        large.resize(html_assets::FILE_BYTES, 0);
+        let mut kept = Kept::new();
+        for version in 0..6 {
+            let path = format!("{version}.png");
+            let newer = Kept::from([(path.clone(), held(&path, &large))]);
+            kept = join(newer, kept);
+            assert!(kept.contains_key(&path));
+            assert!(size(&kept) <= html_assets::DOCUMENT_BYTES);
+        }
+        assert_eq!(kept.len(), 4);
+    }
+
+    #[test]
+    fn a_map_of_an_older_service_is_bounded_and_typed() {
+        let html = "<script src=x.js></script><link rel=stylesheet href=m.css><img src=b.png>";
+        let mut all = Collection::new("a.html", html, true, html_assets::COUNT);
+        let css = STANDARD.encode("p{background:url(c.png)}");
+        let mut map = serde_json::json!({"x.js": "/w==", "m.css": css, "extra.js": "YQ=="});
+        all.settle_map(map.to_string().as_bytes()).unwrap();
+        assert!(!all.is_settled());
+        assert_eq!(all.sources(), ["x.js", "m.css", "b.png", "c.png"]);
+        map["c.png"] = STANDARD.encode(PNG).into();
+        all.settle_map(map.to_string().as_bytes()).unwrap();
+        assert!(all.is_settled());
+        let files = all.files();
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["c.png", "m.css"]);
+        assert_eq!(
+            missing(&all),
+            [("x.js", Why::NotSent), ("b.png", Why::NotSent)]
+        );
+        assert!(all.settle_map(b"no map").is_err());
     }
 }

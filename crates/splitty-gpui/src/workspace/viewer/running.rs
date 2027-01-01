@@ -8,8 +8,9 @@
 mod tests;
 
 use super::*;
-use crate::web_view::{Content, Focused, Look, WebView};
+use crate::web_view::{html::HtmlDocument, Content, Focused, Look, WebView};
 use crate::workspace::working::Wait;
+use splitty_client_core::document::html_assets;
 
 /// How many documents run by themselves in a window. Each has a process of its
 /// own in the engine: some 20 MB for a small report, 50 MB for one with 4 MB of
@@ -43,7 +44,7 @@ pub(super) struct Running {
     /// The rendering is in front of it, and why.
     covered: Option<Cover>,
     /// The version that it shows, and one that may still be written on.
-    text: Arc<str>,
+    shows: HtmlDocument,
     next: Option<Version>,
     /// Since when the file has something that nobody can show, as while it is
     /// written.
@@ -60,7 +61,7 @@ enum Cover {
 
 /// A version of a file that the document does not show yet.
 struct Version {
-    text: Arc<str>,
+    document: HtmlDocument,
     /// Since when the document waits for a version, and since when for this.
     first: Instant,
     since: Instant,
@@ -77,13 +78,17 @@ pub(super) enum Stage<'a> {
 
 impl Running {
     /// Notes another version of the file.
-    fn arrives(&mut self, text: Arc<str>, now: Instant) {
-        if self.next.as_ref().is_some_and(|next| next.text == text) {
+    fn arrives(&mut self, document: HtmlDocument, now: Instant) {
+        if self
+            .next
+            .as_ref()
+            .is_some_and(|next| next.document == document)
+        {
             return;
         }
         let first = self.next.as_ref().map_or(now, |next| next.first);
-        self.next = (self.text != text).then_some(Version {
-            text,
+        self.next = (self.shows != document).then_some(Version {
+            document,
             first,
             since: now,
         });
@@ -97,7 +102,7 @@ impl Running {
             let end = &end[end.len().saturating_sub(b"</html>".len())..];
             end.eq_ignore_ascii_case(b"</html>")
         };
-        ends(&next.text) || !ends(&self.text)
+        ends(&next.document.text) || !ends(&self.shows.text)
     }
 
     /// Shows the version to come if nobody writes on it any more. `unchanged_at`
@@ -112,15 +117,15 @@ impl Running {
             false => rests(LONG_SETTLED),
         };
         if has_settled {
-            let text = next.text.clone();
-            self.show(text, cx);
+            let document = next.document.clone();
+            self.show(document, cx);
         }
     }
 
-    fn show(&mut self, text: Arc<str>, cx: &mut App) {
-        self.text = text.clone();
+    fn show(&mut self, document: HtmlDocument, cx: &mut App) {
+        self.shows = document.clone();
         self.next = None;
-        self.view.update(cx, |view, cx| view.load(text, cx));
+        self.view.update(cx, |view, cx| view.load(document, cx));
     }
 }
 
@@ -191,7 +196,7 @@ impl ViewerPane {
     /// shows something else. It waits for a file that cannot be read, and for
     /// one that cannot be shown until that has come to rest.
     pub(super) fn keep_running(&mut self, name: &str, cx: &mut App) {
-        let (text, now) = (self.runnable(name), cx.background_executor().now());
+        let (document, now) = (self.runnable(name), cx.background_executor().now());
         let waiting = self.awaiting_verification();
         let Some(running) = self.running.as_mut().filter(|it| it.name == name) else {
             self.running = None;
@@ -203,11 +208,13 @@ impl ViewerPane {
             return;
         }
         running.unshown = None;
-        match text {
+        match document {
             // Nobody sees one that has ended, and it runs again as it is.
-            Some(text) if running.view.read(cx).failure().is_some() => running.show(text, cx),
-            Some(text) => {
-                running.arrives(text, now);
+            Some(document) if running.view.read(cx).failure().is_some() => {
+                running.show(document, cx);
+            }
+            Some(document) => {
+                running.arrives(document, now);
                 running.settle(None, now, cx);
             }
             None if self.failure.is_none() => {
@@ -272,13 +279,13 @@ impl ViewerPane {
 
     /// The document of this name, if it may have scripts to run. What the pane
     /// has read under another name is not it.
-    fn runnable(&self, name: &str) -> Option<Arc<str>> {
+    fn runnable(&self, name: &str) -> Option<HtmlDocument> {
         let is_it = self.html && self.assets.verified() && self.name.as_deref() == Some(name);
-        self.assets
-            .embedded
-            .clone()
-            .or_else(|| self.text.clone())
-            .filter(|_| is_it)
+        Some(HtmlDocument {
+            text: self.text.clone().filter(|_| is_it)?,
+            path: self.assets.place(),
+            files: self.assets.files.clone(),
+        })
     }
 }
 
@@ -388,6 +395,7 @@ impl Workspace {
                 cx.notify();
             }
         }
+        self.release_hidden_files(&in_sight);
         let now = Instant::now();
         for key in &in_sight {
             let entry = self.viewers.get_mut(key);
@@ -406,6 +414,24 @@ impl Workspace {
                     continue;
                 }
                 self.run_by_itself(key, &in_sight, window, cx);
+            }
+        }
+    }
+
+    /// Lets go of the files of documents that neither run nor are in sight, once
+    /// they take more room than one may have. They are read again in sight.
+    fn release_hidden_files(&mut self, in_sight: &[PaneKey]) {
+        let hidden = |(key, entry): &(&PaneKey, &mut ViewerPane)| {
+            entry.html && entry.running.is_none() && !in_sight.contains(key)
+        };
+        let all = self.viewers.iter_mut().filter(hidden);
+        let size: usize = all.map(|(_, entry)| entry.assets.size()).sum();
+        if size > html_assets::DOCUMENT_BYTES {
+            for (_, entry) in self.viewers.iter_mut().filter(hidden) {
+                // An answer on its way belongs to what is there now.
+                if entry.assets.pending.is_none() {
+                    entry.assets = Default::default();
+                }
             }
         }
     }
@@ -512,16 +538,16 @@ impl Workspace {
             return false;
         };
         let id = Uuid::new_v4();
-        let (content, text) = if let Some(Shown::Media(size)) = entry.shown {
+        let (content, document) = if let Some(Shown::Media(size)) = entry.shown {
             let Some(player) = self.recording(key, size, id, cx) else {
                 return false;
             };
-            (Content::Player(player), Arc::from(""))
+            (Content::Player(player), HtmlDocument::from(""))
         } else {
-            let Some(text) = entry.runnable(&name) else {
+            let Some(document) = entry.runnable(&name) else {
                 return false;
             };
-            (Content::Document(text.clone()), text)
+            (Content::Document(document.clone()), document)
         };
         let view = cx.new(|cx| WebView::new(content, look, window, cx));
         let running = Running {
@@ -530,7 +556,7 @@ impl Workspace {
             was_asked,
             has_shown: false,
             covered: None,
-            text,
+            shows: document,
             next: None,
             unshown: None,
             last_seen: Instant::now(),

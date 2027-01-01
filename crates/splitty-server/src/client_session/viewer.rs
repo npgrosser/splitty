@@ -1364,6 +1364,89 @@ mod tests {
         assert_eq!(decoded(&answer(&mut rx).await), fs::read(document).unwrap());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_single_html_asset_is_an_ordinary_file_within_the_grant() {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path().canonicalize().unwrap();
+        let root = top.join("report");
+        let pages = root.join("pages");
+        fs::create_dir_all(&pages).unwrap();
+        let document = pages.join("a.html");
+        fs::write(&document, "<img src='../a.png'>").unwrap();
+        // Three chunks.
+        let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+        image.resize(2 * CHUNK_BYTES as usize + 7, 5);
+        for path in [root.join("a.png"), top.join("secret.png")] {
+            fs::write(path, &image).unwrap();
+        }
+        symlink(top.join("secret.png"), pages.join("link.png")).unwrap();
+        symlink(&top, pages.join("escape")).unwrap();
+        fs::write(root.join("fake.png"), "password").unwrap();
+        fs::write(root.join("notes.txt"), "private").unwrap();
+        fs::create_dir(root.join("folder.png")).unwrap();
+        let huge = fs::File::create(root.join("huge.png")).unwrap();
+        huge.set_len(MAX_FILE_BYTES + 1).unwrap();
+        let (reads, mut rx) = reads(store_showing(&[("report", file(&document))]));
+        let version = file_version(&fs::metadata(&document).unwrap());
+        let ask = |source: &str, max: u64| {
+            json!({"requestId":"r","paneId":"report","offset":0,"htmlAssets":{
+                "document":document,"documentVersion":version,"root":root,"sources":[],
+                "file":{"source":source,"maxBytes":max}}})
+        };
+        let mut request = ask("../a.png", MAX_FILE_BYTES);
+        let mut bytes = Vec::new();
+        for _ in 0..3 {
+            reads.read(&request);
+            let chunk = answer(&mut rx).await;
+            bytes.extend(decoded(&chunk));
+            assert_eq!(chunk["eof"], bytes.len() == image.len());
+            request["version"] = chunk["version"].clone();
+            request["offset"] = bytes.len().into();
+        }
+        assert!(bytes == image);
+        let known = request["version"].as_str().unwrap().to_owned();
+        assert_eq!(
+            known,
+            file_version(&fs::metadata(root.join("a.png")).unwrap())
+        );
+        let mut again = ask("../a.png", MAX_FILE_BYTES);
+        again["ifVersion"] = json!(known);
+        reads.read(&again);
+        assert_eq!(answer(&mut rx).await["type"], "viewer.unchanged");
+        for (source, max, code) in [
+            ("../a.png", image.len() as u64 - 1, "too_large"),
+            ("../huge.png", u64::MAX, "too_large"),
+            ("../gone.png", MAX_FILE_BYTES, "not_found"),
+            ("../folder.png", MAX_FILE_BYTES, "not_a_file"),
+            ("../fake.png", MAX_FILE_BYTES, "invalid"),
+            ("../notes.txt", MAX_FILE_BYTES, "invalid"),
+            ("../../secret.png", MAX_FILE_BYTES, "invalid"),
+            ("/etc/passwd", MAX_FILE_BYTES, "invalid"),
+            ("link.png", MAX_FILE_BYTES, "unreadable"),
+            ("escape/secret.png", MAX_FILE_BYTES, "unreadable"),
+        ] {
+            reads.read(&ask(source, max));
+            let refused = answer(&mut rx).await;
+            assert_eq!(refused["code"], code, "{source}");
+            assert!(refused.get("data").is_none());
+        }
+        let mut both = ask("../a.png", MAX_FILE_BYTES);
+        both["htmlAssets"]["sources"] = json!(["../a.png"]);
+        reads.read(&both);
+        assert_eq!(answer(&mut rx).await["code"], "invalid");
+        // Another image between two chunks, and another document.
+        request["offset"] = json!(CHUNK_BYTES);
+        image.push(1);
+        fs::write(root.join("a.png"), &image).unwrap();
+        reads.read(&request);
+        assert_eq!(answer(&mut rx).await["code"], "changed");
+        fs::write(&document, "<p>another").unwrap();
+        reads.read(&ask("../a.png", MAX_FILE_BYTES));
+        assert_eq!(answer(&mut rx).await["code"], "changed");
+    }
+
     fn file(path: &Path) -> Value {
         json!({"kind": "file", "path": path.to_str().expect("UTF-8 path")})
     }

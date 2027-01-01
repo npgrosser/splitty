@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; img-src 'self' file:; style-src 'self'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'">
+<title>{}</title>
+<link rel="stylesheet" href="../art/main.css">
+<script src="lib.js"></script>
+<script type="module" src="module.js"></script>
+<p id="styled">styled
+<script>
+const facts = { version: 1, place: location.pathname, script: window.ran };
+const show = () => document.title = JSON.stringify(facts);
+const load = (name, source) => {
+  const image = new Image();
+  image.onload = () => { facts[name] = 'load'; show(); };
+  image.onerror = () => { facts[name] = 'error'; show(); };
+  image.src = source;
+};
+load('image', '../art/dot%20one.png?v=2');
+load('missing', '../art/gone.png');
+load('unread', 'https://example.com/a.png');
+fetch('../art/main.css').then(() => 'fetched', () => 'refused')
+  .then((outcome) => { facts.data = outcome; show(); });
+document.fonts.load('20px own').then(
+  (found) => { facts.font = found[0]?.status ?? 'none'; show(); },
+  () => { facts.font = 'failed'; show(); });
+addEventListener('load', () => {
+  facts.module = window.module;
+  facts.sheet = getComputedStyle(document.getElementById('styled')).width;
+  show();
+});
+</script>

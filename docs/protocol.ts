@@ -2901,8 +2901,19 @@ export type ViewerClientMessage = {
    * or ancestor, excluding /. An empty list still verifies an inline document.
    * Up to 32 static relative sources, 2 MiB each and 4 MiB total. Raster images,
    * JS/MJS, CSS and fonts. The result is a JSON object mapping allowed sources
-   * to standard base64 bytes. Version a- followed by the hex SHA-256 of that JSON. */
-  htmlAssets?: { document: string; documentVersion: string; root: string; sources: string[] };
+   * to standard base64 bytes. Version a- followed by the hex SHA-256 of that JSON.
+   * viewer-html-assets-v2: file, with empty sources, asks for one of these
+   * resources by itself. The answer is its bytes with an ordinary file version,
+   * and ifVersion works. Refused with too_large beyond maxBytes or 8 MiB, and
+   * with invalid where path, type or content is not permitted. Each chunk checks
+   * the document's version again: changed means the document or the resource. */
+  htmlAssets?: {
+    document: string;
+    documentVersion: string;
+    root: string;
+    sources: string[];
+    file?: { source: string; maxBytes: number };
+  };
   /** viewer-ranges-v1. One single-path regular file or named folder child.
    * 0 for metadata only at offset zero, otherwise 1 through 1 MiB, returning
    * up to the end of the file. The reply size and eof describe the full file.

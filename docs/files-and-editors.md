@@ -116,7 +116,9 @@ To read beside the terminal, drag the tab to one of its sides or use `--split`. 
 
 **Local resources.** Splitty uses static relative paths on the document's host. It supports PNG, JPEG, GIF and WebP in `<img src>`. On Windows and macOS the running page can also use local JS and MJS files in `<script src>`, CSS in `<link rel="stylesheet">`, and raster images and WOFF, WOFF2, TTF and OTF fonts in CSS `url()`. A linked stylesheet resolves those paths from its own directory. Inline code and data URLs work in the running page. Dynamic file requests, nested imports and network URLs do not load. On Linux the rendered preview can display trusted local images and runs no scripts.
 
-Splitty skips symbolic links, absolute paths and paths leaving the granted tree. A linked HTML file stays inert. The limits are 32 distinct resources, 2 MiB per file and 4 MiB total. Revoke and grant again to refresh resources that changed without an edit to the HTML.
+Splitty skips symbolic links, absolute paths and paths leaving the granted tree. A linked HTML file stays inert. One page may use 128 files, 8 MiB each and 32 MiB together. With an older Splitty on the document's host the limits are 32 files, 2 MiB each and 4 MiB together. The button reads **Trusted · 2 missing** when files are missing; choose it to see which ones and why. Revoke and grant again to refresh resources that changed without an edit to the HTML.
+
+A page with a content security policy of its own needs `'self'` in it for local files, for example `img-src 'self'`.
 
 **Running HTML.** A verified trusted document starts when its pane is in sight, keeps the keyboard where you left it and follows changes to its file while keeping its scroll position. Its links do nothing. What it stores is gone when it stops.
 
