@@ -8060,3 +8060,43 @@ fn agent_chat_selects_plain_and_formatted_passages_and_drags_the_history_thumb()
         assert!(window.debug_bounds("autoscroll-anchor").is_none());
     });
 }
+
+/// By a tenth of its pane, as far as both keep some room, and only where one is
+/// open.
+#[test]
+fn a_command_makes_the_scratchpad_of_the_focused_pane_taller_or_shorter() {
+    use splitty_client_core::keymap::Command as KeyCommand;
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, attached_model());
+        let size = |window: &mut VisualTestContext, command: KeyCommand| {
+            update(window, &view, |w, _, cx| w.size_scratchpad(command, cx))
+        };
+        let run = |window: &mut VisualTestContext, command: KeyCommand| {
+            update(window, &view, |w, window, cx| {
+                w.run_command(command, window, cx)
+            });
+        };
+        let height = |window: &mut VisualTestContext| {
+            for _ in 0..2 {
+                window.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            f32::from(window.debug_bounds("scratchpad-p0").unwrap().size.height)
+        };
+        let (taller, shorter) = (
+            KeyCommand::HeightenScratchpad,
+            KeyCommand::ShortenScratchpad,
+        );
+        assert!(size(window, taller).unwrap().is_err(), "none is open");
+        assert!(size(window, KeyCommand::WidenGroup).is_none());
+        run(window, KeyCommand::ToggleScratchpad);
+        let before = height(window);
+        run(window, taller);
+        let after = height(window);
+        assert!((after / before - 1.3).abs() < 0.03, "{before} {after}");
+        run(window, shorter);
+        assert!((height(window) - before).abs() < 2.);
+        while size(window, taller).unwrap().is_ok() {}
+        let most = height(window);
+        assert!((most / before - 2.4).abs() < 0.05, "{before} {most}");
+    });
+}

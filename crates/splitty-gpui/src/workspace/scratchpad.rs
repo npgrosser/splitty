@@ -11,6 +11,8 @@ const SETTLE_DURATION: Duration = Duration::from_millis(2000);
 const DEFAULT_SHARE: f32 = 1. / 3.;
 const MIN_SHARE: f32 = 0.1;
 const MAX_SHARE: f32 = 0.8;
+/// So much of its pane a command gives a scratchpad or takes from it.
+const COMMAND_SHARE: f32 = 0.1;
 
 /// Cuts `text` to [`SCRATCHPAD_LIMIT`] bytes at a UTF-8 character boundary.
 pub(super) fn within_limit(text: &str) -> &str {
@@ -457,6 +459,35 @@ impl Workspace {
         }
     }
 
+    /// Carry out one of the commands for the size of the focused pane's
+    /// scratchpad, or say why nothing changes. None for any other command.
+    pub(super) fn size_scratchpad(
+        &mut self,
+        command: KeyCommand,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<(), &'static str>> {
+        let step = match command {
+            KeyCommand::HeightenScratchpad => COMMAND_SHARE,
+            KeyCommand::ShortenScratchpad => -COMMAND_SHARE,
+            _ => return None,
+        };
+        let pane = self
+            .selected_model()
+            .and_then(SourceWorkspace::focused_pane);
+        let key = pane.and_then(|pane| self.session_key_for_pane(pane));
+        let placement = key.and_then(|(_, _, key)| self.scratchpads.placements.get_mut(&key));
+        let Some(placement) = placement.filter(|placement| placement.open) else {
+            return Some(Err("The focused pane shows no scratchpad"));
+        };
+        let share = (placement.share + step).clamp(MIN_SHARE, MAX_SHARE);
+        if share == placement.share {
+            return Some(Err("It cannot become any taller or shorter"));
+        }
+        placement.share = share;
+        cx.notify();
+        Some(Ok(()))
+    }
+
     pub(super) fn reconcile_scratchpads(
         &mut self,
         window_model: &WindowWorkspace,
@@ -724,5 +755,45 @@ mod tests {
         assert!(!version.knows(reconnected));
         assert!(version.snapshot(reconnected, 1), "a new connection");
         assert_eq!(version.save(reconnected), Some(1));
+    }
+}
+
+#[cfg(all(test, feature = "ui-test-support"))]
+mod view_tests {
+    use super::*;
+    use crate::workspace::maximize::view_tests::with_groups;
+
+    /// By a tenth of its pane, as far as both keep some room, and only where
+    /// one is open.
+    #[test]
+    fn a_command_makes_the_scratchpad_of_the_focused_pane_taller_or_shorter() {
+        with_groups(|groups| {
+            let size = |groups: &mut crate::workspace::maximize::view_tests::Groups,
+                        command: KeyCommand| {
+                let view = groups.view.clone();
+                groups.window.update(|_, cx| {
+                    view.update(cx, |workspace, cx| workspace.size_scratchpad(command, cx))
+                })
+            };
+            let taller = KeyCommand::HeightenScratchpad;
+            assert!(size(groups, taller).unwrap().is_err(), "none is open");
+            assert!(size(groups, KeyCommand::WidenGroup).is_none());
+            groups.command(KeyCommand::ToggleScratchpad);
+            groups.draw();
+            let height = |groups: &mut crate::workspace::maximize::view_tests::Groups| {
+                groups.draw();
+                let bounds = groups.window.debug_bounds("scratchpad-p0").unwrap();
+                f32::from(bounds.size.height)
+            };
+            let before = height(groups);
+            groups.command(taller);
+            let after = height(groups);
+            assert!((after / before - 1.3).abs() < 0.02, "{before} {after}");
+            groups.command(KeyCommand::ShortenScratchpad);
+            assert!((height(groups) - before).abs() < 2.);
+            while size(groups, taller).unwrap().is_ok() {}
+            let most = height(groups);
+            assert!((most / before - 2.4).abs() < 0.04, "{before} {most}");
+        });
     }
 }

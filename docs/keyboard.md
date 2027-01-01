@@ -143,6 +143,8 @@ receives those keys.
 | Make Group Shorter | `pane.shorten` | none | none |
 | Make Groups Equal | `pane.equalize` | none | none |
 | Toggle Scratchpad | `pane.scratchpad` | `Alt+J` | `⌘J` |
+| Make Scratchpad Taller | `pane.heighten-scratchpad` | none | none |
+| Make Scratchpad Shorter | `pane.shorten-scratchpad` | none | none |
 | Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | `⇧⌘A` |
 | Copy Screenshot of Pane | `pane.copy-screenshot` | none | none |
 | Save Screenshot of Pane… | `pane.save-screenshot` | none | none |

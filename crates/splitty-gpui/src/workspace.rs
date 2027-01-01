@@ -5373,6 +5373,9 @@ impl Workspace {
             KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
             KeyCommand::Agents => self.toggle_agents_overview(window, cx),
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),
+            KeyCommand::HeightenScratchpad | KeyCommand::ShortenScratchpad => {
+                let _ = self.size_scratchpad(command, cx);
+            }
             KeyCommand::Find => {
                 if !self.find_content(window, cx) {
                     self.focused_terminal_action(terminal::LocalAction::Find, window, cx)

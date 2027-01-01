@@ -248,6 +248,20 @@ const TABLE: &[Row] = &[
         None,
     ),
     (
+        "pane.heighten-scratchpad",
+        "Make Scratchpad Taller",
+        "Panes",
+        &[],
+        None,
+    ),
+    (
+        "pane.shorten-scratchpad",
+        "Make Scratchpad Shorter",
+        "Panes",
+        &[],
+        None,
+    ),
+    (
         "pane.toggle-agent-chat",
         "Toggle Agent Chat",
         "Panes",

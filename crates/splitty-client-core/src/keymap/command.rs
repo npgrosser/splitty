@@ -86,6 +86,9 @@ pub enum Command {
     /// Give all groups of each split the same size.
     EqualizeGroups,
     ToggleScratchpad,
+    /// Give the scratchpad of the focused pane more of it, or less.
+    HeightenScratchpad,
+    ShortenScratchpad,
     ToggleAgentChat,
     /// A picture of the focused pane as the window draws it.
     CopyPaneScreenshot,
@@ -179,6 +182,8 @@ impl Command {
             ShortenGroup,
             EqualizeGroups,
             ToggleScratchpad,
+            HeightenScratchpad,
+            ShortenScratchpad,
             ToggleAgentChat,
             CopyPaneScreenshot,
             SavePaneScreenshot,
@@ -274,6 +279,8 @@ impl Command {
             ShortenGroup => "pane.shorten",
             EqualizeGroups => "pane.equalize",
             ToggleScratchpad => "pane.scratchpad",
+            HeightenScratchpad => "pane.heighten-scratchpad",
+            ShortenScratchpad => "pane.shorten-scratchpad",
             ToggleAgentChat => "pane.toggle-agent-chat",
             CopyPaneScreenshot => "pane.copy-screenshot",
             SavePaneScreenshot => "pane.save-screenshot",
@@ -369,6 +376,8 @@ impl Command {
             ShortenGroup => "Make Group Shorter",
             EqualizeGroups => "Make Groups Equal",
             ToggleScratchpad => "Toggle Scratchpad",
+            HeightenScratchpad => "Make Scratchpad Taller",
+            ShortenScratchpad => "Make Scratchpad Shorter",
             ToggleAgentChat => "Toggle Agent Chat",
             CopyPaneScreenshot => "Copy Screenshot of Pane",
             SavePaneScreenshot => "Save Screenshot of Pane…",
@@ -428,9 +437,10 @@ impl Command {
             NewTab | NewTabWithProfile | CloseTab | CloseOtherTabs | NextTab | PreviousTab
             | MoveTabRight | MoveTabLeft | MoveTabToScreen => Category::Tabs,
             SplitRight | SplitDown | FocusPane(_) | MaximizePane | MinimizeGroup
-            | RestoreMinimized | FloatPane | ArrangePanes | ToggleScratchpad | ToggleAgentChat
-            | WidenGroup | NarrowGroup | HeightenGroup | ShortenGroup | EqualizeGroups
-            | CopyPaneScreenshot | SavePaneScreenshot => Category::Panes,
+            | RestoreMinimized | FloatPane | ArrangePanes | ToggleScratchpad
+            | HeightenScratchpad | ShortenScratchpad | ToggleAgentChat | WidenGroup
+            | NarrowGroup | HeightenGroup | ShortenGroup | EqualizeGroups | CopyPaneScreenshot
+            | SavePaneScreenshot => Category::Panes,
             Find
             | Copy
             | Paste
@@ -498,6 +508,8 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | WidenGroup
         | NarrowGroup
         | HeightenGroup
+        | HeightenScratchpad
+        | ShortenScratchpad
         | ShortenGroup
         | EqualizeGroups
         | CopyPaneScreenshot
