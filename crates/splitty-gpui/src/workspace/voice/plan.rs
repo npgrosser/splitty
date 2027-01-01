@@ -31,13 +31,13 @@ impl PlanField {
         }
     }
 
-    fn sign_in(&mut self, cx: &mut Context<Self>) {
+    fn sign_in(&mut self, is_another: bool, cx: &mut Context<Self>) {
         let _for_them = cx.spawn(async move |this, cx| {
-            let result = Voice::sign_in(cx).await;
+            let result = Voice::sign_in(is_another, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.state = match result {
                     Ok(()) => State::Welcomes,
-                    Err(problem) => State::Fails(problem.to_string()),
+                    Err(problem) => State::Fails(problem),
                 };
                 cx.notify();
             });
@@ -47,17 +47,13 @@ impl PlanField {
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Rests;
         cx.spawn(async move |this, cx| {
             let result = Voice::sign_out(cx).await;
             let _ = this.update(cx, |this, cx| {
-                this.state = match result {
-                    Ok(()) => State::Rests,
-                    Err(_) => State::Fails(
-                        "You are signed out here, but OpenAI could not be told. Disconnect \
-                         Splitty in the settings of ChatGPT."
-                            .into(),
-                    ),
-                };
+                if let Err(problem) = result {
+                    this.state = State::Fails(problem.into());
+                }
                 cx.notify();
             });
         })
@@ -125,39 +121,56 @@ impl Render for PlanField {
                     button("assistant-plan-out", "Sign out")
                         .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
                 ),
+            (_, Membership::Out(Some(known))) if known.is_known() => row
+                .child(
+                    button("assistant-plan-in", "Continue with ChatGPT")
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in(false, cx))),
+                )
+                .child(
+                    button("assistant-plan-other", "Use another account")
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in(true, cx))),
+                ),
             _ => row.child(
                 button("assistant-plan-in", "Continue with ChatGPT")
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_in(false, cx))),
             ),
         };
         let is_in = matches!(membership, Membership::In { .. });
         let is_unkept = matches!(membership, Membership::In { is_kept: false, .. });
+        let uses_plan = Voice::settings(cx).plan;
+        let (warning, success) = (cx.theme().warning, cx.theme().success);
         let (note, color) = match &self.state {
-            State::Fails(problem) => (problem.clone(), danger),
-            State::Welcomes if is_in => (
-                "You are signed in. From its next conversation on, your plan pays for what the \
-                 assistant does."
-                    .into(),
-                cx.theme().success,
-            ),
+            State::Fails(problem) => (problem.as_str(), danger),
             _ if is_unkept => (
-                "This system has no keyring to keep it in, so it lasts until Splitty quits.".into(),
-                cx.theme().warning,
+                "The keyring of this system does not keep it, so it lasts until Splitty quits.",
+                warning,
+            ),
+            State::Welcomes if is_in => (
+                "You are signed in. Your plan pays for what you ask the assistant next.",
+                success,
+            ),
+            _ if uses_plan && !is_in => (
+                "Your plan is to pay, and nobody is signed in. Until then the assistant does \
+                 nothing.",
+                warning,
             ),
             _ if is_in => (
                 "It pays for tasks, checks and searches, from the usage that you share with \
-                 Codex. Listening still needs the key."
-                    .into(),
+                 Codex. Listening still needs the key.",
                 muted,
             ),
             _ => (
                 "Plus and Pro can pay for its tasks, checks and searches instead of your key, \
-                 from the usage that you share with Codex. Listening still needs the key."
-                    .into(),
+                 from the usage that you share with Codex. Listening still needs the key.",
                 muted,
             ),
         };
-        let has_choice = is_in && Voice::key(cx).is_some();
+        let note = note.to_owned();
+        // Also where what was chosen is missing.
+        let has_choice = match uses_plan {
+            true => Voice::key(cx).is_some(),
+            false => is_in,
+        };
         div()
             .debug_selector(|| "assistant-plan".into())
             .flex()

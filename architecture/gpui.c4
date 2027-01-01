@@ -168,6 +168,7 @@ model {
     gpui_workspace -> splitty.voice.voice_ear 'Take the pieces of what is said'
     gpui_workspace -> splitty.voice.voice_scribe 'Have the pieces written down'
     gpui_workspace -> splitty.voice.voice_dictation 'Write what is said into the focused field or terminal'
+    gpui_workspace -> splitty.voice.voice_plan 'Begin a conversation that somebody pays for'
     gpui_workspace -> splitty.voice.voice_mind 'Tell it what the user says and what the window is like, carry out what it wants or put that before the user, and report what became of it'
     gpui_workspace -> splitty.voice.voice_capture 'List the microphones and explain a missing one'
     gpui_workspace -> splitty.voice.voice_costs 'Show the costs and say what a connection is for'

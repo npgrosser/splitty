@@ -12,13 +12,17 @@ use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
+use std::fs::{File, TryLockError};
 use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 const NAME: &str = "Splitty";
@@ -34,7 +38,11 @@ const CALLBACK: &str = "/auth/callback";
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// A token is renewed so long before its end.
 const EARLY: Duration = Duration::from_secs(5 * 60);
+/// So long it waits for another Splitty that renews.
+const LOCKED: Duration = Duration::from_secs(30);
 const MAX_REQUEST: usize = 16 * 1024;
+const MOST_VISITS: usize = 64;
+const COOKIE: &str = "splitty-sign-in";
 
 /// Where the user signs in, and what for.
 #[derive(Clone, Debug)]
@@ -82,7 +90,9 @@ pub enum Problem {
     Declined,
     #[error("Nobody has signed in.")]
     TookTooLong,
-    #[error("This is another ChatGPT account than before. Sign out first to change it.")]
+    #[error(
+        "This is another ChatGPT account than before. To change it, choose “Use another account”."
+    )]
     Another,
     #[error("The answer of the sign-in could not be verified.")]
     Unverified,
@@ -124,6 +134,23 @@ impl Account {
         self.refresh.is_some()
     }
 
+    /// This computer without anybody, for somebody else to sign in.
+    #[must_use]
+    pub fn of_nobody(&self) -> Self {
+        Self {
+            client: String::new(),
+            host: self.host.clone(),
+            subject: String::new(),
+            email: String::new(),
+            refresh: None,
+        }
+    }
+
+    /// Whether it says who signs in the next time.
+    pub fn is_known(&self) -> bool {
+        !self.client.is_empty()
+    }
+
     /// The same one, without anything that is good for a request.
     #[must_use]
     pub fn signed_out(&self) -> Self {
@@ -138,7 +165,17 @@ impl Account {
 /// reaches. Another Splitty on this computer uses the same.
 pub enum Store {
     Read(oneshot::Sender<Option<Account>>),
-    Write(Account, oneshot::Sender<()>),
+    /// The answer is whether the store is like that from now on.
+    Write(Account, oneshot::Sender<bool>),
+}
+
+/// What of a sign-in may still be good after signing out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// The credential store of this computer still has it.
+    pub here: bool,
+    /// OpenAI may not know that it has ended.
+    pub there: bool,
 }
 
 struct Access {
@@ -149,10 +186,22 @@ struct Access {
 struct Session {
     account: Account,
     access: Option<Access>,
+    /// What was replaced. Where the store has one of these, it is behind.
+    spent: Vec<String>,
+}
+
+impl Session {
+    fn token(&self) -> Option<Key> {
+        let access = self.access.as_ref()?;
+        (access.until > Instant::now() + EARLY).then(|| access.token.clone())
+    }
 }
 
 struct Inner {
+    id: u64,
     provider: Provider,
+    /// A file that whoever renews holds, so that only one does.
+    lock: Option<PathBuf>,
     store: UnboundedSender<Store>,
     session: Mutex<Session>,
     /// They have signed out.
@@ -170,15 +219,24 @@ impl fmt::Debug for Plan {
 }
 
 impl Plan {
-    /// The application carries out what comes from the second part.
-    pub fn new(provider: Provider, account: Account) -> (Self, UnboundedReceiver<Store>) {
+    /// The application carries out what comes from the second part. Every
+    /// Splitty that uses the same store names the same `lock`.
+    pub fn new(
+        provider: Provider,
+        account: Account,
+        lock: Option<PathBuf>,
+    ) -> (Self, UnboundedReceiver<Store>) {
+        static IDS: AtomicU64 = AtomicU64::new(1);
         let (store, wishes) = unbounded_channel();
         let session = Session {
             account,
             access: None,
+            spent: Vec::new(),
         };
         let inner = Inner {
+            id: IDS.fetch_add(1, Ordering::Relaxed),
             provider,
+            lock,
             store,
             session: Mutex::new(session),
             is_over: watch::Sender::new(false),
@@ -196,7 +254,7 @@ impl Plan {
             email: "user@example.com".into(),
             refresh: None,
         };
-        let (plan, _) = Self::new(Provider::local(9), account);
+        let (plan, _) = Self::new(Provider::local(9), account, None);
         let access = Access {
             token: Key::token(token).expect("a token"),
             until: Instant::now() + Duration::from_secs(3600),
@@ -209,34 +267,77 @@ impl Plan {
 
     /// What a request needs. It is the same for an hour, and then a new one.
     pub(crate) async fn access(&self) -> Result<Key, Failure> {
-        // The others wait for the same one: a token gets a new one only once.
+        if let Some(token) = self.0.session.lock().await.token() {
+            return Ok(token);
+        }
+        // Whoever asks can go before the answer is there. The old token is
+        // spent by then, so the new one has to be kept all the same.
+        let (done, result) = oneshot::channel();
+        let plan = self.clone();
+        worker::spawn(async move {
+            let _ = done.send(plan.renewed().await);
+        });
+        result.await.unwrap_or(Err(Failure::Unreachable))
+    }
+
+    async fn renewed(&self) -> Result<Key, Failure> {
         let mut session = self.0.session.lock().await;
-        let now = Instant::now();
-        if let Some(access) = session.access.as_ref().filter(|it| it.until > now + EARLY) {
-            return Ok(access.token.clone());
+        // Another request has waited for the same.
+        if let Some(token) = session.token() {
+            return Ok(token);
+        }
+        if *self.0.is_over.borrow() {
+            return Err(Failure::SignedOut);
         }
         session.access = None;
+        let _alone = self.alone().await?;
         self.reads_again(&mut session).await;
         loop {
             let refresh = session.account.refresh.clone().ok_or(Failure::SignedOut)?;
             match self.renew(&session.account, &refresh).await {
                 Ok((account, access)) => {
+                    session.spent.push(refresh);
                     session.account = account.clone();
                     self.writes(account).await;
                     let token = access.token.clone();
                     session.access = Some(access);
                     return Ok(token);
                 }
-                // Another Splitty may have been sooner by a moment.
+                // Where nothing can be locked another one may be sooner.
                 Err(Failure::SignedOut) if self.reads_again(&mut session).await => {}
                 Err(Failure::SignedOut) => {
                     session.account.refresh = None;
+                    self.0.is_over.send_replace(true);
                     self.writes(session.account.clone()).await;
                     return Err(Failure::SignedOut);
                 }
                 Err(failure) => return Err(failure),
             }
         }
+    }
+
+    /// Wait until no other Splitty renews. OpenAI takes a token only once.
+    async fn alone(&self) -> Result<Option<File>, Failure> {
+        let Some(path) = &self.0.lock else {
+            return Ok(None);
+        };
+        let open = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path);
+        let Ok(file) = open else { return Ok(None) };
+        let until = Instant::now() + LOCKED;
+        while Instant::now() < until {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(TryLockError::Error(_)) => return Ok(None),
+            }
+        }
+        Err(Failure::Unreachable)
     }
 
     /// The service does not take what `access` has given. The next one is new.
@@ -251,19 +352,35 @@ impl Plan {
         let Ok(Some(kept)) = kept.await else {
             return false;
         };
+        let is_newer = |token: &String| !session.spent.contains(token);
         let is_other = kept.client == session.account.client
-            && kept.refresh.is_some()
-            && kept.refresh != session.account.refresh;
+            && kept.refresh != session.account.refresh
+            && kept.refresh.as_ref().is_some_and(is_newer);
         if is_other {
             session.account = kept;
         }
         is_other
     }
 
-    async fn writes(&self, account: Account) {
+    async fn writes(&self, account: Account) -> bool {
         let (done, written) = oneshot::channel();
         let _ = self.0.store.send(Store::Write(account, done));
-        let _ = written.await;
+        written.await.unwrap_or(false)
+    }
+
+    /// Put who has just signed in into the store.
+    pub fn keep(&self) -> impl Future<Output = ()> {
+        let plan = self.clone();
+        let (done, result) = oneshot::channel();
+        worker::spawn(async move {
+            let session = plan.0.session.lock().await;
+            let _alone = plan.alone().await;
+            plan.writes(session.account.clone()).await;
+            let _ = done.send(());
+        });
+        async move {
+            let _ = result.await;
+        }
     }
 
     async fn renew(&self, account: &Account, refresh: &str) -> Result<(Account, Access), Failure> {
@@ -283,32 +400,40 @@ impl Plan {
                 let account = account.clone();
                 Ok((Account { refresh, ..account }, access))
             }
-            400 | 401 | 403 => Err(Failure::SignedOut),
             429 => Err(Failure::Limit),
+            // Anything else can be a fault on the way, which ends nothing.
+            _ if has_ended(&body) => Err(Failure::SignedOut),
             _ => Err(Failure::Unreachable),
         }
     }
 
-    /// As it is by now.
-    pub async fn account(&self) -> Account {
-        self.0.session.lock().await.account.clone()
-    }
-
-    /// Ends it at OpenAI. The error says that this is not certain.
-    pub fn sign_out(&self) -> impl Future<Output = Result<(), Failure>> {
+    /// Ends it here, and then at OpenAI.
+    pub fn sign_out(&self) -> impl Future<Output = Left> {
         let plan = self.clone();
         let (done, result) = oneshot::channel();
         worker::spawn(async move {
             plan.0.is_over.send_replace(true);
             let mut session = plan.0.session.lock().await;
+            let alone = plan.alone().await;
             session.access = None;
             plan.reads_again(&mut session).await;
-            let _ = done.send(match session.account.refresh.take() {
-                Some(refresh) => plan.revoke(&session.account.client, &refresh).await,
-                None => Ok(()),
-            });
+            let refresh = session.account.refresh.take();
+            let here = !plan.writes(session.account.clone()).await;
+            drop(alone);
+            let there = match refresh {
+                Some(refresh) => plan
+                    .revoke(&session.account.client, &refresh)
+                    .await
+                    .is_err(),
+                None => false,
+            };
+            let _ = done.send(Left { here, there });
         });
-        async move { result.await.unwrap_or(Err(Failure::Unreachable)) }
+        let unknown = Left {
+            here: true,
+            there: true,
+        };
+        async move { result.await.unwrap_or(unknown) }
     }
 
     async fn revoke(&self, client: &str, refresh: &str) -> Result<(), Failure> {
@@ -346,10 +471,10 @@ impl From<Key> for Payer {
 
 impl Payer {
     /// Another number is another plan. All keys have the same.
-    pub fn id(&self) -> usize {
+    pub fn id(&self) -> u64 {
         match self {
             Self::Key(_) => 0,
-            Self::Plan(Plan(plan)) => Arc::as_ptr(plan).addr(),
+            Self::Plan(Plan(plan)) => plan.id,
         }
     }
 
@@ -388,6 +513,23 @@ impl Payer {
         }
         Err(Failure::SignedOut)
     }
+}
+
+/// Whether OpenAI says that nobody gets anything for this token any more.
+fn has_ended(body: &Value) -> bool {
+    let error = &body["error"];
+    let code = error.as_str().or_else(|| error["code"].as_str());
+    matches!(
+        code,
+        Some(
+            "invalid_grant"
+                | "invalid_refresh_token"
+                | "token_expired"
+                | "refresh_token_expired"
+                | "refresh_token_invalidated"
+                | "refresh_token_reused"
+        )
+    )
 }
 
 fn access_of(body: &Value) -> Option<Access> {
@@ -433,7 +575,20 @@ struct Attempt {
     state: String,
     nonce: String,
     verifier: String,
+    /// The browser opens this, and gets the address at OpenAI there. Other
+    /// programs see what a browser is started with.
+    start: String,
+    /// Only the browser that was there first has this.
+    browser: String,
+    place: String,
     back: String,
+}
+
+/// What a browser asks for, and what it got from here before.
+struct Visit {
+    stream: TcpStream,
+    target: String,
+    browser: Option<String>,
 }
 
 /// Waits for the user in their browser. The first part of the answer is the
@@ -454,12 +609,14 @@ pub async fn sign_in(
         };
         let port = listener.local_addr().map_or(0, |address| address.port());
         let attempt = Attempt::new(provider, known.as_ref(), port);
-        if ready.send(Ok(attempt.address(known.as_ref()))).is_err() {
+        let opens = format!("{}{}", attempt.place, attempt.start);
+        if ready.send(Ok(opens)).is_err() {
             return;
         }
+        let address = attempt.address(known.as_ref());
         let mut done = done;
         tokio::select! {
-            result = tokio::time::timeout(PATIENCE, attempt.waits(listener)) => {
+            result = tokio::time::timeout(PATIENCE, attempt.waits(listener, &address)) => {
                 let _ = done.send(result.unwrap_or(Err(Problem::TookTooLong)));
             }
             () = done.closed() => {}
@@ -472,14 +629,18 @@ pub async fn sign_in(
 
 impl Attempt {
     fn new(provider: Provider, known: Option<&Account>, port: u16) -> Self {
+        let user = known.filter(|known| known.is_known());
         Self {
             provider,
-            client: known.map(|known| known.client.clone()),
-            subject: known.map(|known| known.subject.clone()),
+            client: user.map(|known| known.client.clone()),
+            subject: user.map(|known| known.subject.clone()),
             host: known.map_or_else(host_id, |known| known.host.clone()),
             state: random::<24>(),
             nonce: random::<24>(),
             verifier: random::<48>(),
+            start: format!("/start/{}", random::<24>()),
+            browser: random::<24>(),
+            place: format!("http://127.0.0.1:{port}"),
             back: format!("http://127.0.0.1:{port}{CALLBACK}"),
         }
     }
@@ -499,28 +660,51 @@ impl Attempt {
             ("code_challenge_method", "S256"),
             ("code_challenge", &proof),
         ];
-        match known {
+        match known.filter(|known| known.is_known()) {
             Some(known) => fields.push(("login_hint", &known.email)),
             None => fields.push(("agent_name_hint", NAME)),
         }
         format!("{}?{}", self.provider.authorize, web::form(&fields))
     }
 
-    /// Only the browser of the user knows `state`. Anybody else on this
-    /// computer who finds the port is sent away.
-    async fn waits(&self, listener: TcpListener) -> Result<Account, Problem> {
+    /// Only the browser that began here can go on. Anybody else on this
+    /// computer who finds the port is sent away, and holds nobody up.
+    async fn waits(&self, listener: TcpListener, address: &str) -> Result<Account, Problem> {
+        let mut visits = JoinSet::new();
+        let mut has_begun = false;
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let visit = tokio::select! {
+                visitor = listener.accept() => {
+                    let Ok((stream, _)) = visitor else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    // No browser comes with so many that say nothing.
+                    if visits.len() >= MOST_VISITS {
+                        visits.abort_all();
+                    }
+                    visits.spawn(tokio::time::timeout(Duration::from_secs(5), asks(stream)));
+                    continue;
+                }
+                Some(visit) = visits.join_next() => visit,
+            };
+            let Ok(Ok(Some(mut visit))) = visit else {
                 continue;
             };
-            let reading = tokio::time::timeout(Duration::from_secs(5), target(&mut stream));
-            let Ok(Some(target)) = reading.await else {
+            if visit.target == self.start && !std::mem::replace(&mut has_begun, true) {
+                self.leads_on(&mut visit.stream, address).await;
                 continue;
-            };
-            let Some(fields) = self.fields(&target) else {
+            }
+            let mut stream = visit.stream;
+            let Some(fields) = self.fields(&visit.target) else {
                 answers(&mut stream, 404, "There is nothing here.").await;
                 continue;
             };
+            if visit.browser.as_ref() != Some(&self.browser) {
+                let says = "Please go on in the browser that Splitty has opened.";
+                answers(&mut stream, 403, says).await;
+                continue;
+            }
             let field = |name: &str| {
                 let mut fields = fields.iter();
                 fields.find_map(|(its, value)| (its == name).then_some(value.as_str()))
@@ -544,6 +728,20 @@ impl Attempt {
             answers(&mut stream, status, says).await;
             return result;
         }
+    }
+
+    /// To OpenAI, with something to know this browser by when it is back.
+    async fn leads_on(&self, stream: &mut TcpStream, address: &str) {
+        let head = format!(
+            "HTTP/1.1 302 {NAME}\r\nLocation: {address}\r\nContent-Length: 0\r\n\
+             Set-Cookie: {COOKIE}={}; Path={CALLBACK}; HttpOnly; SameSite=Lax; Max-Age={}\r\n\
+             Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+             Connection: close\r\n\r\n",
+            self.browser,
+            PATIENCE.as_secs()
+        );
+        let _ = stream.write_all(head.as_bytes()).await;
+        let _ = stream.shutdown().await;
     }
 
     /// What the browser brings along, where it is from this attempt.
@@ -654,8 +852,7 @@ fn field(text: &str) -> Option<(String, String)> {
     Some((plain(name)?, plain(value)?))
 }
 
-/// What the browser asks for.
-async fn target(stream: &mut TcpStream) -> Option<String> {
+async fn asks(mut stream: TcpStream) -> Option<Visit> {
     let mut read = Vec::new();
     let mut piece = [0; 2048];
     while !read.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -670,9 +867,21 @@ async fn target(stream: &mut TcpStream) -> Option<String> {
         }
     }
     let read = String::from_utf8(read).ok()?;
-    let mut first = read.lines().next()?.split(' ');
+    let mut lines = read.lines();
+    let mut first = lines.next()?.split(' ');
     let is_get = first.next()? == "GET";
-    first.next().filter(|_| is_get).map(str::to_owned)
+    let target = first.next().filter(|_| is_get)?.to_owned();
+    let browser = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        .flat_map(|(_, cookies)| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(name, value)| (name == COOKIE).then(|| value.to_owned()));
+    Some(Visit {
+        stream,
+        target,
+        browser,
+    })
 }
 
 async fn answers(stream: &mut TcpStream, status: u16, says: &str) {

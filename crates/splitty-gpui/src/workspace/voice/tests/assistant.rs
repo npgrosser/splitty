@@ -4112,6 +4112,7 @@ fn is_member(window: &mut VisualTestContext) {
             is_kept: true,
         };
         Voice::membership_fixture(Provider::local(9), membership, cx);
+        Voice::change(|settings| settings.plan = true, cx).unwrap();
     });
 }
 
@@ -4157,6 +4158,22 @@ fn a_plan_pays_for_it_without_a_key() {
         until(window, "the answer", |window| {
             window.debug_bounds("assistant-says").map(drop)
         });
+
+        // Nobody listens or answers for who has signed out.
+        window.update(|_, cx| {
+            cx.spawn(async move |cx| Voice::sign_out(cx).await).detach();
+        });
+        until(window, "the end of the conversation", |window| {
+            let is_over = update(window, &view, |w, _, _| w.voice.conversation.is_none());
+            is_over.then_some(())
+        });
+        update(window, &view, |w, window, cx| {
+            w.assistant_listens(false, window, cx);
+        });
+        until(window, "the page", |window| {
+            window.debug_bounds("assistant-page").map(drop)
+        });
+        assert!(update(window, &view, |w, _, _| w.voice.mode.is_none()));
     });
     script.join().unwrap();
 }
@@ -4179,7 +4196,8 @@ fn the_user_decides_who_pays() {
             window.opened_url().map(drop)
         });
         let address = window.opened_url().unwrap();
-        assert!(address.contains("/authorize?client_id=dynamic_agent_client&"));
+        assert!(address.starts_with("http://127.0.0.1:"), "{address}");
+        assert!(address.contains("/start/"), "{address}");
         click(window, "assistant-plan-cancel");
         pass(window, 0);
         assert!(is_in_view(window, "assistant-plan-in"));
@@ -4191,6 +4209,21 @@ fn the_user_decides_who_pays() {
             click(window, choice);
             assert_eq!(pays(window), is_plan);
         }
+        // What was chosen is gone, and nobody is charged for that.
+        window.update(|_, cx| {
+            let nobody = Membership::Out(None);
+            Voice::membership_fixture(Provider::local(9), nobody, cx);
+            assert!(Voice::payer(cx).is_none());
+        });
+        window.refresh().unwrap();
+        pass(window, 0);
+        click(window, "assistant-pays-key");
+        let payer = window.update(|_, cx| Voice::payer(cx));
+        assert!(matches!(payer, Some(Payer::Key(_))));
+
+        is_member(window);
+        window.refresh().unwrap();
+        pass(window, 0);
         click(window, "assistant-plan-out");
         until(window, "the end of it", |window| {
             is_in_view(window, "assistant-plan-in").then_some(())
@@ -4199,7 +4232,7 @@ fn the_user_decides_who_pays() {
         let payer = window.update(|_, cx| Voice::payer(cx));
         assert!(
             matches!(payer, Some(Payer::Key(_))),
-            "their key is still there"
+            "they have ended it themselves"
         );
     });
 }

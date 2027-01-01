@@ -19,7 +19,7 @@ ways to pay for that:
   for each request.
 
 If you have both, you choose who pays. Splitty never goes from one to the other
-by itself: when your plan is used up, it says so. Listening always needs the key,
+by itself: when your plan is used up or your sign-in has ended, it says so. Listening always needs the key,
 since a plan covers no speech. Without one you type.
 
 *Speed* in the same place has two steps with the same model. With a key, *Fast*

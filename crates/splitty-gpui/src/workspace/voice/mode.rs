@@ -291,6 +291,11 @@ impl Mode {
         self.speaks || self.pieces.len() > usize::from(is_said)
     }
 
+    /// Whether the model has nothing left to do.
+    fn is_idle(&self) -> bool {
+        self.rests && !self.goals.is_open()
+    }
+
     pub(super) fn listens(&self) -> bool {
         self.ear != Ear::Off
     }
@@ -400,7 +405,7 @@ impl Talk {
 pub(super) struct Talk {
     pub(super) mind: Mind,
     /// Who pays for it.
-    pub(super) payer: usize,
+    pub(super) payer: u64,
     pub(super) ids: Ids,
     /// The last words of the user, for the one who judges what they want.
     words: Vec<String>,
@@ -699,11 +704,13 @@ impl Workspace {
     /// Begin a conversation with the model if there is none, as soon as the key
     /// of the service is there.
     fn prepare_mind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Somebody else pays by now.
+        // Somebody else pays by now. Whatever is under way ends with the one
+        // who has paid for it until then.
         let payer = Voice::payer(cx).as_ref().map(Payer::id);
-        self.voice
-            .conversation
-            .take_if(|talk| payer.is_some() && payer != Some(talk.payer));
+        if self.goals_at_work().is_empty() && self.voice.mode.as_ref().is_none_or(Mode::is_idle) {
+            let talk = &mut self.voice.conversation;
+            talk.take_if(|talk| payer != Some(talk.payer));
+        }
         if let Some(talk) = &mut self.voice.conversation {
             talk._forgets = None;
             return talk.mind.prepare();
@@ -744,6 +751,12 @@ impl Workspace {
                     return;
                 }
             }
+            // Nobody pays any more, and nobody is there to go on.
+            let _ = this.update(cx, |this, cx| {
+                this.assistant_drops_all();
+                this.voice.conversation = None;
+                cx.notify();
+            });
         });
         self.voice.conversation = Some(Talk {
             mind,
@@ -762,8 +775,13 @@ impl Workspace {
 
     /// A plan pays for no speech. Whoever has only that types.
     fn find_scribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Without somebody who pays, the page with both is on its way.
         if Voice::payer(cx).is_none() {
+            // The one who looks for somebody who pays goes on here, or closes
+            // all of it and shows the page.
+            let finding = self.voice._finding.as_ref();
+            if finding.is_none_or(Task::is_ready) {
+                self.prepare_mind(window, cx);
+            }
             return;
         }
         self.voice._finding = Some(cx.spawn_in(window, async move |this, cx| {

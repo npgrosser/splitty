@@ -3,14 +3,14 @@
 ## 1. Sign-in and plan
 
 - [x] 1.1 Find out with a real account what a plan accepts: the model, functions, continuation, lanes, tiers, the form of a verdict and the web search, and how fast it is.
-- [x] 1.2 Sign in over the browser of the user, and take the answer on a port of this computer. Unit tests against a provider on the loopback cover the whole way, a request without `state`, identities for something else, a changed and an unsigned one, another account, and a right that was left out.
-- [x] 1.3 Renew, keep and end a sign-in. Unit tests cover one renewal for several who wait, another Splitty that was sooner, a network that is away, a right that was taken back, and signing out.
+- [x] 1.2 Sign in over the browser of the user, and take the answer on a port of this computer. Unit tests against a provider on the loopback cover the whole way, what another program can do at the port, identities for something else, a changed and an unsigned one, another account, and a right that was left out.
+- [x] 1.3 Renew, keep and end a sign-in. Unit tests cover one renewal for several who wait and for who has given up, two Splittys at once, a store that is behind, a fault on the way, a right that was taken back, and signing out.
 - [x] 1.4 Let the mind work on a plan: no lanes, a connection for verdicts, no limits for searches, no costs, and the end with a sign-out. A unit test covers each against a service on the loopback.
 
 ## 2. The desktop app
 
-- [ ] 2.1 Keep the sign-in in the credential store, and offer signing in and out and who pays in the settings of the assistant. View tests cover the address that opens, giving up, the choice, and signing out.
-- [ ] 2.2 Let the assistant work without a key. A view test covers a plan without a key: why it does not listen, and an answer to what was typed.
+- [ ] 2.1 Keep the sign-in in the credential store, and offer signing in and out and who pays in the settings of the assistant. View tests cover the address that opens, giving up, the choice, a plan that has gone, and signing out.
+- [ ] 2.2 Let the assistant work without a key. A view test covers a plan without a key: why it does not listen, an answer to what was typed, and the end of both with a sign-out.
 
 ## 3. Documentation
 

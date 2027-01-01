@@ -17,7 +17,7 @@ The assistant is paid by use: the model, the checks of a second model and the se
 Out of scope:
 
 - Speech on a plan, which OpenAI does not offer there.
-- Several accounts at once. Another one is a sign-out and a sign-in.
+- Several accounts at once. Another one is a sign-out and a sign-in as somebody else.
 - Plans of other companies, and the sign-in of Codex or another program: each application has its own.
 - The Android app.
 
@@ -36,5 +36,5 @@ None.
 
 - `splitty-voice` gets the sign-in and the plan, and requests over HTTPS to `auth.openai.com`. New direct dependencies: `hyper`, `hyper-util`, `http-body-util` and `ring`, which are all in the application already.
 - The desktop app listens on a port of `127.0.0.1` while the user signs in.
-- `voice.json` gets `plan`, which is on by default and counts only for who is signed in.
+- `voice.json` gets `plan`, which signing in turns on and signing out turns off. `plan.lock` beside it has no content.
 - Documentation: `docs/assistant.md`, `docs/networking.md`, `SECURITY.md`, `docs/architecture.md`, `architecture/*.c4`.

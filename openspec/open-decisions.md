@@ -51,7 +51,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 - **[ChatGPT plan](changes/chatgpt-plan/design.md) P6, P7** (2027-01-01, provisional, tbd)
   - **P6** The setting for speed holds for a plan as well, though OpenAI does not say whether the fast tier uses more of it. Alternative: always standard with a plan.
-  - **P7** With a plan and a key the plan pays, and nothing changes to the key by itself when it is used up. Alternative: go on with the key, or ask each time.
+  - **P7** Signing in makes the plan pay, and nothing changes to the key by itself when it is used up or has ended. Alternative: go on with the key, or ask each time.
 - **[Assistant](changes/assistant/design.md) H6, H7, H11, H12, H14, H15, H16, H18, H24, H25, H26, H27, H28** (2026-12-30 and 2027-01-01, provisional, tbd)
   - **H6** Fixed rules and a model that knows only the user's own words decide what waits for the user. Alternative: every command and message waits (a setting), or nothing does.
   - **H7** A closed list in the application decides what is a spoken yes or no. Alternative: the model decides, which takes more words and can be talked into it.

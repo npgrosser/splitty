@@ -129,14 +129,60 @@ fn of(address: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The browser of the user comes back with this.
-async fn returns(address: &str, query: &str) -> String {
-    let back = of(address, "redirect_uri");
-    let (status, body) = web::request(&format!("{back}?{query}"), None)
-        .await
-        .unwrap();
-    format!("{status} {}", String::from_utf8(body).unwrap())
+/// The browser of the user: what it asks for, and what it got here before.
+struct Browser {
+    /// The page at OpenAI that it was sent to.
+    address: String,
+    cookie: String,
 }
+
+async fn gets(address: &str, cookie: &str) -> String {
+    let (place, path) = address["http://".len()..].split_once('/').unwrap();
+    let mut stream = TcpStream::connect(place).await.unwrap();
+    let request = format!("GET /{path} HTTP/1.1\r\nHost: {place}\r\nCookie: {cookie}\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer.trim_start_matches("HTTP/1.1 ").to_owned()
+}
+
+impl Browser {
+    async fn opens(address: &str) -> Self {
+        let answer = gets(address, "").await;
+        let header = |name: &str| {
+            let mut lines = answer.lines();
+            let value = lines.find_map(|line| line.strip_prefix(name));
+            value.unwrap_or_else(|| panic!("{answer}")).to_owned()
+        };
+        let cookie = header("Set-Cookie: ");
+        assert!(cookie.contains("; HttpOnly; SameSite=Lax; "), "{cookie}");
+        Self {
+            address: header("Location: "),
+            cookie: format!("other=1; {}", cookie.split(';').next().unwrap()),
+        }
+    }
+
+    async fn returns(&self, query: &str) -> String {
+        let back = of(&self.address, "redirect_uri");
+        gets(&format!("{back}?{query}"), &self.cookie).await
+    }
+
+    /// With what OpenAI sends along.
+    async fn is_back(&self, more: &str) -> String {
+        let state = of(&self.address, "state");
+        self.returns(&format!("code=c1&state={state}{more}")).await
+    }
+}
+
+async fn begins(
+    fake: &Fake,
+    known: Option<Account>,
+) -> (Browser, impl Future<Output = Result<Account, Problem>>) {
+    let (address, result) = sign_in(fake.provider.clone(), known).await.unwrap();
+    (Browser::opens(&address).await, result)
+}
+
+const ISSUED: &str = "&client_id=oaiapp_1";
 
 fn tokens(identity: &str) -> Value {
     json!({
@@ -146,21 +192,17 @@ fn tokens(identity: &str) -> Value {
 }
 
 async fn signs_in(fake: &Fake) -> Account {
-    let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
-    fake.answers(200, tokens(&fake.identity(&address, &json!({}))));
-    let state = of(&address, "state");
-    returns(
-        &address,
-        &format!("code=c1&state={state}&client_id=oaiapp_1"),
-    )
-    .await;
+    let (browser, result) = begins(fake, None).await;
+    fake.answers(200, tokens(&fake.identity(&browser.address, &json!({}))));
+    browser.is_back(ISSUED).await;
     result.await.unwrap()
 }
 
 #[tokio::test]
 async fn whoever_signs_in_is_known_from_then_on() {
     let fake = Fake::start().await;
-    let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
+    let (browser, result) = begins(&fake, None).await;
+    let address = &browser.address;
     assert!(address.starts_with(&fake.provider.authorize));
     for (name, value) in [
         ("client_id", NEW),
@@ -168,28 +210,16 @@ async fn whoever_signs_in_is_known_from_then_on() {
         ("scope", RIGHTS),
         ("code_challenge_method", "S256"),
     ] {
-        assert_eq!(of(&address, name), value);
+        assert_eq!(of(address, name), value);
     }
-    assert!(of(&address, "redirect_uri").starts_with("http://127.0.0.1:"));
-    let host = of(&address, "ext_agent_host_id");
+    assert!(of(address, "redirect_uri").starts_with("http://127.0.0.1:"));
+    let host = of(address, "ext_agent_host_id");
     assert!(host.starts_with("urn:uuid:") && host.len() == 45, "{host}");
 
-    // Somebody else on this computer finds the port.
-    for query in [
-        "code=c0&client_id=oaiapp_9",
-        "code=c0&state=guess&client_id=oaiapp_9",
-    ] {
-        assert!(returns(&address, query).await.starts_with("404"));
-    }
-    assert!(fake.forms().is_empty());
-
-    fake.answers(200, tokens(&fake.identity(&address, &json!({}))));
-    let state = of(&address, "state");
-    let page = returns(
-        &address,
-        &format!("code=c%2F1&state={state}&client_id=oaiapp_1"),
-    )
-    .await;
+    fake.answers(200, tokens(&fake.identity(address, &json!({}))));
+    let state = of(address, "state");
+    let query = format!("code=c%2F1&state={state}{ISSUED}");
+    let page = browser.returns(&query).await;
     assert!(
         page.starts_with("200") && page.contains("You are signed in."),
         "{page}"
@@ -212,29 +242,76 @@ async fn whoever_signs_in_is_known_from_then_on() {
     assert_eq!(sent("client_id").as_deref(), Some("oaiapp_1"));
     let proof = digest::digest(&digest::SHA256, sent("code_verifier").unwrap().as_bytes());
     assert_eq!(
-        of(&address, "code_challenge"),
+        of(address, "code_challenge"),
         BASE64_URL_SAFE_NO_PAD.encode(proof)
     );
 
     // The next time they are the same one, and nobody else can be.
     let known = account.signed_out();
-    assert!(!known.is_signed_in());
+    assert!(!known.is_signed_in() && known.is_known());
     for (subject, expected) in [("user-1", Ok(())), ("user-2", Err(Problem::Another))] {
-        let (address, result) = sign_in(fake.provider.clone(), Some(known.clone()))
-            .await
-            .unwrap();
-        assert_eq!(of(&address, "client_id"), "oaiapp_1");
-        assert_eq!(of(&address, "ext_agent_host_id"), host);
-        assert_eq!(of(&address, "login_hint"), "user@example.com");
-        assert_eq!(of(&address, "agent_name_hint"), "");
-        fake.answers(
-            200,
-            tokens(&fake.identity(&address, &json!({"sub": subject}))),
-        );
-        let state = of(&address, "state");
-        returns(&address, &format!("code=c2&state={state}")).await;
+        let (browser, result) = begins(&fake, Some(known.clone())).await;
+        let address = &browser.address;
+        assert_eq!(of(address, "client_id"), "oaiapp_1");
+        assert_eq!(of(address, "ext_agent_host_id"), host);
+        assert_eq!(of(address, "login_hint"), "user@example.com");
+        assert_eq!(of(address, "agent_name_hint"), "");
+        let identity = fake.identity(address, &json!({"sub": subject}));
+        fake.answers(200, tokens(&identity));
+        browser.is_back("").await;
         assert_eq!(result.await.map(drop), expected);
     }
+
+    // Unless they say that it is somebody else, on the same computer.
+    let (browser, result) = begins(&fake, Some(known.of_nobody())).await;
+    let address = &browser.address;
+    assert_eq!(of(address, "client_id"), NEW);
+    assert_eq!(of(address, "ext_agent_host_id"), host);
+    assert_eq!(of(address, "login_hint"), "");
+    let identity = json!({"sub": "user-2", "aud": "oaiapp_2"});
+    fake.answers(200, tokens(&fake.identity(address, &identity)));
+    browser.is_back("&client_id=oaiapp_2").await;
+    assert_eq!(result.await.unwrap().subject, "user-2");
+}
+
+/// Other programs on this computer find the port, and may know the address
+/// that the browser was started with.
+#[tokio::test]
+async fn only_the_browser_that_began_goes_on() {
+    let fake = Fake::start().await;
+    let (opens, result) = sign_in(fake.provider.clone(), None).await.unwrap();
+    assert!(!opens.contains("state") && !opens.contains("code_challenge"));
+    let (place, _) = opens.split_once("/start/").unwrap();
+    // These say nothing, as the second line of some browsers.
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        let place = place.trim_start_matches("http://");
+        silent.push(TcpStream::connect(place).await.unwrap());
+    }
+    let goes_on = async {
+        assert!(gets(&format!("{place}/start/guess"), "")
+            .await
+            .starts_with("404"));
+        let browser = Browser::opens(&opens).await;
+        assert!(gets(&opens, "").await.starts_with("404"), "only once");
+        for query in ["code=c0", "code=c0&state=guess"] {
+            let answer = browser.returns(&format!("{query}{ISSUED}")).await;
+            assert!(answer.starts_with("404"), "{answer}");
+        }
+        let (address, cookie) = (browser.address.clone(), format!("{COOKIE}=guess"));
+        let other = Browser { address, cookie };
+        let state = of(&other.address, "state");
+        for query in ["error=access_denied", "code=c0"] {
+            let answer = other.returns(&format!("{query}&state={state}")).await;
+            assert!(answer.starts_with("403"), "{answer}");
+        }
+        assert!(fake.forms().is_empty());
+        fake.answers(200, tokens(&fake.identity(&browser.address, &json!({}))));
+        assert!(browser.is_back(ISSUED).await.starts_with("200"));
+        result.await.unwrap();
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(4), goes_on).await;
+    in_time.expect("nobody holds the browser up");
 }
 
 #[tokio::test]
@@ -247,18 +324,16 @@ async fn nothing_counts_that_openai_has_not_signed_for_this() {
         json!({"exp": 1}),
     ];
     for changes in wrong {
-        let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
-        fake.answers(200, tokens(&fake.identity(&address, &changes)));
-        let state = of(&address, "state");
-        let query = format!("code=c1&state={state}&client_id=oaiapp_1");
-        assert!(returns(&address, &query).await.starts_with("400"));
+        let (browser, result) = begins(&fake, None).await;
+        fake.answers(200, tokens(&fake.identity(&browser.address, &changes)));
+        assert!(browser.is_back(ISSUED).await.starts_with("400"));
         assert_eq!(result.await, Err(Problem::Unverified), "{changes}");
     }
     // Changed after it was signed, or signed by nobody.
     for is_changed in [true, false] {
-        let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
-        let identity = fake.identity(&address, &json!({}));
-        let other = fake.identity(&address, &json!({"sub": "user-9"}));
+        let (browser, result) = begins(&fake, None).await;
+        let identity = fake.identity(&browser.address, &json!({}));
+        let other = fake.identity(&browser.address, &json!({"sub": "user-9"}));
         let (signed_part, signature) = identity.rsplit_once('.').unwrap();
         let (other, _) = other.rsplit_once('.').unwrap();
         let claims = signed_part.split_once('.').unwrap().1;
@@ -268,12 +343,7 @@ async fn nothing_counts_that_openai_has_not_signed_for_this() {
             false => format!("{none}.{claims}."),
         };
         fake.answers(200, tokens(&identity));
-        let state = of(&address, "state");
-        returns(
-            &address,
-            &format!("code=c1&state={state}&client_id=oaiapp_1"),
-        )
-        .await;
+        browser.is_back(ISSUED).await;
         assert_eq!(result.await, Err(Problem::Unverified));
     }
 }
@@ -281,27 +351,23 @@ async fn nothing_counts_that_openai_has_not_signed_for_this() {
 #[tokio::test]
 async fn a_user_can_sign_in_without_giving_their_plan() {
     let fake = Fake::start().await;
-    let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
-    let state = of(&address, "state");
-    returns(&address, &format!("error=access_denied&state={state}")).await;
+    let (browser, result) = begins(&fake, None).await;
+    let state = of(&browser.address, "state");
+    let query = format!("error=access_denied&state={state}");
+    browser.returns(&query).await;
     assert_eq!(result.await, Err(Problem::Declined));
     assert!(fake.forms().is_empty());
 
-    let (address, result) = sign_in(fake.provider.clone(), None).await.unwrap();
-    let mut answer = tokens(&fake.identity(&address, &json!({})));
+    let (browser, result) = begins(&fake, None).await;
+    let mut answer = tokens(&fake.identity(&browser.address, &json!({})));
     answer["scope"] = json!("openid profile email");
     fake.answers(200, answer);
-    let state = of(&address, "state");
-    returns(
-        &address,
-        &format!("code=c1&state={state}&client_id=oaiapp_1"),
-    )
-    .await;
+    browser.is_back(ISSUED).await;
     assert_eq!(result.await, Err(Problem::Declined));
 }
 
 /// The store of the application. Another Splitty writes there as well.
-fn keeps(mut wishes: UnboundedReceiver<Store>, kept: Arc<Shared<Account>>) {
+fn keeps(mut wishes: UnboundedReceiver<Store>, kept: Arc<Shared<Account>>, can_write: bool) {
     tokio::spawn(async move {
         while let Some(wish) = wishes.recv().await {
             match wish {
@@ -309,12 +375,25 @@ fn keeps(mut wishes: UnboundedReceiver<Store>, kept: Arc<Shared<Account>>) {
                     let _ = answer.send(Some(kept.lock().unwrap().clone()));
                 }
                 Store::Write(account, done) => {
-                    *kept.lock().unwrap() = account;
-                    let _ = done.send(());
+                    if can_write {
+                        *kept.lock().unwrap() = account;
+                    }
+                    let _ = done.send(can_write);
                 }
             }
         }
     });
+}
+
+fn renewed(token: &str, refresh: &str) -> Value {
+    json!({"access_token": token, "refresh_token": refresh, "expires_in": 3600})
+}
+
+/// The tokens that were given up for a new one.
+fn spent(fake: &Fake) -> Vec<String> {
+    let forms = fake.forms().into_iter().flat_map(|(_, form)| form);
+    let refresh = forms.filter(|(name, _)| name == "refresh_token");
+    refresh.map(|(_, value)| value).collect()
 }
 
 #[tokio::test]
@@ -323,18 +402,13 @@ async fn a_token_is_renewed_once_for_all_who_need_it() {
     let account = signs_in(&fake).await;
     fake.forms();
     let kept = Arc::new(Shared::new(account.clone()));
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone());
-    keeps(wishes, kept.clone());
-    let renewed = |token: &str, refresh: &str| json!({"access_token": token, "refresh_token": refresh, "expires_in": 3600});
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), None);
+    keeps(wishes, kept.clone(), true);
     fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
     let (one, two) = tokio::join!(plan.access(), plan.access());
     assert_eq!(one.unwrap().expose(), "eyJ-the-second-token");
     assert_eq!(two.unwrap().expose(), "eyJ-the-second-token");
-    let forms = fake.forms();
-    assert_eq!(forms.len(), 1);
-    assert!(forms[0]
-        .1
-        .contains(&("refresh_token".into(), "rt-1".into())));
+    assert_eq!(spent(&fake), ["rt-1"]);
     assert_eq!(kept.lock().unwrap().refresh.as_deref(), Some("rt-2"));
 
     // Another Splitty has a newer one by now.
@@ -342,23 +416,93 @@ async fn a_token_is_renewed_once_for_all_who_need_it() {
     kept.lock().unwrap().refresh = Some("rt-3".into());
     fake.answers(200, renewed("eyJ-the-fourth-token", "rt-4"));
     plan.access().await.unwrap();
-    assert!(fake.forms()[0]
-        .1
-        .contains(&("refresh_token".into(), "rt-3".into())));
+    assert_eq!(spent(&fake), ["rt-3"]);
 
-    // A network that is away for a moment costs nobody their sign-in.
-    plan.is_refused().await;
-    fake.answers(503, json!({}));
-    assert_eq!(plan.access().await, Err(Failure::Unreachable));
-    assert!(kept.lock().unwrap().is_signed_in());
+    // A fault on the way costs nobody their sign-in.
+    for (status, answer) in [
+        (503, json!({})),
+        (403, json!("blocked")),
+        (400, json!({"error": "invalid_request"})),
+    ] {
+        plan.is_refused().await;
+        fake.answers(status, answer);
+        assert_eq!(plan.access().await, Err(Failure::Unreachable));
+        assert!(kept.lock().unwrap().is_signed_in());
+    }
 
     // They have disconnected Splitty at OpenAI.
     fake.answers(400, json!({"error": "invalid_grant"}));
     assert_eq!(plan.access().await, Err(Failure::SignedOut));
     assert!(!kept.lock().unwrap().is_signed_in());
+    Payer::Plan(plan.clone()).is_over().await;
     fake.forms();
     assert_eq!(plan.access().await, Err(Failure::SignedOut));
     assert!(fake.forms().is_empty(), "nothing is left to ask with");
+}
+
+/// The old token is spent once the request is out, so nobody may drop the
+/// answer.
+#[tokio::test]
+async fn a_new_token_is_kept_when_nobody_waits_for_it_any_more() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    let kept = Arc::new(Shared::new(account.clone()));
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    keeps(wishes, kept.clone(), true);
+    fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
+    let gives_up = tokio::time::timeout(Duration::ZERO, plan.access()).await;
+    assert!(gives_up.is_err());
+    let is_kept = async {
+        while kept.lock().unwrap().refresh.as_deref() != Some("rt-2") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(5), is_kept).await;
+    in_time.expect("the new token is in the store");
+}
+
+#[tokio::test]
+async fn two_splittys_never_use_the_same_token() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    fake.forms();
+    let directory = tempfile::tempdir().unwrap();
+    let kept = Arc::new(Shared::new(account.clone()));
+    let [one, two] = [(), ()].map(|()| {
+        let lock = Some(directory.path().join("plan.lock"));
+        let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), lock);
+        keeps(wishes, kept.clone(), true);
+        plan
+    });
+    fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
+    fake.answers(200, renewed("eyJ-the-third-token", "rt-3"));
+    let (first, second) = tokio::join!(one.access(), two.access());
+    assert!(first.is_ok() && second.is_ok());
+    assert_eq!(spent(&fake), ["rt-1", "rt-2"]);
+    assert_eq!(kept.lock().unwrap().refresh.as_deref(), Some("rt-3"));
+}
+
+/// The store has an old token that it does not let go.
+#[tokio::test]
+async fn a_store_that_is_behind_signs_nobody_out() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    fake.forms();
+    let kept = Arc::new(Shared::new(account.clone()));
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    keeps(wishes, kept, false);
+    for refresh in ["rt-2", "rt-3"] {
+        fake.answers(200, renewed("eyJ-the-next-token", refresh));
+        plan.access().await.unwrap();
+        plan.is_refused().await;
+    }
+    assert_eq!(spent(&fake), ["rt-1", "rt-2"]);
+    fake.answers(200, json!({}));
+    let left = Left {
+        here: true,
+        there: false,
+    };
+    assert_eq!(plan.sign_out().await, left);
 }
 
 #[tokio::test]
@@ -366,11 +510,18 @@ async fn whoever_signs_out_is_signed_out_at_openai() {
     let fake = Fake::start().await;
     let account = signs_in(&fake).await;
     fake.forms();
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone());
-    keeps(wishes, Arc::new(Shared::new(account)));
+    let kept = Arc::new(Shared::new(account.clone()));
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    keeps(wishes, kept.clone(), true);
     fake.answers(200, json!({}));
-    plan.sign_out().await.unwrap();
+    let left = Left {
+        here: false,
+        there: false,
+    };
+    assert_eq!(plan.sign_out().await, left);
+    assert!(!kept.lock().unwrap().is_signed_in());
     let (path, form) = fake.forms().remove(0);
     assert_eq!(path, "/revoke");
     assert!(form.contains(&("token".into(), "rt-1".into())));
+    assert_eq!(plan.access().await, Err(Failure::SignedOut));
 }

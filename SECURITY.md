@@ -162,8 +162,9 @@ part of that interface. Web pages and trusted HTML files use separate engines.
 - **A sign-in with ChatGPT** is in the same place as the key, and like that in no
   file, log or environment. The user signs in on the pages of OpenAI in their
   browser. The answer comes to a port of `127.0.0.1` that is open only meanwhile,
-  and counts only with the secret of this sign-in, the proof of who has begun it
-  (PKCE) and an identity that OpenAI has signed for it
+  and counts only from the browser that the app has opened, with the secret of
+  this sign-in, the proof of who has begun it (PKCE) and an identity that OpenAI
+  has signed for it
   (`crates/splitty-voice/src/plan.rs`). What is kept is good for the model on the
   plan of the user and for nothing else in their account. It is used only for the
   assistant and only by this app. Signing out ends it at OpenAI, and so does
