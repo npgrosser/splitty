@@ -49,18 +49,22 @@ or **Tab** sends. While you type, the keyboard stays in the panel, also when
 another screen comes up.
 
 **Where it is.** The island is a small pill at the top right. Drag it where you
-like; close to an edge it goes there, and it is in the same place the next time. It
-opens for an answer, for a question and when you click it, and gets small again by
-itself. While you type in a terminal it is hardly there and clicks go through it.
-Only a question stays as it is until you answer. If it is about a key and the island
+like; close to an edge it goes there, and it is in the same place the next time. An
+answer or a question opens beside it with nothing but its text. Click the pill to
+write: then the field is there, with the microphone, all messages and the end beside
+it, and it goes when you click somewhere else. While you type in a terminal the island
+is hardly there and clicks go through it.
+Only a question stays until you answer. If it is about a key and the island
 lies on the text, it moves to a free corner until you have answered. If you want nothing above your
 terminals, choose *Sidebar* under *Place* in the settings: it is in the pinned
 drawer then, above Agents, and an island only while that is hidden. Either way the
 row *Assistant* in the drawer opens it.
 
 **What it tells you** is a message. In the sidebar it has what it answers above it. It goes by
-itself once you had time to read it, which depends on its length. It stays for as
-long as the pointer is on the panel, and a question stays until you answer. The button with the
+itself once you had time to read it, which depends on its length, and so does a
+problem. It stays for as long as the pointer is on it, and the × that is there then
+puts it away at once. If you were typing and have not read it, the pill says *Answer*
+for a while, and a click shows it. The button with the
 corners opens all of them in a wider panel, where you can also clear them. They
 last until you quit Splitty or turn the assistant off, also when you close the
 panel, and are never written to a file.

@@ -1,6 +1,7 @@
 //! The Assistant page of the settings: what it can do and what the user takes
 //! upon them with it, and once it is on, how it works.
 use super::key::KeyField;
+use super::page::ShowsCosts;
 use super::*;
 use crate::voice::Voice;
 use gpui_kit::base::Selectable as _;
@@ -46,6 +47,7 @@ impl AssistantPage {
     /// The page comes into view. Only now the system is asked for the key.
     pub(in crate::workspace) fn open(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
+        Voice::costs(cx).read_again();
         cx.spawn(async move |this, cx| {
             Voice::find_key(cx).await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -308,6 +310,17 @@ impl AssistantPage {
                         settings.shows_words = on
                     })),
             )
+            .child(self.costs_field(settings.costs, cx))
+    }
+}
+
+impl ShowsCosts for AssistantPage {
+    fn changes(&mut self, change: impl FnOnce(&mut VoiceSettings), cx: &mut Context<Self>) {
+        self.change(change, cx);
+    }
+
+    fn fails(&mut self, problem: Option<String>) {
+        self.problem = problem;
     }
 }
 
@@ -327,6 +340,8 @@ impl Render for AssistantPage {
         if !Voice::has_assistant(cx) {
             return page.child(self.render_offer(cx));
         }
+        let tracks = Voice::settings(cx).costs;
+        let costs = self.render_costs(tracks, cx);
         page.child(page::use_of(
             KeyCommand::Assistant,
             "Opens it. Then say or type, for example: “Start Codex in three screens, and ask the \
@@ -335,6 +350,7 @@ impl Render for AssistantPage {
         ))
         .child(self.render_warning(cx))
         .child(self.render_settings(cx))
+        .children(costs)
         .child(div().text_sm().text_color(muted).child(
             "What you say to it goes to OpenAI, with the names of screens and hosts, titles, \
              folders and the states of your agents. Your account there pays for it.",

@@ -47,10 +47,11 @@ off, the names of screens, hosts and sessions.
 
 ## What it costs
 
-Your OpenAI account pays for what you use. *Track costs* in Settings → Voice adds
-that up, for today, this month and in all: dictation, and apart from that what
-the [assistant](assistant.md) uses to listen, for its tasks, for the checks of a
-second model and for its web searches. It is off until you turn it on.
+Your OpenAI account pays for what you use. *Track costs* in Settings, under
+Voice and under Assistant, adds that up, for today, this month and in all:
+dictation, and apart from that what the [assistant](assistant.md) uses to
+listen, for its tasks, for the checks of a second model and for its web
+searches. It is off until you turn it on.
 
 OpenAI reports how much was used and no price, so this is an estimate. Splitty
 has the prices in it, each with the day from which it holds, and the page says of

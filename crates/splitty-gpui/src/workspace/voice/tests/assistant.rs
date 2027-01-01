@@ -1385,7 +1385,10 @@ fn a_new_terminal_gets_its_command_before_anything_leads_away() {
         });
         pass(window, 1000);
         assert_eq!(wanted(&sent(&mut receiver)), None, "it is not there yet");
-        assert_eq!(copied(window).as_deref(), Some("main"), "that is no reason");
+        // That is no reason to wait with the others.
+        until(window, "the copy", |window| {
+            (copied(window).as_deref() == Some("main")).then_some(())
+        });
         lay_out(&view, window, &side_by_side(), &[false, false]);
         let terminal = update(window, &view, |w, _, _| {
             let mut panes = w.panes.iter();
@@ -2050,10 +2053,9 @@ fn a_held_key_listens_and_its_release_is_the_request() {
         down(window, OPENS, false);
         pass(window, 200);
         let sound = begins(window, &view);
-        until(window, "the words", |window| {
-            window.debug_bounds("assistant-words").map(|_| ())
-        });
         pass(window, 400);
+        // Whoever only holds it to talk goes on where they are.
+        assert!(!is_in_view(window, "assistant") && !has_keyboard(window, &view));
         // Alt goes up first and the letter would type itself.
         window.simulate_modifiers_change(Default::default());
         down(window, "s", true);
@@ -2066,6 +2068,19 @@ fn a_held_key_listens_and_its_release_is_the_request() {
             assert!(!w.voice.mode.as_ref().unwrap().listens());
         });
         assert!(inputs(&sent(&mut receiver)).is_empty());
+        assert!(!has_keyboard(window, &view));
+        // The same when they let go soon.
+        let listens = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.mode.as_ref().unwrap().listens()
+            })
+        };
+        down(window, OPENS, false);
+        pass(window, 220);
+        assert!(listens(window));
+        up(window, OPENS);
+        assert!(!listens(window) && !has_keyboard(window, &view));
+        tap(window, OPENS);
         window.simulate_keystrokes("escape");
         pass(window, 0);
         assert!(!is_open(window));
@@ -4109,6 +4124,8 @@ fn there_is_no_assistant_until_the_user_turns_it_on() {
         pass(window, 0);
         assert!(window.update(|_, cx| Voice::settings(cx)).assistant);
         assert!(window.debug_bounds("assistant-listen").is_some());
+        // What it costs is beside it, and nobody has to look for that.
+        assert!(window.debug_bounds("voice-costs").is_some());
         update(window, &view, |w, window, cx| {
             w.close_settings(window, cx);
             w.drawer_visible = true;
@@ -4498,7 +4515,7 @@ fn an_island_is_small_and_gives_way() {
         until(window, "the answer", |window| {
             window.debug_bounds("assistant-says").map(|_| ())
         });
-        pass(window, 6000);
+        pass(window, 4000);
         assert!(
             is_in_view(window, "assistant-says"),
             "nobody has read it yet"
@@ -4518,6 +4535,214 @@ fn an_island_is_small_and_gives_way() {
         assert!(!is_in_view(window, "assistant") && is_open(window));
         tap(window, OPENS);
         assert!(!is_open(window));
+    });
+    script.join().unwrap();
+}
+
+/// An island with what it says beside it.
+fn on_an_island() -> VoiceSettings {
+    VoiceSettings {
+        place: Place::Island,
+        ..typing()
+    }
+}
+
+/// An answer brings nothing along but itself, and is gone once there was time
+/// to read it. Whoever wants to write then finds no answers from before.
+#[test]
+fn an_answer_comes_alone_and_goes_by_itself() {
+    let (answers, goes_on_elsewhere) = std::sync::mpsc::channel();
+    let (service, script) = serve(|fake| async move {
+        let mut mind = fake.accept().await;
+        for (id, goal, answer) in [
+            ("c1", "Port", "5173. Soll ich ihn öffnen?"),
+            ("c2", "Branch", "main"),
+            ("c3", "Host", "devbox"),
+        ] {
+            mind.asked().await;
+            goes_on_elsewhere.recv().unwrap();
+            mind.respond(id, [done(id, goal, answer)]).await;
+        }
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let _directory = speech(window, &service, Some(key()), on_an_island());
+        window.update(|window, _| window.activate_window());
+        let works_on = |window: &mut VisualTestContext| {
+            update(window, &view, |w, window, cx| {
+                w.assistant_returns_keyboard(window, cx)
+            });
+            pass(window, 0);
+            assert!(!is_in_view(window, "assistant"), "there is nothing to say");
+        };
+        let is_answered = |window: &mut VisualTestContext| {
+            answers.send(()).unwrap();
+            until(window, "the answer", |window| {
+                window.debug_bounds("assistant-says").map(|_| ())
+            });
+        };
+        let pill = |window: &mut VisualTestContext| window.debug_bounds("assistant-pill").unwrap();
+        asks_for(window, "welcher Port?");
+        let before = pill(window);
+        works_on(window);
+        window.update(|_, cx| cx.set_reduce_motion(false));
+        is_answered(window);
+        let others = [
+            "assistant-field",
+            "assistant-microphone",
+            "assistant-show-all",
+            "assistant-close",
+        ];
+        assert_eq!(others.map(|part| is_in_view(window, part)), [false; 4]);
+        assert!(!has_keyboard(window, &view));
+        pass(window, 6000);
+        assert!(is_in_view(window, "assistant-says"));
+        // It does not wait for an answer, whatever it ends with.
+        let is_over = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.shows.in_view.borrow().is_empty()
+            })
+        };
+        until(window, "its end", |window| is_over(window).then_some(()));
+        assert!(is_in_view(window, "assistant-says"), "it fades");
+        // A click there is for what lies below.
+        let fading = window.debug_bounds("assistant-says").unwrap().center();
+        window.simulate_click(fading, Default::default());
+        assert!(!has_keyboard(window, &view));
+        let right = |bounds: gpui_kit::Bounds<_>| (bounds.right(), bounds.top());
+        assert_eq!(right(pill(window)), right(before));
+        pass(window, 400);
+        assert!(!is_in_view(window, "assistant"));
+        assert_eq!(right(pill(window)), right(before));
+
+        click(window, "assistant-unfold");
+        pass(window, 400);
+        assert!(has_keyboard(window, &view));
+        assert!(is_in_view(window, "assistant-field") && !is_in_view(window, "assistant-says"));
+        // The pill closes it again.
+        click(window, "assistant-unfold");
+        pass(window, 400);
+        assert!(!has_keyboard(window, &view) && !is_in_view(window, "assistant"));
+
+        // Nothing goes that the pointer is on, and that is over with what it
+        // was on.
+        click(window, "assistant-unfold");
+        goes_on(window, "welcher Branch?");
+        works_on(window);
+        is_answered(window);
+        pass(window, 200);
+        assert!(!is_in_view(window, "assistant-message-1"), "it had gone");
+        let answer = window.debug_bounds("assistant-says").unwrap().center();
+        window.simulate_mouse_move(answer, None, Default::default());
+        pass(window, 30_000);
+        assert!(is_in_view(window, "assistant-says"));
+        click(window, "assistant-fold");
+        pass(window, 400);
+        assert!(!is_in_view(window, "assistant"));
+        click(window, "assistant-unfold");
+        goes_on(window, "welcher Host?");
+        works_on(window);
+        window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        // One that comes while they type is there once they pause.
+        window.simulate_input("x");
+        answers.send(()).unwrap();
+        let is_told = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.mode.as_ref().unwrap().goals.last_told() == 3
+            })
+        };
+        until(window, "the answer", |window| {
+            window.simulate_input("x");
+            is_told(window).then_some(())
+        });
+        for _ in 0..8 {
+            window.simulate_input("x");
+            pass(window, 500);
+            assert!(!is_in_view(window, "assistant-says"));
+        }
+        until(window, "the answer", |window| {
+            window.debug_bounds("assistant-message-3").map(|_| ())
+        });
+        pass(window, 8000);
+        pass(window, 400);
+        assert!(!is_in_view(window, "assistant"));
+    });
+    script.join().unwrap();
+}
+
+/// A problem goes like an answer. Only what the user has to set right is still
+/// told by the sign.
+#[test]
+fn a_problem_goes_once_it_was_read() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let nobody = Service::local(9);
+        let settings = VoiceSettings {
+            listen: true,
+            ..on_an_island()
+        };
+        let _directory = speech(window, &nobody, Some(key()), settings);
+        window.update(|window, _| window.activate_window());
+        tap(window, OPENS);
+        update(window, &view, |w, window, cx| {
+            w.assistant_returns_keyboard(window, cx)
+        });
+        for is_about_the_key in [false, true] {
+            update(window, &view, |w, _, cx| {
+                let text = "The connection broke off.";
+                w.assistant_fails(text.into(), is_about_the_key, cx);
+            });
+            pass(window, 0);
+            assert!(is_in_view(window, "assistant-trouble"));
+            pass(window, 5000);
+            assert!(is_in_view(window, "assistant-trouble"));
+            pass(window, 5000);
+            pass(window, 0);
+            assert!(!is_in_view(window, "assistant"));
+            let sign = update(window, &view, |w, _, cx| {
+                let mode = w.voice.mode.as_ref().unwrap();
+                w.news(mode, false, cx).map(|(label, _)| label)
+            });
+            assert_eq!(sign.is_some(), is_about_the_key, "{sign:?}");
+        }
+        click(window, "assistant-unfold");
+        assert!(is_in_view(window, "assistant-trouble"));
+        assert!(!has_keyboard(window, &view));
+    });
+}
+
+/// What the model has to know stays in view while the user types, and is put
+/// away only by themselves.
+#[test]
+fn a_question_stays_until_the_user_puts_it_away() {
+    let (service, script) = serve(|fake| async move {
+        let mut mind = fake.accept().await;
+        mind.asked().await;
+        let asks = json!({"goal": "Name", "question": "Wie soll er heißen?"});
+        mind.respond("r1", [call("c1", "ask", &asks)]).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let _directory = speech(window, &service, Some(key()), on_an_island());
+        window.update(|window, _| window.activate_window());
+        asks_for(window, "nenn ihn um");
+        update(window, &view, |w, window, cx| {
+            w.assistant_returns_keyboard(window, cx)
+        });
+        let asks = |window: &mut VisualTestContext| is_in_view(window, "assistant-wants-to-know");
+        until(window, "the question", |window| asks(window).then_some(()));
+        for _ in 0..8 {
+            window.simulate_input("x");
+            pass(window, 1000);
+        }
+        pass(window, 60_000);
+        assert!(asks(window) && !is_in_view(window, "assistant-field"));
+        click(window, "assistant-fold");
+        assert!(!asks(window));
+        click(window, "assistant-unfold");
+        assert!(asks(window));
     });
     script.join().unwrap();
 }

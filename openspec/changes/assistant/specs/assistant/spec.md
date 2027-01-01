@@ -29,7 +29,7 @@ The assistant SHALL open with the key of `voice.assistant`, or with its row in t
 - **THEN** the panel is gone after a moment
 
 ### Requirement: It Stays Out Of The Way
-The assistant SHALL stand as an island above the panes, or in the pinned drawer, as the user chooses, and as an island while that drawer is hidden. It SHALL NOT change the size of a terminal. The island SHALL be a small pill unless there is something to read, to write or to decide, and SHALL tell then whether it hears, whether it works and whether there is an answer. The user SHALL be able to move it, and it SHALL be in the same place the next time and in a window of another size. While the user types in a terminal, it SHALL get small, let the terminal be read and take no click. Something that waits for an answer of the user SHALL be in view until they have given it, also while they type.
+The assistant SHALL stand as an island above the panes, or in the pinned drawer, as the user chooses, and as an island while that drawer is hidden. It SHALL NOT change the size of a terminal. The island SHALL be a small pill that tells whether it hears, whether it works and whether there is an answer, and that stays where it is whatever opens beside it. What the assistant says or asks SHALL open beside the pill by itself, and nothing else with it. The field and the controls SHALL be there only while the user is in there. The user SHALL be able to move the island, and it SHALL be in the same place the next time and in a window of another size. While the user types in a terminal, it SHALL get small, let the terminal be read and take no click. Something that waits for an answer of the user SHALL be in view until they have given it, also while they type. Only a question of the model, without which nothing happens, can be put away before that, and the pill SHALL tell of it then.
 
 #### Scenario: The user types on
 - **WHEN** an answer is in the island and the user types in a terminal
@@ -39,12 +39,20 @@ The assistant SHALL stand as an island above the panes, or in the pinned drawer,
 - **WHEN** the island is small and a command waits for the user
 - **THEN** it opens with the question and stays open
 
+#### Scenario: An answer comes
+- **WHEN** an answer comes while the user does not write to the assistant
+- **THEN** its text is beside the pill, without a field and without controls, and the keyboard stays where it is
+
+#### Scenario: The user wants to write
+- **WHEN** the user has read the last answer and clicks the pill to write
+- **THEN** the field is there, and no answer from before
+
 #### Scenario: The user moves it
 - **WHEN** the user drags the island to an edge and the window gets another size
 - **THEN** the island is still at that edge
 
 ### Requirement: Answers Outlast Their Goal
-What the assistant tells the user SHALL be shown apart from its goals, and where all of it is listed with what it is the answer to. An answer SHALL stay until there was time to read it, by its length and from when it came into view, and for as long as the user points at it or it waits for an answer. All SHALL be within reach, also after the panel was closed, until the user clears them, turns the assistant off or ends the application. It SHALL NOT be written to a file.
+What the assistant tells the user SHALL be shown apart from its goals, and where all of it is listed with what it is the answer to. An answer SHALL stay until there was time to read it, by its length and from when it came into view, and for as long as the user points at it. Then it SHALL go by itself, also where it ends with a question that nothing waits for. The same SHALL hold for a problem. Where the user has to set something right, such as the key, the assistant SHALL go on telling of that: in the drawer with the problem itself, and as an island with its sign. All answers SHALL be within reach, also after the panel was closed, until the user clears them, turns the assistant off or ends the application. It SHALL NOT be written to a file.
 
 #### Scenario: The next question
 - **WHEN** the user has an answer and asks for something else

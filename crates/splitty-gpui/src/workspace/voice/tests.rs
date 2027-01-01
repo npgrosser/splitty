@@ -41,10 +41,15 @@ fn speech(
 ) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let mut file = VoiceFile::open(directory.path().join("voice.json"));
+    // What the assistant shows comes and goes at once.
+    let is_still = settings.assistant;
     file.save(settings).unwrap();
     window.executor().allow_parking();
     let key = key.map_or(Stored::Missing, Stored::Kept);
-    window.update(|_, cx| Voice::fixture(service.clone(), key, file, cx));
+    window.update(|_, cx| {
+        cx.set_reduce_motion(is_still);
+        Voice::fixture(service.clone(), key, file, cx);
+    });
     directory
 }
 

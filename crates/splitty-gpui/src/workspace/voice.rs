@@ -279,7 +279,11 @@ impl Workspace {
             Release::Ends => self.release_assistant(window, cx),
             Release::Tapped => {
                 self.voice.talk.stop();
-                self.tap_assistant(window, cx);
+                // The microphone opens sooner than a tap ends.
+                match self.voice.mode.as_ref().is_some_and(|mode| mode.is_held) {
+                    true => self.release_assistant(window, cx),
+                    false => self.tap_assistant(window, cx),
+                }
             }
         }
     }

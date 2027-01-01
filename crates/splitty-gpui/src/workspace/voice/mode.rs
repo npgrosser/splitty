@@ -92,10 +92,13 @@ fn asks_first(action: &Action, scene: &assistant::Scene, cx: &mut App) -> bool {
 }
 
 /// Something that the user has to know, or to set right.
+#[derive(Clone)]
 pub(super) struct Trouble {
     pub(super) text: SharedString,
     /// It lasts until there is another key.
     pub(super) is_about_the_key: bool,
+    /// Since when it is in view.
+    pub(super) came: Cell<Option<Instant>>,
 }
 
 /// How far the model is with the last words of the user.
@@ -214,11 +217,15 @@ pub(super) struct Mode {
     pub(super) asks: Vec<Ask>,
     _follows: Option<Task<()>>,
     /// When the last of them appeared.
-    pub(super) asked: Option<Instant>,
+    asked: Option<Instant>,
+    /// Since when all of them are drawn.
+    drawn: Cell<Option<Instant>>,
     /// When the user last changed what one of them would send. A yes that they
     /// had begun to speak by then is for the wording before.
     edited: Option<Instant>,
     pub(super) trouble: Option<Trouble>,
+    /// It has closed the microphone, since nobody spoke to it.
+    is_asleep: bool,
     /// The model has something to do, or the window does it.
     is_owed: bool,
     /// The model waits until it is told something.
@@ -288,11 +295,28 @@ impl Mode {
         is_heard || (self.is_owed && !self.goals.is_open())
     }
 
+    /// What the user is asked begins to count now.
+    pub(super) fn is_asked_from(&mut self, now: Instant) {
+        (self.asked, self.drawn) = (Some(now), Cell::new(None));
+    }
+
+    /// All that the user is asked is there. Words from before are for none of
+    /// it.
+    pub(super) fn questions_are_drawn(&self, now: Instant) {
+        if self.asked.is_some() && self.drawn.get().is_none() {
+            self.drawn.set(Some(now));
+        }
+    }
+
+    /// What the model wants to know and cannot go on without.
+    pub(super) fn questions(&self) -> impl Iterator<Item = &String> {
+        let goals = self.goals.iter().filter(|goal| goal.stage == Stage::Asks);
+        goals.filter_map(|goal| goal.said.as_ref())
+    }
+
     /// Whether something waits for an answer of the user.
     pub(super) fn has_question(&self) -> bool {
-        let mut goals = self.goals.iter();
-        let asks = |goal: &Goal| goal.stage == Stage::Asks && goal.said.is_some();
-        !self.asks.is_empty() || goals.any(asks)
+        !self.asks.is_empty() || self.questions().next().is_some()
     }
 
     /// Whether a yes or a no is for what is asked. It needs a key or a click
@@ -498,8 +522,10 @@ impl Workspace {
             asks: Vec::new(),
             _follows: None,
             asked: None,
+            drawn: Cell::new(None),
             edited: None,
             trouble: None,
+            is_asleep: false,
             is_owed: false,
             rests: true,
             heed: Heed::Takes,
@@ -516,11 +542,7 @@ impl Workspace {
         });
         self.voice.back = None;
         if takes_keyboard {
-            self.close_palette(window, cx);
-            self.drop_drawer_popover(cx);
-            self.tab_context_menu = None;
-            self.terminal_menu = None;
-            self.focus_assistant(window, cx);
+            self.assistant_takes_keyboard(window, cx);
         }
         // The request may be about any host that the user knows.
         self.refresh_hosts(cx);
@@ -529,6 +551,15 @@ impl Workspace {
         self.prepare_mind(window, cx);
         cx.notify();
         true
+    }
+
+    /// It opens for whoever wants to write, above all that is open.
+    fn assistant_takes_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        self.drop_drawer_popover(cx);
+        self.tab_context_menu = None;
+        self.terminal_menu = None;
+        self.focus_assistant(window, cx);
     }
 
     pub(super) fn focus_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -590,7 +621,8 @@ impl Workspace {
     /// Its key has gone down.
     pub(super) fn press_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.was_open = self.voice.mode.is_some();
-        if !self.voice.was_open && !self.open_assistant(true, window, cx) {
+        // Whoever holds it to talk goes on where they are.
+        if !self.voice.was_open && !self.open_assistant(false, window, cx) {
             return;
         }
         let holds = cx.spawn_in(window, async move |this, cx| {
@@ -619,7 +651,10 @@ impl Workspace {
         let listens = (mode.listens() && !is_held) || mode.pauses;
         let has_more = mode.goals.is_open() || !mode.asks.is_empty();
         let has_keyboard = mode.has_keyboard(window, cx);
-        let is_asleep = mode.trouble.as_ref().is_some_and(|it| it.text == SILENCE);
+        let is_asleep = mode.is_asleep;
+        if !was_open {
+            self.assistant_takes_keyboard(window, cx);
+        }
         if !was_open || is_asleep {
             match Voice::settings(cx).listen || is_asleep {
                 true => self.assistant_listens(false, window, cx),
@@ -765,6 +800,7 @@ impl Workspace {
             (mode.is_held, mode.pauses, mode.level) = (is_held, false, 0.);
             (mode.meant, mode._forgotten) = (now, Some(forgotten));
             mode.trouble.take_if(|trouble| !trouble.is_about_the_key);
+            mode.is_asleep = false;
         }
         cx.notify();
     }
@@ -781,11 +817,9 @@ impl Workspace {
         let is_forgotten = now.duration_since(mode.meant) >= FORGOTTEN;
         if is_forgotten {
             self.assistant_goes_quiet(cx);
+            self.assistant_fails(SILENCE.into(), false, cx);
             if let Some(mode) = &mut self.voice.mode {
-                mode.trouble = Some(Trouble {
-                    text: SILENCE.into(),
-                    is_about_the_key: false,
-                });
+                mode.is_asleep = true;
             }
         }
         !is_forgotten
@@ -988,11 +1022,17 @@ impl Workspace {
         }
     }
 
-    fn assistant_fails(&mut self, text: String, is_about_the_key: bool, cx: &mut Context<Self>) {
+    pub(super) fn assistant_fails(
+        &mut self,
+        text: String,
+        is_about_the_key: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mode) = &mut self.voice.mode {
             mode.trouble = Some(Trouble {
                 text: text.into(),
                 is_about_the_key,
+                came: Cell::new(None),
             });
             cx.notify();
         }
@@ -1067,14 +1107,18 @@ impl Workspace {
         let Some(mode) = &mut self.voice.mode else {
             return;
         };
-        mode.trouble = None;
+        (mode.trouble, mode.is_asleep) = (None, false);
         (mode.was_used, mode.heed) = (true, Heed::Takes);
         let mut rest = text;
         // Nobody has said yes to a question that was not there yet.
         let now = cx.background_executor().now();
         let edited = mode.edited;
+        let drawn = mode.drawn.get();
         let is_answer = |asked: Instant| match begun {
-            Some(begun) => begun >= asked && edited.is_none_or(|edited| begun >= edited),
+            Some(begun) => {
+                let is_after = |at: Option<Instant>| at.is_none_or(|at| begun >= at);
+                drawn.is_some() && is_after(drawn) && is_after(edited)
+            }
             None => now.duration_since(asked) >= SEEN,
         };
         if !is_hidden && mode.takes_words() && mode.asked.is_some_and(is_answer) {
@@ -1614,7 +1658,7 @@ impl Workspace {
         mode.goals.asks(&job.goal, None);
         // The keyboard stays in the field. Whoever types words then says
         // something, and does not agree with the Enter behind them.
-        mode.asked = Some(now);
+        mode.is_asked_from(now);
         if mode.asks.is_empty() {
             // The island may make way for this one anew.
             self.voice.shows.aside = None;
@@ -1723,7 +1767,7 @@ impl Workspace {
         };
         // A question of Splitty itself covers it.
         if self.pending_close.is_some() {
-            mode.asked = Some(now);
+            mode.is_asked_from(now);
             return;
         }
         let is_new = mode.asked.is_some_and(|at| now.duration_since(at) < SEEN);
@@ -1737,7 +1781,7 @@ impl Workspace {
         let mode = self.voice.mode.as_ref();
         if mode.is_some_and(|mode| self.shows_more_of_questions(mode)) {
             if let Some(mode) = &mut self.voice.mode {
-                mode.asked = Some(now);
+                mode.is_asked_from(now);
             }
             return cx.notify();
         }

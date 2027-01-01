@@ -116,12 +116,6 @@ impl Goals {
         self.told.clear();
     }
 
-    /// Whether this one still waits for an answer.
-    pub fn is_open_question(&self, number: usize) -> bool {
-        let mut goals = self.goals.iter();
-        goals.any(|goal| goal.told == Some(number) && goal.shows_question())
-    }
-
     pub fn is_empty(&self) -> bool {
         self.goals.is_empty()
     }

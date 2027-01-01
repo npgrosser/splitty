@@ -164,7 +164,25 @@ fn amount(cost: Cost) -> String {
     }
 }
 
-impl VoicePage {
+/// A page that shows what speech and the assistant have cost.
+pub(super) trait ShowsCosts: Sized + 'static {
+    fn changes(&mut self, change: impl FnOnce(&mut VoiceSettings), cx: &mut Context<Self>);
+    fn fails(&mut self, problem: Option<String>);
+
+    /// The switch for it. Nothing is added up before the user turns it on.
+    fn costs_field(&self, is_on: bool, cx: &mut Context<Self>) -> Field {
+        let switch = Switch::new("voice-costs")
+            .checked(is_on)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                let on = *on;
+                this.changes(|settings| settings.costs = on, cx);
+            }));
+        Field::new()
+            .label("Track costs")
+            .description("It adds up what OpenAI reports as used, on this computer only: how much on which day, and what for. No words, names or times.")
+            .child(div().debug_selector(|| "voice-costs".into()).child(switch))
+    }
+
     /// What speech and the assistant have cost: today, this month and in all.
     fn render_costs(&self, is_on: bool, cx: &mut Context<Self>) -> Option<Div> {
         let muted = cx.theme().muted_foreground;
@@ -269,10 +287,20 @@ impl VoicePage {
             .on_click(cx.listener(|this, _, _, cx| {
                 let cleared = Voice::costs(cx).clear();
                 let problem = cleared.err();
-                this.problem = problem.map(|error| format!("The costs were not reset: {error}"));
+                this.fails(problem.map(|error| format!("The costs were not reset: {error}")));
                 cx.notify();
             }));
         div().flex().pt_1().child(reset)
+    }
+}
+
+impl ShowsCosts for VoicePage {
+    fn changes(&mut self, change: impl FnOnce(&mut VoiceSettings), cx: &mut Context<Self>) {
+        self.change(change, cx);
+    }
+
+    fn fails(&mut self, problem: Option<String>) {
+        self.problem = problem;
     }
 }
 
@@ -312,21 +340,7 @@ impl Render for VoicePage {
                         ),
                     ),
             )
-            .child(
-                Field::new()
-                    .label("Track costs")
-                    .description("It adds up what OpenAI reports as used, on this computer only: how much on which day, and what for. No words, names or times.")
-                    .child(
-                        div().debug_selector(|| "voice-costs".into()).child(
-                            Switch::new("voice-costs")
-                                .checked(settings.costs)
-                                .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                    let on = *on;
-                                    this.change(|settings| settings.costs = on, cx);
-                                })),
-                        ),
-                    ),
-            );
+            .child(self.costs_field(settings.costs, cx));
         let costs = self.render_costs(settings.costs, cx);
         let problem = self.problem.clone().or_else(|| Voice::problem(cx));
         div()

@@ -1132,7 +1132,7 @@ fn an_answer_outlasts_its_goal() {
     assert!(goals.is_empty());
     ends(&mut goals, "Host", "devbox?");
     assert_eq!((goals.last_told(), goals.told().len()), (3, 3));
-    assert!(goals.is_open_question(3) && !goals.is_open_question(2));
+    assert!(goals.has_question(), "the next words can be for it");
     goals.clear_told();
     goals.ends("Host", Outcome::Failed, "Gone");
     assert!(goals.told().is_empty(), "what was cleared does not return");
