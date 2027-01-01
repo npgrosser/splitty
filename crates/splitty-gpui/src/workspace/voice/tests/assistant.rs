@@ -4124,6 +4124,10 @@ fn there_is_no_assistant_until_the_user_turns_it_on() {
         pass(window, 0);
         assert!(window.update(|_, cx| Voice::settings(cx)).assistant);
         assert!(window.debug_bounds("assistant-listen").is_some());
+        for (speed, is_fast) in [("assistant-standard", false), ("assistant-fast", true)] {
+            click(window, speed);
+            assert_eq!(window.update(|_, cx| Voice::settings(cx)).fast, is_fast);
+        }
         // What it costs is beside it, and nobody has to look for that.
         assert!(window.debug_bounds("voice-costs").is_some());
         update(window, &view, |w, window, cx| {

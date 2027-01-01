@@ -721,6 +721,7 @@ impl Workspace {
         let setup = Setup {
             instructions: assistant::instructions(),
             calls: assistant::tools(Voice::settings(cx).web),
+            is_fast: Voice::settings(cx).fast,
         };
         let (mind, mut events) = Mind::start(Voice::service(Item::Tasks, cx), key, setup);
         let events = cx.spawn_in(window, async move |this, cx| {

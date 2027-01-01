@@ -8,7 +8,9 @@ in Splitty until that is done.
 > off until you turn it on.
 
 Turn it on under Settings → Assistant. It needs the same key for OpenAI as
-[dictation](voice.md), and your account there pays.
+[dictation](voice.md), and your account there pays. *Speed* in the same place says
+how: *Fast* takes about half a second for each step, *Standard* about a second, for
+half the price of its tasks and checks. The model is the same for both.
 
 ## What it can do
 

@@ -57,6 +57,17 @@ pub struct Setup {
     pub instructions: String,
     /// The calls, as the service describes functions.
     pub calls: Value,
+    /// The service answers sooner, for twice the price. The model is the same.
+    pub is_fast: bool,
+}
+
+impl Setup {
+    fn tier(&self) -> &'static str {
+        match self.is_fast {
+            true => "priority",
+            false => "default",
+        }
+    }
 }
 
 /// Something that is, in one line. The model hears of it again once the line
@@ -510,7 +521,7 @@ impl Talk {
             "stream_id": LANE,
             "model": MODEL,
             "store": false,
-            "service_tier": "priority",
+            "service_tier": self.setup.tier(),
             "reasoning": {"effort": "none"},
             "parallel_tool_calls": true,
             "instructions": self.setup.instructions,
@@ -776,7 +787,7 @@ impl Thinking {
                 let _ = self.events.send(Event::Verdict(number, None));
                 continue;
             };
-            connection.send(&judging(&lane, &question));
+            connection.send(&judging(&lane, &question, self.talk.setup.tier()));
             let verdict = Verdict {
                 number,
                 text: String::new(),
@@ -1024,13 +1035,13 @@ impl Thinking {
     }
 }
 
-fn judging(lane: &str, question: &Question) -> Value {
+fn judging(lane: &str, question: &Question, tier: &str) -> Value {
     json!({
         "type": "response.create",
         "stream_id": lane,
         "model": MODEL,
         "store": false,
-        "service_tier": "priority",
+        "service_tier": tier,
         "reasoning": {"effort": "none"},
         "instructions": question.rules,
         "text": {"format": {

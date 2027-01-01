@@ -263,8 +263,32 @@ impl AssistantPage {
             Place::Island => "A small pill above your terminals. Drag it where you like. It opens when there is something to read or to write, and gives way while you type.",
             Place::Sidebar => "In the pinned sidebar, where it covers nothing. While that is hidden it is an island.",
         };
+        let mut speeds = ButtonGroup::new("assistant-speeds").small();
+        for (is_fast, id, label) in [
+            (true, "assistant-fast", "Fast"),
+            (false, "assistant-standard", "Standard"),
+        ] {
+            let page = cx.entity().downgrade();
+            speeds = speeds.child(
+                Button::new(id)
+                    .debug_selector(move || id.into())
+                    .label(label)
+                    .selected(settings.fast == is_fast)
+                    .on_click(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            page.change(|settings| settings.fast = is_fast, cx);
+                        });
+                    }),
+            );
+        }
+        let speed = match settings.fast {
+            true => "Each step takes about half a second. OpenAI charges twice as much for its tasks and checks as with Standard. The model is the same.",
+            false => "Half the price for its tasks and checks. Each step takes about a second, where Fast takes half of that. The model is the same.",
+        };
+        let speed = format!("{speed} A change holds from its next conversation.");
         Form::new()
             .child(Field::new().label("OpenAI API key").child(self.key.clone()))
+            .child(Field::new().label("Speed").description(speed).child(speeds))
             .child(Field::new().label("Place").description(stands).child(places))
             .child(
                 Field::new()

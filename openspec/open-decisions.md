@@ -49,7 +49,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **DIC-6** Without a credential store the key lasts until the application ends. Alternative: an owner-only file.
   - **DIC-7** One Enter ends a dictation into a chat and sends it, and in a terminal it only ends the recording. Alternative: a second Enter sends in a chat as well.
 
-- **[Assistant](changes/assistant/design.md) H6, H7, H11, H12, H14, H15, H16, H18, H24, H25, H26, H27** (2026-12-30 and 2027-01-01, provisional, tbd)
+- **[Assistant](changes/assistant/design.md) H6, H7, H11, H12, H14, H15, H16, H18, H24, H25, H26, H27, H28** (2026-12-30 and 2027-01-01, provisional, tbd)
   - **H6** Fixed rules and a model that knows only the user's own words decide what waits for the user. Alternative: every command and message waits (a setting), or nothing does.
   - **H7** A closed list in the application decides what is a spoken yes or no. Alternative: the model decides, which takes more words and can be talked into it.
   - **H11** The window goes to a place before the assistant types or closes something there, and offers the way back. Alternative: act in the background and only mark it.
@@ -62,6 +62,7 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **H25** The assistant searches the web through the service that it uses already, on from the beginning, with a setting to turn it off. Alternative: off until the user turns it on, another search engine with a key of its own, or leaving it to the agents.
   - **H26** Costs are estimated from the use that the service reports and from prices in the app, each with its day. Alternative: no costs in the app, or its costs interface with a key of an administrator.
   - **H27** Skills are files in the configuration folder of the local service, in the form of coding agents, and the assistant writes one only after a question. Alternative: a text in the settings, or those of the coding agents themselves.
+  - **H28** The assistant uses the fast tier of the service, at twice the price, and its settings offer the standard one. Alternative: standard until the user turns fast on.
 
 - **mac-option-as-alt MOA-1** (2026-12-29, provisional, tbd). Keep the mode in `keybindings.json`, omit automatic mode on save and reset only shortcuts with Reset All. A separate file would need independent synchronization. See `mac-option-as-alt/design.md`.
 

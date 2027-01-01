@@ -5,6 +5,7 @@ fn setup() -> Setup {
     Setup {
         instructions: "Act.".into(),
         calls: json!([{"type": "function", "name": "show"}]),
+        is_fast: true,
     }
 }
 
@@ -382,6 +383,24 @@ async fn a_key_that_counts_no_more_is_told_at_once() {
     let (_mind, mut events) = Mind::start(fake.service.clone(), key(), setup());
     fake.refuse(401, "{}").await;
     assert_eq!(next(&mut events).await, Some(Event::Failed(Failure::Key)));
+}
+
+#[test]
+fn only_the_fast_one_costs_more() {
+    for (is_fast, tier) in [(true, "priority"), (false, "default")] {
+        let setup = Setup { is_fast, ..setup() };
+        let question = Question {
+            rules: "Judge.".into(),
+            text: "push".into(),
+            form: json!({"type": "object"}),
+        };
+        let checks = judging("verdict-1", &question, setup.tier());
+        let works = Talk::new(setup).request(Vec::new());
+        for request in [&checks, &works] {
+            assert_eq!(request["service_tier"], tier);
+            assert_eq!(request["model"], MODEL);
+        }
+    }
 }
 
 #[tokio::test]

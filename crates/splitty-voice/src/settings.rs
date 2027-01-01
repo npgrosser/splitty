@@ -71,6 +71,8 @@ pub struct VoiceSettings {
     /// Names of screens, hosts and sessions help to recognize them.
     pub names: bool,
     pub asks: Asks,
+    /// Whether the assistant answers sooner, for twice the price.
+    pub fast: bool,
     pub place: Place,
     pub island: Spot,
     /// Whether the island lists what the assistant works on. Otherwise it only
@@ -96,6 +98,7 @@ impl Default for VoiceSettings {
             microphone: None,
             names: true,
             asks: Asks::Auto,
+            fast: true,
             place: Place::Island,
             island: Spot::default(),
             tasks: true,
