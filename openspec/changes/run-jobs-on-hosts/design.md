@@ -28,7 +28,7 @@ Each value is quoted like every value that Splitty sends to a host. A login shel
 
 ### D3: One answer
 
-The output of the host's command is collected, up to 16 MiB like an answer of the local server, and printed once the status is known. A connection that breaks halfway thus leaves one error and no half result. Its error output is passed on afterwards. `ssh` uses status 255 for its own failures, which no job command returns.
+The output of the host's command is collected, up to 16 MiB like an answer of the local server, and printed once the status is known. A connection that breaks halfway thus leaves one error and no half result. An answer counts only if it belongs to the request: it names the job or the request ID, and the exit status is the one that its outcome has. Its error output is passed on afterwards. `ssh` uses status 255 for its own failures, which no job command returns.
 
 `input` reads its text before it connects. A text that is too long or not UTF-8 thus fails as it does without `--host`.
 

@@ -1373,17 +1373,19 @@ in grant routers avoid listener/service reference cycles. Accepted spawn work su
 request disappearing, while server shutdown closes admission and stops managed processes.
 
 `jobs::wait` answers `GET /api/jobs/{id}/wait`. Each session's status store keeps a
-`Standing`: the record that counts (the root, or a blocked part), since when it stands, and
-a number that grows with each change. `idle` right after `done` or `error` continues their
-standing, since a look at the result is no new turn. Each part that waits for an answer has a
-standing of its own with its own age, and the store lists them: what waits, the oldest first, then
-the program itself. A wait subscribes to that list and not to the output, so a busy terminal wakes
-nobody. It ends with the first one that the caller's cursor does not know, once that is old enough.
-The cursor names the job, the output generation and the last number that was told of the program
-and of its parts. Both are told in the order of their numbers, so these two are enough to hear of
-everything once. A wait that runs out of time adds nothing to it. A cursor of another generation counts as older than everything: after a daemon restart a
-caller can see a result twice. The new daemon reads the status again from the output that the
-keeper holds, so one that lies further back than this megabyte is unknown until the next report.
+`Standing` for the program and for each part that waits for an answer: what its record says,
+since when, and a number that one counter gives whenever a record says something else. `idle`
+right after `done` or `error` continues their standing, since a look at the result is no new
+turn, and `idle` beside an open question begins with the answer. The store lists what stands:
+the questions, the oldest first, then the program. A wait subscribes to that list and not to the
+output, so a busy terminal wakes nobody. It ends with the first one that is old enough and that
+the caller's cursor does not know. The cursor names the job, the output generation and the last
+number that was told of the program and of its parts. Both are told in the order of their
+numbers, so these two are enough to hear of everything once. A wait that runs out of time adds
+nothing to its cursor. A cursor of another generation counts as older than everything: after a
+daemon restart a caller can see a result twice. The new daemon reads the status again from the
+output that the keeper holds, so one that lies further back than this megabyte is unknown until
+the next report.
 
 The record of a job also has what a client says about its origin (`startedFrom`), stored beside
 the launch and not in it: the launch identifies an attempt and has a strict stored format. An

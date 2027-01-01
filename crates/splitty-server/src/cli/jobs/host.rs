@@ -5,6 +5,7 @@ use super::{plain, usage, wait, Commands, Failure, Outcome};
 use crate::hub::{Code, HubError};
 use serde_json::{json, Value};
 use splitty_core::ids::JobId;
+use splitty_core::mux::jobs;
 use splitty_remote::handshake::{self, HandshakeError};
 use splitty_remote::install::{self, InstallError, Running};
 use splitty_remote::ssh::{self, Answer, Ssh, SshError, SshTarget};
@@ -219,7 +220,10 @@ async fn connect(ssh: &Ssh, host: &str, command: &mut Commands) -> Result<Vec<St
         cwd, request_id, ..
     } = command
     {
-        request_id.get_or_insert_with(|| JobId::new().to_string());
+        let id = request_id.take();
+        let id = id.unwrap_or_else(|| JobId::new().to_string());
+        // The answer names it like this. What is none is refused there.
+        *request_id = Some(jobs::request_id(&id).unwrap_or(id));
         let home = Path::new(&prepared.probe.home);
         *cwd = Some(at_home(cwd.as_deref().unwrap_or(Path::new("~")), home));
         if prepared.probe.daemon.is_none() {

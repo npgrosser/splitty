@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Waiting For A Job
-A caller that may inspect a job SHALL be able to wait for it, for at most the requested `waitMs` capped at 30000. A wait SHALL end with an outcome: `ended` once the job has ended; otherwise, by the status that the program reports (see `program-status`), `done`, `error` or `blocked` once that status has stood for one second, and `idle` once it has stood for 15 seconds. A part of the program that reports `blocked` SHALL count as the program being blocked. A wait whose time is over SHALL end without an outcome. Waiting SHALL change neither the job nor its output.
+A caller that may inspect a job SHALL be able to wait for it, for at most the requested `waitMs` capped at 30000. A wait SHALL end with an outcome: `ended` once the job has ended; otherwise, by the status that the program reports (see `program-status`), `done`, `error` or `blocked` once that status has stood for one second, and `idle` once it has stood for 15 seconds. A part of the program that reports `blocked` SHALL end a wait like the program itself, and the program SHALL NOT count as `idle` while anything in it waits for an answer. A wait whose time is over SHALL end without an outcome. Waiting SHALL change neither the job nor its output.
 
 #### Scenario: An agent finishes its turn
 - **WHEN** a caller waits for a job whose agent reports `working` and then `done`
@@ -27,6 +27,10 @@ A caller that may inspect a job SHALL be able to wait for it, for at most the re
 - **WHEN** an agent at work reports `idle` because its turn was cancelled, and stays idle
 - **THEN** the wait ends with `idle` after 15 seconds
 
+#### Scenario: Idle behind a dialog
+- **WHEN** a program reports `idle`, and a part of it asks whether to trust the folder and gets no answer
+- **THEN** a wait ends with `blocked`, and a wait with the cursor of that answer goes on until somebody has answered the question
+
 #### Scenario: The next message was queued
 - **WHEN** an agent reports `done` and within a second `working` again
 - **THEN** the wait goes on
@@ -36,7 +40,7 @@ A caller that may inspect a job SHALL be able to wait for it, for at most the re
 - **THEN** the wait ends with `ended` and the exit code
 
 ### Requirement: Waiting For What Comes Next
-The answer to a wait SHALL carry a `cursor`, which knows the status that this answer gives as its outcome and every one that the cursor of this wait knew. A wait that is given a cursor SHALL end only for a status that it does not know, or for the end of the job. Each part of a program that waits for an answer SHALL have a status of its own, which keeps its age whatever other parts report; of several unknown ones the oldest SHALL end the wait, and then the status of the program itself. A `done` or `error` that turns into `idle` without work in between SHALL still count as the same status. A wait that runs out of time SHALL add nothing to the cursor, so that a status that is about to count is not lost. A cursor from before a restart of the server SHALL know nothing. A malformed cursor and one of another job SHALL be refused with `invalid_cursor`.
+The answer to a wait SHALL carry a `cursor`, which knows the status that this answer gives as its outcome and every one that the cursor of this wait knew. A wait that is given a cursor SHALL end only for a status that it does not know, or for the end of the job. Each part of a program that waits for an answer SHALL have a status of its own, which keeps its age whatever other parts report. Of several that count and that the cursor does not know, the oldest question SHALL end the wait first and the status of the program itself last. A `done` or `error` that turns into `idle` without work in between SHALL still count as the same status. A wait that runs out of time SHALL add nothing to the cursor, so that a status that is about to count is not lost. A cursor from before a restart of the server SHALL know nothing. A malformed cursor and one of another job SHALL be refused with `invalid_cursor`.
 
 #### Scenario: A follow-up
 - **WHEN** a wait ended with `done`, the caller sends the agent another task and waits with the cursor of that answer
@@ -58,6 +62,10 @@ The answer to a wait SHALL carry a `cursor`, which knows the status that this an
 #### Scenario: A question that comes and goes
 - **WHEN** a part of a program waits for a permission, and another part asks for one and gets it meanwhile
 - **THEN** the first request ends a wait once, as if the other part had not asked
+
+#### Scenario: A result behind a question
+- **WHEN** a program is `done` while a part of it still waits for a permission, and a caller waits with the cursor of that request
+- **THEN** the wait ends with `done`
 
 #### Scenario: Out of time beside a question
 - **WHEN** a wait runs out of time half a second after the program has asked, and the caller waits again with the cursor of that answer

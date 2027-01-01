@@ -116,16 +116,21 @@ fn look(
     let Some((generation, standings)) = program else {
         return Look::Goes(None);
     };
-    let next = standings.iter().find_map(|standing| {
-        let known = since.is_some_and(|since| since.knows(generation, standing));
-        let settled = settles_after(standing.record.state).filter(|_| !known)?;
-        Some((standing, Instant::from_std(standing.since) + settled))
-    });
-    match next {
-        Some((standing, counts)) if counts <= now => Look::Stands(standing.clone()),
-        Some((_, counts)) => Look::Goes(Some(counts)),
-        None => Look::Goes(None),
+    let mut next: Option<Instant> = None;
+    for standing in standings.iter() {
+        if since.is_some_and(|since| since.knows(generation, standing)) {
+            continue;
+        }
+        let Some(settled) = settles_after(standing.record.state) else {
+            continue;
+        };
+        let counts = Instant::from_std(standing.since) + settled;
+        if counts <= now {
+            return Look::Stands(standing.clone());
+        }
+        next = Some(next.map_or(counts, |next| next.min(counts)));
     }
+    Look::Goes(next)
 }
 
 impl Jobs {
@@ -351,8 +356,13 @@ mod tests {
             ("program", "done", 5),
         ];
         assert_eq!(told(&steps), expected);
-        // The program itself can ask as well, in its turn.
-        let steps: [&[&str]; 2] = [&[beta, "state=blocked", alpha], &["state=idle"]];
+        // The program itself can ask as well, in its turn. It is idle only after
+        // the last answer.
+        let steps: [&[&str]; 3] = [
+            &[beta, "state=blocked", alpha],
+            &["state=idle", "id=beta:state=clear"],
+            &["id=alpha:state=clear"],
+        ];
         let expected = [
             ("part", "blocked", 1),
             ("program", "blocked", 2),
@@ -360,6 +370,28 @@ mod tests {
             ("program", "idle", 4),
         ];
         assert_eq!(told(&steps), expected);
+    }
+
+    /// managed-jobs, Waiting For What Comes Next: what has stood for its time
+    /// waits for nothing that is about to count.
+    #[test]
+    fn a_short_question_holds_up_no_result() {
+        let program = Some((
+            "g".to_owned(),
+            stands(&["state=done", "id=a:state=blocked"]),
+        ));
+        let since = |index: usize| {
+            let (_, standings) = program.as_ref().expect("program");
+            Instant::from_std(standings[index].since)
+        };
+        let (asked, done) = (since(0), since(1));
+        let second = Duration::from_secs(1);
+        let look = |now| look(JobState::Running, program.as_ref(), None, now);
+        assert!(matches!(look(done), Look::Goes(Some(at)) if at == done + second));
+        assert!(asked > done);
+        assert!(matches!(look(done + second), Look::Stands(told) if !told.part));
+        // Of two that count, the question comes first.
+        assert!(matches!(look(asked + second), Look::Stands(told) if told.part));
     }
 
     /// managed-jobs, Waiting For What Comes Next (Out of time beside a question).

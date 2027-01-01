@@ -408,6 +408,12 @@ async fn an_answer_about_something_else_is_no_answer() {
         let failure = machine.run(args).await.expect_err(said);
         assert_eq!(failure.value["code"], "invalid_answer", "{args:?}: {said}");
     }
+    // A server answers with its own spelling of a request ID.
+    let id = JobId::new().to_string();
+    let launch = ["run", "--request-id", &id.to_uppercase(), "--", "true"];
+    let fine = Machine::new(r#"echo "{$job}""#);
+    let (job, _, _) = fine.run(&launch).await.expect("run");
+    assert_eq!(job["requestId"], json!(id));
     // A later version can know more outcomes. Its status says what to make of it.
     let later = r#"echo "{$job,\"outcome\":\"new\"}"; exit 4"#;
     let (job, exit, _) = Machine::new(later)

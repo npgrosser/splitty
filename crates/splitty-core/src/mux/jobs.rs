@@ -137,12 +137,16 @@ impl JobPlacement {
     }
 }
 
+/// The request ID as a launch keeps it and every answer names it: the spelling
+/// of a UUID is not part of an attempt's identity.
+pub fn request_id(text: &str) -> Result<String, String> {
+    let id = uuid::Uuid::parse_str(text).map_err(|_| "requestId must be a UUID")?;
+    Ok(id.to_string())
+}
+
 impl JobLaunch {
-    /// UUID spelling is not part of an attempt's identity.
     pub fn normalize(&mut self) -> Result<(), String> {
-        self.request_id = uuid::Uuid::parse_str(&self.request_id)
-            .map_err(|_| "requestId must be a UUID".to_owned())?
-            .to_string();
+        self.request_id = request_id(&self.request_id)?;
         self.validate()
     }
     /// Validate the intent's shape. The coordinator checks filesystem and authority.

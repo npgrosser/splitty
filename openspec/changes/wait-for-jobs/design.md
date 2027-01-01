@@ -33,11 +33,13 @@ Waits have their own places (128, 16 per grant). With the 8 places of log reader
 
 Counting `idle` only after the server has seen `working` was the alternative. After a restart of the daemon the beginning of the output is often gone, and such a wait would never end.
 
-The store of the records keeps the *standing*: the record that counts, since when, and the number of changes. A new standing begins when state, kind or message differ. `idle` directly after `done` or `error` continues their standing, because nothing has been worked on in between.
+The store keeps a *standing* for the program and for each part that waits for an answer: what the record says, since when, and a number. A new one begins when state, kind or message differ. `idle` directly after `done` or `error` continues their standing, because nothing has been worked on in between. Beside an open question a program counts as `idle` only from the answer on: a caller that hears `idle` would type its next prompt into the dialog. A result does not wait for the answer, which may never come.
+
+One standing for the whole program was the first design. A question of a second part then replaced that of the first, whose age and number were gone when it came back.
 
 ### D3: A cursor instead of "the next turn"
 
-An agent sends a follow-up in one step and waits in the next, some seconds later. A wait for the next change after the call would miss a turn that was over by then, and hang. The cursor of the previous answer has no such gap. It names the job, the output generation of its session and the number of the standing, encoded like log cursors. A cursor of an earlier generation counts as older than everything: after a restart the caller may see a result twice, but never hangs.
+An agent sends a follow-up in one step and waits in the next, some seconds later. A wait for the next change after the call would miss a turn that was over by then, and hang. The cursor of the previous answer has no such gap. It names the job, the output generation of its session and two numbers, the last that was told of the program and the last of its parts, encoded like log cursors. Each of the two kinds is told in the order of its numbers, so nothing is missed and nothing told twice. A wait that runs out of time has told nothing and leaves them as they are. A cursor of an earlier generation counts as older than everything: after a restart the caller may see a result twice, but never hangs.
 
 ### D4: The CLI finds the agent's address
 

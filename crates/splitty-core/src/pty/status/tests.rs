@@ -485,25 +485,43 @@ fn a_question_keeps_its_number_and_its_age_beside_others() {
     assert_eq!(told(&other), named(&[(3, "Beta 3")]));
 }
 
-/// managed-jobs, Waiting For A Job: what the program said before an answer counts
-/// from the answer on, since it goes on then as a rule.
+/// managed-jobs, Waiting For A Job (Idle behind a dialog) and Waiting For What
+/// Comes Next (A result behind a question).
 #[test]
-fn an_answer_starts_the_time_of_the_program_again() {
-    let mut store = StatusStore::new();
-    store.apply(b"state=idle", false, NOW);
-    let idle = store.standings()[0].since;
-    store.apply(b"id=trust:state=blocked", false, NOW);
-    let asked = store.standings()[0].since;
-    assert_eq!(store.standings()[1].since, idle, "behind a question");
-    store.apply(b"id=other:state=blocked", false, NOW);
-    store.apply(b"id=other:state=clear", false, NOW);
-    assert_eq!(store.standings()[0].since, asked, "another answer");
-    store.apply(b"id=trust:state=clear", false, NOW);
-    let [program] = &store.standings()[..] else {
+fn only_a_result_stands_beside_a_question() {
+    let stands = |store: &StatusStore| {
+        let stands = store.standings().iter();
+        stands
+            .map(|one| (one.number, one.since))
+            .collect::<Vec<_>>()
+    };
+    let (ask, answer) = ("id=trust:state=blocked", "id=trust:state=clear");
+    let mut store = fed(&report("state=idle"));
+    let idle = stands(&store);
+    feed(&mut store, &report(ask));
+    let asked = stands(&store);
+    assert_eq!(asked.len(), 1);
+    // Another question and its answer change nothing about this one.
+    feed(&mut store, &report("id=other:state=blocked"));
+    feed(&mut store, &report("id=other:state=clear"));
+    assert_eq!(stands(&store), asked);
+    // It is the same `idle`, which begins with the answer.
+    feed(&mut store, &report(answer));
+    let [(number, since)] = stands(&store)[..] else {
         panic!("only the program");
     };
-    assert_eq!(program.number, 1);
-    assert!(program.since > asked);
+    assert_eq!(number, idle[0].0);
+    assert!(since > asked[0].1);
+
+    let mut store = fed(&report("state=done"));
+    let done = stands(&store);
+    feed(&mut store, &report(ask));
+    assert_eq!(stands(&store)[1..], done);
+    // Also once somebody has looked at it.
+    feed(&mut store, &report("state=idle"));
+    assert_eq!(stands(&store)[1..], done);
+    feed(&mut store, &report(answer));
+    assert_eq!(stands(&store), done);
 }
 
 #[test]

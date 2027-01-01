@@ -417,14 +417,16 @@ async fn a_split_beside_a_job_starts_where_its_program_is() {
         assert_eq!(entry.cwd.as_deref(), Some(folder.as_str()));
         std::path::PathBuf::from(folder)
     };
-    let split = async || {
+    let split_starts_in = async |folder: &std::path::Path| {
         let op = json!({"type":"split_pane","paneId":job["paneId"],"axis":"horizontal"});
         let body = json!({"screenId":job["screenId"],"op":op});
         let (status, answer) = call(&app, "POST", "/api/mux/op", Some(&body)).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         let created = answer["created"][0]["sessionId"].as_str();
         let session = backend.get(created.expect("session")).expect("session");
-        std::path::PathBuf::from(session.title().cwd)
+        // A shell that finds out its own path can walk up from there and back.
+        let there = || std::path::Path::new(&session.title().cwd) == folder;
+        wait_until(WAIT, there).await
     };
     assert_eq!(look().await, root);
     assert_eq!(nudged(), 0, "nothing has moved");
@@ -439,11 +441,11 @@ async fn a_split_beside_a_job_starts_where_its_program_is() {
     assert_eq!(nudged(), 1, "the windows hear of it once");
     let (_, record) = call(&app, "GET", &path, None).await;
     assert_eq!(record["cwd"], json!(root), "the launch stays what it was");
-    assert_eq!(split().await, tree);
+    assert!(split_starts_in(&tree).await);
 
     std::fs::remove_dir(&tree).expect("remove");
     assert_eq!(look().await, tree, "its path stays");
-    assert_eq!(split().await, root.join("trees"));
+    assert!(split_starts_in(&root.join("trees")).await);
     state.client_state.jobs.shutdown().await;
     backend.close_all();
 }

@@ -1991,7 +1991,9 @@ fn a_job_runs_on_the_host(lab: &Lab) {
     let daemon = host_daemon_pid(lab);
     assert_ne!(daemon, old.as_raw());
     let id = job["jobId"].as_str().expect("job ID");
-    let (_, again) = launch(job["requestId"].as_str());
+    // However the ID is written, it is the same attempt.
+    let spelled = job["requestId"].as_str().map(str::to_uppercase);
+    let (_, again) = launch(spelled.as_deref());
     assert_eq!(again["jobId"], job["jobId"], "the same attempt");
 
     let wait = splitty(&["wait", id]).spawn().expect("wait");

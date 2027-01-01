@@ -296,6 +296,7 @@ fn plain(text: &str) -> String {
     let harmless = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
     text.chars().filter(harmless).collect()
 }
+
 /// JSON that is written with an escape for each control character. By itself it
 /// escapes only those of ASCII, and a terminal acts on the others as well.
 struct Escaped<'a>(&'a Value);

@@ -215,8 +215,6 @@ pub struct StatusStore {
     program: Option<Standing>,
     /// The number of the last standing.
     last: u64,
-    /// When something last got its answer.
-    answered: Option<Instant>,
     standings: Standings,
 }
 
@@ -311,17 +309,17 @@ impl StatusStore {
         let all = self.program.iter().chain(parts);
         let mut stands: Vec<_> = all.filter(|one| one.waits()).cloned().collect();
         stands.sort_by_key(|one| one.number);
-        if stands.len() < self.standings.iter().filter(|one| one.waits()).count() {
-            self.answered = Some(Instant::now());
-        }
-        if let Some(program) = self.program.clone().filter(|one| !one.waits()) {
-            // With an answer the program can go on. What it said before counts
-            // only if nothing follows.
-            let since = self.answered.max(Some(program.since));
-            stands.push(Standing {
-                since: since.unwrap_or(program.since),
-                ..program
-            });
+        let asks = !stands.is_empty();
+        if let Some(program) = self.program.as_mut().filter(|one| !one.waits()) {
+            // With a question it waits for the answer and not for the next
+            // prompt, so it is idle only from the answer on.
+            let idle = program.record.state == StatusState::Idle;
+            if idle && self.standings.iter().any(Standing::waits) {
+                program.since = Instant::now();
+            }
+            if !(idle && asks) {
+                stands.push(program.clone());
+            }
         }
         self.standings = stands.into();
     }
