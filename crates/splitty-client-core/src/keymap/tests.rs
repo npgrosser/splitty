@@ -269,6 +269,13 @@ const TABLE: &[Row] = &[
         None,
     ),
     (
+        "pane.terminal-in-agent-folder",
+        "Open Terminal in Agent's Folder",
+        "Panes",
+        &[],
+        None,
+    ),
+    (
         "pane.copy-screenshot",
         "Copy Screenshot of Pane",
         "Panes",

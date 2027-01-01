@@ -222,10 +222,13 @@ At the other end of that line, beside **Activity**, stands the Git branch on whi
 agent works. It tells agents in several worktrees apart. In a worktree without a branch
 it is the name of the folder. Rest the pointer on it to see the full path.
 
-A new terminal beside an agent opens in the folder where the agent works, also after
-`claude -w` or `codex --worktree`. Codex does not tell its terminal about that folder when
-it was started with options for its permissions or its configuration, such as `-c` or
-`--add-dir`. The terminal then opens in the folder where Codex was started.
+Click the branch to open a terminal in that folder, beside the agent or in a new tab, to
+review the changes there or to copy the path. **Open Terminal in Agent's Folder** in the
+command palette opens one beside the agent, and you can give it a key. When the chat is
+closed, or does not know the folder, it takes the one of the program in the terminal.
+
+An ordinary split or new tab beside an agent opens where the agent was started, not in
+the worktree it has moved to.
 
 Above the composer the chat says how many subagents work and how many need you,
 and names some of them. A click on a name opens the history of that subagent,

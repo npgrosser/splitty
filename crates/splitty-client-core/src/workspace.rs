@@ -1232,6 +1232,16 @@ impl ScreenModel {
     }
 
     pub fn split(&mut self, client: &Client, pane_id: &str, axis: Axis) -> io::Result<String> {
+        self.split_at(client, pane_id, axis, None)
+    }
+
+    pub(super) fn split_at(
+        &mut self,
+        client: &Client,
+        pane_id: &str,
+        axis: Axis,
+        cwd: Option<String>,
+    ) -> io::Result<String> {
         if !self
             .snapshot()
             .is_some_and(|screen| screen.root.find_slot(&PaneId::from(pane_id)).is_some())
@@ -1246,9 +1256,10 @@ impl ScreenModel {
             new_pane_index: None,
             new_pane_id: Some(PaneId::from(new_pane_id.clone())),
             resulting_sizes: None,
-            // The service has the authoritative source CWD; a local snapshot
-            // may lag behind its process metadata when this op is admitted.
-            cwd: None,
+            // Without a chosen folder the service decides. It has the
+            // authoritative source CWD; a local snapshot may lag behind its
+            // process metadata when this op is admitted.
+            cwd,
             shell_profile_id: None,
         };
         self.pending_panes.insert(new_pane_id.clone());

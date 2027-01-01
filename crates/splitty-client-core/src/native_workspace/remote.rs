@@ -775,6 +775,7 @@ impl<'a> Remotes<'a> {
                 // where the Screen's next snapshot replaces it.
                 | CommandKind::SetScratchpad { .. }
                 | CommandKind::Split { .. }
+                | CommandKind::SplitInFolder { .. }
                 | CommandKind::Tab { .. }
                 | CommandKind::TabInFolder { .. }
                 | CommandKind::ProfileTab {

@@ -1529,8 +1529,8 @@ impl Panel {
     }
 
     #[cfg(all(test, feature = "ui-test-support"))]
-    pub(super) fn fixture_restoring(&mut self, cx: &mut Context<Self>) {
-        self.restoring = Some((1, false));
+    pub(super) fn fixture_restoring(&mut self, same: bool, cx: &mut Context<Self>) {
+        self.restoring = Some((1, same));
         cx.notify();
     }
 

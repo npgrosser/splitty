@@ -2798,7 +2798,7 @@ fn the_chat_is_there_while_its_agent_starts() {
         feed(window, b"\x1b[2J\x1b[H$ claude\r\n");
         window.update(|window, cx| {
             panel.update(cx, |p, cx| {
-                p.fixture_restoring(cx);
+                p.fixture_restoring(false, cx);
                 p.starts("claude", None, window, cx);
             });
         });
@@ -6770,7 +6770,7 @@ fn the_chat_names_the_branch_where_its_agent_works() {
         };
         assert!(show(window, None).is_none());
         let long = "fix/everything-about-this-change-in-one-name".repeat(4);
-        for width in [1300., 420.] {
+        for width in [1300., 420., 200.] {
             window.simulate_resize(size(px(width), px(700.)));
             for place in [("fix/export", false), ("export-tree", true), (&long, false)] {
                 let shown = show(window, Some(place)).expect("branch");
@@ -6791,6 +6791,158 @@ fn the_chat_names_the_branch_where_its_agent_works() {
             }
         }
         assert!(show(window, None).is_none());
+    });
+}
+
+/// agent-session-view, From the branch to its folder: what the chat names is
+/// what opens, also when the terminal knows of another folder.
+#[test]
+fn the_branch_in_a_chat_leads_to_its_folder() {
+    use super::chrome::view_tests::click;
+    use splitty_client_core::agent::Checkout;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let work = |window: &mut VisualTestContext, folder: &str| {
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    let change = |f: &mut Frame| {
+                        f.sessions[0].cwd = Some(folder.into());
+                        f.checkout = Some(Checkout {
+                            name: "fix/export".into(),
+                            detached: false,
+                        });
+                    };
+                    p.frame_fixture(change, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let sent = |receiver: &mut mpsc::Receiver<WorkerCommand>| {
+            let all = std::iter::from_fn(|| receiver.try_recv().ok());
+            let opens = all.filter_map(|command| match command.kind() {
+                Command::SplitInFolder {
+                    pane,
+                    axis: super::Axis::Horizontal,
+                    directory,
+                    ..
+                } => Some(("split", pane.clone(), directory.clone())),
+                Command::TabInFolder {
+                    pane, directory, ..
+                } => Some(("tab", pane.clone(), directory.clone())),
+                Command::OpenDiff {
+                    pane, directory, ..
+                } => Some(("review", pane.clone(), directory.clone())),
+                Command::Split { .. } | Command::Tab { .. } => panic!("not in the folder"),
+                _ => None,
+            });
+            opens.collect::<Vec<_>>()
+        };
+        let choose = |window: &mut VisualTestContext, row: usize| {
+            click(window, "agent-checkout");
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            for _ in 0..row {
+                window.simulate_keystrokes("down");
+            }
+            window.simulate_keystrokes("enter");
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let folder = "/w/app/.worktrees/fix";
+        work(window, folder);
+        sent(&mut receiver);
+        for (row, action) in [(1, "split"), (2, "tab"), (3, "review")] {
+            choose(window, row);
+            let expected = (action, "p0".to_owned(), folder.to_owned());
+            assert_eq!(sent(&mut receiver), [expected]);
+        }
+        choose(window, 4);
+        assert_eq!(sent(&mut receiver), []);
+        let copied = window.update(|_, cx| cx.read_from_clipboard()?.text());
+        assert_eq!(copied.as_deref(), Some(folder));
+
+        // The command of the palette goes to the same place.
+        let command = |window: &mut VisualTestContext| {
+            update(window, &view, |workspace, window, cx| {
+                workspace.run_command(super::KeyCommand::TerminalInAgentFolder, window, cx)
+            });
+        };
+        command(window);
+        let expected = ("split", "p0".to_owned(), folder.to_owned());
+        assert_eq!(sent(&mut receiver), [expected]);
+
+        // The agent goes elsewhere while the menu is open.
+        click(window, "agent-checkout");
+        window.run_until_parked();
+        let folder = "/w/app/.worktrees/next";
+        work(window, folder);
+        window.simulate_keystrokes("down enter");
+        window.run_until_parked();
+        let expected = ("split", "p0".to_owned(), folder.to_owned());
+        assert_eq!(sent(&mut receiver), [expected]);
+
+        // A chat that comes back does not know yet which conversation there is,
+        // also when it looks like the same one.
+        for same in [false, true] {
+            window.update(|_, cx| panel.update(cx, |p, cx| p.fixture_restoring(same, cx)));
+            command(window);
+            assert_eq!(sent(&mut receiver), [], "same: {same}");
+            work(window, folder);
+            command(window);
+            assert_eq!(sent(&mut receiver).len(), 1);
+        }
+
+        // A path that could run something when it is pasted is not offered.
+        work(window, "/w/a\nrm");
+        assert!(window.debug_bounds("agent-checkout").is_some());
+        choose(window, 1);
+        command(window);
+        assert_eq!(sent(&mut receiver), []);
+    });
+}
+
+/// agent-session-view, From the branch to its folder (The chat is closed, A
+/// floating group).
+#[test]
+fn a_terminal_opens_in_the_folder_of_an_agent_without_its_chat() {
+    with_view(|window, view| {
+        let tiled = (tabs(&["p0", "p1"], "p1"), no_floats());
+        let float = serde_json::json!([{"id":"float","root":
+            {"type":"slot","id":"float-slot","paneIds":["p1"],"activePaneId":"p1"},
+            "bounds":{"x":0.25,"y":0.25,"w":0.5,"h":0.5}}]);
+        let float = (tabs(&["p0"], "p0"), float);
+        for (root, floating) in [tiled, float] {
+            let is_tiled = floating == no_floats();
+            let mut model = model(root.clone(), floating.clone(), &["p0", "p1"], "p1");
+            let source = model.lifecycle_token();
+            let snapshot = serde_json::json!({"type":"mux.screen_snapshot","screen":{
+                "id":"work","revision":3,"root":root,"floating":floating,
+                "panes":{"p0":{"id":"p0","sessionId":"s0"},"p1":{"id":"p1","sessionId":"s1"}},
+                "sessions":{"s0":{"id":"s0","status":"running"},
+                    "s1":{"id":"s1","status":"running","cwd":"/w/app"}}
+            }});
+            let mut changed = model.source_mut(source.source_id()).unwrap();
+            changed
+                .apply_snapshot(source.connection_id(), &snapshot)
+                .unwrap();
+            drop(changed);
+            let mut receiver = setup(window, &view, model);
+            while receiver.try_recv().is_ok() {}
+            update(window, &view, |workspace, window, cx| {
+                workspace.run_command(super::KeyCommand::TerminalInAgentFolder, window, cx)
+            });
+            let sent = std::iter::from_fn(|| receiver.try_recv().ok());
+            let opened = sent.filter(|command| match command.kind() {
+                Command::SplitInFolder { directory, .. } => is_tiled && directory == "/w/app",
+                Command::TabInFolder { directory, .. } => !is_tiled && directory == "/w/app",
+                _ => false,
+            });
+            assert_eq!(opened.count(), 1, "tiled: {is_tiled}");
+        }
     });
 }
 

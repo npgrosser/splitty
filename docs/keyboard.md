@@ -146,6 +146,7 @@ receives those keys.
 | Make Scratchpad Taller | `pane.heighten-scratchpad` | none | none |
 | Make Scratchpad Shorter | `pane.shorten-scratchpad` | none | none |
 | Toggle Agent Chat | `pane.toggle-agent-chat` | `Alt+Shift+A` | `⇧⌘A` |
+| Open Terminal in Agent's Folder | `pane.terminal-in-agent-folder` | none | none |
 | Copy Screenshot of Pane | `pane.copy-screenshot` | none | none |
 | Save Screenshot of Pane… | `pane.save-screenshot` | none | none |
 

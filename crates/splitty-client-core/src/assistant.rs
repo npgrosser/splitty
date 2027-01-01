@@ -40,6 +40,7 @@ fn commands() -> impl Iterator<Item = Command> {
                 | MoveTabToScreen
                 | SplitRight
                 | SplitDown
+                | TerminalInAgentFolder
                 | Paste
                 | ReviewChanges
                 | Assistant

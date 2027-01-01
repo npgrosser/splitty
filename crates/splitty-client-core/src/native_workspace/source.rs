@@ -415,6 +415,7 @@ impl SourceRuntime {
         let shown_action = matches!(
             &command.kind,
             CommandKind::Split { .. }
+                | CommandKind::SplitInFolder { .. }
                 | CommandKind::Tab { .. }
                 | CommandKind::TabInFolder { .. }
                 | CommandKind::Select { .. }
@@ -1147,6 +1148,20 @@ impl SourceRuntime {
             }
             CommandKind::Split { pane, axis, .. } => {
                 let result = model.split(&self.client, &pane, axis).map(|_| ());
+                if result.is_ok() {
+                    out.changed = true;
+                }
+                result
+            }
+            CommandKind::SplitInFolder {
+                pane,
+                axis,
+                directory,
+                ..
+            } => {
+                let result = model
+                    .split_at(&self.client, &pane, axis, Some(directory))
+                    .map(|_| ());
                 if result.is_ok() {
                     out.changed = true;
                 }
@@ -4421,6 +4436,46 @@ mod tests {
             .pump("the requested working directory", |w| {
                 w.output
                     .get(&tab.session_id)
+                    .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(&expected))
+            })
+            .await;
+
+        // workspace-model, Split Session Inheritance: a chosen folder counts,
+        // not the one of the shell beside it.
+        let before = shown.window.source(id).unwrap().routes();
+        let before: Vec<_> = before.into_iter().map(|r| r.pane_id).collect();
+        let kind = CommandKind::SplitInFolder {
+            screen: shown.screen.clone(),
+            pane: initial.clone(),
+            axis: Axis::Horizontal,
+            directory: directory.to_str().unwrap().into(),
+        };
+        send(&mut shown, kind);
+        shown
+            .pump("the terminal beside it", |w| {
+                let routes = w.window.source(id).unwrap().routes();
+                routes.len() == 3
+                    && routes
+                        .iter()
+                        .all(|route| w.source.attached.contains(&route.session_id))
+            })
+            .await;
+        let model = shown.window.source(id).unwrap();
+        let mut routes = model.routes().into_iter();
+        let split = routes.find(|r| !before.contains(&r.pane_id)).unwrap();
+        assert_ne!(model.slot_for(&initial), model.slot_for(&split.pane_id));
+        let route = TerminalToken::new(token, &split.pane_id, &split.session_id);
+        send(
+            &mut shown,
+            CommandKind::Input {
+                route,
+                bytes: b"printf 'HERE=%s\\n' \"$PWD\"\n".to_vec(),
+            },
+        );
+        shown
+            .pump("the chosen folder beside it", |w| {
+                w.output
+                    .get(&split.session_id)
                     .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(&expected))
             })
             .await;

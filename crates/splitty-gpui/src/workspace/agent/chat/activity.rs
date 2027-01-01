@@ -1,6 +1,8 @@
 //! Conversation-scoped activity. OS parentage and the native delegation
 //! graph are independent, and neither implies that a turn is still running.
 use super::*;
+use crate::workspace::commands::FolderAction;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn current(s: &Session) -> bool {
@@ -138,41 +140,22 @@ fn fill_view(info: &worker::SessionContext, cx: &App) -> Option<Div> {
     Some(view.child(caption(cx).flex_none().child(text)))
 }
 
-/// Where the agent works, by the branch there. It stays in a narrow chat too:
-/// who talks to several agents tells them apart by it.
-fn checkout_view(checkout: &worker::Checkout, folder: Option<&str>, cx: &App) -> Stateful<Div> {
-    let folder = folder.unwrap_or_default();
-    let (icon, tip) = match checkout.detached {
-        true => (
-            IconName::Folder,
-            format!("No branch is checked out in {folder}"),
-        ),
-        false => (
-            IconName::GitBranch,
-            format!("Branch {} in {folder}", checkout.name),
-        ),
-    };
-    row()
-        .id("agent-checkout")
-        .debug_selector(|| "agent-checkout".into())
-        .min_w_0()
-        .max_w(chrome_rems(220.))
-        .gap_1()
-        .child(
-            Icon::new(icon)
-                .flex_none()
-                .size(chrome_rems(12.))
-                .text_color(cx.theme().muted_foreground),
-        )
-        .child(
-            caption(cx)
-                .min_w_0()
-                .truncate()
-                .child(checkout.name.clone()),
-        )
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+/// What the folder of an agent is good for. Another conversation can come on
+/// display below the open menu, so an entry asks for the folder when chosen.
+fn folder_menu(menu: PopupMenu, panel: &WeakEntity<Panel>, splits: bool) -> PopupMenu {
+    let entry = |label: &'static str, action: Option<FolderAction>| {
+        let panel = panel.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = panel.update(cx, |panel, cx| panel.use_folder(action, cx));
         })
+    };
+    menu.when(splits, |menu| {
+        menu.item(entry("Open Terminal Beside", Some(FolderAction::Split)))
+    })
+    .item(entry("Open Terminal in New Tab", Some(FolderAction::Tab)))
+    .item(entry("Review Changes", Some(FolderAction::Review)))
+    .separator()
+    .item(entry("Copy Path", None))
 }
 
 fn section(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -716,6 +699,91 @@ impl Panel {
         self.frame.active_goal == Some(true) && current(s)
     }
 
+    /// The folder of the conversation on display, if it is plain text that is
+    /// safe to paste. A chat that has just come back can still show an earlier
+    /// conversation, whose folder is no answer.
+    pub(in crate::workspace) fn folder(&self) -> Option<String> {
+        if self.restoring.is_some() || self.awaited.is_some() {
+            return None;
+        }
+        let folder = self.session()?.cwd.clone()?;
+        (!folder.is_empty() && !folder.chars().any(char::is_control)).then_some(folder)
+    }
+
+    /// Without an action the path goes to the clipboard.
+    fn use_folder(&mut self, action: Option<FolderAction>, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder() else {
+            self.problem = Some("The folder of the agent is not known now".into());
+            return cx.notify();
+        };
+        let Some(action) = action else {
+            return cx.write_to_clipboard(ClipboardItem::new_string(folder));
+        };
+        let route = self.route.clone();
+        let _ = self.owner.update(cx, |workspace, cx| {
+            workspace.act_in_folder(&route, folder, action, cx)
+        });
+    }
+
+    /// Where the agent works, by the branch there. It stays in a narrow chat too:
+    /// who talks to several agents tells them apart by it. A click leads there.
+    fn checkout_view(&self, checkout: &worker::Checkout, cx: &mut Context<Self>) -> Div {
+        let folder = self.folder();
+        let place = folder.as_deref().map(|folder| format!(" in {folder}"));
+        let place = place.unwrap_or_default();
+        let (icon, tip) = match checkout.detached {
+            true => (IconName::Folder, format!("No branch is checked out{place}")),
+            false => (
+                IconName::GitBranch,
+                format!("Branch {}{place}", checkout.name),
+            ),
+        };
+        let button = Button::new("agent-checkout")
+            .ghost()
+            .xsmall()
+            .debug_selector(|| "agent-checkout".into())
+            .min_w_0()
+            .max_w_full()
+            .tooltip(tip)
+            .child(
+                row()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        Icon::new(icon)
+                            .flex_none()
+                            .size(chrome_rems(12.))
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        caption(cx)
+                            .min_w_0()
+                            .truncate()
+                            .child(checkout.name.clone()),
+                    )
+                    .when(folder.is_some(), |row| {
+                        row.child(
+                            Icon::new(IconName::ChevronUp)
+                                .flex_none()
+                                .size(chrome_rems(12.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    }),
+            );
+        let place = div().min_w_0().max_w(chrome_rems(220.));
+        if folder.is_none() {
+            return place.child(button);
+        }
+        let (owner, route, panel) = (self.owner.clone(), self.route.clone(), cx.weak_entity());
+        place.child(
+            button.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                let owner = owner.upgrade();
+                let splits = owner.is_some_and(|owner| owner.read(cx).splits(&route));
+                folder_menu(menu, &panel, splits)
+            }),
+        )
+    }
+
     fn goal_toggle(&self, s: &Session, cx: &mut Context<Self>) -> Option<Button> {
         let toggle = Button::new("goal")
             .ghost()
@@ -1086,7 +1154,7 @@ impl Panel {
             .gap_x_2()
             .gap_y_1()
             .child(toggle)
-            .children(checkout.map(|c| checkout_view(c, s.cwd.as_deref(), cx)))
+            .children(checkout.map(|c| self.checkout_view(c, cx)))
             .children(self.subagents_at_work(s, &agents, cx))
             .children(self.goal_toggle(s, cx))
             .children(mode.map(|label| {

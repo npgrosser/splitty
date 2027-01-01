@@ -5415,6 +5415,7 @@ impl Workspace {
                 let _ = self.size_groups(command, cx);
             }
             KeyCommand::ToggleAgentChat => self.toggle_focused_agent(window, cx),
+            KeyCommand::TerminalInAgentFolder => self.terminal_in_agent_folder(cx),
             KeyCommand::Agents => self.toggle_agents_overview(window, cx),
             KeyCommand::ToggleScratchpad => self.toggle_focused_scratchpad(window, cx),
             KeyCommand::HeightenScratchpad | KeyCommand::ShortenScratchpad => {

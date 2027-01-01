@@ -13,6 +13,14 @@ use placement::PendingTabPlacement;
 use splitty_transport::budget::{Budget, Charged, ConnectionBudget};
 use transfer::PendingTransfer;
 
+/// A folder that was chosen for a new terminal.
+fn validate_directory(directory: Option<&str>) -> io::Result<()> {
+    if directory.is_some_and(|path| !super::viewer_path_is_valid(path)) {
+        return Err(crate::connection::invalid("Invalid working directory"));
+    }
+    Ok(())
+}
+
 /// Empty Screens consume model capacity independently of session attachments.
 pub const MAX_LOCAL_SCREENS: usize = 128;
 pub const MAX_REMOTE_CATALOG: usize = 200;
@@ -1668,9 +1676,19 @@ impl SourceWorkspace {
         self.shown_mut()?.sync_selected_tabs(client)
     }
     pub fn split(&mut self, client: &Client, pane: &str, axis: Axis) -> io::Result<String> {
+        self.split_at(client, pane, axis, None)
+    }
+    pub(crate) fn split_at(
+        &mut self,
+        client: &Client,
+        pane: &str,
+        axis: Axis,
+        directory: Option<String>,
+    ) -> io::Result<String> {
+        validate_directory(directory.as_deref())?;
         self.require_routes_settled()?;
         self.admit_new_pane()?;
-        let result = self.shown_mut()?.split(client, pane, axis);
+        let result = self.shown_mut()?.split_at(client, pane, axis, directory);
         if result.is_ok() {
             self.cancel_placement_focus();
         }
@@ -1685,12 +1703,7 @@ impl SourceWorkspace {
         pane: &str,
         directory: Option<String>,
     ) -> io::Result<String> {
-        if directory
-            .as_deref()
-            .is_some_and(|path| !super::viewer_path_is_valid(path))
-        {
-            return Err(crate::connection::invalid("Invalid working directory"));
-        }
+        validate_directory(directory.as_deref())?;
         self.require_routes_settled()?;
         self.admit_new_pane()?;
         let result = self

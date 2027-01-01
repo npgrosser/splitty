@@ -7,6 +7,17 @@ use crate::terminal::{LocalAction, ScrollStep};
 /// A window that leaves the full screen has its old size so soon after it.
 const SHRINKS: Duration = Duration::from_millis(400);
 
+/// What to do in the folder of an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FolderAction {
+    /// A terminal to the right of the pane.
+    Split,
+    /// A terminal in front of it.
+    Tab,
+    /// What Git knows as changed there.
+    Review,
+}
+
 impl Workspace {
     /// The terminal of the focused pane of the shown Screen.
     pub(crate) fn focused_terminal(&self) -> Option<Entity<Terminal>> {
@@ -437,14 +448,98 @@ impl Workspace {
             cx.notify();
             return false;
         };
+        self.review_folder(source, screen.screen_id(), pane, directory, cx);
+        true
+    }
+
+    fn review_folder(
+        &mut self,
+        source: SourceToken,
+        screen: &str,
+        pane: &str,
+        directory: String,
+        cx: &mut Context<Self>,
+    ) {
         let review = Command::OpenDiff {
-            screen: screen.screen_id().to_owned(),
+            screen: screen.to_owned(),
             pane: pane.to_owned(),
             directory,
         };
         self.presence.wrote();
         self.send_captured(source, review, cx);
-        true
+    }
+
+    /// Open a terminal where the agent of the focused pane works. Its chat
+    /// knows that best; without one it is the folder of the program.
+    pub(super) fn terminal_in_agent_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = self.selected_model() else {
+            return;
+        };
+        let Some(pane) = model.focused_pane() else {
+            return;
+        };
+        let view = self.panes.get(&model.pane_key(pane));
+        let chat = view.filter(|view| view.show_agent);
+        let chat = chat.and_then(|view| view.agent.as_ref());
+        let folder = chat.and_then(|chat| chat.read(cx).folder());
+        let folder = folder.or_else(|| transfer::pane_cwd(model, pane));
+        let Some((view, folder)) = view.zip(folder) else {
+            self.status = "The working directory is not known".into();
+            cx.notify();
+            return;
+        };
+        let place = if model.is_root_pane(pane) {
+            FolderAction::Split
+        } else {
+            FolderAction::Tab
+        };
+        let route = view.route.clone();
+        self.act_in_folder(&route, folder, place, cx);
+    }
+
+    /// Whether a terminal can open beside this pane. A floating one has no side.
+    pub(super) fn splits(&self, pane: &TerminalToken) -> bool {
+        self.model_for_source(pane.source_token().source_id())
+            .is_some_and(|model| model.is_root_pane(pane.pane_id()))
+    }
+
+    /// Do something in `directory`, on the machine of `pane` and beside it.
+    pub(super) fn act_in_folder(
+        &mut self,
+        pane: &TerminalToken,
+        directory: String,
+        action: FolderAction,
+        cx: &mut Context<Self>,
+    ) {
+        let source = pane.source_token();
+        let model = self.model_for_source(source.source_id());
+        let screen = model.and_then(|model| {
+            let screen = model.screen_for(pane.pane_id())?;
+            Some(model.screen_key(screen))
+        });
+        let Some(screen) = screen else {
+            self.status = "The pane is gone".into();
+            cx.notify();
+            return;
+        };
+        let pane = pane.pane_id().to_owned();
+        let open = match action {
+            FolderAction::Split => Command::SplitInFolder {
+                screen,
+                pane,
+                axis: Axis::Horizontal,
+                directory,
+            },
+            FolderAction::Tab => Command::TabInFolder {
+                screen,
+                pane,
+                directory,
+            },
+            FolderAction::Review => {
+                return self.review_folder(source, screen.screen_id(), &pane, directory, cx)
+            }
+        };
+        self.send_captured(source, open, cx);
     }
 
     /// Open the Connect panel, centered under the top of the window.

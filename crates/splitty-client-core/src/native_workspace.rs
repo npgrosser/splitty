@@ -431,6 +431,12 @@ pub enum CommandKind {
         pane: String,
         axis: Axis,
     },
+    SplitInFolder {
+        screen: ScreenKey,
+        pane: String,
+        axis: Axis,
+        directory: String,
+    },
     Tab {
         screen: ScreenKey,
         pane: String,
@@ -714,6 +720,7 @@ pub enum Update {
 fn validate_command_target(model: &SourceWorkspace, command: &CommandKind) -> std::io::Result<()> {
     match command {
         CommandKind::Split { screen, pane, .. }
+        | CommandKind::SplitInFolder { screen, pane, .. }
         | CommandKind::Tab { screen, pane }
         | CommandKind::TabInFolder { screen, pane, .. }
         | CommandKind::Select { screen, pane } => {
