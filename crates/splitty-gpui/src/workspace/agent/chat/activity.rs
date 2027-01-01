@@ -1078,12 +1078,15 @@ impl Panel {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_activity(cx)));
         let summary = summary.join("  ·  ");
         let room_for_settings = !self.compact || summary.is_empty();
-        // A narrow pane gives the chips lines of their own.
+        let checkout = self.frame.checkout.as_ref();
+        // A narrow pane gives the chips lines of their own. Where the agent
+        // works stands apart from its model, which has the other end.
         let mut bar = row()
             .flex_wrap()
             .gap_x_2()
             .gap_y_1()
             .child(toggle)
+            .children(checkout.map(|c| checkout_view(c, s.cwd.as_deref(), cx)))
             .children(self.subagents_at_work(s, &agents, cx))
             .children(self.goal_toggle(s, cx))
             .children(mode.map(|label| {
@@ -1114,8 +1117,6 @@ impl Panel {
                     .child(text.clone()),
             );
         }
-        let checkout = self.frame.checkout.as_ref();
-        bar = bar.children(checkout.map(|c| checkout_view(c, s.cwd.as_deref(), cx)));
         bar = bar.children(context.and_then(|info| fill_view(info, cx)));
         bar = bar.children(self.limits_toggle(cx));
         if !self.details {

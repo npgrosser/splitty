@@ -6737,7 +6737,7 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
 #[test]
 fn the_chat_names_the_branch_where_its_agent_works() {
     use gpui_kit::{px, size};
-    use splitty_client_core::agent::Checkout;
+    use splitty_client_core::agent::{Checkout, SessionContext};
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
         let mut cli = Cli::default();
@@ -6748,8 +6748,15 @@ fn the_chat_names_the_branch_where_its_agent_works() {
                 detached,
             });
             window.update(|window, cx| {
+                let context = SessionContext {
+                    model: Some("opus-5-6".into()),
+                    input_tokens: Some(36_000),
+                    window: Some(200_000),
+                    ..Default::default()
+                };
                 panel.update(cx, |p, cx| {
-                    p.frame_fixture(|frame| frame.checkout = checkout, window, cx);
+                    let known = (checkout, Some(context));
+                    p.frame_fixture(|f| (f.checkout, f.context) = known, window, cx);
                 });
                 window.draw(cx).clear(cx);
             });
@@ -6769,6 +6776,14 @@ fn the_chat_names_the_branch_where_its_agent_works() {
                     "{width}: {shown:?} in {chat:?}"
                 );
                 assert!(shown.size.width > px(30.), "{width}: {shown:?}");
+                // It stands before all that belongs to the model.
+                for part in ["agent-settings", "agent-context"] {
+                    let part = window.debug_bounds(part).expect(part);
+                    assert!(
+                        shown.right() <= part.left() || shown.bottom() <= part.top(),
+                        "{width}: {shown:?} before {part:?}"
+                    );
+                }
             }
         }
         assert!(show(window, None).is_none());

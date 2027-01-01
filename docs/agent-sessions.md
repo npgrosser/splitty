@@ -217,9 +217,10 @@ too, with the number of tasks that are done. A click lists them.
 
 Next to the composer the chat shows the tokens in the context of the model.
 Codex also records the size of its window, so there a bar shows how full it is.
-Beside them stands the Git branch on which the agent works, which tells agents in
-several worktrees apart. In a worktree without a branch it is the name of the folder.
-Rest the pointer on it to see the full path.
+
+At the other end of that line, beside **Activity**, stands the Git branch on which the
+agent works. It tells agents in several worktrees apart. In a worktree without a branch
+it is the name of the folder. Rest the pointer on it to see the full path.
 
 A new terminal beside an agent opens in the folder where the agent works, also after
 `claude -w` or `codex --worktree`. Codex does not tell its terminal about that folder when
