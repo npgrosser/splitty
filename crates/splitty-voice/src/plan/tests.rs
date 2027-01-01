@@ -528,6 +528,44 @@ async fn a_sign_out_in_another_splitty_is_not_undone() {
 }
 
 #[tokio::test]
+async fn a_sign_in_that_was_removed_from_the_store_has_ended() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    fake.forms();
+    let (plan, mut wishes) = Plan::new(fake.provider.clone(), account, None, true);
+    let access = tokio::spawn(async move { plan.access().await });
+    let Some(Store::Read(answer)) = wishes.recv().await else {
+        panic!("it asks the store first");
+    };
+    answer.send(None).unwrap();
+    assert_eq!(access.await.unwrap(), Err(Failure::SignedOut));
+    assert!(matches!(wishes.recv().await, Some(Store::Changed)));
+    assert!(fake.forms().is_empty());
+}
+
+#[tokio::test]
+async fn signing_out_leaves_somebody_else_signed_in() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    let somebody = Account {
+        client: "oaiapp_2".into(),
+        ..account.clone()
+    };
+    for is_kept in [true, false] {
+        fake.forms();
+        let kept = Arc::new(Shared::new(somebody.clone()));
+        let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), None, is_kept);
+        keeps(wishes, kept.clone(), true);
+        fake.answers(200, json!({}));
+        plan.sign_out().await;
+        assert!(*kept.lock().unwrap() == somebody);
+        let (path, form) = fake.forms().remove(0);
+        assert_eq!(path, "/revoke");
+        assert!(form.contains(&("client_id".into(), "oaiapp_1".into())));
+    }
+}
+
+#[tokio::test]
 async fn whoever_signs_out_is_signed_out_at_openai() {
     let fake = Fake::start().await;
     let account = signs_in(&fake).await;

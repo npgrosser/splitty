@@ -24,11 +24,13 @@ pub(crate) enum Membership {
     },
 }
 
-async fn read(cx: &mut AsyncApp) -> Option<Account> {
+/// The first is none where the system does not answer.
+async fn read(cx: &mut AsyncApp) -> Option<Option<Account>> {
     let reading = cx.update(|cx| cx.read_credentials(ADDRESS));
-    let (user, secret) = reading.await.ok().flatten()?;
-    let secret = String::from_utf8(secret).ok().filter(|_| user == USER)?;
-    Account::from_secret(&secret)
+    let found = reading.await.ok()?;
+    let secret =
+        found.and_then(|(user, secret)| String::from_utf8(secret).ok().filter(|_| user == USER));
+    Some(secret.and_then(|secret| Account::from_secret(&secret)))
 }
 
 /// Whether the system keeps it from now on.
@@ -54,7 +56,7 @@ impl Voice {
         if !cx.update(is_unknown) {
             return;
         }
-        let found = read(cx).await;
+        let found = read(cx).await.flatten();
         cx.update(|cx| {
             if !is_unknown(cx) {
                 return;
@@ -81,7 +83,9 @@ impl Voice {
             while let Some(wish) = wishes.recv().await {
                 match wish {
                     Store::Read(answer) => {
-                        let _ = answer.send(read(cx).await);
+                        if let Some(stored) = read(cx).await {
+                            let _ = answer.send(stored);
+                        }
                     }
                     Store::Write(account, done) => {
                         let is_in = account.is_signed_in();
@@ -157,7 +161,7 @@ impl Voice {
         cx.update(|cx| {
             // Also where nobody has carried out what the plan wants.
             let membership = &mut Self::get(cx).membership;
-            if matches!(membership, Membership::In { .. }) {
+            if matches!(membership, Membership::In { plan: now, .. } if now.is(&plan)) {
                 *membership = Membership::Out(None);
             }
             cx.refresh_windows();
@@ -192,8 +196,8 @@ impl Voice {
             return Self::key(cx).map(Payer::Key);
         }
         match &voice.membership {
-            Membership::In { plan, .. } => Some(Payer::Plan(plan.clone())),
-            Membership::Unknown | Membership::Out(_) => None,
+            Membership::In { plan, .. } if !plan.has_ended() => Some(Payer::Plan(plan.clone())),
+            _ => None,
         }
     }
 

@@ -164,6 +164,7 @@ impl Account {
 /// What the plan wants of the credential store, which only the application
 /// reaches. Another Splitty on this computer uses the same.
 pub enum Store {
+    /// No answer means that the store cannot be read.
     Read(oneshot::Sender<Option<Account>>),
     /// The answer is whether the store is like that from now on.
     Write(Account, oneshot::Sender<bool>),
@@ -204,6 +205,22 @@ struct Session {
 }
 
 impl Session {
+    /// What another Splitty has put into the store.
+    fn takes_over(&mut self, stored: Option<Option<Account>>) -> Kept {
+        let Some(stored) = stored.filter(|_| self.is_kept) else {
+            return Kept::Same;
+        };
+        let is_ours = |it: &Account| it.client == self.account.client && it.is_signed_in();
+        let Some(stored) = stored.filter(is_ours) else {
+            return Kept::Gone;
+        };
+        if stored.refresh == self.account.refresh {
+            return Kept::Same;
+        }
+        self.account = stored;
+        Kept::Newer
+    }
+
     fn token(&self) -> Option<Key> {
         let access = self.access.as_ref()?;
         (access.until > Instant::now() + EARLY).then(|| access.token.clone())
@@ -301,12 +318,12 @@ impl Plan {
         if let Some(token) = session.token() {
             return Ok(token);
         }
-        if *self.0.is_over.borrow() {
+        if self.has_ended() {
             return Err(Failure::SignedOut);
         }
         session.access = None;
         let _alone = self.alone().await?;
-        let mut kept = self.reads_again(&mut session).await;
+        let mut kept = session.takes_over(self.stored().await);
         loop {
             if kept == Kept::Gone {
                 session.account.refresh = None;
@@ -325,7 +342,7 @@ impl Plan {
                 }
                 Err(Failure::SignedOut) => {
                     // Where nothing can be locked another one may be sooner.
-                    kept = self.reads_again(&mut session).await;
+                    kept = session.takes_over(self.stored().await);
                     if kept != Kept::Same {
                         continue;
                     }
@@ -363,29 +380,25 @@ impl Plan {
         Err(Failure::Unreachable)
     }
 
+    /// Whether nobody pays with it any more.
+    pub fn has_ended(&self) -> bool {
+        *self.0.is_over.borrow()
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+
     /// The service does not take what `access` has given. The next one is new.
     async fn is_refused(&self) {
         self.0.session.lock().await.access = None;
     }
 
-    /// Takes over what another Splitty has put into the store.
-    async fn reads_again(&self, session: &mut Session) -> Kept {
-        if !session.is_kept {
-            return Kept::Same;
-        }
-        let (answer, kept) = oneshot::channel();
+    /// What is in the store, where it can be read.
+    async fn stored(&self) -> Option<Option<Account>> {
+        let (answer, stored) = oneshot::channel();
         let _ = self.0.store.send(Store::Read(answer));
-        let Ok(Some(kept)) = kept.await else {
-            return Kept::Same;
-        };
-        if kept.client != session.account.client || kept.refresh.is_none() {
-            return Kept::Gone;
-        }
-        if kept.refresh == session.account.refresh {
-            return Kept::Same;
-        }
-        session.account = kept;
-        Kept::Newer
+        stored.await.ok()
     }
 
     async fn writes(&self, account: Account) -> bool {
@@ -442,11 +455,14 @@ impl Plan {
             let mut session = plan.0.session.lock().await;
             let alone = plan.alone().await;
             session.access = None;
-            let kept = plan.reads_again(&mut session).await;
+            let client = session.account.client.clone();
+            let stored = plan.stored().await;
+            let is_anothers = matches!(&stored, Some(Some(account)) if account.client != client);
+            let _ = session.takes_over(stored);
             let refresh = session.account.refresh.take();
-            let here = match kept {
-                Kept::Gone => plan.0.store.send(Store::Changed).is_err(),
-                _ => !plan.writes(session.account.clone()).await,
+            let here = match is_anothers {
+                true => plan.0.store.send(Store::Changed).is_err(),
+                false => !plan.writes(session.account.clone()).await,
             };
             drop(alone);
             let there = match refresh {
@@ -528,7 +544,7 @@ impl Payer {
             Self::Key(key) => return Connection::open(service, MODEL_PLACE, key).await,
             Self::Plan(plan) => plan,
         };
-        if *plan.0.is_over.borrow() {
+        if plan.has_ended() {
             return Err(Failure::SignedOut);
         }
         let service = service.clone().on_a_plan();
