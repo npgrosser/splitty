@@ -210,6 +210,82 @@ async fn an_exit_whose_output_continues_closes_after_the_grace() {
     assert!(String::from_utf8_lossy(&session.scrollback()).contains("final output"));
 }
 
+/// workspace-model, Split Session Inheritance (Split beside an agent in a
+/// worktree, Split beside a shell that moved, Split beside a shell in a shell).
+#[tokio::test]
+async fn a_split_starts_where_the_shell_is_and_not_where_its_program_went() {
+    if !pty_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let root = temp.path().canonicalize().expect("path");
+    for folder in ["app/tree", "other"] {
+        std::fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    let app = state(ADDR, temp.path());
+    use_test_shell(&app);
+    let router = super::super::build_control_router(app.service.clone());
+    app.mux_store
+        .dispatch(Op::CreateScreen {
+            name: None,
+            screen_id: Some("screen".into()),
+            new_pane_id: Some("pane".into()),
+            shell_profile_id: None,
+        })
+        .expect("screen");
+    let sid = app
+        .mux_store
+        .session_id_for_pane(&"pane".into())
+        .expect("session");
+    let backend = app.client_state.dispatcher.backend();
+    let mut opts = splitty_core::pty::testing::sh_opts(sid.as_str(), "");
+    opts.shell_args = vec!["-i".into()];
+    opts.dir = root.join("app").to_str().expect("path").into();
+    let session = backend.create(opts).await.expect("PTY");
+    let mut observer = crate::service::pane_state::Observer::default();
+    let in_tree = "sh -c 'cd /ROOT/app/tree; exec sleep 300'\n";
+    for (input, program, program_folder, shell_folder) in [
+        ("", None, "app", "app"),
+        (in_tree, Some("sleep"), "app/tree", "app"),
+        // The interrupt key ends the program.
+        ("\x03", None, "app", "app"),
+        ("cd /ROOT/other\n", None, "other", "other"),
+        ("sh -i\n", Some("sh"), "other", "other"),
+        ("cd /ROOT/app\n", Some("sh"), "app", "app"),
+        (in_tree, Some("sleep"), "app/tree", "app"),
+    ] {
+        let input = input.replace("/ROOT", root.to_str().expect("path"));
+        session.write(input.as_bytes()).await.expect("input");
+        let there = || {
+            let title = session.title();
+            let runs = program.map_or(title.base_shell, |name| {
+                !title.base_shell && (title.proc == name || (name == "sh" && title.is_shell()))
+            });
+            runs && Path::new(&title.cwd) == root.join(program_folder)
+        };
+        assert!(wait_until(WAIT, there).await, "{input:?}");
+        observer
+            .refresh(&app.service, std::time::Instant::now())
+            .await;
+        let screen = app.mux_store.get_screen(&"screen".into()).expect("screen");
+        let pane = &screen.panes[&PaneId::from("pane")];
+        assert_eq!(
+            pane.cwd.as_deref().map(Path::new),
+            Some(root.join(program_folder).as_path()),
+            "the pane names the folder of the program, {input:?}"
+        );
+        let op = json!({"type":"split_pane","paneId":"pane","axis":"horizontal"});
+        let body = json!({"screenId":"screen","op":op});
+        let (status, answer) = exchange(&router, api("POST", "/api/mux/op", Some(&body))).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let created = answer["created"][0]["sessionId"].as_str().expect("session");
+        let beside = backend.get(created).expect("session");
+        let there = || Path::new(&beside.title().cwd) == root.join(shell_folder);
+        assert!(wait_until(WAIT, there).await, "{input:?}");
+    }
+    backend.close_all();
+}
+
 #[tokio::test]
 async fn unattended_metadata_populates_snapshots_and_cli_pane_titles() {
     if !pty_available() {
@@ -323,6 +399,7 @@ async fn a_program_keeps_its_title_when_its_session_is_taken_over() {
                 display_title: "Old name".into(),
                 title_process: recorded.map(|other: u32| info.pid + other),
                 cwd: String::new(),
+                shell_cwd: None,
                 busy: true,
                 exited: false,
                 exit_code: None,

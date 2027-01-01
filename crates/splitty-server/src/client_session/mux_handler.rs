@@ -223,6 +223,7 @@ impl MuxHandler {
             session_id: session.clone(),
             display_title: String::new(),
             cwd: String::new(),
+            shell_cwd: None,
             busy: false,
             exited: true,
             exit_code: None,

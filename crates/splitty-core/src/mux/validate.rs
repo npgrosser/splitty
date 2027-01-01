@@ -1074,6 +1074,7 @@ mod tests {
                 restore_mode: None,
                 command: None,
                 cwd: None,
+                shell_cwd: None,
                 shell: None,
                 status: SessionStatus::Running,
                 exit_code: None,

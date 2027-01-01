@@ -1157,6 +1157,7 @@ impl SessionHandle for Session {
                 cwd: conversation_folder(shell_pid).unwrap_or(info.cwd),
                 cmdline: info.cmdline,
                 base_shell: pgrp == shell_pid,
+                shell: procinfo::shell_folder(pgrp, shell_pid),
             },
             None => TitleInfo {
                 base_shell: true,

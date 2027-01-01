@@ -69,6 +69,17 @@ pub struct TitleInfo {
     pub cwd: String,
     pub cmdline: String,
     pub base_shell: bool,
+    /// The shell the program was started from, or the one in the foreground.
+    pub shell: Option<ShellFolder>,
+}
+
+/// Where a shell of a terminal stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellFolder {
+    pub path: String,
+    /// Whether its name is that of a shell. Otherwise it is the first process
+    /// of the terminal, which is a shell unless it was started as a program.
+    pub known: bool,
 }
 
 /// A title as plain text within the wire limit.

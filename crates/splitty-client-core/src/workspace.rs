@@ -2351,6 +2351,7 @@ mod tests {
                     session_id: source_session.clone(),
                     display_title: "test shell".into(),
                     cwd: cwd.into(),
+                    shell_cwd: Some(cwd.into()),
                     busy: false,
                     exited: false,
                     exit_code: None,
