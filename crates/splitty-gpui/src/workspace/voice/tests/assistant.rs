@@ -8,7 +8,9 @@ use crate::workspace::screenshot;
 use gpui_kit::SharedString;
 use gpui_kit::{point, MouseButton};
 use serde_json::Value;
-use splitty_client_core::assistant::{Action, Goal, Stage, CHANGED, PICTURED, RESTLESS, UNSEEN};
+use splitty_client_core::assistant::{
+    Action, Goal, Outcome, Stage, CHANGED, PICTURED, RESTLESS, UNSEEN,
+};
 use splitty_client_core::hub::{HostDirectorySnapshot, HostDirectoryState, HubUpdate};
 use splitty_client_core::templates::{
     Skill, Skills, SkillsRequest, TemplateApiOutcome, TemplateApiRequest, TemplateApiResult,
@@ -4886,7 +4888,52 @@ fn a_question_stays_until_the_user_puts_it_away() {
             cx.notify();
         });
         pass(window, 0);
-        assert!(asks(window));
+        assert!(asks(window) && !is_in_view(window, "assistant-goal-0"));
+        click(window, "assistant-unfold");
+        assert!(is_in_view(window, "assistant-goal-0") && !has_keyboard(window, &view));
+
+        // What began behind a question is there after it, also for whoever has
+        // typed meanwhile.
+        update(window, &view, |w, _, cx| {
+            let goals = &mut w.voice.mode.as_mut().unwrap().goals;
+            goals.works("Deploy");
+            goals.works("Port");
+            goals.ends("Port", Outcome::Reached, "5173");
+            cx.notify();
+        });
+        pass(window, 0);
+        pass(window, 0);
+        assert!(is_in_view(window, "assistant-says"));
+        for _ in 0..8 {
+            window.simulate_input("x");
+            pass(window, 500);
+        }
+        update(window, &view, |w, _, cx| {
+            let goals = &mut w.voice.mode.as_mut().unwrap().goals;
+            goals.works("Name");
+            goals.works("Host");
+            cx.notify();
+        });
+        pass(window, 3000);
+        assert!(!asks(window) && is_in_view(window, "assistant-goal-1"));
+
+        // What was put away stays away, whatever else ends and is typed past.
+        update(window, &view, |w, window, cx| {
+            w.voice.shows.forget_listed();
+            w.fold_assistant(window, cx);
+            let goals = &mut w.voice.mode.as_mut().unwrap().goals;
+            goals.ends("Build", Outcome::Reached, "fertig");
+            cx.notify();
+        });
+        pass(window, 0);
+        pass(window, 0);
+        assert!(is_in_view(window, "assistant-says"));
+        for _ in 0..6 {
+            window.simulate_input("x");
+            pass(window, 500);
+        }
+        pass(window, 3000);
+        assert!(!is_in_view(window, "assistant"));
     });
     script.join().unwrap();
 }

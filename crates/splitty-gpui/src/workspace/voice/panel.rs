@@ -277,6 +277,14 @@ fn marked(mark: Div, id: SharedString, lasts: bool, cx: &App) -> AnyElement {
     mark.into_any_element()
 }
 
+#[cfg(all(test, feature = "ui-test-support"))]
+impl Shows {
+    /// As if no row of the list had been in view.
+    pub(super) fn forget_listed(&self) {
+        self.listed.take();
+    }
+}
+
 impl Workspace {
     /// The empty field says what it waits for.
     pub(super) fn hint_assistant(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,17 +392,22 @@ impl Workspace {
     }
 
     /// What lies on a terminal goes.
-    fn put_assistant_away(&mut self, is_seen: bool, cx: &mut Context<Self>) {
+    fn put_assistant_away(&mut self, is_folded: bool, cx: &mut Context<Self>) {
         let Some(mode) = &self.voice.mode else {
             return;
         };
         let (last, trouble) = (mode.goals.last_told(), mode.trouble.as_ref());
         let trouble = trouble.map(|trouble| trouble.text.clone());
-        let is_seen = is_seen || !self.has_unread(mode, cx);
+        let is_seen = is_folded || !self.has_unread(mode, cx);
         let told: Vec<_> = mode.goals.told().iter().map(|told| told.number).collect();
-        let goals = mode.goals.iter().map(|goal| goal.title.clone()).collect();
         let shows = &mut self.voice.shows;
-        shows.unlisted.replace(goals);
+        // Whoever only types on has not put away what was never there, such as
+        // behind a question. What they have put away before stays away.
+        let listed = shows.listed.borrow();
+        let goals = mode.goals.iter().map(|goal| goal.title.clone());
+        let goals = goals.filter(|title| is_folded || is_among(&listed, title));
+        shows.unlisted.borrow_mut().extend(goals);
+        drop(listed);
         (shows.folded, shows.trouble) = (last, trouble);
         if is_seen {
             shows.seen = last;
@@ -751,8 +764,11 @@ impl Workspace {
         }
         let sign = self.voice.mode.as_ref().map(|mode| {
             let has_keyboard = mode.has_keyboard(window, cx);
-            // A question that was put away is not in what is open.
-            let has_all = has_keyboard || self.asks_user(mode) || !mode.has_question();
+            // What was put away or has had its time is not in what is open.
+            let put_off = &self.voice.shows.put_off;
+            let hides_question = mode.questions().any(|it| put_off.contains(&it));
+            let hides_trouble = mode.trouble.is_some() && !self.has_trouble(mode);
+            let has_all = has_keyboard || !(hides_question || hides_trouble);
             let (label, color) = self.news(mode, is_open && has_all, cx).unzip();
             // What is listed beside it needs no number.
             let lists = has_keyboard || !self.tasks(mode, cx).is_empty();
