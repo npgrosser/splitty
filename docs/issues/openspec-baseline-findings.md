@@ -974,6 +974,10 @@ that area touches them.
   `host_metadata_refresh_keeps_the_size_report_of_a_shown_pane` and
   `folder_tabs_and_terminal_stay_in_the_same_group_and_service` ran out of time too; five runs of the three without the
   rest of the suite passed.
+- Seen on 2027-01-01 at a load of 50 to 60 on 16 processors, in `splitty-gpui`: four of 716 view tests ran out of their
+  time, all in `workspace::voice::tests` (`a_message_goes_to_no_other_conversation`,
+  `a_message_that_changes_without_a_key_is_not_sent_either`, `a_message_waits_for_its_words` and
+  `a_second_dictation_waits_for_the_text_of_the_first`). Without the rest of the suite they passed at the same load.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three
