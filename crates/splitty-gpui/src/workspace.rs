@@ -3269,6 +3269,7 @@ impl Workspace {
             queued: plans,
             confirmed: false,
         });
+        self.asks_about_edits(cx);
         prompt::set_theme(&self.appearance, cx);
         let prompt = window.prompt(
             PromptLevel::Warning,
@@ -3292,7 +3293,8 @@ impl Workspace {
                 }
                 let pending = this.pending_close.take().expect("checked prompt");
                 let answer = match answer {
-                    Some(3) if this.is_left_unsaved(&pending, cx) => None,
+                    Some(1) if this.is_left_unsaved(&pending, true, cx) => None,
+                    Some(3) if this.is_left_unsaved(&pending, false, cx) => None,
                     Some(3) => Some(1),
                     answer => answer,
                 };
@@ -3309,7 +3311,6 @@ impl Workspace {
                                     this.detach_remote_screen(screen, cx);
                                 }
                                 this.submit_close_queued(plan, true, pending.queued, cx);
-                                this.give_up_edits(cx);
                             }
                             Ok(None) => {}
                             Err(error) => this.status = error,
@@ -3721,6 +3722,7 @@ impl Workspace {
             queued,
             confirmed: false,
         });
+        self.asks_about_edits(cx);
         prompt::set_theme(&self.appearance, cx);
         let level = match prompt.answers == viewer::SAVE_ANSWERS {
             true => PromptLevel::Info,
@@ -3740,10 +3742,8 @@ impl Workspace {
                 let Some(pending) = this.pending_close.take_if(|it| is_asked(it)) else {
                     return;
                 };
-                let confirmed = match saves_first {
-                    true => !this.is_left_unsaved(&pending, cx),
-                    false => answer == Some(1),
-                };
+                let confirmed = (saves_first || answer == Some(1))
+                    && !this.is_left_unsaved(&pending, !saves_first, cx);
                 let is_over = this.worker_finished.load(Ordering::Acquire)
                     || this.cleanup_complete.load(Ordering::Acquire)
                     || this.service_has_ended();
@@ -3754,10 +3754,7 @@ impl Workspace {
                 let decision = pending.resolve_prompt(this.close_model(&pending.plan), confirmed);
                 let queued = pending.queued;
                 match decision {
-                    Ok(Some(plan)) => {
-                        this.submit_close_queued(plan, true, queued, cx);
-                        this.give_up_edits(cx);
-                    }
+                    Ok(Some(plan)) => this.submit_close_queued(plan, true, queued, cx),
                     Ok(None) if left > 0 => this.status = tabs_stayed_open(left),
                     Ok(None) => {}
                     Err(error) => this.status = error,
@@ -3782,11 +3779,19 @@ impl Workspace {
         }
     }
 
-    /// Whether something of this close is not saved after all. It stays open
-    /// then.
-    fn is_left_unsaved(&mut self, pending: &PendingClose, cx: &mut Context<Self>) -> bool {
-        let plans = std::iter::once(&pending.plan).chain(&pending.queued);
-        let left = self.unsaved_with(plans, cx);
+    /// Whether something of this close is not saved after all, or with `is_new`
+    /// was written after the question. It stays open then.
+    fn is_left_unsaved(
+        &mut self,
+        pending: &PendingClose,
+        is_new: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut plans = std::iter::once(&pending.plan).chain(&pending.queued);
+        let left = match is_new {
+            true => plans.find_map(|plan| self.edits_since(plan, cx)),
+            false => self.unsaved_with(plans, cx),
+        };
         if let Some(left) = &left {
             self.status = format!("Not closed: {}", left.says);
         }
@@ -4078,6 +4083,9 @@ impl Workspace {
                     self.cancel_remote_create_follow();
                 }
                 self.revoke_close_links(&pending.plan, cx);
+                if confirmed {
+                    self.give_up_edits(&pending.plan, true);
+                }
                 self.pending_close = Some(pending);
             }
             Err(error) => {
@@ -4554,7 +4562,9 @@ impl Workspace {
                         && window_model.execution_token(source.source_id()) != Some(source)
                 })
         }) {
-            self.pending_close = None;
+            if let Some(pending) = self.pending_close.take() {
+                self.give_up_edits(&pending.plan, false);
+            }
             self.status = "Remote close decision expired after the connection changed".into();
         }
         let new_focus = model.focused_pane().map(str::to_owned);
@@ -5780,10 +5790,9 @@ impl Workspace {
                             self.close_model(&pending.plan),
                         )
                     }) {
-                        let remaining = self
-                            .pending_close
-                            .take()
-                            .map_or(0, |pending| pending.queued.len());
+                        let pending = self.pending_close.take().expect("matched close");
+                        self.give_up_edits(&pending.plan, false);
+                        let remaining = pending.queued.len();
                         self.status = if remaining == 0 {
                             reason
                         } else {

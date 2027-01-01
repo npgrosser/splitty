@@ -300,9 +300,11 @@ fn replace(
 fn write_over(file: &mut File, text: &[u8], old: &[u8]) -> Result<String, Code> {
     let both = old.len().min(text.len());
     let mut write = || -> io::Result<()> {
-        file.seek(SeekFrom::Start(both as u64))?;
-        file.write_all(&text[both..])?;
-        file.sync_all()?;
+        if text.len() > both {
+            file.seek(SeekFrom::Start(both as u64))?;
+            file.write_all(&text[both..])?;
+            file.sync_all()?;
+        }
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&text[..both])?;
         file.set_len(text.len() as u64)?;

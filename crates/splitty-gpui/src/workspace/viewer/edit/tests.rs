@@ -578,13 +578,49 @@ fn a_save_under_way_is_known_to_the_next_pane() {
         desk.presses("backspace");
         desk.shows(4, &[]);
         desk.is_silent = false;
+        // The next pane reads the file before the slow service has written it.
+        (desk.file, desk.version) = (Some(b"one".to_vec()), 1);
         desk.shows(5, &[("p2", PATH)]);
+        desk.goes_on();
+        assert!(desk.sees("viewer-edit-state-Not saved"));
+        desk.changes(b"1one");
         desk.goes_on();
         assert_eq!(desk.file(), "1one");
         assert_eq!(desk.text().unwrap(), "one");
         assert!(desk.sees("viewer-edit-state-Not saved"));
         desk.saves();
         assert_eq!(desk.file(), "one");
+    });
+}
+
+/// They have agreed to lose the text with its pane, and the pane stays.
+#[test]
+fn text_is_kept_when_the_close_that_was_to_take_it_fails() {
+    with_file(PATH, b"one", true, |desk| {
+        desk.clicks("viewer-edit");
+        desk.types("1");
+        let target = CloseTarget::Pane {
+            screen: "work".into(),
+            pane: "p1".into(),
+        };
+        desk.update(|view, window, cx| view.request_close(target, window, cx));
+        desk.goes_on();
+        desk.window.simulate_prompt_answer("Don’t save");
+        desk.goes_on();
+        assert_eq!(desk.closes, 1);
+        let (_sender, mut none) = mpsc::channel::<Update>(1);
+        desk.update(|view, window, cx| {
+            let plan = &view.pending_close.as_ref().unwrap().plan;
+            let rejected = Update::CloseRejected {
+                request_id: plan.request_id,
+                source: plan.source_token(),
+                reason: "busy".into(),
+            };
+            view.poll(Some(rejected), &mut none, window, cx);
+        });
+        desk.shows(4, &[]);
+        desk.shows(5, &[("p2", PATH)]);
+        assert_eq!(desk.text().unwrap(), "1one");
     });
 }
 

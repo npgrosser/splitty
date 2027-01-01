@@ -50,8 +50,7 @@ struct Edit {
     version: String,
     saved: SharedString,
     is_changed: bool,
-    /// The user has agreed to lose the changes with what they have closed.
-    is_given_up: bool,
+    agreed: Agreed,
     /// What the last save has replaced. The pane shows it until the next read.
     before: Vec<String>,
     /// The file has become another one, at this version.
@@ -59,10 +58,27 @@ struct Edit {
     /// So often it has, since the text was made from it.
     news: usize,
     saving: Option<Saving>,
-    /// This was sent, and no answer has come.
-    unsure: Option<(SharedString, Instant)>,
+    unsure: Option<Unsure>,
     trouble: Option<Trouble>,
     _events: Subscription,
+}
+
+/// Whether the user has agreed to lose the text as it is now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Agreed {
+    No,
+    /// They are asked, or what was asked about has yet to close.
+    Asked,
+    /// It closes now.
+    Lost,
+}
+
+/// This was sent, and no answer has come.
+struct Unsure {
+    text: SharedString,
+    since: Instant,
+    /// The file did not hold it. It still can, once a slow service is done.
+    is_told: bool,
 }
 
 struct Saving {
@@ -128,7 +144,7 @@ struct Draft {
     text: SharedString,
     /// This was sent, and no answer had come.
     sent: Option<SharedString>,
-    is_given_up: bool,
+    is_asked: bool,
 }
 
 /// Those of all windows.
@@ -190,7 +206,7 @@ impl Edit {
     /// file can hold what was sent as well as what was there before.
     fn compares(&mut self, text: &SharedString) {
         let sent = self.saving.as_ref().map(|saving| &saving.text);
-        let sent = sent.or(self.unsure.as_ref().map(|(text, _)| text));
+        let sent = sent.or(self.unsure.as_ref().map(|unsure| &unsure.text));
         self.is_changed = *text != self.saved || sent.is_some_and(|sent| sent != text);
     }
 
@@ -199,6 +215,7 @@ impl Edit {
         self.saved = file.text.clone().into();
         (self.form, self.is_mixed) = (file.form, file.is_mixed);
         (self.newer, self.trouble, self.news) = (None, None, 0);
+        self.unsure = None;
         self.before.clear();
     }
 }
@@ -323,7 +340,7 @@ impl Workspace {
                     InputEvent::Change => {
                         if let Some(edit) = this.edits.panes.get_mut(&pane) {
                             edit.compares(&field.read(cx).value());
-                            edit.is_given_up = false;
+                            edit.agreed = Agreed::No;
                             cx.notify();
                         }
                     }
@@ -339,12 +356,16 @@ impl Workspace {
             version,
             is_changed: false,
             saved,
-            is_given_up: false,
+            agreed: Agreed::No,
             before: Vec::new(),
             newer: None,
             news: 0,
             saving: None,
-            unsure: sent.map(|sent| (sent, now)),
+            unsure: sent.map(|text| Unsure {
+                text,
+                since: now,
+                is_told: false,
+            }),
             trouble: None,
             _events: events,
         };
@@ -562,7 +583,11 @@ impl Workspace {
             if !is_lost && now.saturating_duration_since(saving.since) < ANSWER_TIMEOUT {
                 return;
             }
-            edit.unsure = Some((saving.text.clone(), now));
+            edit.unsure = Some(Unsure {
+                text: saving.text.clone(),
+                since: now,
+                is_told: false,
+            });
             edit.saving = None;
             edit.trouble = Some(Trouble::new(
                 "No answer has come to the save. Looking at the file…",
@@ -572,20 +597,31 @@ impl Workspace {
         let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
             return;
         };
-        if let Some((sent, since)) = &edit.unsure {
-            // Only what was read after that says anything.
-            if entry.reading || entry.last_read.is_none_or(|at| at < *since) {
-                return;
-            }
-            let was_written = **bytes == *edit.form.write(sent).as_bytes();
-            edit.trouble = (!was_written && *version == edit.version)
-                .then(|| Trouble::new("Not saved: the connection was lost. Save it again."));
+        let is_known = *version == edit.version
+            || edit.before.contains(version)
+            || edit.newer.as_ref() == Some(version);
+        // Only what was read after that says anything.
+        let is_early = entry.reading || entry.last_read.is_none();
+        let is_early = |unsure: &Unsure| is_early || entry.last_read < Some(unsure.since);
+        if edit
+            .unsure
+            .as_ref()
+            .is_some_and(|it| !it.is_told && is_early(it))
+        {
+            return;
+        }
+        if let Some(unsure) = edit.unsure.as_mut().filter(|it| !it.is_told || !is_known) {
+            let was_written = **bytes == *edit.form.write(&unsure.text).as_bytes();
             if was_written {
-                (edit.version, edit.saved) = (version.clone(), sent.clone());
+                (edit.version, edit.saved) = (version.clone(), unsure.text.clone());
                 (edit.newer, edit.news, edit.is_mixed) = (None, 0, false);
+                (edit.trouble, edit.unsure) = (None, None);
                 edit.before.clear();
+            } else if !unsure.is_told {
+                unsure.is_told = true;
+                edit.trouble = (*version == edit.version)
+                    .then(|| Trouble::new("Not saved: the connection was lost. Save it again."));
             }
-            edit.unsure = None;
             // They may have gone on writing since.
             edit.compares(&edit.field.read(cx).value());
             cx.notify();
@@ -593,9 +629,6 @@ impl Workspace {
                 return;
             }
         }
-        let is_known = *version == edit.version
-            || edit.before.contains(version)
-            || edit.newer.as_ref() == Some(version);
         if is_known {
             return;
         }
@@ -715,7 +748,7 @@ impl Workspace {
         if let Some(entry) = self.viewers.get_mut(key) {
             entry.show_source = false;
         }
-        if !edit.is_changed || edit.is_given_up {
+        if !edit.is_changed || edit.agreed == Agreed::Lost {
             return;
         }
         let sent = edit.saving.map(|saving| saving.text);
@@ -725,8 +758,8 @@ impl Workspace {
             version: edit.version,
             saved: edit.saved,
             text: edit.field.read(cx).value(),
-            sent: sent.or(edit.unsure.map(|(text, _)| text)),
-            is_given_up: false,
+            sent: sent.or(edit.unsure.map(|unsure| unsure.text)),
+            is_asked: false,
         };
         cx.default_global::<Drafts>().0.push(draft);
         self.edits.parked.push((edit.place, now));
@@ -770,7 +803,7 @@ impl Workspace {
         self.unsaved_in(plans, false, cx)
     }
 
-    /// What of it they have written since they agreed to lose the rest.
+    /// What of it they have written since they were asked about the rest.
     pub(in crate::workspace) fn edits_since(
         &self,
         plan: &ClosePlan,
@@ -788,7 +821,7 @@ impl Workspace {
         let (mut names, mut saves, mut has_draft) = (Vec::new(), Vec::new(), false);
         let mut adds = |this: &Self, view: WeakEntity<Self>, key: PaneKey| {
             let edit = this.edits.panes.get(&key);
-            let counts = |edit: &&Edit| edit.is_changed && !(is_new && edit.is_given_up);
+            let counts = |edit: &&Edit| edit.is_changed && !(is_new && edit.agreed != Agreed::No);
             if let Some(edit) = edit.filter(counts) {
                 names.push(file_name(&edit.place));
                 saves.push((view, key));
@@ -814,7 +847,7 @@ impl Workspace {
         let drafts = cx.try_global::<Drafts>().filter(|_| has_draft);
         let drafts = drafts.map(|drafts| {
             let drafts = drafts.0.iter();
-            let drafts = drafts.filter(|draft| !(is_new && draft.is_given_up));
+            let drafts = drafts.filter(|draft| !(is_new && draft.is_asked));
             drafts.map(|draft| file_name(&draft.place))
         });
         let drafts = drafts.into_iter().flatten().collect::<Vec<_>>();
@@ -833,38 +866,56 @@ impl Workspace {
         let is_recent = |since: Instant| now.saturating_duration_since(since) < REREAD * 3;
         self.edits.panes.get(key).is_some_and(|edit| {
             let unsure = edit.unsure.as_ref();
-            edit.saving.is_some() || unsure.is_some_and(|(_, since)| is_recent(*since))
+            edit.saving.is_some() || unsure.is_some_and(|it| !it.is_told && is_recent(it.since))
         })
     }
 
-    /// The user has agreed that what closes now takes along what is not saved.
-    /// What they write after that is not meant.
-    pub(in crate::workspace) fn give_up_edits(&mut self, cx: &mut Context<Self>) {
+    /// The question that is about to be asked names all that is not saved. What
+    /// they write from now on is not meant by its answer.
+    pub(in crate::workspace) fn asks_about_edits(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = &self.pending_close else {
             return;
         };
+        if pending.plan.target == CloseTarget::Window {
+            return self.asks_about_all_edits(cx);
+        }
         let plans = std::iter::once(&pending.plan).chain(&pending.queued);
-        let keys: Vec<_> = plans.flat_map(|plan| self.edits_in(plan)).collect();
-        let is_whole = pending.plan.target == CloseTarget::Window;
-        for key in keys {
+        for key in plans
+            .flat_map(|plan| self.edits_in(plan))
+            .collect::<Vec<_>>()
+        {
             if let Some(edit) = self.edits.panes.get_mut(&key) {
-                edit.is_given_up = true;
+                edit.agreed = Agreed::Asked;
             }
         }
-        if !is_whole {
-            return;
-        }
+    }
+
+    fn asks_about_all_edits(&mut self, cx: &mut Context<Self>) {
+        let asks = |view: &mut Self| {
+            let edits = view.edits.panes.values_mut();
+            edits.for_each(|edit| edit.agreed = Agreed::Asked);
+        };
+        asks(self);
         for view in crate::windows::Windows::views(cx) {
             if view.entity_id() != cx.entity_id() {
-                view.update(cx, |view, _| {
-                    let edits = view.edits.panes.values_mut();
-                    edits.for_each(|edit| edit.is_given_up = true);
-                });
+                view.update(cx, |view, _| asks(view));
             }
         }
         if cx.has_global::<Drafts>() {
             let drafts = cx.global_mut::<Drafts>().0.iter_mut();
-            drafts.for_each(|draft| draft.is_given_up = true);
+            drafts.for_each(|draft| draft.is_asked = true);
+        }
+    }
+
+    /// This closes now with what they were asked about, or stays open after all.
+    pub(in crate::workspace) fn give_up_edits(&mut self, plan: &ClosePlan, closes: bool) {
+        for key in self.edits_in(plan) {
+            if let Some(edit) = self.edits.panes.get_mut(&key) {
+                edit.agreed = match closes && edit.agreed == Agreed::Asked {
+                    true => Agreed::Lost,
+                    false => Agreed::No,
+                };
+            }
         }
     }
 
@@ -883,6 +934,7 @@ impl Workspace {
         // Nobody is left who could save them.
         unsaved.saves.clear();
         let (title, answers) = unsaved.question();
+        self.asks_about_all_edits(cx);
         prompt::set_theme(&self.appearance, cx);
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -892,9 +944,16 @@ impl Workspace {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
-                let _ = this.update_in(cx, ends);
+            if answer.await.ok() != Some(1) {
+                return;
             }
+            let _ = this.update_in(cx, |this, window, cx| {
+                match this.edits_since(&whole, cx) {
+                    Some(left) => this.status = format!("Not closed: {}", left.says),
+                    None => ends(this, window, cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
         true

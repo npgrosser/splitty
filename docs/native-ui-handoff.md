@@ -359,6 +359,18 @@ A page pane shows a web page in the same engines, with rules of its own
   and the store of a host lasts only from macOS 14 on. A page's own requests to another
   port of `localhost` reach the window's computer, as in the system browser.
 
+## Editing in a file pane
+
+`viewer-write-v1`; [Files and editors](files-and-editors.md) describes the use, `viewer-panes`
+and `access-control` the guarantees.
+
+- `workspace/viewer/edit.rs` keeps the text of each edited pane (`Edits`), what it was made
+  from and what has become of the file since. `sync_edits` compares them after each poll.
+- `edit/colors.rs` gives the library's field the colors of the source view.
+- A close asks through `unsaved_with`; `save_all` saves first, and `edits_since` stops what
+  was agreed to before the newest text. A new way to close something has to ask it too.
+- The window tests in `edit/tests.rs` answer for the service, with a file that others change.
+
 ## Voice
 
 Dictation (`crates/splitty-voice`, `workspace/voice`).
