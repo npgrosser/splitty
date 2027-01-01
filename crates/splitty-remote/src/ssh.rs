@@ -34,6 +34,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{ChildStderr, Command};
 use tokio::task::JoinHandle;
 
+mod call;
+pub use call::Answer;
+
 /// Setup output owns its byte reservation beyond process exit, until callers
 /// finish parsing or inspecting both captured streams.
 pub type CapturedOutput = Charged<Output>;
@@ -449,8 +452,9 @@ pub struct Ssh {
 }
 
 impl Ssh {
-    #[cfg(test)]
-    pub(crate) fn with_test_program(mut self, program: PathBuf) -> Self {
+    /// Another program in place of the system's client, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_program(mut self, program: PathBuf) -> Self {
         self.program = program;
         self
     }
@@ -1673,7 +1677,7 @@ mod tests {
         for near in ["@", "@localhost", "@this-computer:22"] {
             assert!(SshTarget::parse(near).is_err(), "{near}");
         }
-        let ssh = Ssh::stdio_only(own).with_test_program("/no/such/ssh".into());
+        let ssh = Ssh::stdio_only(own).with_program("/no/such/ssh".into());
         let line = CommandLine::new("sh")
             .word("-c")
             .value(r#"printf "%s|" "$1"; cat"#)

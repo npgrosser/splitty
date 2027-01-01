@@ -6,8 +6,10 @@ use serde_json::{json, Value};
 use splitty_core::ids::{JobId, PaneId};
 use splitty_core::mux::jobs::StartedFrom;
 use splitty_core::protocol::capability;
+use splitty_remote::ssh::Ssh;
 
 mod agents;
+mod host;
 mod wait;
 
 #[derive(Args, Clone)]
@@ -15,12 +17,21 @@ pub struct Common {
     #[arg(long, global = true)]
     json: bool,
 }
+/// Where a job command acts.
+#[derive(Args, Clone)]
+pub struct Place {
+    #[command(flatten)]
+    common: Common,
+    /// Act on the Splitty of another machine, by its SSH name or user@host.
+    #[arg(long, value_name = "TARGET")]
+    host: Option<String>,
+}
 #[derive(Subcommand)]
 pub enum Commands {
     /// Run a server-owned program in a background terminal.
     Run {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         #[arg(long, group = "placement")]
         tab: bool,
         #[arg(long,group="placement",value_parser=["left","right","above","below"])]
@@ -45,11 +56,11 @@ pub enum Commands {
     /// List visible managed jobs.
     Jobs {
         #[command(flatten)]
-        common: Common,
+        on: Place,
     },
     Inspect {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
     },
     /// Wait until the program of a job has finished its turn, needs an answer
@@ -60,7 +71,7 @@ pub enum Commands {
     )]
     Wait {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
         /// Skip the outcome of an earlier wait, by the `cursor` of its answer.
         #[arg(long)]
@@ -71,7 +82,7 @@ pub enum Commands {
     },
     Logs {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
         #[arg(long, conflicts_with = "since")]
         tail: Option<usize>,
@@ -87,17 +98,17 @@ pub enum Commands {
     /// Send exact UTF-8 stdin (at most 16 KiB) to a job.
     Input {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
     },
     Stop {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
     },
     Forget {
         #[command(flatten)]
-        common: Common,
+        on: Place,
         id: String,
     },
     /// Print the agent guide or skill, manage grants or launch a scoped client.
@@ -160,6 +171,10 @@ fn usage(error: impl ToString) -> Failure {
         exit: 2,
     }
 }
+/// The answer, the status of the command and what it prints without `--json` in
+/// place of the answer.
+type Outcome = (Value, i32, Option<String>);
+
 #[derive(Debug)]
 struct Failure {
     value: Value,
@@ -214,16 +229,22 @@ fn anchor(screen: Option<String>, pane: Option<String>) -> Result<Option<Value>,
 }
 impl Commands {
     fn common(&self) -> &Common {
+        match (self, self.place()) {
+            (Self::Agent { common, .. }, _) => common,
+            (_, place) => &place.expect("a job command").common,
+        }
+    }
+    fn place(&self) -> Option<&Place> {
         match self {
-            Self::Run { common, .. }
-            | Self::Jobs { common }
-            | Self::Inspect { common, .. }
-            | Self::Wait { common, .. }
-            | Self::Logs { common, .. }
-            | Self::Input { common, .. }
-            | Self::Stop { common, .. }
-            | Self::Forget { common, .. }
-            | Self::Agent { common, .. } => common,
+            Self::Run { on, .. }
+            | Self::Jobs { on }
+            | Self::Inspect { on, .. }
+            | Self::Wait { on, .. }
+            | Self::Logs { on, .. }
+            | Self::Input { on, .. }
+            | Self::Stop { on, .. }
+            | Self::Forget { on, .. } => Some(on),
+            Self::Agent { .. } => None,
         }
     }
     pub fn is_admin(&self) -> bool {
@@ -233,9 +254,11 @@ impl Commands {
 pub async fn run(command: Commands) -> i32 {
     let json_output = command.common().json;
     let waits = matches!(command, Commands::Wait { .. });
+    let away = command.place().is_some_and(|place| place.host.is_some());
     let result = tokio::select! {
         result = execute(command) => result,
         () = wait::unread(), if waits => return 1,
+        status = host::ended(), if away => return status,
     };
     match result {
         Ok((value, exit, text)) => {
@@ -261,6 +284,9 @@ pub async fn run(command: Commands) -> i32 {
                     "Error: {}",
                     failure.value["error"].as_str().unwrap_or("command failed")
                 );
+                if let Some(hint) = failure.value["hint"].as_str() {
+                    eprintln!("{hint}");
+                }
                 if let Some(id) = failure.value["requestId"].as_str() {
                     eprintln!("Request ID: {id} (retry this ID if the launch outcome is unknown)");
                 }
@@ -269,7 +295,7 @@ pub async fn run(command: Commands) -> i32 {
         }
     }
 }
-async fn execute(command: Commands) -> Result<(Value, i32, Option<String>), Failure> {
+async fn execute(command: Commands) -> Result<Outcome, Failure> {
     if let Commands::Agent {
         action: action @ (AgentCommand::Guide | AgentCommand::Skill),
         ..
@@ -304,6 +330,18 @@ async fn execute(command: Commands) -> Result<(Value, i32, Option<String>), Fail
             return Err(usage("--screen/--pane require tab or split placement"));
         }
     }
+    if let Some(name) = command.place().and_then(|place| place.host.clone()) {
+        let granted = std::env::var_os("SPLITTY_AGENT_SOCK");
+        if granted.is_some_and(|socket| !socket.is_empty()) {
+            return Err(host::scope_denied());
+        }
+        let ssh = Ssh::stdio_only(host::target(&name)?);
+        let input = match &command {
+            Commands::Input { .. } => Some(typed().await?.into_bytes()),
+            _ => None,
+        };
+        return host::execute(&ssh, command, input).await;
+    }
     let server = super::discover()?;
     execute_at(command, server, &Caller::current()).await
 }
@@ -336,7 +374,7 @@ async fn execute_at(
     command: Commands,
     server: ServerInfo,
     caller: &Caller,
-) -> Result<(Value, i32, Option<String>), Failure> {
+) -> Result<Outcome, Failure> {
     let common = command.common().clone();
     if command.is_admin() && server.source == "agent" {
         return Err(usage(
@@ -385,11 +423,11 @@ async fn execute_at(
             ..
         } => {
             let id = request_id.unwrap_or_else(|| JobId::new().to_string());
-            let cwd = cwd.unwrap_or(std::env::current_dir().map_err(usage)?);
-            let cwd = if cwd.is_absolute() {
-                cwd
-            } else {
-                std::env::current_dir().map_err(usage)?.join(cwd)
+            let here = std::env::current_dir().map_err(usage)?;
+            let cwd = match (cwd, dirs::home_dir()) {
+                (Some(cwd), Some(home)) if cwd.starts_with("~") => host::at_home(&cwd, &home),
+                (Some(cwd), _) => here.join(cwd),
+                (None, _) => here,
             };
             let mut placement = if tab {
                 json!({"kind":"tab"})
@@ -507,14 +545,7 @@ async fn execute_at(
             value
         }
         Commands::Input { id, .. } => {
-            use tokio::io::AsyncReadExt;
-            let mut bytes = Vec::new();
-            tokio::io::stdin()
-                .take(16385)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(usage)?;
-            let data = input_data(bytes)?;
+            let data = typed().await?;
             request(
                 &server,
                 "POST",
@@ -622,6 +653,15 @@ async fn execute_at(
     Ok((value, 0, None))
 }
 
+/// What somebody types or pipes into `splitty input`.
+async fn typed() -> Result<String, Failure> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut stdin = tokio::io::stdin().take(16385);
+    stdin.read_to_end(&mut bytes).await.map_err(usage)?;
+    input_data(bytes)
+}
+
 fn input_data(bytes: Vec<u8>) -> Result<String, Failure> {
     if bytes.len() > 16384 {
         return Err(usage("input exceeds 16 KiB"));
@@ -708,7 +748,7 @@ mod tests {
         }
     }
 
-    fn command(line: &[&str]) -> Commands {
+    pub(super) fn command(line: &[&str]) -> Commands {
         let line = ["splitty"].iter().chain(line);
         TestCli::try_parse_from(line).expect("command").command
     }
@@ -990,10 +1030,8 @@ mod tests {
         ])
         .expect("parse");
         match parsed.command {
-            Commands::Run {
-                argv, tab, common, ..
-            } => {
-                assert!(tab && common.json);
+            Commands::Run { argv, tab, on, .. } => {
+                assert!(tab && on.common.json);
                 assert_eq!(argv, ["printf", "two words", "$(literal)"]);
             }
             _ => panic!("run"),

@@ -12,7 +12,7 @@
 - **THEN** the job runs on, and its terminal is on a Screen of that host
 
 #### Scenario: Input
-- **WHEN** a caller pipes text into `splitty input <job-id> --stdin --host vm1`
+- **WHEN** a caller pipes text into `splitty input <job-id> --host vm1`
 - **THEN** the job on `vm1` receives exactly these bytes
 
 #### Scenario: Wait interrupted by the caller

@@ -43,7 +43,8 @@ record also has its `processId`. `title` is the last title that it set for its w
   looks for the pane that shows the calling conversation. If it finds none,
   `--tab` and `--split` fail and ask for `--screen` and `--pane`.
 - Cwd defaults to the CLI's current directory. Relative paths are resolved there;
-  the directory must exist on the server. Run the CLI on the host for remote jobs.
+  `~/x` is below your home directory. The directory must exist on the server. For a job
+  on another machine see [Jobs on a host](#jobs-on-a-host).
 - Arguments after `--` are literal. There is no implicit login shell or startup
   command injection. Shell syntax is explicit: `-- sh -lc 'your pipeline'`.
   PATH and environment come from the server, not the invoking shell's virtualenv.
@@ -105,6 +106,38 @@ the start, and for a Codex with full access until its conversation has a name.
 `paneId` and the calling agent as `agent`. It is a label for you and for other agents.
 It gives no access and is not checked. Jobs started under an agent grant have `createdBy`
 instead.
+
+## Jobs on a host
+
+`run`, `jobs`, `inspect`, `wait`, `logs`, `input`, `stop` and `forget` take
+`--host <target>` and then act on the Splitty of that machine. The target is an SSH alias
+or `user@host[:port]`, as in a [remote screen](remote.md).
+
+```sh
+splitty run --host vm1 --cwd '~/app' --json -- codex 'Fix the export'
+splitty wait <job-id> --host vm1 --json
+splitty logs <job-id> --host vm1 --tail 100 --json
+```
+
+The job belongs to the daemon of the host. It runs on when your computer is switched off,
+and its terminal is on a Screen of that host in the window.
+
+- Without `--cwd` it starts in the home directory on the host, and a relative path is
+  below it. The folder you are in has no meaning there.
+- Arguments arrive unchanged, whatever they hold. One command can have about 120 KiB, so
+  put a longer text into a file on the host.
+- `run` starts the daemon of the host if none runs. The other commands report that there
+  is none.
+- Splitty uses your `ssh` with its configuration, without a prompt. The host needs a login
+  with a key, and a Splitty: opening it in the window once installs one. `--host` installs
+  and updates nothing. Every error names the host and what to do.
+- `wait` connects again for 30 seconds after the connection breaks. If that happens during
+  a launch, the error has the `requestId` and the code `connection_lost`. Repeat the launch
+  with that `--request-id`, which never starts a second job.
+- `agent` in the record is the address on the host. `splitty agentctl` reaches only agents
+  on the machine where it runs.
+
+It is not available under an agent grant, which covers jobs of this machine only.
 
 ## Output and lifetime
 

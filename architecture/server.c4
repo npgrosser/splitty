@@ -79,7 +79,7 @@ model {
     }
 
     cli = component 'cli' {
-      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide and skill export, local agentctl messaging through provider inboxes and queues, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, waits for the program of a job over a restart of the server, the address of the agent in a job terminal, the pane of a caller from a shared service, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
+      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide and skill export, local agentctl messaging through provider inboxes and queues, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, waits for the program of a job over a restart of the server, the address of the agent in a job terminal, the pane of a caller from a shared service, the same job commands on another machine by running that host\'s CLI over SSH, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
       metadata {
         module 'splitty_server::cli'
         spec 'cli'
@@ -165,6 +165,10 @@ model {
     cli -> splitty.core.mux 'Tell a page of this machine from another address; StartedFrom of a launch'
     cli -> splitty.core.pty 'Available CLI directory and OS-native PATH composition for agent exec; the replay filter for attach; pty::testing in tests'
     cli -> native 'Native endpoint validation, fixed-incarnation API and session attachment'
+    cli -> hub 'The codes, messages and hints of the window for a host that cannot be used'
+    cli -> splitty.remote.ssh 'Validated target and one command with values of any content'
+    cli -> splitty.remote.install 'Find the Splitty of a host without installing one'
+    cli -> splitty.remote.handshake 'Start the daemon of a host for a job'
     cli -> service 'Enumerated native mux state query'
     cli -> splitty.transport.budget 'Borrow frame bytes while retaining delivery allowance'
     cli -> splitty.transport.codec 'Reserve decoded native workspace JSON before selecting a pane'

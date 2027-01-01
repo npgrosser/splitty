@@ -386,6 +386,22 @@ impl Server {
         }
     }
 
+    /// The same as words, for a command with values of any content
+    /// ([`crate::ssh::Ssh::call`]).
+    pub fn words(&self) -> Vec<String> {
+        match self {
+            Server::Installed { path, config_dir } => {
+                let environment = config_dir.as_ref().map(|dir| {
+                    let variable = format!("{CONFIG_DIR_VARIABLE}={dir}");
+                    ["env".to_owned(), variable]
+                });
+                let words = environment.into_iter().flatten();
+                words.chain([path.clone()]).collect()
+            }
+            Server::Path => vec!["splitty".to_owned()],
+        }
+    }
+
     /// How to name it in a hint to the user.
     pub fn display(&self) -> &str {
         match self {

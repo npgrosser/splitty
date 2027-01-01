@@ -177,7 +177,7 @@ Ideen und Features, nicht fest eingeplant, aber vorsortiert. Ausgearbeitete Vorh
 
 **105** `splitty open <file>` zeigt eine Datei in einem Viewer-Pane neben dem Terminal: Markdown und HTML gerendert, ohne Skripte und ohne Frames, Code und Text mit Syntax-Highlighting, Bilder. Gelesen wird über die Verbindung des Fensters, also genauso auf Hosts, und das Pane folgt Änderungen der Datei. Eine Terminal-Auswahl öffnet sich über das Kontextmenü als Text im Viewer. Ordner, `--editor` und `--with` gehen weiter an VS Code oder Zed. Weitere Formate und ein Overlay sind 115.
 
-**106** ergänzt die bestehende CLI um sichtbare Hintergrund-Jobs (`run`, `jobs`, `logs`, `inspect`, `input`, `stop`, `forget`) und begrenzte Agent-Zugänge. Prozesse und Output bleiben beim Splitty-Server, wenn Claude neu startet. MCP kann dieselbe API später nutzen. Weitere CLI-Conveniences (`--command`-Sugar, `-v`, Uptime, Completions) bleiben Folgearbeit. Anleitung: [Managed Jobs](../docs/cli-jobs.md).
+**106** ergänzt die bestehende CLI um sichtbare Hintergrund-Jobs (`run`, `jobs`, `logs`, `inspect`, `input`, `stop`, `forget`) und begrenzte Agent-Zugänge. Prozesse und Output bleiben beim Splitty-Server, wenn Claude neu startet. `wait` meldet, wann ein Programm fertig ist oder eine Antwort braucht, und `--host` führt dieselben Befehle auf einem Host aus. MCP kann dieselbe API später nutzen. Weitere CLI-Conveniences (`--command`-Sugar, `-v`, Uptime, Completions) bleiben Folgearbeit. Anleitung: [Managed Jobs](../docs/cli-jobs.md).
 
 **107** ist in Milestone 7 (Remote Development) aufgegangen, siehe oben.
 

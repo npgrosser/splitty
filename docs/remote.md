@@ -10,7 +10,8 @@ The [connection diagrams](networking.md) show the local/remote process boundarie
 where listeners exist and which sessions survive a disconnect.
 
 Remote screens appear in the app alongside local screens. Terminal-only access
-is available through `ssh -t me@192.0.2.10 splitty attach`. Host keys are checked
+is available through `ssh -t me@192.0.2.10 splitty attach`. Scripts and agents start and
+follow programs there with [`splitty run --host`](cli-jobs.md#jobs-on-a-host). Host keys are checked
 strictly; connect to a new host once with plain `ssh` and verify its fingerprint.
 
 ## Host requirements

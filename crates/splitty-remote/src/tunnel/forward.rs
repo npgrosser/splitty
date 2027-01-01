@@ -720,8 +720,8 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let ssh = Ssh::forward_only(crate::ssh::SshTarget::parse("vm").unwrap())
-            .with_test_program(program);
+        let ssh =
+            Ssh::forward_only(crate::ssh::SshTarget::parse("vm").unwrap()).with_program(program);
         let local = PortReservation::acquire().unwrap();
         match PortTunnel::open(&ssh, local, 8080).await.err() {
             Some(PortTunnelError::Ssh(SshError::Failed { stderr, .. })) => {

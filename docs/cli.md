@@ -115,6 +115,9 @@ splitty stop <job-id> --json
 ended. Agents report that themselves, so one agent can start another and learn when it is
 done, without reading its output in a loop.
 
+With `--host <target>` these commands act on [another machine](cli-jobs.md#jobs-on-a-host)
+that you reach over SSH.
+
 The Splitty server owns these processes: they keep running when Claude Code restarts,
 and both you and the agent can read their output. Provision own-job access with
 `splitty agent create --name claude --json`, then launch Claude with

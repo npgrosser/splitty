@@ -30,6 +30,8 @@ Each value is quoted like every value that Splitty sends to a host. A login shel
 
 The output of the host's command is collected, up to 16 MiB like an answer of the local server, and printed once the status is known. A connection that breaks halfway thus leaves one error and no half result. Its error output is passed on afterwards. `ssh` uses status 255 for its own failures, which no job command returns.
 
+`input` reads its text before it connects. A text that is too long or not UTF-8 thus fails as it does without `--host`.
+
 ### D4: The daemon of the host
 
 `run` uses the handshake with `--ensure-daemon`, as opening the host does, unless the probe has already seen a daemon. The others change nothing on a host where nothing runs.

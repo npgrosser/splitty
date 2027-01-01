@@ -1905,6 +1905,116 @@ async fn the_hub_starts_a_daemon_on_a_host_without_one() {
     assert!(kill(Pid::from_raw(host_daemon_pid(&lab)), None).is_ok());
     socket.close().await;
     hub.wait_without_ssh();
+    drop(hub);
+    a_job_runs_on_the_host(&lab);
+}
+
+/// cli, Jobs On A Host (Start, wait and read, The caller goes away, Wait
+/// interrupted by the caller) and Folder And Daemon Of A Host (First job on a
+/// host), without a window: the daemon and the job outlast each connection, and
+/// both ends of a wait end with it. Only processes on two sides of a real SSH
+/// connection show that.
+fn a_job_runs_on_the_host(lab: &Lab) {
+    let splitty = |args: &[&str]| {
+        let mut command = lab.client_command(env!("CARGO_BIN_EXE_splitty"));
+        command
+            .args(args)
+            .args(["--host", HOST, "--json"])
+            .env_remove("SPLITTY_AGENT_SOCK")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let answer = |output: Output| -> (Option<i32>, serde_json::Value) {
+        let value = serde_json::from_slice(&output.stdout);
+        let value = value.unwrap_or_else(|_| panic!("no JSON\n{}", describe(&output)));
+        (output.status.code(), value)
+    };
+    let run = |args: &[&str]| answer(splitty(args).output().expect("splitty"));
+    let deadline = Instant::now() + WAIT;
+    let old = Pid::from_raw(host_daemon_pid(lab));
+    kill(old, Signal::SIGKILL).expect("end the daemon");
+    while kill(old, None).is_ok() {
+        assert!(Instant::now() < deadline, "the daemon stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (status, none) = run(&["jobs"]);
+    assert_eq!((status, &none["code"]), (Some(1), &"daemon".into()));
+
+    // `--host` and `--json` stand before the program.
+    let launch = |id: Option<&str>| {
+        let mut command = lab.client_command(env!("CARGO_BIN_EXE_splitty"));
+        command.args(["run", "--host", HOST, "--json", "--name", "it's a \"job\""]);
+        command.args(id.into_iter().flat_map(|id| ["--request-id", id]));
+        let script = "printf '<%s>' \"$1\" \"$PWD\"; printf '\\033]7501;state=working\\007'\n\
+                      read line; printf '<%s>' \"$line\"; printf '\\033]7501;state=done\\007'; sleep 300";
+        command.args(["--", "sh", "-c", script, "sh", "two\nlines $(id) `id` !!"]);
+        answer(command.output().expect("splitty"))
+    };
+    let (status, job) = launch(None);
+    assert_eq!(status, Some(0), "{job}");
+    assert_eq!(job["name"], "it's a \"job\"");
+    assert!(job["startedFrom"].is_null(), "{job}");
+    let daemon = host_daemon_pid(lab);
+    assert_ne!(daemon, old.as_raw());
+    let id = job["jobId"].as_str().expect("job ID");
+    let (_, again) = launch(job["requestId"].as_str());
+    assert_eq!(again["jobId"], job["jobId"], "the same attempt");
+
+    let wait = splitty(&["wait", id]).spawn().expect("wait");
+    let mut input = splitty(&["input", id]);
+    let mut input = input.stdin(Stdio::piped()).spawn().expect("input");
+    let mut text = input.stdin.take().expect("stdin");
+    text.write_all("ö it's\n".as_bytes()).expect("text");
+    drop(text);
+    assert!(input.wait().expect("input").success());
+    let (status, done) = answer(wait.wait_with_output().expect("wait"));
+    assert_eq!((status, &done["outcome"]), (Some(0), &"done".into()));
+    let (_, logs) = run(&["logs", id]);
+    let logs = logs["data"].as_str().expect("logs");
+    let home = lab.dir.path().join("home");
+    for part in [
+        "<two\nlines $(id) `id` !!>",
+        &format!("<{}>", home.display()),
+        "<ö it's>",
+    ] {
+        assert!(logs.contains(part), "{part} in {logs}");
+    }
+
+    // An interrupt leaves nobody waiting, here or there.
+    let cursor = done["cursor"].as_str().expect("cursor");
+    let mut wait = splitty(&["wait", id, "--since", cursor])
+        .spawn()
+        .expect("wait");
+    let waits_there = || {
+        let list = Command::new("ps")
+            .args(["-axo", "args="])
+            .output()
+            .expect("ps");
+        let list = String::from_utf8_lossy(&list.stdout);
+        let mut lines = list.lines();
+        lines.any(|line| line.contains("splitty wait --json") && line.ends_with(id))
+    };
+    while !waits_there() {
+        assert!(Instant::now() < deadline, "no wait on the host");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ssh = ssh_children_of(wait.id());
+    assert_eq!(ssh.len(), 1);
+    let pid = i32::try_from(wait.id()).expect("pid");
+    kill(Pid::from_raw(pid), Signal::SIGINT).expect("interrupt");
+    assert_eq!(wait.wait().expect("wait").code(), Some(130));
+    let gone = Instant::now() + Duration::from_secs(30);
+    while kill(Pid::from_raw(ssh[0]), None).is_ok() || waits_there() {
+        assert!(Instant::now() < gone, "a wait goes on without its caller");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(host_daemon_pid(lab), daemon);
+    let (_, job) = run(&["inspect", id]);
+    assert_eq!(job["state"], "running", "{job}");
+    let (status, _) = run(&["stop", id]);
+    assert_eq!(status, Some(0));
 }
 
 /// remote-screens, Remote Screen Hub Endpoint, on a host without Splitty:

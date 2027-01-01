@@ -27,7 +27,7 @@ inspect its logs or check its endpoint before saying a server is ready.
   anchor, or your own pane: that of the environment, and for Codex the one that shows
   your conversation. There is no global-active-pane fallback.
 - Cwd defaults to the caller's current directory; use `--cwd DIR` when needed.
-  The directory must exist on the server. Run the CLI on the host that owns the job.
+  The directory must exist on the server.
 - Everything after `--` is literal argv. Shell syntax is explicit: `-- sh -lc '...'`.
   Launch the requested program with `run` so it owns the visible terminal and can
   be addressed by its job ID.
@@ -86,6 +86,25 @@ of your own tool calls: give a shorter `--timeout`, or run the wait in the backg
 One call waits for one job. An outcome stands until the program reports another one. To
 wait for what follows it, for example after a follow-up, pass the answer's `cursor` with
 `--since`. That holds even if the next turn is over before you wait.
+
+## Run it on another machine
+
+Every command above also takes `--host TARGET`, an SSH name or `user@host`, and then
+acts on the Splitty of that machine:
+
+```sh
+splitty run --host vm1 --cwd '~/app' --json -- npm test
+splitty wait JOB_ID --host vm1 --json
+splitty logs JOB_ID --host vm1 --tail 50 --json
+```
+
+Name the host with each command, since a job ID belongs to one machine. Without `--cwd`
+the job starts in the home directory there. It runs on when your computer is off or the
+connection ends. Options and everything after `--` arrive unchanged, so quote only for
+your own shell. `connection_lost` with a `requestId` means that nobody knows whether the
+launch happened: repeat it with that `--request-id`. The host needs Splitty and a login
+without a password; an error says what is missing. This is unavailable under
+`SPLITTY_AGENT_SOCK`.
 
 ## Normal interactive terminals
 

@@ -765,6 +765,17 @@ fn managed_jobs_survive_cli_clients_and_resumed_grants() {
     sandbox.json(&["agent", "revoke", grant_id, "--json"]);
     assert!(!PathBuf::from(socket).exists());
     assert!(!sandbox.scoped(socket, &["jobs", "--json"]).status.success());
+    // access-control, Jobs On A Host Through The CLI (Under a grant).
+    let elsewhere = sandbox.scoped(
+        socket,
+        &["jobs", "--host", "no-such-host.invalid", "--json"],
+    );
+    assert_eq!(elsewhere.status.code(), Some(2));
+    assert!(
+        stdout(&elsewhere).contains("scope_denied"),
+        "{}",
+        sandbox.describe(&elsewhere)
+    );
     sandbox.json(&["forget", id, "--json"]);
 }
 

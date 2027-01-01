@@ -498,7 +498,7 @@ mod tests {
             )).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
             let ssh = Ssh::relay_only(crate::ssh::SshTarget::parse("vm").unwrap())
-                .with_test_program(program.clone());
+                .with_program(program.clone());
             let (_registry, share) = super::super::exposure::test_share(8080);
             let error = ReverseTunnel::open_reserved(
                 &ssh,

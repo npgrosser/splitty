@@ -1394,6 +1394,14 @@ CLI by its processes, since an environment can hold the marks of several agents.
 commands in a service for all its terminals, so its pane comes from the same evidence and not
 from the environment.
 
+With `--host`, `cli::jobs::host` lets the Splitty of another machine run the same command, so
+paths, sockets and the agents' records are those of that machine. It finds that server as the
+hub does (`install::prepare` without a payload) and starts the daemon only for a launch. The
+command is built again from the parsed options and sent with `Ssh::call`, whose constant script
+restores the values behind any login shell. Status 255 is that of `ssh`: a wait connects again,
+and a launch reports its request ID. Nothing of this passes the control socket, so a program in
+a pane gets no way to other machines from the server.
+
 Directory validation runs outside admission/authorization locks, in a bounded blocking
 pool with a three-second request deadline, followed by reauthorization. Managed PTY
 masters use nonblocking writes so a program that never reads stdin cannot pin a grant's
