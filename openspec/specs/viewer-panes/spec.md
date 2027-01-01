@@ -429,7 +429,11 @@ A comparison SHALL use versioned viewer reads on its own connection. It SHALL sh
 - **THEN** the next chunk fails with changed and a fresh read can show the new diff
 
 ### Requirement: HTML resource supplement
-With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file version by a separate `viewer.read.htmlAssets` read giving the exact document path, documentVersion, directory root and static relative sources, even when empty. The service SHALL return a versioned chunked JSON map of permitted sources to base64 bytes. The pane MAY embed relative script sources and stylesheets, raster images and fonts referenced in CSS. The source and its annotation and review versions SHALL remain unchanged. Without this capability HTML SHALL stay inert.
+With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file version by a separate `viewer.read.htmlAssets` read giving the exact document path, documentVersion, directory root and static relative sources, even when empty. The service SHALL return a versioned chunked JSON map of permitted sources to base64 bytes. A running document MAY use relative script sources and stylesheets, raster images and fonts referenced in CSS. The source and its annotation and review versions SHALL remain unchanged.
+
+With `viewer-html-assets-v2` the window SHALL verify the document with empty sources and then read each resource by itself: `htmlAssets.file` names one relative source and the most bytes to return, and the answer SHALL be the file's bytes in the chunks and with the version of an ordinary file, also `viewer.unchanged` for `ifVersion`. Every chunk SHALL verify the document's version again. The refusal of one resource SHALL NOT keep the document from running. The document SHALL start once each of its resources is there or refused. For a new version of the document the window SHALL transfer only those again that have changed. The pane SHALL name the resources that are missing and why. A host without this capability SHALL be asked for the map.
+
+Without either capability HTML SHALL stay inert.
 
 #### Scenario: An older host
 - **WHEN** the host lacks support for HTML resources
@@ -437,11 +441,23 @@ With `viewer-html-assets-v1` the window SHALL verify each trusted HTML file vers
 
 #### Scenario: A local report
 - **WHEN** a trusted report links a script and a stylesheet containing a relative font reference, and also a missing image
-- **THEN** the running view receives the script, stylesheet and font as embedded data and the source still contains the original references
+- **THEN** the running view receives the script, stylesheet and font, the pane names the missing image, and the source still contains the original references
 
 #### Scenario: A replaced file
 - **WHEN** the HTML version changes before its supplement is read
 - **THEN** the service rejects the read and the pane does not start that version
+
+#### Scenario: A report with many screenshots
+- **WHEN** a trusted report on a host with `viewer-html-assets-v2` shows 13 images of 600 KiB each
+- **THEN** all of them appear
+
+#### Scenario: One file too many
+- **WHEN** a report's resources exceed what one document may hold
+- **THEN** it runs with those that fit, and the pane names the others with the limit
+
+#### Scenario: A report that is edited
+- **WHEN** the text of a running report changes and its images do not
+- **THEN** the new version runs with the images that the window already has, after the service has confirmed their versions
 
 ### Requirement: Browsing a folder
 A window MAY open a folder as a single-path file pane. On `not_a_file` with `viewer-folders-v1` it SHALL request a listing with `viewer.read.browse` on that pane's connection. Only panes naming a directory may use this extension. Each request SHALL name an absolute viewer path as its directory and optionally one child name for a regular file preview. The service SHALL return at most 2,048 entries in a single bounded JSON document with an indication of missing entries, or versioned file chunks under the ordinary 8 MiB limit, as in Reading A Document. No HTML supplement may accompany the request. Media requires the range extension. Payload shapes are in `docs/protocol.ts`.
