@@ -27,13 +27,12 @@ A test task names its level and extends an existing test where one fits. A new s
 
 - During the work: targeted tests of what you touch, for example `cargo test -p splitty-core pty::` or `cargo test -p splitty-server --test daemon_lifecycle`.
 - Before marking work complete, follow the [independent review rules](docs/working-together.md#review). Every OpenSpec task list needs a separate review checkbox before the final checks. A missing review or unresolved blocker keeps the change open.
-- Before a merge, once (the same as CI; `cargo test` runs the architecture check, which needs `pnpm install --dir architecture` once):
-  - `cargo fmt --all --check`
-  - `cargo clippy --workspace --all-targets -- -D warnings`
-  - `cargo test --workspace`
-  - where `crates/splitty-gpui` is touched: `cargo test -p splitty-gpui --features ui-test-support` (the view tests are gated on that feature)
+- Before a merge, once: `scripts/check.py`. It compares the branch with `main` and checks what the change can reach: format, specs, and lints and tests of the crates concerned, with the view tests and the architecture check. `--plan` only shows the scope.
+  - A change to `splitty-gpui`, `splitty-mobile`, `splitty-voice` or `splitty-client-core` is checked with the crates that depend on it. A change to any other crate, a dependency or a file the script does not know checks everything. Documentation runs no crate's tests, unless one reads the file.
+  - Do not widen the scope by hand. CI checks everything after each push, and `scripts/check.py --full` does so locally: run it before a release, and while CI on `main` is red.
   - where `packaging/linux/native` is touched: `packaging/linux/native/build.sh --executable target/release/splitty-gpui --cli target/release/splitty --out <dir>` after release builds of `splitty-gpui` and `splitty-server` (needs `dpkg-deb` and `rpmbuild`; CI also packs the macOS disk image)
-  - `openspec validate --specs`
+- Heavy runs of all checkouts on one machine share two slots. Start long builds and test runs with `scripts/check.py run <command>`, which waits for a slot and sets up the toolchain and the native libraries. Do not start a second heavy run beside your own.
+- A test that fails under load and is listed under [flaky tests](docs/issues/openspec-baseline-findings.md#flaky-tests) is repeated alone, not with the whole suite.
 
 ## Changes and merges
 
