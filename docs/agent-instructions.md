@@ -12,8 +12,8 @@ agent reads its instructions:
 Name the occasion and the command, and say that everything else stays as it is:
 
 ```markdown
-When you work on a web page, show it to me with `splitty open http://localhost:PORT`
-beside your terminal. For anything else, use your usual tools.
+Show me reports, diagrams and screenshots with `splitty open FILE` instead of only
+naming them. For anything else, use your usual tools.
 `splitty agent guide` explains the commands.
 ```
 
@@ -25,17 +25,31 @@ For a single task you need no file. Say it in the prompt:
 
 > Read `splitty agent guide` and show me the page in Splitty.
 
-## Examples
+## A frontend that is always in view
 
-Take the lines that suit you.
-
-**See a web page while it is made.** The pane reloads with the development
-server, also from an SSH host. On Linux it has a button that opens the page in
-your browser instead.
+The first session starts the dev server and opens the page beside its terminal.
+Every later one finds both and leaves them as they are.
 
 ```markdown
-When you work on a web page, show it to me with `splitty open http://localhost:PORT`.
+When you work on the frontend, keep its dev server running in Splitty and the page
+open beside your terminal:
+
+- Look in `splitty jobs --json` for a running job named `frontend`. Only if there is
+  none, run `splitty run --tab --background --name frontend --json -- npm run dev`.
+- Show the page with `splitty open --split http://localhost:5173`.
+- Leave both open when you are done.
 ```
+
+- The name is how an agent finds its server again. It is also the title of the
+  tab. A second `splitty run` with the same name starts a second program, which is
+  why the agent looks first.
+- The page reloads with the dev server, also from an SSH host. Opening an address
+  that the Screen shows already leads to the same pane.
+- On Linux the pane has a button that opens the page in your browser instead.
+
+## More examples
+
+Take the lines that suit you.
 
 **Approve a plan before the work starts.** The agent waits until you approve the
 document or ask for changes, and gets your comments.
@@ -43,21 +57,6 @@ document or ask for changes, and gets your comments.
 ```markdown
 Before a larger change, write a plan and let me review it with `splitty review PLAN.md`.
 Start only once I have approved it.
-```
-
-**Get reports and pictures in view.**
-
-```markdown
-Show me reports, diagrams and screenshots with `splitty open FILE` instead of
-only naming them.
-```
-
-**Keep a server where you can see it.** It runs in a tab of its own, and you can
-read its output or stop it.
-
-```markdown
-Start development servers in a Splitty tab. Look for one that runs already before
-you start another.
 ```
 
 **Look at the changes.**
