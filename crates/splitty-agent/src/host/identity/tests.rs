@@ -282,6 +282,45 @@ fn codex_titles_name_the_thread_even_when_they_are_cut() {
     let cwd = std::path::Path::new("/home/me/app/src");
     assert!(only_project("app", Some(cwd)) && only_project("src", Some(cwd)));
     assert!(!only_project("alpha | app", Some(cwd)) && !only_project("", Some(cwd)));
+    let cwd = std::path::Path::new("/home/me/a-project-with-a-long-name");
+    assert!(only_project("a-project-with-a-long...", Some(cwd)));
+    assert!(!only_project("a-project-with-a-list...", Some(cwd)));
+    assert!(!only_project("a-project...", Some(cwd)));
+}
+
+/// A new thread has no name for some seconds, and sometimes none at all.
+#[test]
+fn codex_titles_begin_with_the_task_of_a_thread_without_a_name() {
+    let thread = |id: &str, name: Option<&str>, task: &str, cwd: &str| {
+        let mut s = session("codex", id, name);
+        s.ext.insert("intent".into(), task.into());
+        s.cwd = Some(cwd.into());
+        s
+    };
+    let long = "Run `cargo test` in *every* crate, then tell me what fails\n\nand why";
+    let mut pool = [
+        thread("one", None, long, "/home/me/app"),
+        thread("two", None, long, "/home/me/shop"),
+        thread("three", None, "Fix the build", "/home/me/app"),
+        thread("four", Some("Repair"), "Fix the docs", "/home/me/app"),
+    ];
+    let memory = Memory::default();
+    let look =
+        |pool: &[Session], title| judge(&scene("codex", title, pool), &memory, Instant::now());
+    let cut = "⠸ Run cargo test in every crate, then tell me w... | app";
+    assert_eq!(look(&pool, cut), sure(&pool[0]));
+    assert_eq!(look(&pool, "Fix the build | app"), sure(&pool[2]));
+    for other in [
+        "Fix the build | shop",
+        "Fix the | app",
+        "Fix the... | app",
+        "Fix the docs | app",
+        "app",
+    ] {
+        assert_eq!(look(&pool, other), Verdict::Open, "{other}");
+    }
+    pool[1].cwd = pool[0].cwd.clone();
+    assert_eq!(look(&pool, cut), Verdict::Open, "the same task twice");
 }
 
 #[test]

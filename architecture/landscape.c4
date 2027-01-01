@@ -98,7 +98,7 @@ model {
   }
   splitty.agent -> splitty.core 'resolve installed agent programs and PTY identities'
   splitty.client_core -> splitty.agent 'uses source-scoped observations and passes on terminal reports'
-  splitty.server -> splitty.agent 'runs WSL and SSH host adapters'
+  splitty.server -> splitty.agent 'runs WSL and SSH host adapters, names agents for the CLI'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
   splitty.gpui -> splitty.voice 'records and dictates'

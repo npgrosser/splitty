@@ -125,7 +125,8 @@ CLI's evidence, the strongest first (`judge`):
 - *Codex* reports its thread with OSC 7577 under a normal permission setup. The
   PTY readers verify that report against a nonce generated at spawn and record
   the frontend PID, its birth identifier and the thread ID under a boot- and
-  shell-specific key in a private cache. Otherwise the title names the thread.
+  shell-specific key in a private cache. Every terminal has such a nonce, that of a
+  managed job too. Otherwise the title names the thread.
 - *Antigravity* locks its conversation, which leads to the process on Linux.
 - A CLI that hosts its own session is matched by process ancestry, foreground
   group and birth time.
@@ -1363,10 +1364,32 @@ back into the client session adapters.
 The owner socket alone provisions/revokes grants and transfers jobs. A grant has its own
 private listener and fixed job-only router. Listener identity supplies the principal;
 JSON never does. Grant read/write gates and per-job lanes order input, transfer and revoke;
-pending input also checks its authorization epoch. Log waits release action gates, hold
-bounded semaphore permits, and reauthorize when they return. Weak coordinator references
+pending input also checks its authorization epoch. Log waits and waits for a job release
+action gates, hold bounded semaphore permits of their own, and reauthorize when they return. Weak coordinator references
 in grant routers avoid listener/service reference cycles. Accepted spawn work survives a
 request disappearing, while server shutdown closes admission and stops managed processes.
+
+`jobs::wait` answers `GET /api/jobs/{id}/wait`. Each session's status store keeps a
+`Standing`: the record that counts (the root, or a blocked part), since when it stands, and
+a number that grows with each change. `idle` right after `done` or `error` continues their
+standing, since a look at the result is no new turn. A wait subscribes to that value
+and not to the output, so a busy terminal wakes nobody. It ends once the standing is old enough
+and newer than the caller's cursor, which names the job, the output generation and the number.
+A cursor of another generation counts as older than everything: after a daemon restart a
+caller can see a result twice, but never waits for one that is there already.
+
+The record of a job also has what a client says about its origin (`startedFrom`), stored beside
+the launch and not in it: the launch identifies an attempt and has a strict stored format.
+Process, title and status are read from the live session with each answer.
+
+`splitty wait` repeats the bounded request. It survives 30 seconds without a server and ends
+with the reader of its standard output. `cli::jobs::agents` names the agent in a job's
+terminal with `splitty_agent::locate`, which decides by the evidence under Identification and
+answers only what is certain: the record of a Claude process and Codex's report need no
+provider, other terminals cost one listing. `splitty_agent::caller` finds the agent above the
+CLI by its processes, since an environment can hold the marks of several agents. Codex runs its
+commands in a service for all its terminals, so its pane comes from the same evidence and not
+from the environment.
 
 Directory validation runs outside admission/authorization locks, in a bounded blocking
 pool with a three-second request deadline, followed by reauthorization. Managed PTY
@@ -1448,7 +1471,7 @@ The reader thread holds its own descriptor of the PTY master, so `close` hangs u
 
 ## Server-derived Pane State
 
-The service owns an observer (`service::pane_state`) for all mux sessions, including screens with no attached client. It samples process and OSC information every half second and dispatches trusted `UpdateSessionMetadata` facts through the pure reducer. The session ID locates the current screen, so pane moves do not leave stale titles or close the former screen's pane. Session snapshots carry `displayTitle` and `busy`; ordinary pane titles follow the display title, while managed job labels and lifecycle records remain owned by the job runtime. Busy describes a known foreground process other than the original shell, and clears at exit. When a session's busy state changes to not busy, the observer tells the session, which ends its `working`, `blocked` and `idle` program status records: an agent killed without clearing its record leaves no block behind, also in a shell that marks no prompts. `TitleInfo::display_title` applies one OSC/process/shell/home-directory display policy to snapshots and per-connection title events, removes control and bidirectional formatting characters and bounds the title to 500 characters. A program sets its title once, and the output a keeper replays may no longer hold it: the record therefore names the process that set the title (`titleProcess`), and after a start of the service the observer hands the title back to the session while that process is in the foreground, until it ends or the output holds a title. A record without that field, from an older version, gives its title to the program found first, unless that is a shell. CLI listing cells also replace controls in cwd and other fields before printing them.
+The service owns an observer (`service::pane_state`) for all mux sessions, including screens with no attached client. It samples process and OSC information every half second and dispatches trusted `UpdateSessionMetadata` facts through the pure reducer. The session ID locates the current screen, so pane moves do not leave stale titles or close the former screen's pane. Session snapshots carry `displayTitle` and `busy`; ordinary pane titles follow the display title, while managed job labels and lifecycle records remain owned by the job runtime. The program of a job counts as a program and not as a shell, so its session shows the title it sets; a job that runs a shell is shown like one. Busy describes a known foreground process other than the original shell or a job's program, and clears at exit. When a session's busy state changes to not busy, the observer tells the session, which ends its `working`, `blocked` and `idle` program status records: an agent killed without clearing its record leaves no block behind, also in a shell that marks no prompts. `TitleInfo::display_title` applies one OSC/process/shell/home-directory display policy to snapshots and per-connection title events, removes control and bidirectional formatting characters and bounds the title to 500 characters. A program sets its title once, and the output a keeper replays may no longer hold it: the record therefore names the process that set the title (`titleProcess`), and after a start of the service the observer hands the title back to the session while that process is in the foreground, until it ends or the output holds a title. A record without that field, from an older version, gives its title to the program found first, unless that is a shell. CLI listing cells also replace controls in cwd and other fields before printing them.
 
 Ordinary mux operations and observer updates share the effect runner's publication gate: dispatch, effects and spawn announcements complete before metadata can nudge a client. The observer applies the current host's `close_on_exit` setting, using normal close effects, as soon as a session it saw running has exited and its output has ended (at EOF all of its output is recorded): a task per session wakes it at the exit and at the end of output, so this does not wait for the next half-second sample. While a process that outlived the program holds the terminal open, and for an exit it did not see happen (one while no daemon ran, which a client attaching to the next daemon still reads), the policy applies after a three-second final-output grace from the first sample of the exit instead (longer than the session stream's two-second drain bound). Managed jobs are excluded. A screen whose last pane closes, by an op or by this policy, is removed in the same reducer step (`remove_screen_without_panes`); a floating, viewer or job pane keeps its screen. After a removal by the observer, clients get a nudge without a screen ID. The observer holds only weak ownership of the service between ticks.
 

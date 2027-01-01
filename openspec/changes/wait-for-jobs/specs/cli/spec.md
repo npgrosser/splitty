@@ -52,6 +52,10 @@ A waiting `splitty wait` SHALL go on after an interruption of its connection to 
 - **WHEN** a caller inspects a job whose Codex has reported its thread to the terminal
 - **THEN** the job carries `agent` with `codex:` and the ID of that thread
 
+#### Scenario: Codex at its first task
+- **WHEN** a caller inspects a job whose Codex reports no thread and whose title shows the first words of a task that only one thread of that directory has
+- **THEN** the job carries `agent` with the ID of that thread, before the thread has a name
+
 #### Scenario: No certain conversation
 - **WHEN** nothing but a shared name or directory connects the terminal with one of several conversations, or the program is no agent
 - **THEN** the job carries no `agent`

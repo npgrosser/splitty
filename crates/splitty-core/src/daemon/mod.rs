@@ -452,6 +452,7 @@ mod tests {
                 .dispatch(Op::CreateJob(Box::new(JobAdmission {
                     job_id: id.into(),
                     owner: None,
+                    started_from: None,
                     created_at: 1,
                     placement: JobPlacement::Screen {},
                     launch: JobLaunch {
@@ -553,6 +554,7 @@ mod tests {
             .dispatch(Op::CreateJob(Box::new(JobAdmission {
                 job_id: "dev".into(),
                 owner: Some("agent-1".into()),
+                started_from: None,
                 created_at: 1,
                 placement: JobPlacement::Screen {},
                 launch: JobLaunch {

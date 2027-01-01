@@ -5,7 +5,7 @@ use splitty_core::pty::{terminal, testing::pty_available};
 
 // The test process itself has no controlling terminal on a CI worker.
 // Give the observer the same PTY and foreground job it sees in an app tab.
-struct Foreground {
+pub(super) struct Foreground {
     program: terminal::Spawned,
     dir: tempfile::TempDir,
 }
@@ -18,7 +18,7 @@ impl Drop for Foreground {
 }
 
 impl Foreground {
-    fn start(name: &str, through_shell: bool) -> Option<Self> {
+    pub(super) fn start(name: &str, through_shell: bool) -> Option<Self> {
         if !pty_available() {
             assert!(std::env::var_os("SPLITTY_TEST_REQUIRE_AGENT_PTY").is_none());
             return None;
@@ -88,7 +88,7 @@ impl Foreground {
         Some(this)
     }
 
-    fn pid(&self) -> u32 {
+    pub(super) fn pid(&self) -> u32 {
         self.program.pid.unwrap()
     }
 }

@@ -310,6 +310,10 @@ Splitty leaves scripts in the ordinary tool list and never opens a file to
 recover a message. **Open** is available for a native recipient that matches
 a readable subagent of this conversation. **Back** returns to the sender.
 
+An agent can also start another one in a terminal of its own with `splitty run` and learn
+with [`splitty wait`](cli-jobs.md#wait-for-a-program) when that one is done or asks
+something. Both are ordinary sessions, so you can read along and answer in either.
+
 ## Usage limits
 
 After the tokens in the context stands how much of the subscription's usage

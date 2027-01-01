@@ -2,9 +2,10 @@
 use super::reply::{job, Reply};
 use crate::jobs::{Actor, JobError, Jobs, WeakJobs};
 use http::StatusCode;
-use serde::Deserialize;
+use serde::{de::Error, Deserialize, Deserializer};
+use serde_json::{Map, Value};
 use splitty_core::ids::JobId;
-use splitty_core::mux::jobs::JobLaunch;
+use splitty_core::mux::jobs::{JobLaunch, StartedFrom};
 use splitty_core::pty::output::{LogFormat, OutputQuery};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +20,32 @@ pub struct Context {
 #[serde(deny_unknown_fields)]
 pub struct Input {
     pub data: String,
+}
+
+/// A launch with the label that says where it comes from.
+pub struct Launch {
+    launch: JobLaunch,
+    started_from: Option<StartedFrom>,
+}
+
+/// The launch rejects unknown fields, which rules out `serde(flatten)`.
+impl<'de> Deserialize<'de> for Launch {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut launch = Map::deserialize(deserializer)?;
+        let started_from = launch.remove("startedFrom").unwrap_or_default();
+        Ok(Self {
+            launch: serde_json::from_value(Value::Object(launch)).map_err(D::Error::custom)?,
+            started_from: serde_json::from_value(started_from).map_err(D::Error::custom)?,
+        })
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Wait {
+    pub since: Option<String>,
+    #[serde(default)]
+    pub wait_ms: u64,
 }
 
 #[derive(Deserialize, Default)]
@@ -40,8 +67,11 @@ impl Context {
             .ok_or_else(|| JobError::new(503, "shutting_down", "server has stopped"))
     }
 
-    pub async fn launch(&self, request: JobLaunch) -> Result<Reply, JobError> {
-        let (access, replay) = self.service()?.launch(self.actor.clone(), request).await?;
+    pub async fn launch(&self, request: Launch) -> Result<Reply, JobError> {
+        let (access, replay) = self
+            .service()?
+            .launch(self.actor.clone(), request.launch, request.started_from)
+            .await?;
         Ok(job(
             access,
             if replay {
@@ -63,6 +93,16 @@ impl Context {
         Ok(job(
             self.service()?
                 .inspect(&self.actor, &JobId::from(id))
+                .await?,
+            StatusCode::OK,
+        ))
+    }
+
+    pub async fn wait(&self, id: String, args: Wait) -> Result<Reply, JobError> {
+        let wait = Duration::from_millis(args.wait_ms);
+        Ok(job(
+            self.service()?
+                .wait(&self.actor, &JobId::from(id), args.since.as_deref(), wait)
                 .await?,
             StatusCode::OK,
         ))

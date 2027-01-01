@@ -350,3 +350,127 @@ fn the_record_serializes_as_the_wire_shape() {
         serde_json::json!({"state": "idle", "updatedAt": NOW})
     );
 }
+
+/// Feeds the reports one after the other and tells after each how the program
+/// stands: the number of its standing and the state that counts.
+fn stands(store: &mut StatusStore, payloads: &[&str]) -> Vec<(u64, Option<StatusState>)> {
+    let mut stands = Vec::new();
+    for payload in payloads {
+        store.apply(payload.as_bytes(), false, NOW);
+        let standing = store.standing();
+        stands.push((standing.number, standing.record.as_ref().map(|r| r.state)));
+    }
+    stands
+}
+
+/// managed-jobs, Waiting For What Comes Next: what is another status.
+#[test]
+fn a_standing_changes_with_the_state_the_kind_and_the_message() {
+    use StatusState::{Blocked, Done, Working};
+    let mut store = StatusStore::new();
+    assert_eq!(store.standing().number, 0);
+    let one = format!("state=done:msg={}", STANDARD.encode("one"));
+    let two = format!("state=done:msg={}", STANDARD.encode("two"));
+    let steps = [
+        ("state=working", 1, Working),
+        ("state=working:progress=40:app=x", 1, Working),
+        ("state=blocked:kind=permission", 2, Blocked),
+        ("state=blocked:kind=question", 3, Blocked),
+        ("state=thinking", 3, Blocked),
+        (&one, 4, Done),
+        (&one, 4, Done),
+        (&two, 5, Done),
+    ];
+    for (payload, number, state) in steps {
+        let stands = stands(&mut store, &[payload]);
+        assert_eq!(stands, [(number, Some(state))], "{payload}");
+    }
+}
+
+/// managed-jobs, Waiting For What Comes Next (Somebody looks at the result).
+#[test]
+fn a_result_stands_until_something_is_worked_on_again() {
+    use StatusState::{Blocked, Done, Error, Idle, Working};
+    for result in [Done, Error] {
+        let mut store = StatusStore::new();
+        let report = format!("state={}", result.as_str());
+        let stands = stands(
+            &mut store,
+            &[
+                "state=working",
+                &report,
+                "state=idle",
+                &report,
+                "state=working",
+                "state=idle",
+            ],
+        );
+        let result = Some(result);
+        assert_eq!(
+            stands,
+            [
+                (1, Some(Working)),
+                (2, result),
+                (2, result),
+                (2, result),
+                (3, Some(Working)),
+                (4, Some(Idle)),
+            ]
+        );
+        // The record itself follows every report.
+        assert_eq!(root(&store).state, Idle);
+    }
+    let mut store = StatusStore::new();
+    let stands = stands(&mut store, &["state=blocked", "state=idle"]);
+    assert_eq!(stands, [(1, Some(Blocked)), (2, Some(Idle))]);
+}
+
+/// managed-jobs, Waiting For A Job (A dialog before the first prompt).
+#[test]
+fn a_blocked_part_holds_up_the_program() {
+    use StatusState::{Blocked, Working};
+    let blocked = Some(Blocked);
+    let mut store = StatusStore::new();
+    let steps = [
+        // Without a root record, and then beside one that works.
+        (
+            "id=startup/trust:state=blocked:kind=permission",
+            (1, blocked),
+        ),
+        ("state=working", (1, blocked)),
+        // A second question waits until the first is answered, whichever of
+        // the two is repeated.
+        ("id=worker:state=blocked:kind=question", (1, blocked)),
+        (
+            "id=startup/trust:state=blocked:kind=permission",
+            (1, blocked),
+        ),
+        ("id=startup/trust:state=clear", (2, blocked)),
+        ("id=worker:state=done", (3, Some(Working))),
+        // Only a block of a part says something about the whole program.
+        ("id=worker:state=error", (3, Some(Working))),
+    ];
+    for (payload, expected) in steps {
+        assert_eq!(stands(&mut store, &[payload]), [expected], "{payload}");
+    }
+    assert!(store
+        .standing()
+        .record
+        .as_ref()
+        .is_some_and(|r| r.kind.is_none()));
+}
+
+#[test]
+fn a_standing_ends_with_the_program_unless_it_is_a_result() {
+    let mut store = fed(&report("id=part:state=blocked"));
+    store.end_program();
+    assert_eq!(store.standing().number, 2);
+    assert!(store.standing().record.is_none());
+    feed(&mut store, &report("state=done"));
+    store.end_program();
+    assert_eq!(store.standing().number, 3);
+    assert!(store.standing().record.is_some());
+    store.reset();
+    assert_eq!(store.standing().number, 4);
+    assert!(store.standing().record.is_none());
+}

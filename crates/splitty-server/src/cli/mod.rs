@@ -65,10 +65,7 @@ pub async fn request_within(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|e| CliError::Request(e.to_string()))?;
+    let mut response = request.send().await.map_err(unreachable)?;
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
     const MAX_RESPONSE: usize = 16 * 1024 * 1024;
@@ -90,6 +87,15 @@ pub async fn request_within(
         Err(e) => return Err(CliError::Request(format!("invalid JSON response: {e}"))),
     };
     Ok((status, value))
+}
+/// Names the reason below HTTP too. An agent learns from it, for example, that
+/// its sandbox keeps the command from the socket.
+fn unreachable(error: reqwest::Error) -> CliError {
+    let mut reason: &dyn std::error::Error = &error;
+    while let Some(source) = reason.source() {
+        reason = source;
+    }
+    CliError::Request(format!("{error}: {reason}"))
 }
 fn interpret(status: u16, body: Value) -> Result<Value, CliError> {
     if !(200..300).contains(&status) {

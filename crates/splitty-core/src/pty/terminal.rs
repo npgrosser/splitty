@@ -193,7 +193,7 @@ fn spawn_with_input(spec: &SessionSpec, nonblocking: bool) -> Result<Spawned, Pt
     // Generate the pane nonce at the actual PTY, including in keepers.
     // It must never cross the keeper protocol or enter a saved session spec.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let nonce = super::codex::configure(&mut cmd, spec.managed);
+    let nonce = super::codex::configure(&mut cmd);
     if let Some(dir) = &spec.cwd {
         cmd.cwd(dir);
     }

@@ -79,7 +79,7 @@ model {
     }
 
     cli = component 'cli' {
-      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide and skill export, local agentctl messaging through provider inboxes and queues, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
+      description 'Request working tree, index and base commit reviews through splitty diff. Client side of the control commands: offline version-matched agent guide and skill export, local agentctl messaging through provider inboxes and queues, server discovery (agent and owner socket environment, daemon.json), HTTP calls over Unix sockets, waits for the program of a job over a restart of the server, the address of the agent in a job terminal, the pane of a caller from a shared service, scoped agent exec with CLI PATH inheritance, external editor path requests, file downloads to a window, packing a folder into a zip first, and documents in viewer panes with the comments on them and the wait for their review. Attach uses verified private native daemon discovery or direct keeper access without a daemon; a session in this terminal as a session protocol client (targets and the pick list, raw mode and the mode reset, the detach key, the replay without report requests, size reports).'
       metadata {
         module 'splitty_server::cli'
         spec 'cli'
@@ -104,15 +104,15 @@ model {
     // Within the server
 
     jobs = component 'jobs' {
-      description 'Server-owned managed jobs: scoped authorization, idempotent admission, live lifecycle and bounded log queries; shares the mux store and effect runner.'
+      description 'Server-owned managed jobs: scoped authorization, idempotent admission, live lifecycle, bounded log queries and waits for the status or the end of a program; shares the mux store and effect runner.'
       metadata { module 'splitty_server::jobs' spec 'managed-jobs' }
     }
 
     jobs -> splitty.core.ids 'JobId, AgentId, PaneId, ScreenId'
     jobs -> splitty.core.mux 'Store, job records and lifecycle operations'
     jobs -> splitty.core.effect_runner 'EffectRunner, EnvContext'
-    jobs -> splitty.core.pty 'Backend, session handles, bounded output and process results'
-    jobs -> splitty.core.protocol 'ServerEvent'
+    jobs -> splitty.core.pty 'Backend, session handles, bounded output, process results and how a program stands'
+    jobs -> splitty.core.protocol 'ServerEvent, the managed-jobs-v1 and job-wait-v1 capabilities'
     client_session -> jobs 'Shared job coordinator'
     client_session -> splitty.transport.queue 'Bounded ordered input/output and shared PTY delivery context'
     client_session -> splitty.transport.wire 'Frame ceilings include generation and receipt overhead'
@@ -161,8 +161,8 @@ model {
     client_session -> splitty.core.shell_profiles 'ShellProfilesState'
     control -> splitty.core.config 'config_dir_override, ensure_private_dir'
     cli -> splitty.core.daemon 'read_info, is_running'
-    cli -> splitty.core.ids 'JobId for request identifiers'
-    cli -> splitty.core.mux 'Tell a page of this machine from another address'
+    cli -> splitty.core.ids 'JobId for request identifiers, PaneId of a starter'
+    cli -> splitty.core.mux 'Tell a page of this machine from another address; StartedFrom of a launch'
     cli -> splitty.core.pty 'Available CLI directory and OS-native PATH composition for agent exec; the replay filter for attach; pty::testing in tests'
     cli -> native 'Native endpoint validation, fixed-incarnation API and session attachment'
     cli -> service 'Enumerated native mux state query'

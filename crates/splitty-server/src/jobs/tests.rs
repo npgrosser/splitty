@@ -6,6 +6,8 @@ use splitty_core::pty::{
 };
 use tokio::sync::Notify;
 
+mod waiting;
+
 struct Controlled {
     manager: Manager,
     block: AtomicBool,
@@ -107,7 +109,7 @@ impl Fixture {
     async fn start(&self, actor: Actor, script: &str) -> JobId {
         let (access, _) = self
             .jobs
-            .launch(actor, self.launch(script))
+            .launch(actor, self.launch(script), None)
             .await
             .expect("start");
         JobId::from(access.value["jobId"].as_str().expect("id"))
@@ -133,7 +135,7 @@ async fn launch_survives_cancelled_caller_and_retries_join_one_attempt() {
     let first = request.clone();
     let creator = actor.clone();
     let caller = tokio::spawn(async move {
-        jobs.launch(creator, first)
+        jobs.launch(creator, first, None)
             .await
             .map(|(a, _)| a.value.clone())
     });
@@ -143,7 +145,7 @@ async fn launch_survives_cancelled_caller_and_retries_join_one_attempt() {
     f.backend.release.notify_one();
     let replay = f
         .jobs
-        .launch(actor.clone(), request.clone())
+        .launch(actor.clone(), request.clone(), None)
         .await
         .expect("retry");
     assert!(replay.1);
@@ -154,7 +156,7 @@ async fn launch_survives_cancelled_caller_and_retries_join_one_attempt() {
     conflict.argv.push("changed".into());
     assert_eq!(
         f.jobs
-            .launch(actor.clone(), conflict)
+            .launch(actor.clone(), conflict, None)
             .await
             .err()
             .expect("conflict")
@@ -188,14 +190,14 @@ async fn launch_survives_cancelled_caller_and_retries_join_one_attempt() {
     missing.argv = vec!["/no/such/splitty-test-program".into()];
     let failure = f
         .jobs
-        .launch(actor.clone(), missing.clone())
+        .launch(actor.clone(), missing.clone(), None)
         .await
         .err()
         .expect("spawn failure");
     assert_eq!(failure.code, "spawn_failed");
     assert_eq!(
         f.jobs
-            .launch(actor, missing)
+            .launch(actor, missing, None)
             .await
             .err()
             .expect("failure replay")
@@ -360,7 +362,7 @@ async fn concurrent_duplicate_requests_each_finish_and_preserve_one_process() {
     let request = f.launch("printf READY; read line");
     let call = |request| async {
         f.jobs
-            .launch(Actor::User, request)
+            .launch(Actor::User, request, None)
             .await
             .map(|(a, _)| a.value.clone())
     };
@@ -370,7 +372,7 @@ async fn concurrent_duplicate_requests_each_finish_and_preserve_one_process() {
     let jobs = f.jobs.clone();
     let first = request.clone();
     let accepted = tokio::spawn(async move {
-        jobs.launch(Actor::User, first)
+        jobs.launch(Actor::User, first, None)
             .await
             .map(|(a, _)| a.value.clone())
     });
@@ -399,8 +401,11 @@ async fn revoked_pending_start_finishes_and_transfer_blocks_replayed_and_queued_
     let jobs = f.jobs.clone();
     let who = actor.clone();
     let launch = request.clone();
-    let caller =
-        tokio::spawn(async move { jobs.launch(who, launch).await.map(|(a, _)| a.value.clone()) });
+    let caller = tokio::spawn(async move {
+        jobs.launch(who, launch, None)
+            .await
+            .map(|(a, _)| a.value.clone())
+    });
     f.backend.entered.notified().await;
     let record = f.jobs.store.jobs().remove(0);
     let id = record.job_id;
@@ -528,7 +533,7 @@ async fn revoked_pending_start_finishes_and_transfer_blocks_replayed_and_queued_
     f.jobs.forget(&Actor::User, &id).await.expect("forget");
     assert_eq!(
         f.jobs
-            .launch(actor, request)
+            .launch(actor, request, None)
             .await
             .err()
             .expect("old creator denied")
@@ -560,7 +565,7 @@ async fn retries_survive_closed_anchors_and_forget_retains_the_request_tombstone
     };
     let (access, _) = f
         .jobs
-        .launch(Actor::User, request.clone())
+        .launch(Actor::User, request.clone(), None)
         .await
         .expect("start");
     let id = JobId::from(access.value["jobId"].as_str().expect("id"));
@@ -577,7 +582,7 @@ async fn retries_survive_closed_anchors_and_forget_retains_the_request_tombstone
         .expect("close anchor");
     let (replay, repeated) = f
         .jobs
-        .launch(Actor::User, request.clone())
+        .launch(Actor::User, request.clone(), None)
         .await
         .expect("closed anchor retry");
     assert!(repeated);
@@ -597,7 +602,7 @@ async fn retries_survive_closed_anchors_and_forget_retains_the_request_tombstone
     f.jobs.forget(&Actor::User, &id).await.expect("forget");
     assert_eq!(
         f.jobs
-            .launch(Actor::User, request)
+            .launch(Actor::User, request, None)
             .await
             .err()
             .expect("gone")
@@ -651,13 +656,14 @@ async fn draining_capture_prevents_forget_and_consumes_admission_until_eof() {
                 launch: f.launch("fixture"),
                 placement: JobPlacement::Screen {},
                 owner: actor.owner(),
+                started_from: None,
                 created_at: 1,
             })))
             .expect("capacity fixture");
     }
     let full = f
         .jobs
-        .launch(actor.clone(), f.launch("exit 0"))
+        .launch(actor.clone(), f.launch("exit 0"), None)
         .await
         .err()
         .expect("draining counts");
@@ -695,7 +701,7 @@ async fn draining_capture_prevents_forget_and_consumes_admission_until_eof() {
         .contains("FINAL"));
     f.jobs.forget(&actor, &id).await.expect("now drained");
     f.jobs
-        .launch(actor, f.launch("exit 0"))
+        .launch(actor, f.launch("exit 0"), None)
         .await
         .expect("slot released");
     // Model-only capacity fixtures have no accepted tasks to stop.
@@ -785,6 +791,7 @@ async fn global_job_record_and_reader_caps_are_atomic_and_do_not_evict() {
             launch: f.launch("fixture"),
             placement: JobPlacement::Screen {},
             owner: None,
+            started_from: None,
             created_at: 1,
         })))
         .expect("record");
@@ -810,7 +817,7 @@ async fn global_job_record_and_reader_caps_are_atomic_and_do_not_evict() {
             Default::default(),
         );
         let error = service
-            .launch(Actor::User, f.launch("no process"))
+            .launch(Actor::User, f.launch("no process"), None)
             .await
             .err()
             .expect("limit");
@@ -864,7 +871,7 @@ async fn pending_start_times_out_without_cancelling_or_duplicating_it() {
     let retry = request.clone();
     let jobs = f.jobs.clone();
     let caller = tokio::spawn(async move {
-        jobs.launch(Actor::User, request)
+        jobs.launch(Actor::User, request, None)
             .await
             .map(|(a, _)| a.value.clone())
     });
@@ -875,7 +882,11 @@ async fn pending_start_times_out_without_cancelling_or_duplicating_it() {
     assert_eq!(pending.code, "launch_pending");
     tokio::time::resume();
     f.backend.release.notify_one();
-    let (response, replay) = f.jobs.launch(Actor::User, retry).await.expect("retry");
+    let (response, replay) = f
+        .jobs
+        .launch(Actor::User, retry, None)
+        .await
+        .expect("retry");
     assert!(replay);
     assert_eq!(response.value["jobId"], pending.details["jobId"]);
     drop(response);
@@ -897,13 +908,14 @@ async fn admission_caps_and_stale_anchors_do_not_start_processes() {
                 launch,
                 placement: JobPlacement::Screen {},
                 owner: owner.clone(),
+                started_from: None,
                 created_at: 1,
             })))
             .expect("model fixture");
     }
     let (a, b) = tokio::join!(
-        f.jobs.launch(actor.clone(), f.launch("not executed")),
-        f.jobs.launch(actor, f.launch("not executed"))
+        f.jobs.launch(actor.clone(), f.launch("not executed"), None),
+        f.jobs.launch(actor, f.launch("not executed"), None)
     );
     assert_eq!(a.err().expect("capacity").status, 429);
     assert_eq!(b.err().expect("capacity").status, 429);
@@ -913,7 +925,7 @@ async fn admission_caps_and_stale_anchors_do_not_start_processes() {
         screen_id: Some("missing".into()),
         pane_id: Some("missing".into()),
     };
-    assert!(f.jobs.launch(Actor::User, bad).await.is_err());
+    assert!(f.jobs.launch(Actor::User, bad, None).await.is_err());
     assert!(f.backend.sessions().is_empty());
     for _ in 1..64 {
         f.grant("limit");
@@ -948,13 +960,14 @@ async fn concurrent_admission_claims_the_last_slot_only_once() {
                 launch,
                 placement: JobPlacement::Screen {},
                 owner: actor.owner(),
+                started_from: None,
                 created_at: 1,
             })))
             .expect("fixture");
     }
     let call = || async {
         f.jobs
-            .launch(actor.clone(), f.launch("read line"))
+            .launch(actor.clone(), f.launch("read line"), None)
             .await
             .map(|(a, _)| a.value.clone())
     };
@@ -980,7 +993,7 @@ async fn closing_during_spawn_stops_the_late_process_without_resurrecting_the_pa
     let events = Arc::new(RecordedEvents::default());
     let _subscription = f.jobs.events.subscribe(events.clone());
     let caller = tokio::spawn(async move {
-        jobs.launch(Actor::User, request)
+        jobs.launch(Actor::User, request, None)
             .await
             .map(|(a, _)| a.value.clone())
     });

@@ -614,6 +614,7 @@ mod tests {
             let admission = crate::mux::jobs::JobAdmission {
                 job_id: "job".into(),
                 owner: None,
+                started_from: None,
                 created_at: 1,
                 placement,
                 launch,
@@ -868,6 +869,7 @@ mod tests {
             .dispatch(Op::CreateJob(Box::new(JobAdmission {
                 job_id: "job".into(),
                 owner: Some("agent".into()),
+                started_from: None,
                 created_at: 1,
                 placement: JobPlacement::Screen {},
                 launch: JobLaunch {

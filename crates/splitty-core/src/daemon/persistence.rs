@@ -148,6 +148,7 @@ mod tests {
                 },
                 placement: JobPlacement::Screen {},
                 owner: None,
+                started_from: None,
                 created_at: 1,
             })))
             .expect("admit");

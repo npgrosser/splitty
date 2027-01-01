@@ -1711,6 +1711,18 @@ async fn native_jobs_keep_shared_idempotency_ownership_and_error_contracts() {
     .await;
     assert_eq!(native_logs, control_logs);
     assert_eq!(native_logs.0, StatusCode::BAD_REQUEST);
+    for (args, query) in [
+        (json!({"id":id}), ""),
+        (json!({"id":id,"waitMs":"50"}), "?waitMs=50"),
+        (json!({"id":id,"waitMs":"31000"}), "?waitMs=31000"),
+        (json!({"id":id,"since":"wrong"}), "?since=wrong"),
+    ] {
+        let path = format!("/api/jobs/{id}/wait{query}");
+        let waited = native(&state, Operation::JobWait, args).await;
+        assert_eq!(waited, exchange(&service, api("GET", &path, None)).await);
+        let bad = query.ends_with("31000") || query.ends_with("wrong");
+        assert_eq!(waited.0.is_success(), !bad, "{path}");
+    }
     let unauthorized_actor = NativeRequest {
         operation: Operation::JobList,
         args: json!({"actor":"owner"})

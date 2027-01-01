@@ -367,6 +367,9 @@ interface SessionState {
    * ProgramStatusChanged carries the records.
    */
   programStatus?: ProgramStatusRecord;
+  /** The process at the root of the terminal while it runs; carried like
+   * `programStatus`, by the two replies only. */
+  processId?: number;
 }
 
 // --- Screen (top-level) ---
@@ -414,6 +417,13 @@ interface JobLaunch {
   background?: true;
 }
 
+/** Where a launch comes from, as its client says: a label that proves nothing and
+ * grants nothing. At least one of the two; `agent` is "<tool>:<id>". */
+interface JobStarter {
+  paneId?: string;
+  agent?: string;
+}
+
 /** Public intent; the server adds trusted principal metadata before reduction.
  * Lifecycle facts and owner changes cannot be submitted as arbitrary mux ops. */
 type ManagedJobOp =
@@ -429,6 +439,7 @@ interface ManagedJobRecord {
   sessionId: string;
   createdBy: string | null;
   owner: string | null;
+  startedFrom?: JobStarter;
   createdAt: number;
   startedAt: number | null;
   endedAt: number | null;
@@ -438,8 +449,10 @@ interface ManagedJobRecord {
   forgotten: boolean;
 }
 
-/** POST /api/jobs -> 201 after a spawn, 200 for successful idempotent replay.
- * GET /api/jobs -> {capabilities: ["managed-jobs-v1"], jobs: ManagedJob[]}.
+/** POST /api/jobs takes JobLaunch & {startedFrom?: JobStarter} ("job-wait-v1", never
+ * from an agent socket) -> 201 after a spawn, 200 for successful idempotent replay,
+ * whichever starter the replay names.
+ * GET /api/jobs -> {capabilities: ["managed-jobs-v1", "job-wait-v1"], jobs: ManagedJob[]}.
  * GET /api/jobs/{jobId}; POST .../stop return ManagedJob.
  * POST .../input takes {data: string}, at most 16 KiB; POST .../forget takes {}.
  * All are available on trusted TCP/owner sockets and filtered agent sockets. */
@@ -447,9 +460,24 @@ interface ManagedJob {
   jobId: string; requestId: string; screenId: string; paneId: string; sessionId: string;
   argv: string[]; cwd: string; name: string | null;
   createdBy: string | null; owner: string | null;
+  startedFrom: JobStarter | null;
   createdAt: number; startedAt: number | null; endedAt: number | null;
   state: ManagedJobRecord["state"];
   exitCode: number | null; signal: string | null; error: string | null;
+  /** What the terminal knows about the program: its process while it runs, the last
+   * title it set and its root status record. */
+  processId: number | null; title: string | null; programStatus: ProgramStatusRecord | null;
+}
+
+/** GET /api/jobs/{jobId}/wait?waitMs=0..30000&since=... ("job-wait-v1"). Answers as soon
+ * as the job has an outcome that `since` does not know, else after `waitMs` with null.
+ * `done`, `error` and `blocked` count once they have stood for 1 s, `idle` after 15 s. */
+interface JobWait extends ManagedJob {
+  outcome: "ended" | "done" | "error" | "blocked" | "idle" | null;
+  /** The status of this answer, for `since` of a later wait for the same job. Opaque. */
+  cursor: string;
+  /** With "blocked" the blocked record, also that of a part of the program. */
+  programStatus: ProgramStatusRecord | null;
 }
 
 /** GET /api/jobs/{jobId}/logs?cursor=...|tail=...&limit=...&waitMs=...&format=text|raw */

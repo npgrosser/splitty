@@ -82,6 +82,25 @@ async fn managed_jobs_routes_enforce_transport_scope_and_payload_bounds() {
         StatusCode::BAD_REQUEST
     );
     bad = launch(dir.path(), "exit 0");
+    bad["startedFrom"] = json!({"agent":"claude:forged"});
+    assert_eq!(
+        call(&scoped, "POST", "/api/jobs", Some(&bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    for starter in [
+        json!({}),
+        json!({"agent":"claude"}),
+        json!({"paneId":"p1","owner":"me"}),
+    ] {
+        bad["startedFrom"] = starter;
+        assert_eq!(
+            call(&owner, "POST", "/api/jobs", Some(&bad)).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    assert!(state.mux_store.jobs().is_empty());
+    bad = launch(dir.path(), "exit 0");
     bad["argv"] = json!(["nul\0program"]);
     assert_eq!(
         call(&scoped, "POST", "/api/jobs", Some(&bad)).await.0,
@@ -139,6 +158,19 @@ async fn managed_jobs_routes_enforce_transport_scope_and_payload_bounds() {
             "{query}"
         );
     }
+    for query in ["waitMs=30001", "waitMs=soon", "since=wrong", "limit=1"] {
+        assert_eq!(
+            call(&scoped, "GET", &format!("{base}/wait?{query}"), None)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{query}"
+        );
+    }
+    let (status, waited) = call(&scoped, "GET", &format!("{base}/wait"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(waited["outcome"], json!(null));
+    let since = waited["cursor"].as_str().expect("cursor").to_owned();
     let (status, _) = call(
         &scoped,
         "POST",
@@ -147,6 +179,10 @@ async fn managed_jobs_routes_enforce_transport_scope_and_payload_bounds() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let path = format!("{base}/wait?since={since}&waitMs=30000");
+    let (_, ended) = call(&scoped, "GET", &path, None).await;
+    assert_eq!(ended["outcome"], "ended");
+    assert_eq!(ended["exitCode"], 23);
     let key = JobId::from(job_id);
     assert!(
         wait_until(WAIT, || state.mux_store.job(&key).is_some_and(
@@ -170,10 +206,10 @@ async fn managed_jobs_routes_enforce_transport_scope_and_payload_bounds() {
     assert!(logs["data"].as_str().expect("text").contains("DONE"));
     let list = call(&scoped, "GET", "/api/jobs", None).await.1;
     assert_eq!(list["jobs"].as_array().expect("list").len(), 1);
-    assert!(list["capabilities"]
-        .as_array()
-        .expect("caps")
-        .contains(&json!("managed-jobs-v1")));
+    assert_eq!(
+        list["capabilities"],
+        json!(["managed-jobs-v1", "job-wait-v1"])
+    );
     let raw = call(&scoped, "GET", &format!("{base}/logs?format=raw"), None)
         .await
         .1;
@@ -250,6 +286,89 @@ async fn managed_job_spawn_events_and_mux_queries_use_actual_ids_and_outcomes() 
     );
     state.client_state.jobs.shutdown().await;
     state.client_state.dispatcher.backend().close_all();
+}
+
+/// managed-jobs, What A Job Record Tells About Its Program (An agent at work,
+/// After the exit), Where A Job Was Started From (An agent starts another one,
+/// Retry from elsewhere); mux-protocol, Pane State From Session Snapshots (The
+/// program of a job sets a title).
+#[tokio::test]
+async fn a_job_tells_about_its_program_and_where_it_was_started_from() {
+    if !pty_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("fixture");
+    let state = job_state(dir.path());
+    let app = super::super::build_control_router(state.service.clone());
+    // A program that is no shell by its name, as agents are none.
+    let program = dir.path().join("agent");
+    let copied = std::process::Command::new("cp")
+        .arg("/bin/sh")
+        .arg(&program)
+        .status();
+    assert!(copied.expect("cp").success());
+    let script = r"printf '\033]2;Fix the export\007\033]7501;state=working\007'; read line; printf '\033]7501;state=done\007'";
+    let mut request = launch(dir.path(), script);
+    request["argv"][0] = json!(program);
+    request["startedFrom"] = json!({"paneId":"p1","agent":"claude:one"});
+    let (status, job) = call(&app, "POST", "/api/jobs", Some(&request)).await;
+    assert_eq!(status, StatusCode::CREATED, "{job}");
+    assert_eq!(job["startedFrom"], request["startedFrom"]);
+    let path = format!("/api/jobs/{}", job["jobId"].as_str().expect("id"));
+    let inspect = async || call(&app, "GET", &path, None).await.1;
+    let backend = state.client_state.dispatcher.backend();
+    let session = backend.get(job["sessionId"].as_str().expect("session"));
+    let session = session.expect("session");
+    assert!(wait_until(WAIT, || session.program_status().record.is_some()).await);
+    let working = inspect().await;
+    assert_eq!(working["programStatus"]["state"], "working");
+    assert_eq!(working["title"], "Fix the export");
+    assert_eq!(working["processId"], json!(session.shell_pid()));
+    assert!(working["processId"].is_u64());
+    crate::service::pane_state::Observer::default()
+        .refresh(&state.service, std::time::Instant::now())
+        .await;
+    let screen = format!("/api/mux/screen/{}", job["screenId"].as_str().expect("id"));
+    let (_, screen) = call(&app, "GET", &screen, None).await;
+    let entry = &screen["sessions"][job["sessionId"].as_str().expect("session")];
+    assert_eq!(entry["displayTitle"], "Fix the export");
+    assert_ne!(entry["busy"], json!(true));
+    assert_eq!(entry["processId"], working["processId"]);
+
+    // The same attempt from somewhere else, also over a connection that names
+    // no starter.
+    request["startedFrom"] = json!({"paneId":"p2"});
+    for other in [request.clone(), {
+        let mut plain = request.clone();
+        plain.as_object_mut().expect("launch").remove("startedFrom");
+        plain
+    }] {
+        let (status, replay) = call(&app, "POST", "/api/jobs", Some(&other)).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay["jobId"], job["jobId"]);
+        assert_eq!(replay["startedFrom"], job["startedFrom"]);
+    }
+
+    let input = json!({"data":"\n"});
+    call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
+    let (_, ended) = call(&app, "GET", &format!("{path}/wait?waitMs=30000"), None).await;
+    assert_eq!(ended["outcome"], "ended");
+    let ended = inspect().await;
+    assert_eq!(ended["processId"], json!(null));
+    assert_eq!(ended["programStatus"]["state"], "done");
+    assert_eq!(ended["title"], "Fix the export");
+
+    // Without a starter the record says so.
+    let (_, plain) = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        Some(&launch(dir.path(), "exit 0")),
+    )
+    .await;
+    assert_eq!(plain["startedFrom"], json!(null));
+    state.client_state.jobs.shutdown().await;
+    backend.close_all();
 }
 
 #[tokio::test]
@@ -597,6 +716,7 @@ async fn grants_filter_every_route_and_anchors_never_grant_terminal_access() {
         for (method, suffix) in [
             ("GET", ""),
             ("GET", "/logs"),
+            ("GET", "/wait"),
             ("POST", "/input"),
             ("POST", "/stop"),
             ("POST", "/forget"),
@@ -721,21 +841,22 @@ async fn disconnected_router_reads_release_quota_without_stopping_the_job() {
         Some(&launch(dir.path(), "read line")),
     )
     .await;
-    let router = app.clone();
-    let id = job["jobId"].as_str().expect("id").to_owned();
-    let read = tokio::spawn(async move {
-        call(
-            &router,
-            "GET",
-            &format!("/api/jobs/{id}/logs?waitMs=30000"),
-            None,
-        )
-        .await
-    });
-    assert!(wait_until(WAIT, || state.client_state.jobs.waiting_reads() == 1).await);
-    read.abort();
-    let _ = read.await;
-    assert_eq!(state.client_state.jobs.waiting_reads(), 0);
+    let jobs = &state.client_state.jobs;
+    for (route, waiting) in [
+        ("logs", &(|| jobs.waiting_reads()) as &dyn Fn() -> usize),
+        ("wait", &|| jobs.waits()),
+    ] {
+        let router = app.clone();
+        let id = job["jobId"].as_str().expect("id").to_owned();
+        let read = tokio::spawn(async move {
+            let path = format!("/api/jobs/{id}/{route}?waitMs=30000");
+            call(&router, "GET", &path, None).await
+        });
+        assert!(wait_until(WAIT, || waiting() == 1).await, "{route}");
+        read.abort();
+        let _ = read.await;
+        assert_eq!(waiting(), 0, "{route}");
+    }
     assert_eq!(
         state
             .mux_store
@@ -773,7 +894,7 @@ async fn run_native_session_job_spawns_precede_the_next_resync_and_failures_name
     let owner = super::super::build_control_router(served.state.service.clone());
     assert_eq!(
         call(&owner, "GET", "/api/mux/status", None).await.1["capabilities"],
-        json!(["managed-jobs-v1"])
+        json!(["managed-jobs-v1", "job-wait-v1"])
     );
     let mut request = launch(dir.path(), "read line");
     request["newScreenId"] = json!("ordered-job-screen");

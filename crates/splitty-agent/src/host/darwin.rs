@@ -72,6 +72,12 @@ fn command(p: &DarwinProcess) -> Option<&'static str> {
     cli(name).or_else(|| installed(&darwin_path(p.pid)?))
 }
 
+/// The parent of a process, and the agent that the process itself is.
+pub(super) fn parent(pid: u32) -> Option<(u32, Option<&'static str>)> {
+    let process = darwin_process(pid)?;
+    Some((process.parent, command(&process)))
+}
+
 pub(super) fn foreground_process(shell: u32) -> Option<(&'static str, u32)> {
     let leader = darwin_process(shell)?;
     let tty = leader.tty?;

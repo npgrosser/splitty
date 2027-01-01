@@ -71,21 +71,26 @@ pub struct TitleInfo {
     pub base_shell: bool,
 }
 
+/// A title as plain text within the wire limit.
+pub fn plain_title(title: &str) -> String {
+    let mut utf16_units = 0;
+    title
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        // Keep the wire limit of 500 UTF-16 code units without splitting characters.
+        .take_while(|c| {
+            utf16_units += c.len_utf16();
+            utf16_units <= 500
+        })
+        .collect()
+}
+
 impl TitleInfo {
     /// Shared display policy for snapshots, listings and attached clients.
     pub fn display_title(&self, osc_title: &str, home: &str) -> String {
-        let mut utf16_units = 0;
-        self.raw_display_title(osc_title, home)
-            .chars()
-            .filter(|c| {
-                !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-            // Keep the wire limit of 500 UTF-16 code units without splitting characters.
-            .take_while(|c| {
-                utf16_units += c.len_utf16();
-                utf16_units <= 500
-            })
-            .collect()
+        plain_title(&self.raw_display_title(osc_title, home))
     }
 
     fn raw_display_title(&self, osc_title: &str, home: &str) -> String {
@@ -97,19 +102,9 @@ impl TitleInfo {
         if title.is_empty() {
             return "Terminal".into();
         }
-        let name = title
-            .trim()
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(title)
-            .trim_start_matches('-')
-            .to_lowercase();
-        if !matches!(
-            name.as_str(),
-            "bash" | "zsh" | "sh" | "fish" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "pwsh"
-        ) {
+        let Some(name) = shell_name(title) else {
             return title.into();
-        }
+        };
         if self.cwd.is_empty() {
             return name;
         }
@@ -131,6 +126,27 @@ impl TitleInfo {
     pub fn busy(&self) -> bool {
         !self.base_shell && !self.proc.is_empty()
     }
+
+    /// Whether the process is a shell by its name.
+    pub fn is_shell(&self) -> bool {
+        shell_name(&self.proc).is_some()
+    }
+}
+
+/// The plain name of a known shell, also from its path or as a login shell.
+fn shell_name(process: &str) -> Option<String> {
+    let name = process
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(process)
+        .trim_start_matches('-')
+        .to_lowercase();
+    matches!(
+        name.as_str(),
+        "bash" | "zsh" | "sh" | "fish" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "pwsh"
+    )
+    .then_some(name)
 }
 
 /// Event pushed through the OSC title watch channel.
@@ -401,6 +417,15 @@ pub trait SessionHandle: Send + Sync {
     /// foreground process again: its `working`, `blocked` and `idle` records
     /// go.
     fn end_program_status(&self) {}
+    /// How the program stands by its own reports, for those who wait for it.
+    fn standing_watch(&self) -> tokio::sync::watch::Receiver<status::Standing> {
+        tokio::sync::watch::channel(status::Standing::default()).1
+    }
+    /// Names the output as this process records it, from the start of the
+    /// session or its adoption on.
+    fn generation(&self) -> &str {
+        ""
+    }
 }
 
 /// Manages the lifecycle of terminal sessions.

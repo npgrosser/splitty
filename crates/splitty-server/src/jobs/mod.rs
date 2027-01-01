@@ -6,9 +6,10 @@ use serde_json::{json, Value};
 use splitty_core::ids::{AgentId, JobId, PaneId, ScreenId};
 use splitty_core::mux::effect_runner::{EffectRunner, EnvContext};
 use splitty_core::mux::jobs::{
-    JobAdmission, JobLaunch, JobPlacement, JobRecord, JobResult, JobState, JobUpdate,
+    JobAdmission, JobLaunch, JobPlacement, JobRecord, JobResult, JobState, JobUpdate, StartedFrom,
 };
 use splitty_core::mux::{Effect, Op, Store};
+use splitty_core::protocol::capability::{JOB_WAIT, MANAGED_JOBS};
 use splitty_core::protocol::ServerEvent;
 use splitty_core::pty::output::{read_waiting, OutputError, OutputPage, OutputQuery};
 use splitty_core::pty::{Backend, SessionHandle};
@@ -21,6 +22,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{
     watch, Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, Semaphore,
 };
+
+mod wait;
 
 #[derive(Clone, Debug)]
 pub enum Actor {
@@ -99,6 +102,7 @@ pub struct Grant {
     gate: Arc<RwLock<()>>,
     changed: watch::Sender<u64>,
     readers: Arc<Semaphore>,
+    waits: Arc<Semaphore>,
     listener: Mutex<Option<tokio::task::AbortHandle>>,
 }
 impl Grant {
@@ -112,6 +116,7 @@ impl Grant {
             gate: Arc::new(RwLock::new(())),
             changed: watch::channel(0).0,
             readers: Arc::new(Semaphore::new(8)),
+            waits: Arc::new(Semaphore::new(wait::WAITS_PER_GRANT)),
             listener: Mutex::new(None),
         })
     }
@@ -174,6 +179,7 @@ pub struct Jobs {
     registry: Mutex<Registry>,
     events: splitty_core::protocol::notify::NotificationBus,
     readers: Arc<Semaphore>,
+    waits: Arc<Semaphore>,
     closing: AtomicBool,
     validation: Arc<Semaphore>,
 }
@@ -184,11 +190,15 @@ fn now() -> u64 {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
-fn view(job: &JobRecord) -> Value {
-    json!({"jobId":job.job_id,"requestId":job.launch.request_id,"screenId":job.screen_id,"paneId":job.pane_id,
-        "sessionId":job.session_id,"argv":job.launch.argv,"cwd":job.launch.cwd,"name":job.launch.name,
-        "createdBy":job.created_by,"owner":job.owner,"createdAt":job.created_at,"startedAt":job.started_at,
-        "endedAt":job.ended_at,"state":job.state,"exitCode":job.result.exit_code,"signal":job.result.signal,"error":job.error})
+/// Resolves with the next change, or never where nothing can change any more.
+async fn now_or<T>(watch: Option<&mut watch::Receiver<T>>) {
+    let over = match watch {
+        Some(watch) => watch.changed().await.is_err(),
+        None => true,
+    };
+    if over {
+        std::future::pending().await
+    }
 }
 
 impl Jobs {
@@ -222,6 +232,7 @@ impl Jobs {
                 grants: HashMap::new(),
             }),
             readers: Arc::new(Semaphore::new(128)),
+            waits: Arc::new(Semaphore::new(wait::WAITS)),
             closing: AtomicBool::new(false),
             validation: Arc::new(Semaphore::new(64)),
         })
@@ -267,6 +278,23 @@ impl Jobs {
             .cloned()
             .ok_or_else(JobError::missing)
     }
+    /// The record of a job, with what its terminal knows about the program.
+    fn view(&self, job: &JobRecord) -> Value {
+        let session = self.live(&job.job_id).ok().and_then(|live| live.session());
+        let session = session.as_deref();
+        let title = session
+            .map(|session| {
+                splitty_core::pty::plain_title(&session.osc_title_watch().borrow().title)
+            })
+            .filter(|title| !title.is_empty());
+        let status = session.and_then(|session| session.program_status().record);
+        json!({"jobId":job.job_id,"requestId":job.launch.request_id,"screenId":job.screen_id,"paneId":job.pane_id,
+            "sessionId":job.session_id,"argv":job.launch.argv,"cwd":job.launch.cwd,"name":job.launch.name,
+            "createdBy":job.created_by,"owner":job.owner,"startedFrom":job.started_from,
+            "createdAt":job.created_at,"startedAt":job.started_at,"endedAt":job.ended_at,"state":job.state,
+            "exitCode":job.result.exit_code,"signal":job.result.signal,"error":job.error,
+            "processId":session.and_then(SessionHandle::shell_pid),"title":title,"programStatus":status})
+    }
     async fn authority(&self, actor: &Actor) -> Result<Option<OwnedRwLockReadGuard<()>>> {
         if self.closing.load(Ordering::SeqCst) && matches!(actor, Actor::Agent(_)) {
             return Err(JobError::new(503, "shutting_down", "server is stopping"));
@@ -306,7 +334,7 @@ impl Jobs {
             .collect();
         jobs.sort_by_key(|j| (j.created_at, j.job_id.to_string()));
         Ok(Access {
-            value: json!({"capabilities":[splitty_core::protocol::capability::MANAGED_JOBS],"jobs":jobs.iter().map(view).collect::<Vec<_>>()}),
+            value: json!({"capabilities":[MANAGED_JOBS,JOB_WAIT],"jobs":jobs.iter().map(|job|self.view(job)).collect::<Vec<_>>()}),
             _actor: guard,
             _job: None,
         })
@@ -316,7 +344,7 @@ impl Jobs {
         let lane = self.live(id)?.lane.clone().lock_owned().await;
         let job = self.owned(actor, id)?;
         Ok(Access {
-            value: view(&job),
+            value: self.view(&job),
             _actor: guard,
             _job: Some(lane),
         })
@@ -402,7 +430,7 @@ impl Jobs {
                 },
             );
             return Ok(Access {
-                value: view(&self.owned(&Actor::User, id)?),
+                value: self.view(&self.owned(&Actor::User, id)?),
                 _actor: None,
                 _job: Some(lane),
             });
@@ -413,6 +441,7 @@ impl Jobs {
         self: &Arc<Self>,
         actor: Actor,
         mut launch: JobLaunch,
+        started_from: Option<StartedFrom>,
     ) -> Result<(Access, bool)> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(JobError::new(503, "shutting_down", "server is stopping"));
@@ -420,6 +449,17 @@ impl Jobs {
         launch
             .normalize()
             .map_err(|e| JobError::new(400, "invalid_request", e))?;
+        if let Some(from) = &started_from {
+            from.validate()
+                .map_err(|e| JobError::new(400, "invalid_request", e))?;
+            if matches!(actor, Actor::Agent(_)) {
+                return Err(JobError::new(
+                    400,
+                    "invalid_request",
+                    "startedFrom is not available to an agent grant",
+                ));
+            }
+        }
         let guard = self.authority(&actor).await?;
         let owner = actor.owner();
         let existing = self
@@ -587,6 +627,7 @@ impl Jobs {
                         launch,
                         placement,
                         owner,
+                        started_from,
                         created_at: now(),
                     })))
                     .map_err(|e| match e {
@@ -803,7 +844,7 @@ impl Jobs {
             }
         }
         Ok(Access {
-            value: view(&self.owned(actor, id)?),
+            value: self.view(&self.owned(actor, id)?),
             _actor: guard,
             _job: Some(lane),
         })
@@ -1031,7 +1072,7 @@ impl Jobs {
                             "conflicting envelope screen",
                         ));
                     }
-                    self.launch(Actor::User, launch).await?.0
+                    self.launch(Actor::User, launch, None).await?.0
                 } else {
                     #[derive(Deserialize)]
                     #[serde(rename_all = "camelCase", deny_unknown_fields)]

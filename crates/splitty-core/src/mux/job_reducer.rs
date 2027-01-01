@@ -19,6 +19,7 @@ pub(super) fn reduce_create_job(
         launch,
         placement,
         owner,
+        started_from,
         created_at,
     } = admission;
     launch.validate().map_err(MuxError::Internal)?;
@@ -184,6 +185,7 @@ pub(super) fn reduce_create_job(
         session_id,
         created_by: owner.clone(),
         owner,
+        started_from,
         created_at,
         started_at: None,
         ended_at: None,
@@ -324,6 +326,7 @@ mod tests {
         JobAdmission {
             job_id: JobId::from(id),
             owner: Some(AgentId::from("a")),
+            started_from: None,
             created_at: 1,
             placement: placement.clone(),
             launch: JobLaunch {

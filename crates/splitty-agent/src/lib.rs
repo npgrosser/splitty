@@ -753,6 +753,22 @@ impl Script {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use host::locate::{Caller, Terminal};
+
+/// The conversation that each of these terminals of this machine shows, where
+/// that is certain. Waits at most `limit` for an agent that has to be asked.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn locate(terminals: &[Terminal], limit: std::time::Duration) -> Vec<Option<Address>> {
+    host::locate::locate(terminals, limit).await
+}
+
+/// The agent that runs this process, if one does.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn caller() -> Caller {
+    host::locate::caller(std::process::id(), |name| std::env::var(name).ok())
+}
+
 impl Hub {
     fn run<F: std::future::Future<Output = ()> + Send + 'static>(
         worker: impl FnOnce(mpsc::Receiver<Subscriber>) -> F + Send + 'static,

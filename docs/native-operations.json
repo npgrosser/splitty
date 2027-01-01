@@ -388,6 +388,24 @@
       "errors": "job"
     },
     {
+      "operation": "job.wait",
+      "method": "GET",
+      "path": "/api/jobs/{id}/wait",
+      "scope": "backend",
+      "arguments": [
+        "id",
+        "since?",
+        "waitMs?"
+      ],
+      "countArguments": [
+        "waitMs"
+      ],
+      "maxBodyBytes": 131072,
+      "cancellation": "read",
+      "deadlineMs": 35000,
+      "errors": "job"
+    },
+    {
       "operation": "job.input",
       "method": "POST",
       "path": "/api/jobs/{id}/input",

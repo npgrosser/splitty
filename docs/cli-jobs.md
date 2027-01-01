@@ -19,6 +19,7 @@ Inside an ordinary Splitty pane:
 splitty run --tab --background --name backend --cwd ./backend --json -- npm run dev
 splitty jobs --json
 splitty inspect <job-id> --json
+splitty wait <job-id> --timeout 10m --json
 splitty logs <job-id> --tail 100 --json
 splitty logs <job-id> --since <nextCursor> --wait 5s --json
 splitty stop <job-id> --json
@@ -28,13 +29,19 @@ splitty forget <job-id> --json
 Use the `jobId` returned by `run`; the response also includes the screen, pane and
 session IDs. A successful start means the program was spawned, not that its service
 is ready. `inspect` reports `starting`, `running`, `stopping`, `exited`, `failed` or
-`interrupted`, with an actual exit code or signal when known.
+`interrupted`, with an actual exit code or signal when known. While the program runs, the
+record also has its `processId`. `title` is the last title that it set for its window, and
+`programStatus` what it reports about its state.
 
 - Placement defaults to a **new screen**. `--tab` adds a tab in the source pane's
   group; `--split left|right|above|below` adds a split. All preserve your focus.
 - Tab/split targeting uses explicit `--screen`/`--pane`, an agent grant's anchor,
   or the ordinary pane's environment. It never chooses the globally active pane.
   Floating anchors are not supported yet.
+- Codex runs the commands of all its terminals in one background service, whose
+  environment is that of the terminal which started it. For Codex the CLI therefore
+  looks for the pane that shows the calling conversation. If it finds none,
+  `--tab` and `--split` fail and ask for `--screen` and `--pane`.
 - Cwd defaults to the CLI's current directory. Relative paths are resolved there;
   the directory must exist on the server. Run the CLI on the host for remote jobs.
 - Arguments after `--` are literal. There is no implicit login shell or startup
@@ -49,6 +56,55 @@ is ready. `inspect` reports `starting`, `running`, `stopping`, `exited`, `failed
   Input is a terminal byte stream: an I/O error can follow a written prefix. A full
   input buffer fails promptly instead of blocking revocation; input is not retried
   automatically. Use `run` for a tracked, idempotent process launch.
+
+## Wait for a program
+
+`splitty wait <job-id>` returns as soon as the program has finished its work, needs
+somebody or has ended. It works for agents, which stay open after a turn, as well as for
+a build or a test run.
+
+```sh
+splitty wait <job-id> --json
+splitty wait <job-id> --since <cursor> --timeout 10m --json
+```
+
+The answer is the job's record with an `outcome` and a `cursor`. The exit status says
+whether somebody has to act:
+
+| `outcome` | Exit status | |
+| --- | --- | --- |
+| `done` | 0 | The program reports its work as done |
+| `ended` | 0 or 4 | It ended. 0 only for exit code 0 |
+| `blocked` | 3 | It waits for somebody. `programStatus` has the `kind` and the message |
+| `idle` | 3 | It stands at its prompt without a result, for example after a cancelled turn |
+| `error` | 4 | It reports a failure and still runs |
+| `timeout` | 124 | The time of `--timeout` is over, and the program goes on |
+
+The states come from the program itself, which reports them to its terminal with the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
+Claude Code and Codex do so without any setup. Of a program that does not, only the end
+is known. A state counts once it has stood for a second, `idle` after 15 seconds, so a
+short pause at the start or between two queued messages does not end a wait.
+
+Without `--timeout` a wait has no limit. It goes on after a restart of the daemon and ends
+when nobody reads its output any more. To wait for the answer to a follow-up, pass the
+`cursor` of the last answer with `--since`. The known outcome is skipped then, and a turn
+that was over before the wait began is not missed. One call waits for one job. For
+several jobs start several, for example in the background of a shell.
+
+## Which agent runs in a job
+
+`jobs`, `inspect` and `wait` name the conversation in a job's terminal as `agent`, such as
+`claude:<session-id>` or `codex:<thread-id>`. That is the address that
+[`splitty agentctl`](cli.md#messages-between-agent-tools) takes. It follows the terminal,
+also when another conversation is opened there. The CLI reads it from the records of the
+agents on its own machine and shows it only if it is certain. It can be missing just after
+the start, and for a Codex with full access until its conversation has a name.
+
+`startedFrom` names where a job was started from, as far as the CLI knows: the pane as
+`paneId` and the calling agent as `agent`. It is a label for you and for other agents.
+It gives no access and is not checked. Jobs started under an agent grant have `createdBy`
+instead.
 
 ## Output and lifetime
 
@@ -119,7 +175,8 @@ Reclaim before using an agent-owned terminal for privileged manual work. Transfe
 revocation invalidate queued access and wake pending log reads; the process keeps
 running. All clients using one grant share its jobs. Grants expire with the server,
 not with Claude; after a server restart create a new grant and explicitly assign any
-retained job records you want it to inspect.
+retained job records you want it to inspect. An agent under a grant can wait for its jobs
+like you, but sees no `agent` addresses.
 
 **Boundary:** these are server-enforced API scopes, not an OS sandbox. Unrestricted
 processes of your Unix user can still use the owner socket or read its token file.
@@ -150,12 +207,12 @@ a build without it beside the executable needs the command installed separately.
 Other shells retain control of their own startup PATH.
 
 There are at most 16 active/draining jobs per grant, 64 globally, 4096 retained job
-records/tombstones per server incarnation, 64 live grants, and 8 pending readers per
-grant/128 globally. Limits fail explicitly without evicting live jobs. CLI responses
+records/tombstones per server incarnation, 64 live grants, 8 pending readers per
+grant/128 globally and 16 waits per grant/128 globally. Limits fail explicitly without evicting live jobs. CLI responses
 are bounded to 16 MiB and have a 35-second transport deadline. JSON success/errors
 occupy one stdout object; diagnostics go to stderr. Exit codes: 0 for successful
 control, 1 for failed operations, 2 for usage errors. `inspect` itself exits 0 even
-when the inspected program failed.
+when the inspected program failed. Only `wait` reports the outcome in its status.
 
 Linux and macOS use their local Unix server. Windows local processes run inside WSL.
 An embedded Windows backend ends with the app; the CLI does not change that hosting

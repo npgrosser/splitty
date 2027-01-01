@@ -153,6 +153,13 @@ impl State {
                 };
                 job!(jobs.logs(id, args))
             }
+            Operation::JobWait => {
+                let args = match decode(Value::Object(request.args), style) {
+                    Ok(args) => args,
+                    Err(error) => return error,
+                };
+                job!(jobs.wait(id, args))
+            }
             Operation::HostForget => {
                 op::host_preference_response(hub.forget_host(body).map(|()| None))
             }

@@ -16,15 +16,12 @@ use uuid::Uuid;
 const PREFIX: &[u8] = b"\x1b]7577;";
 const MAX_FRAME: usize = 2048;
 
-pub(super) fn configure(cmd: &mut CommandBuilder, managed: bool) -> Option<String> {
-    cmd.env_remove("OSC7577_TOKEN");
+/// A token of its own for every terminal, also that of a managed job.
+pub(super) fn configure(cmd: &mut CommandBuilder) -> String {
     cmd.env_remove("PROGRAM_RESUME_TOKEN");
-    if managed {
-        return None;
-    }
     let nonce = hex::encode(rand::random::<[u8; 32]>());
     cmd.env("OSC7577_TOKEN", &nonce);
-    Some(nonce)
+    nonce
 }
 
 fn directory() -> Option<PathBuf> {
@@ -275,8 +272,8 @@ struct Observer {
     current: Option<Registration>,
 }
 
-pub(super) fn observe(inner: Reader, shell: Option<u32>, nonce: Option<String>) -> Reader {
-    let (Some(shell), Some(nonce), Some(path)) = (shell, nonce, directory()) else {
+pub(super) fn observe(inner: Reader, shell: Option<u32>, nonce: String) -> Reader {
+    let (Some(shell), Some(path)) = (shell, directory()) else {
         return inner;
     };
     Box::new(Observer {
@@ -396,16 +393,19 @@ mod tests {
     }
 
     #[test]
-    fn launch_nonces_are_distinct_and_never_given_to_managed_jobs() {
+    fn launch_nonces_are_distinct_and_replace_an_inherited_one() {
         let mut cmd = terminal::command("/bin/sh");
-        let first = configure(&mut cmd, false).unwrap();
-        let second = configure(&mut cmd, false).unwrap();
+        cmd.env("PROGRAM_RESUME_TOKEN", "inherited");
+        let first = configure(&mut cmd);
+        let second = configure(&mut cmd);
         assert_ne!(first, second);
         assert_eq!(second.len(), 64);
-        assert!(configure(&mut cmd, true).is_none());
-        assert!(!cmd
-            .iter_full_env_as_str()
-            .any(|(k, _)| k == "OSC7577_TOKEN"));
+        let env = |name| {
+            let mut all = cmd.iter_full_env_as_str();
+            all.find_map(|(key, value)| (key == name).then(|| value.to_owned()))
+        };
+        assert_eq!(env("OSC7577_TOKEN"), Some(second));
+        assert_eq!(env("PROGRAM_RESUME_TOKEN"), None);
     }
 
     fn terminal_spec() -> terminal::SessionSpec {
@@ -421,6 +421,33 @@ mod tests {
             managed: false,
             buffer_size: 8192,
         }
+    }
+
+    /// agent-session-view, Associate by evidence (Codex in a managed job): the
+    /// program gets a token of its own, whoever started the terminal.
+    #[test]
+    fn managed_and_ordinary_terminals_get_a_token() {
+        if !testing::pty_available() {
+            return;
+        }
+        let mut tokens = Vec::new();
+        for managed in [false, true] {
+            let mut spec = terminal_spec();
+            spec.managed = managed;
+            spec.argv = ["/bin/sh", "-c", r#"printf '<%s>' "$OSC7577_TOKEN""#]
+                .map(String::from)
+                .to_vec();
+            spec.env = vec![("OSC7577_TOKEN".into(), "from-the-server".into())];
+            let mut pty = terminal::spawn(&spec).unwrap();
+            let mut output = Vec::new();
+            let _ = pty.reader.read_to_end(&mut output);
+            let _ = pty.child.wait();
+            let output = String::from_utf8_lossy(&output).into_owned();
+            let token = output.split(['<', '>']).nth(1).unwrap_or_default();
+            assert_eq!(token.len(), 64, "{managed}: {output}");
+            tokens.push(token.to_owned());
+        }
+        assert_ne!(tokens[0], tokens[1]);
     }
 
     #[test]

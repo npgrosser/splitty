@@ -1,7 +1,7 @@
 //! Both local agent sockets and the trusted API use these same handlers.
 use super::ControlState;
 use crate::jobs::{Access, Actor, Anchor, JobError, WeakJobs};
-use crate::service::jobs::{Context, Input, Logs};
+use crate::service::jobs::{Context, Input, Launch, Logs, Wait};
 use axum::{
     extract::{
         rejection::{JsonRejection, QueryRejection},
@@ -15,13 +15,13 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use splitty_core::ids::{AgentId, JobId};
-use splitty_core::mux::jobs::JobLaunch;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(jobs: WeakJobs, actor: Actor) -> Router<S> {
     Router::new()
         .route("/api/jobs", get(list).post(launch))
         .route("/api/jobs/{id}", get(inspect))
         .route("/api/jobs/{id}/logs", get(logs))
+        .route("/api/jobs/{id}/wait", get(wait))
         .route("/api/jobs/{id}/input", post(input))
         .route("/api/jobs/{id}/stop", post(stop))
         .route("/api/jobs/{id}/forget", post(forget))
@@ -63,7 +63,7 @@ fn body<T: DeserializeOwned>(value: Result<Json<T>, JsonRejection>) -> Result<T,
 }
 async fn launch(
     State(ctx): State<Context>,
-    payload: Result<Json<JobLaunch>, JsonRejection>,
+    payload: Result<Json<Launch>, JsonRejection>,
 ) -> Result<Response, JobError> {
     ctx.launch(body(payload)?)
         .await
@@ -90,19 +90,28 @@ async fn input(
         .await
         .map(IntoResponse::into_response)
 }
+fn options<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, JobError> {
+    query
+        .map(|query| query.0)
+        .map_err(|e| JobError::new(400, "invalid_request", e.body_text()))
+}
 async fn logs(
     State(ctx): State<Context>,
     Path(id): Path<String>,
     query: Result<Query<Logs>, QueryRejection>,
 ) -> Result<Response, JobError> {
-    ctx.logs(
-        id,
-        query
-            .map_err(|e| JobError::new(400, "invalid_request", e.body_text()))?
-            .0,
-    )
-    .await
-    .map(IntoResponse::into_response)
+    ctx.logs(id, options(query)?)
+        .await
+        .map(IntoResponse::into_response)
+}
+async fn wait(
+    State(ctx): State<Context>,
+    Path(id): Path<String>,
+    query: Result<Query<Wait>, QueryRejection>,
+) -> Result<Response, JobError> {
+    ctx.wait(id, options(query)?)
+        .await
+        .map(IntoResponse::into_response)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -18,6 +18,14 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   `each_codex_item_reconciles_its_own_text_on_rejoin` checks two items on one
   resumed stream for duplicate or missing words. The tests simulate the replay.
 
+- **Most commands of Codex act on the pane that started its service** (2027-01-01, `wait-for-jobs`).
+  Codex runs the commands of all its terminals in one background service, with the environment of the
+  terminal that started it. `split`, `open`, `review`, `comments`, `download` and the other commands
+  with a default pane therefore act beside that pane, or fail once it is gone. `SPLITTY_SOCK` comes
+  from there too and can name a server that has ended. Start Codex in one pane, then in another, and
+  let the second one run `splitty split`. `splitty run` already looks for the pane that shows the
+  calling conversation (`place` in `crates/splitty-server/src/cli/jobs/agents.rs`).
+
 - **HTML resource spelling and repeats** (2026-12-29, `trusted-html-images`, `trust-html-documents`).
   An HTML entity in a filename such as `a&amp;b.png` is requested literally. Repeated
   uses share one read, but many copies of one image can exhaust the running view's

@@ -20,6 +20,7 @@ mod index;
 mod limits;
 #[cfg(target_os = "linux")]
 mod linux;
+pub(crate) mod locate;
 mod receipts;
 mod skills;
 mod todos;

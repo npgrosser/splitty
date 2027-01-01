@@ -16,11 +16,13 @@
 //!
 //! The session removes `working`, `blocked` and `idle` records at a prompt
 //! mark, when the program in a shell ends and when the output ends
-//! ([`StatusStore::end_program`]), and every record at a full reset. Only the
-//! root record reaches clients; the children are kept for `clear` and the
-//! record limit.
+//! ([`StatusStore::end_program`]), and every record at a full reset. Of the
+//! records only the root reaches clients. The children are kept for `clear`,
+//! the record limit and for whoever waits for the program: a part that is
+//! blocked holds it up ([`Standing`]).
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine;
@@ -127,6 +129,41 @@ pub struct RootStatus {
     pub read_again: bool,
 }
 
+/// How the program stands, for whoever waits for it: the record that says so,
+/// and since when it does.
+#[derive(Clone, Debug)]
+pub struct Standing {
+    /// Grows with every change, from 0 before the first report.
+    pub number: u64,
+    pub since: Instant,
+    /// The root record, or that of a part that waits for somebody.
+    pub record: Option<ProgramStatus>,
+}
+
+impl Default for Standing {
+    fn default() -> Self {
+        Self {
+            number: 0,
+            since: Instant::now(),
+            record: None,
+        }
+    }
+}
+
+/// Whether the program still stands as `old` says when it reports `new`.
+fn stands_still(old: Option<&ProgramStatus>, new: Option<&ProgramStatus>) -> bool {
+    match (old, new) {
+        (None, None) => true,
+        (Some(old), Some(new)) => {
+            // Somebody looked at the result; nothing was worked on since.
+            let seen = new.state == StatusState::Idle
+                && matches!(old.state, StatusState::Done | StatusState::Error);
+            seen || (old.state, old.kind, &old.msg) == (new.state, new.kind, &new.msg)
+        }
+        _ => false,
+    }
+}
+
 /// A report, parsed and validated.
 #[derive(Debug, PartialEq, Eq)]
 enum Report {
@@ -155,6 +192,7 @@ pub struct StatusStore {
     reports: u64,
     revision: u64,
     read_again: bool,
+    standing: Standing,
 }
 
 impl StatusStore {
@@ -169,6 +207,12 @@ impl StatusStore {
         let Some(report) = parse(payload, now) else {
             return false;
         };
+        let changed = self.apply_report(report, read_again);
+        self.stand();
+        changed
+    }
+
+    fn apply_report(&mut self, report: Report, read_again: bool) -> bool {
         match report {
             Report::Clear { id: None } => {
                 self.children.clear();
@@ -211,16 +255,47 @@ impl StatusStore {
     pub fn end_program(&mut self) -> bool {
         self.children
             .retain(|_, entry| !entry.record.state.ends_with_program());
-        match &self.root {
+        let changed = match &self.root {
             Some(root) if root.state.ends_with_program() => self.set_root(None, false),
             _ => false,
-        }
+        };
+        self.stand();
+        changed
     }
 
     /// A full reset: every record goes. True when the root record changed.
     pub fn reset(&mut self) -> bool {
         self.children.clear();
-        self.set_root(None, false)
+        let changed = self.set_root(None, false);
+        self.stand();
+        changed
+    }
+
+    pub fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// Look again how the program stands, after every change of the records.
+    fn stand(&mut self) {
+        let blocked = |record: &&ProgramStatus| record.state == StatusState::Blocked;
+        // Of several blocked parts always the same one, however often each of
+        // them reports.
+        let part = || {
+            let parts = self.children.iter();
+            parts
+                .filter(|(_, entry)| blocked(&&entry.record))
+                .min_by_key(|(id, _)| *id)
+                .map(|(_, entry)| &entry.record)
+        };
+        let root = self.root.as_ref();
+        let record = root.filter(blocked).or_else(part).or(root);
+        if !stands_still(self.standing.record.as_ref(), record) {
+            self.standing = Standing {
+                number: self.standing.number + 1,
+                since: Instant::now(),
+                record: record.cloned(),
+            };
+        }
     }
 
     pub fn root(&self) -> RootStatus {

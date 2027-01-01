@@ -158,6 +158,23 @@ fn started_with(args: &[String]) -> Option<Option<String>> {
     })
 }
 
+/// The conversation that a process hosts itself, as it registered it.
+pub(super) fn own(owner: &Identity) -> Option<String> {
+    let root = libagentctl::ClaudeOptions::default().config_dir?;
+    own_in(&root, owner)
+}
+
+fn own_in(root: &Path, owner: &Identity) -> Option<String> {
+    let record = read::<Registration>(&root.join(format!("sessions/{}.json", owner.pid)))?;
+    let own = record.pid == owner.pid
+        && same_process(owner, record.proc_start.as_deref(), record.started_at)
+        && record.kind == "interactive"
+        && record.parked_job_id.is_none()
+        && !attached(root, owner);
+    own.then_some(record.session_id)
+        .filter(|session| !session.is_empty())
+}
+
 /// `None` for a process that hosts its own conversation or has not
 /// registered one yet.
 pub(super) fn viewer(owner: &Identity) -> Option<Viewer> {
@@ -237,7 +254,9 @@ mod tests {
             write(root, "sessions/42.json", r);
         };
         let look = |line: &'static [&str]| viewer_in(root, &owner, |_| Some(args(line)));
+        let own = || own_in(root, &owner);
         assert_eq!(look(&["claude"]), None, "starting up");
+        assert_eq!(own(), None, "starting up");
         assert_eq!(
             look(&["claude", "agents"]),
             Some(Viewer::default()),
@@ -245,7 +264,11 @@ mod tests {
         );
         record(serde_json::json!({}));
         assert_eq!(look(&["claude"]), None);
+        assert_eq!(own().as_deref(), Some("own"));
+        record(serde_json::json!({"kind":"bg"}));
+        assert_eq!(own(), None, "a worker shows nothing in its terminal");
         record(serde_json::json!({"parkedJobId":"a1234567"}));
+        assert_eq!(own(), None, "parked");
         let parked = Viewer {
             attached: false,
             start: Some("a1234567".into()),
@@ -271,6 +294,8 @@ mod tests {
                 ..parked
             })
         );
+        record(serde_json::json!({}));
+        assert_eq!(own(), None, "attached to another session");
         let worker = |pid, id: &str| on_display(Some(root), &(pid, id.to_owned()));
         assert!(worker(Some(42), "own"));
         for hidden in ["unwatched", "spare"] {
@@ -282,6 +307,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let reused = Identity { pid: 42, start: 92 };
+            assert_eq!(own_in(root, &reused), None);
             assert_eq!(viewer_in(root, &reused, |_| Some(args(&["claude"]))), None);
         }
     }

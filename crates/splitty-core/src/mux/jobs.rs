@@ -13,6 +13,7 @@ pub struct JobAdmission {
     pub launch: JobLaunch,
     pub placement: JobPlacement,
     pub owner: Option<AgentId>,
+    pub started_from: Option<StartedFrom>,
     pub created_at: u64,
 }
 
@@ -60,6 +61,47 @@ pub struct JobLaunch {
 
 fn background() -> bool {
     true
+}
+
+/// Where a launch comes from, as its client says. A label like the job's name:
+/// nobody checks it, and nothing may follow from it. It stays out of
+/// [`JobLaunch`], which identifies an attempt and has a strict stored format.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartedFrom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<PaneId>,
+    /// The address of an agent's conversation, such as `claude:<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+impl StartedFrom {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.pane_id.is_none() && self.agent.is_none() {
+            return Err("startedFrom must name a pane or an agent".into());
+        }
+        if let Some(pane) = &self.pane_id {
+            validate_id(pane.as_str())?;
+            if pane.as_str().chars().any(char::is_control) {
+                return Err("startedFrom.paneId must not contain control characters".into());
+            }
+        }
+        let address = |agent: &str| {
+            agent.len() <= 512
+                && !agent.chars().any(char::is_control)
+                && agent
+                    .split_once(':')
+                    .is_some_and(|(tool, id)| !tool.is_empty() && !id.is_empty())
+        };
+        if self.agent.as_deref().is_some_and(|agent| !address(agent)) {
+            return Err(
+                "startedFrom.agent must be <tool>:<id> of at most 512 bytes without control characters"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +249,8 @@ pub struct JobRecord {
     /// None denotes the trusted user, never an anonymous principal.
     pub created_by: Option<AgentId>,
     pub owner: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<StartedFrom>,
     pub created_at: u64,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
@@ -300,6 +344,78 @@ mod tests {
                     && session.restart_policy == RestartPolicy::Shell));
         }
         assert!(WorkspaceState::default().jobs.is_empty());
+    }
+
+    /// A starter is stored beside the launch, whose format an older version
+    /// reads strictly, and a record from before it has none.
+    #[test]
+    fn a_starter_stays_out_of_the_stored_launch() {
+        let store = Store::new();
+        let job_id = JobId::new();
+        let from = StartedFrom {
+            pane_id: Some(PaneId::from("p1")),
+            agent: Some("claude:1f2e".into()),
+        };
+        store
+            .dispatch(Op::CreateJob(Box::new(JobAdmission {
+                job_id: job_id.clone(),
+                launch: launch(),
+                placement: JobPlacement::Screen {},
+                owner: None,
+                started_from: Some(from.clone()),
+                created_at: 1,
+            })))
+            .expect("job");
+        let record = store.job(&job_id).expect("record");
+        assert_eq!(record.started_from, Some(from));
+        let mut stored = serde_json::to_value(&record).expect("stored");
+        assert_eq!(
+            stored["startedFrom"],
+            serde_json::json!({"paneId": "p1", "agent": "claude:1f2e"})
+        );
+        assert_eq!(
+            stored["launch"],
+            serde_json::to_value(&record.launch).expect("launch")
+        );
+        assert!(stored["launch"].get("startedFrom").is_none());
+        stored
+            .as_object_mut()
+            .expect("record")
+            .remove("startedFrom");
+        let older: JobRecord = serde_json::from_value(stored).expect("older record");
+        assert_eq!(older.started_from, None);
+    }
+
+    /// control-api, Job Request Bounds (Malformed starter).
+    #[test]
+    fn a_starter_names_a_pane_or_an_address_within_bounds() {
+        let check = |wire: serde_json::Value| {
+            serde_json::from_value::<StartedFrom>(wire)
+                .map_err(|error| error.to_string())
+                .and_then(|from| from.validate())
+        };
+        let long = |size: usize| format!("x:{}", "y".repeat(size - 2));
+        for good in [
+            serde_json::json!({"paneId": "p1"}),
+            serde_json::json!({"agent": "codex:0199"}),
+            serde_json::json!({"paneId": "p".repeat(256), "agent": long(512)}),
+        ] {
+            assert_eq!(check(good.clone()), Ok(()), "{good}");
+        }
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"paneId": ""}),
+            serde_json::json!({"paneId": "p".repeat(257)}),
+            serde_json::json!({"paneId": "p\n1"}),
+            serde_json::json!({"agent": "claude"}),
+            serde_json::json!({"agent": ":1f2e"}),
+            serde_json::json!({"agent": "claude:"}),
+            serde_json::json!({"agent": "claude:1f\n2e"}),
+            serde_json::json!({"agent": long(513)}),
+            serde_json::json!({"agent": "claude:1f2e", "owner": "me"}),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use splitty_core::ids::*;
 use splitty_core::mux::{self, Direction, ScreenOp};
 use splitty_core::native_api::hosts as native_hosts;
+use splitty_core::protocol::capability;
 use splitty_core::template::TemplateStore;
 use std::collections::HashMap;
 
@@ -731,23 +732,23 @@ fn without_page_addresses(screen: &mut mux::ScreenState) {
 }
 
 /// Each session's root program status record as `programStatus`
-/// (`program-status`): these replies carry it, the workspace state and its
+/// (`program-status`) and the process at the root of its terminal as
+/// `processId`: these replies carry them, the workspace state and its
 /// snapshots do not.
-fn with_program_status(state: &ServiceState, screen: &mut Value) {
+fn with_programs(state: &ServiceState, screen: &mut Value) {
     let Some(sessions) = screen.get_mut("sessions").and_then(Value::as_object_mut) else {
         return;
     };
     let backend = state.client_state.dispatcher.backend();
-    for (id, session) in sessions.iter_mut() {
-        let Some(record) = backend
-            .get(id)
-            .and_then(|session| session.program_status().record)
-        else {
+    for (id, entry) in sessions.iter_mut() {
+        let (Some(session), Some(entry)) = (backend.get(id), entry.as_object_mut()) else {
             continue;
         };
-        if let (Some(session), Ok(record)) = (session.as_object_mut(), serde_json::to_value(record))
-        {
-            session.insert("programStatus".into(), record);
+        if let Some(process) = session.shell_pid() {
+            entry.insert("processId".into(), json!(process));
+        }
+        if let Some(record) = session.program_status().record {
+            entry.insert("programStatus".into(), json!(record));
         }
     }
 }
@@ -764,7 +765,7 @@ pub(crate) async fn get_mux_state(state: &ServiceState) -> Payload<Value> {
     let mut ws = serde_json::to_value(&ws).unwrap_or(json!({}));
     if let Some(screens) = ws.get_mut("screens").and_then(Value::as_object_mut) {
         for screen in screens.values_mut() {
-            with_program_status(state, screen);
+            with_programs(state, screen);
         }
     }
     Payload(ws)
@@ -779,7 +780,7 @@ pub(crate) async fn get_mux_screen(state: &ServiceState, id: String) -> Reply {
             without_annotations(&mut screen);
             without_page_addresses(&mut screen);
             let mut screen = serde_json::to_value(&screen).unwrap_or(json!({}));
-            with_program_status(state, &mut screen);
+            with_programs(state, &mut screen);
             Payload(screen).into_reply()
         }
         None => (
@@ -1196,7 +1197,7 @@ pub(crate) async fn get_mux_status(state: &ServiceState) -> Payload<Value> {
     let total_sessions: usize = ws.screens.values().map(|s| s.sessions.len()).sum();
     Payload(json!({
         "serverMode": state.server_mode,
-        "capabilities": [splitty_core::protocol::capability::MANAGED_JOBS],
+        "capabilities": [capability::MANAGED_JOBS, capability::JOB_WAIT],
         "version": state.version,
         "screens": ws.screens.len(),
         "sessions": total_sessions,

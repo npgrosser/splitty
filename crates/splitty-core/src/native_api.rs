@@ -122,6 +122,7 @@ pub enum Deadline {
     Ordinary,
     JobLaunch,
     JobLogs,
+    JobWait,
     Editor,
     Forward,
     /// The file service enforces acceptance and read-idle deadlines; a large
@@ -137,7 +138,7 @@ impl Deadline {
         match self {
             Self::Ordinary => Some(Duration::from_secs(30)),
             Self::JobLaunch => Some(Duration::from_secs(15)),
-            Self::JobLogs | Self::Editor => Some(Duration::from_secs(35)),
+            Self::JobLogs | Self::JobWait | Self::Editor => Some(Duration::from_secs(35)),
             Self::Forward => Some(Duration::from_secs(180)),
             Self::FileTransfer | Self::Review => None,
         }
@@ -231,6 +232,7 @@ operations! {
     JobLaunch, "job.launch", "POST", "/api/jobs", Backend, ["body"], MAX_JOB_BODY, Mutation, JobLaunch, Job;
     JobInspect, "job.inspect", "GET", "/api/jobs/{id}", Backend, ["id"], MAX_JOB_BODY, Read, Ordinary, Job;
     JobLogs, "job.logs", "GET", "/api/jobs/{id}/logs", Backend, ["id", "cursor?", "tail?" as Count, "limit?" as Count, "waitMs?" as Count, "format?"], MAX_JOB_BODY, Read, JobLogs, Job;
+    JobWait, "job.wait", "GET", "/api/jobs/{id}/wait", Backend, ["id", "since?", "waitMs?" as Count], MAX_JOB_BODY, Read, JobWait, Job;
     JobInput, "job.input", "POST", "/api/jobs/{id}/input", Backend, ["id", "body"], MAX_JOB_BODY, Mutation, Ordinary, Job;
     JobStop, "job.stop", "POST", "/api/jobs/{id}/stop", Backend, ["id"], MAX_JOB_BODY, Mutation, Ordinary, Job;
     JobForget, "job.forget", "POST", "/api/jobs/{id}/forget", Backend, ["id"], MAX_JOB_BODY, Mutation, Ordinary, Job;

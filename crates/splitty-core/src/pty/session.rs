@@ -31,7 +31,7 @@ use super::probe::ProbeMatcher;
 use super::procinfo;
 use super::ringbuffer::RingBuffer;
 use super::startup::build_command_args;
-use super::status::{RootStatus, StatusStore};
+use super::status::{RootStatus, Standing, StatusStore};
 use super::terminal::{Feed, LocalTerminals, SessionSpec, Terminal, TerminalFactory};
 use super::virtual_terminal::VirtualTerminal;
 use super::{
@@ -141,6 +141,8 @@ struct Output {
     status: Mutex<StatusStore>,
     /// The root record's revision, for a check without the lock.
     status_revision: AtomicU64,
+    /// How the program stands, for those who wait for it.
+    standing: watch::Sender<Standing>,
 }
 
 /// Each record occupies one position in the same FIFO. A checkpoint is
@@ -472,6 +474,14 @@ impl Output {
             self.status_revision
                 .store(store.revision(), Ordering::Release);
         }
+        self.standing.send_if_modified(|standing| {
+            let new = store.standing();
+            let changed = standing.number != new.number;
+            if changed {
+                *standing = new.clone();
+            }
+            changed
+        });
     }
 
     /// The terminal closed: end every subscription once it has drained, and
@@ -743,6 +753,7 @@ impl Session {
             bell_tx,
             status: Mutex::new(StatusStore::new()),
             status_revision: AtomicU64::new(0),
+            standing: watch::channel(Standing::default()).0,
         });
         let terminal = start(Arc::clone(&output) as Arc<dyn Feed>)?;
         // A terminal adopted from a keeper has the size of its last resize.
@@ -1236,6 +1247,14 @@ impl SessionHandle for Session {
 
     fn end_program_status(&self) {
         self.output.change_status(StatusStore::end_program);
+    }
+
+    fn standing_watch(&self) -> watch::Receiver<Standing> {
+        self.output.standing.subscribe()
+    }
+
+    fn generation(&self) -> &str {
+        &self.output.generation
     }
 }
 
@@ -2208,7 +2227,7 @@ mod tests {
                         assert!(!output.contains(marker), "leaked {marker}");
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    assert_eq!(output.contains("OSC7577_TOKEN="), !managed);
+                    assert!(output.contains("OSC7577_TOKEN="));
                     assert!(output.contains("SPLITTY_SESSION_ID=environment"));
                     assert!(output.contains("SPLITTY_PANE_ID=pane"));
                     assert!(output.contains("SPLITTY_SCREEN_ID=screen"));

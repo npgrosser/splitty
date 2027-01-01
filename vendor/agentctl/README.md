@@ -8,7 +8,9 @@ Assistant and tool results accept embedded image data only. The Claude
 adapter also excludes synthetic context recaps flagged by the CLI. Keep it when
 refreshing until it is available upstream. Public v1 outputs are unchanged.
 The Codex adapter also identifies internal title-generation threads so the
-local session catalog can exclude them from user conversations.
+local session catalog can exclude them from user conversations. A thread
+without a name carries the beginning of its first message as `intent`, like
+a background session of Claude: the terminal title shows it until then.
 
 Keep the Codex reader's incoming thread messages in both full and paged
 history. A native delegation from `codex_tui.send_message_to_thread` carries

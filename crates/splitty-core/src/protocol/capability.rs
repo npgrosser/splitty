@@ -11,6 +11,9 @@ pub const PORT_CATALOG: &str = "port-catalog-v1";
 
 /// Managed jobs (`managed-jobs`); also listed by `GET /api/jobs`.
 pub const MANAGED_JOBS: &str = "managed-jobs-v1";
+/// Waiting for a job and naming where it was started from (`managed-jobs`);
+/// listed by `GET /api/jobs` and `GET /api/mux/status`.
+pub const JOB_WAIT: &str = "job-wait-v1";
 /// Window layout changes reach the server (`mux-protocol`, Window Layout
 /// Changes Reach the Server).
 pub const LAYOUT_ARRANGE: &str = "layout-arrange-v1";

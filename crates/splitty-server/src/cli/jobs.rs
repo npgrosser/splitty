@@ -1,8 +1,14 @@
 //! User-facing job commands. CLI invocations are clients, never job supervisors.
 use super::{CliError, ServerInfo};
+use agents::Caller;
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
-use splitty_core::ids::JobId;
+use splitty_core::ids::{JobId, PaneId};
+use splitty_core::mux::jobs::StartedFrom;
+use splitty_core::protocol::capability;
+
+mod agents;
+mod wait;
 
 #[derive(Args, Clone)]
 pub struct Common {
@@ -45,6 +51,23 @@ pub enum Commands {
         #[command(flatten)]
         common: Common,
         id: String,
+    },
+    /// Wait until the program of a job has finished its turn, needs an answer
+    /// or has ended.
+    #[command(
+        after_help = "Status: 0 done, 3 waits for input, 4 failed, 124 timeout. The answer's \
+                      `cursor` makes a later wait skip this outcome (--since)."
+    )]
+    Wait {
+        #[command(flatten)]
+        common: Common,
+        id: String,
+        /// Skip the outcome of an earlier wait, by the `cursor` of its answer.
+        #[arg(long)]
+        since: Option<String>,
+        /// Give up after this time, such as 90s, 10m or 2h.
+        #[arg(long, value_parser = wait::duration)]
+        timeout: Option<std::time::Duration>,
     },
     Logs {
         #[command(flatten)]
@@ -195,6 +218,7 @@ impl Commands {
             Self::Run { common, .. }
             | Self::Jobs { common }
             | Self::Inspect { common, .. }
+            | Self::Wait { common, .. }
             | Self::Logs { common, .. }
             | Self::Input { common, .. }
             | Self::Stop { common, .. }
@@ -208,7 +232,12 @@ impl Commands {
 }
 pub async fn run(command: Commands) -> i32 {
     let json_output = command.common().json;
-    match execute(command).await {
+    let waits = matches!(command, Commands::Wait { .. });
+    let result = tokio::select! {
+        result = execute(command) => result,
+        () = wait::unread(), if waits => return 1,
+    };
+    match result {
         Ok((value, exit, text)) => {
             if !value.is_null() {
                 if json_output {
@@ -276,12 +305,37 @@ async fn execute(command: Commands) -> Result<(Value, i32, Option<String>), Fail
         }
     }
     let server = super::discover()?;
-    execute_at(command, server).await
+    execute_at(command, server, &Caller::current()).await
+}
+
+/// Where a command runs by its environment.
+fn surroundings() -> Option<(String, String)> {
+    let variable = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    variable("SPLITTY_SCREEN_ID").zip(variable("SPLITTY_PANE_ID"))
+}
+
+/// The label of a launch, without what a server would refuse in it.
+fn started_from(pane: Option<&str>, agent: Option<&str>) -> Option<StartedFrom> {
+    let valid = |from: &StartedFrom| from.validate().is_ok();
+    let pane = pane.map(|pane| StartedFrom {
+        pane_id: Some(PaneId::from(pane)),
+        agent: None,
+    });
+    let agent = agent.map(|agent| StartedFrom {
+        pane_id: None,
+        agent: Some(agent.to_owned()),
+    });
+    let (pane, agent) = (pane.filter(valid), agent.filter(valid));
+    (pane.is_some() || agent.is_some()).then(|| StartedFrom {
+        pane_id: pane.and_then(|from| from.pane_id),
+        agent: agent.and_then(|from| from.agent),
+    })
 }
 
 async fn execute_at(
     command: Commands,
     server: ServerInfo,
+    caller: &Caller,
 ) -> Result<(Value, i32, Option<String>), Failure> {
     let common = command.common().clone();
     if command.is_admin() && server.source == "agent" {
@@ -289,19 +343,33 @@ async fn execute_at(
             "agent administration requires the owner control socket",
         ));
     }
+    // A grant sees its jobs, not the agents of this machine.
+    let owner = server.source != "agent";
+    let mut waits = false;
     if !command.is_admin() {
-        let capabilities=request(&server,"GET","/api/jobs",None).await.map_err(|mut e|{if e.value["status"]==404{e.value=json!({"code":"unsupported","error":"server does not support managed jobs; update Splitty"});}e})?;
-        if !capabilities["capabilities"].as_array().is_some_and(|a| {
-            a.iter()
-                .any(|c| c == splitty_core::protocol::capability::MANAGED_JOBS)
-        }) {
-            return Err(Failure {
-                value: json!({"code":"unsupported","error":"server does not support managed jobs"}),
-                exit: 1,
-            });
+        let mut listed=request(&server,"GET","/api/jobs",None).await.map_err(|mut e|{if e.value["status"]==404{e.value=json!({"code":"unsupported","error":"server does not support managed jobs; update Splitty"});}e})?;
+        let supports = |name: &str| {
+            let capabilities = listed["capabilities"].as_array();
+            capabilities.is_some_and(|list| list.iter().any(|c| c == name))
+        };
+        let missing = |error: &str| Failure {
+            value: json!({"code":"unsupported","error":error}),
+            exit: 1,
+        };
+        if !supports(capability::MANAGED_JOBS) {
+            return Err(missing("server does not support managed jobs"));
+        }
+        waits = supports(capability::JOB_WAIT);
+        if !waits && matches!(command, Commands::Wait { .. }) {
+            return Err(missing(
+                "server does not support waiting for jobs; update Splitty",
+            ));
         }
         if matches!(command, Commands::Jobs { .. }) {
-            return Ok((capabilities, 0, None));
+            if let Some(jobs) = listed["jobs"].as_array_mut().filter(|_| owner) {
+                agents::name(jobs).await;
+            }
+            return Ok((listed, 0, None));
         }
     }
     let value = match command {
@@ -330,25 +398,42 @@ async fn execute_at(
             } else {
                 json!({"kind":"screen"})
             };
+            // An older server cannot tell which process a terminal runs.
+            let elsewhere = owner && waits && caller.in_shared_service();
+            let place = if elsewhere {
+                match request(&server, "GET", "/api/mux/state", None).await {
+                    Ok(workspace) => agents::place(&workspace, caller, agents::locate).await,
+                    // Only a label then, which a launch can do without.
+                    Err(_) if placement["kind"] == "screen" => None,
+                    Err(failure) => return Err(failure),
+                }
+            } else {
+                surroundings().filter(|_| owner)
+            };
             if placement["kind"] != "screen" {
                 let (screen, pane) = if screen.is_some() || pane.is_some() {
                     (screen, pane)
-                } else if server.source == "agent" {
-                    (None, None)
                 } else {
-                    (
-                        std::env::var("SPLITTY_SCREEN_ID").ok(),
-                        std::env::var("SPLITTY_PANE_ID").ok(),
-                    )
+                    place.clone().unzip()
                 };
                 if let Some(anchor) = anchor(screen, pane)? {
                     placement["screenId"] = anchor["screenId"].clone();
                     placement["paneId"] = anchor["paneId"].clone();
-                } else if server.source != "agent" {
+                } else if elsewhere {
+                    return Err(usage(
+                        "Codex runs this command in a service for all its terminals, and none of \
+                         them shows this conversation here; name the place with --screen and --pane",
+                    ));
+                } else if owner {
                     return Err(usage("tab/split requires a pane and screen"));
                 }
             }
-            let body = json!({"requestId":id,"argv":argv,"cwd":cwd,"name":name,"placement":placement,"background":true});
+            let mut body = json!({"requestId":id,"argv":argv,"cwd":cwd,"name":name,"placement":placement,"background":true});
+            let pane = place.as_ref().map(|(_, pane)| pane.as_str());
+            let from = started_from(pane, caller.agent.as_deref()).filter(|_| owner && waits);
+            if let Some(from) = from {
+                body["startedFrom"] = json!(from);
+            }
             request(&server, "POST", "/api/jobs", Some(body))
                 .await
                 .map_err(|mut e| {
@@ -360,13 +445,22 @@ async fn execute_at(
                 })?
         }
         Commands::Inspect { id, .. } => {
-            request(
-                &server,
-                "GET",
-                &format!("/api/jobs{}", path(&id, "")?),
-                None,
-            )
-            .await?
+            let route = format!("/api/jobs{}", path(&id, "")?);
+            let mut job = request(&server, "GET", &route, None).await?;
+            if owner {
+                agents::name(std::slice::from_mut(&mut job)).await;
+            }
+            job
+        }
+        Commands::Wait {
+            id, since, timeout, ..
+        } => {
+            let mut job = wait::wait(&server, &id, since.as_deref(), timeout).await?;
+            if owner {
+                agents::name(std::slice::from_mut(&mut job)).await;
+            }
+            let status = wait::status(&job);
+            return Ok((job, status, None));
         }
         Commands::Logs {
             id,
@@ -571,10 +665,163 @@ fn agent_client(
 mod tests {
     use super::*;
     use clap::Parser;
+    use std::sync::{Arc, Mutex};
     #[derive(Parser)]
     struct TestCli {
         #[command(subcommand)]
         command: Commands,
+    }
+
+    /// A server on a socket of its own, for as long as it is held.
+    pub(super) struct Served {
+        pub(super) server: ServerInfo,
+        task: tokio::task::JoinHandle<()>,
+        _directory: Option<tempfile::TempDir>,
+    }
+    impl Served {
+        pub(super) fn new(router: axum::Router) -> Self {
+            let directory = tempfile::tempdir().expect("fixture");
+            let socket = directory.path().join("api.sock");
+            let mut served = Self::at(&socket, router);
+            served._directory = Some(directory);
+            served
+        }
+        pub(super) fn at(socket: &std::path::Path, router: axum::Router) -> Self {
+            let _ = std::fs::remove_file(socket);
+            let listener = tokio::net::UnixListener::bind(socket).expect("listener");
+            let task = tokio::spawn(async move {
+                axum::serve(listener, router).await.expect("serve");
+            });
+            Self {
+                server: ServerInfo {
+                    socket: socket.to_string_lossy().into_owned(),
+                    source: "test",
+                },
+                task,
+                _directory: None,
+            }
+        }
+    }
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn command(line: &[&str]) -> Commands {
+        let line = ["splitty"].iter().chain(line);
+        TestCli::try_parse_from(line).expect("command").command
+    }
+
+    /// A server that keeps every launch and answers it with its body.
+    fn launches(capabilities: Value, workspace: Value) -> (axum::Router, Arc<Mutex<Vec<Value>>>) {
+        use axum::{routing::get, Json, Router};
+        let launches = Arc::new(Mutex::new(Vec::new()));
+        let capture = launches.clone();
+        let list = json!({"capabilities":capabilities,"jobs":[]});
+        let launch = move |Json(body): Json<Value>| async move {
+            capture.lock().expect("launches").push(body.clone());
+            Json(body)
+        };
+        let router = Router::new()
+            .route(
+                "/api/jobs",
+                get(move || async move { Json(list) }).post(launch),
+            )
+            .route(
+                "/api/mux/state",
+                get(move || async move { Json(workspace) }),
+            );
+        (router, launches)
+    }
+
+    /// cli, Job Targeting And Retry Identification (Started by Codex from its
+    /// shared service, A conversation that no pane shows); control-api, Managed
+    /// Job Capability Discovery (Server without waits).
+    #[tokio::test]
+    async fn a_launch_names_its_starter_and_finds_the_pane_of_codex() {
+        let session = json!({"processId":4242,"displayTitle":"codex"});
+        let workspace =
+            json!({"screens":{"s2":{"panes":{"p2":{"sessionId":"a"}},"sessions":{"a":session}}}});
+        let codex = |ancestors: &[u32]| Caller {
+            agent: Some("codex:two".into()),
+            shown: vec!["codex:two".into()],
+            ancestors: ancestors.to_vec(),
+        };
+        let run = |placement: &[&str]| {
+            let line = ["run"].iter().chain(placement);
+            command(&line.chain(&["--", "make"]).copied().collect::<Vec<_>>())
+        };
+        let new = json!(["managed-jobs-v1", "job-wait-v1"]);
+        let (router, launched) = launches(new, workspace.clone());
+        let served = Served::new(router);
+        let last = || launched.lock().expect("launches").pop();
+
+        let inside = codex(&[7, 4242]);
+        execute_at(run(&["--tab"]), served.server.clone(), &inside)
+            .await
+            .expect("tab");
+        let body = last().expect("launch");
+        assert_eq!(
+            body["placement"],
+            json!({"kind":"tab","screenId":"s2","paneId":"p2"})
+        );
+        let from = json!({"paneId":"p2","agent":"codex:two"});
+        assert_eq!(body["startedFrom"], from);
+
+        // No terminal shows the conversation: nothing is guessed.
+        let nowhere = codex(&[7]);
+        let error = execute_at(run(&["--split", "right"]), served.server.clone(), &nowhere)
+            .await
+            .expect_err("no pane");
+        assert_eq!((error.exit, &error.value["code"]), (2, &json!("usage")));
+        let text = error.value["error"].as_str().expect("error");
+        assert!(text.contains("--screen") && text.contains("--pane"));
+        assert!(last().is_none(), "no launch");
+        execute_at(run(&[]), served.server.clone(), &nowhere)
+            .await
+            .expect("screen");
+        let body = last().expect("launch");
+        assert_eq!(body["placement"], json!({"kind":"screen"}));
+        assert_eq!(body["startedFrom"], json!({"agent":"codex:two"}));
+        let place = ["--tab", "--screen", "s1", "--pane", "p1"];
+        execute_at(run(&place), served.server.clone(), &nowhere)
+            .await
+            .expect("named");
+        assert_eq!(last().expect("launch")["placement"]["paneId"], "p1");
+
+        // A grant names its creator itself, and an older server knows none.
+        let mut grant = served.server.clone();
+        grant.source = "agent";
+        execute_at(run(&["--tab"]), grant, &inside)
+            .await
+            .expect("grant");
+        let body = last().expect("launch");
+        assert_eq!(body["placement"], json!({"kind":"tab"}));
+        assert!(body.get("startedFrom").is_none());
+        let (router, launched) = launches(json!(["managed-jobs-v1"]), workspace);
+        let older = Served::new(router);
+        execute_at(run(&[]), older.server.clone(), &inside)
+            .await
+            .expect("older");
+        let body = launched.lock().expect("launches").pop().expect("launch");
+        assert!(body.get("startedFrom").is_none());
+    }
+
+    #[test]
+    fn a_starter_leaves_out_what_a_server_would_refuse() {
+        let from = |pane, agent| started_from(pane, agent).map(|from| json!(from));
+        assert_eq!(
+            from(Some("p1"), Some("claude:one")),
+            Some(json!({"paneId":"p1","agent":"claude:one"}))
+        );
+        assert_eq!(from(Some("p\n1"), None), None);
+        let long = "p".repeat(300);
+        assert_eq!(
+            from(Some(&long), Some("claude:one")),
+            Some(json!({"agent":"claude:one"}))
+        );
+        assert_eq!(from(None, None), None);
     }
 
     #[test]
@@ -697,6 +944,17 @@ mod tests {
                 "127.0.0.1",
             ],
             vec!["splitty", "inspect", "JOB_ID", "--json"],
+            vec!["splitty", "wait", "JOB_ID", "--json"],
+            vec![
+                "splitty",
+                "wait",
+                "JOB_ID",
+                "--since",
+                "CURSOR",
+                "--timeout",
+                "10m",
+                "--json",
+            ],
             vec!["splitty", "logs", "JOB_ID", "--tail", "50", "--json"],
             vec![
                 "splitty",
@@ -792,12 +1050,20 @@ mod tests {
                 .expect("run")
                 .command
         };
-        let old = execute_at(command(), server)
+        let old = execute_at(command(), server, &Caller::default())
             .await
             .expect_err("unsupported");
         assert_eq!(old.value["code"], "unsupported");
         assert!(requests.lock().expect("requests").is_empty());
         task.abort();
+        // Managed jobs without waits: the route is not even asked for.
+        let (router, _) = launches(json!(["managed-jobs-v1"]), Value::Null);
+        let served = Served::new(router);
+        let wait = super::tests::command(&["wait", "job", "--json"]);
+        let old = execute_at(wait, served.server.clone(), &Caller::default())
+            .await
+            .expect_err("unsupported");
+        assert_eq!((&old.value["code"], old.exit), (&json!("unsupported"), 1));
         let capture = requests.clone();
         let router = Router::new().route(
             "/api/jobs",
@@ -818,7 +1084,9 @@ mod tests {
         let task = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("serve");
         });
-        let error = execute_at(command(), server).await.expect_err("uncertain");
+        let error = execute_at(command(), server, &Caller::default())
+            .await
+            .expect_err("uncertain");
         assert_eq!(error.value["outcome"], "unknown");
         let captured = requests.lock().expect("requests");
         assert_eq!(captured.len(), 1);

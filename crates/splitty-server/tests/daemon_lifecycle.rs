@@ -12,7 +12,7 @@
 #![cfg(unix)]
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -3354,10 +3354,42 @@ fn a_keeper_the_workspace_lost_is_still_reachable() {
     wait_until("the orphan's replay", || contains(&window, "orphan-42"));
 }
 
+/// A socket in front of the daemon's own, and the first line of each request
+/// that has passed it. While no daemon runs, it closes what comes in.
+fn in_front_of(daemon: PathBuf, socket: &std::path::Path) -> mpsc::Receiver<String> {
+    use std::io::Read;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let listener = UnixListener::bind(socket).expect("socket");
+    let (passed, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (Ok(mut client), daemon, passed) = (client, daemon.clone(), passed.clone()) else {
+                return;
+            };
+            std::thread::spawn(move || {
+                let mut request = [0; 8192];
+                let length = client.read(&mut request).unwrap_or(0);
+                let Ok(mut server) = UnixStream::connect(daemon) else {
+                    return;
+                };
+                if server.write_all(&request[..length]).is_ok() {
+                    let text = String::from_utf8_lossy(&request[..length]);
+                    let _ = passed.send(text.lines().next().unwrap_or_default().to_owned());
+                    let _ = std::io::copy(&mut server, &mut client);
+                }
+            });
+        }
+    });
+    requests
+}
+
 /// server-modes, Grant And Client Lifetimes Are Independent; control-api, Job
 /// Log Responses: a job outlives a daemon restart under trusted
-/// administration, with its retained output readable.
-// Smoke: the job's process lives across two daemon processes.
+/// administration, with its retained output readable. cli, A Wait Outlasts
+/// Interruptions (Daemon restarted) and managed-jobs, Waiting For What Comes
+/// Next (The server restarted): so do the waits for it.
+// Smoke: the job's process lives across two daemon processes, and a third one
+// waits for it all the time.
 #[test]
 fn a_job_outlives_a_daemon_restart() {
     let sandbox = Sandbox::new();
@@ -3374,7 +3406,7 @@ fn a_job_outlives_a_daemon_restart() {
         "--",
         "/bin/sh",
         "-c",
-        "printf ready; sleep 100",
+        r"printf 'ready\033]7501;state=working\007'; read line; printf '\033]7501;state=done\007'; sleep 100",
     ]);
     let id = job["jobId"].as_str().expect("job id").to_string();
     wait_until("the job prints", || {
@@ -3383,9 +3415,30 @@ fn a_job_outlives_a_daemon_restart() {
             .is_some_and(|data| data.contains("ready"))
     });
     let old_cursor = sandbox.json(&["logs", &id, "--json"])["nextCursor"].clone();
+    let look = sandbox.splitty(&["wait", &id, "--timeout", "0s", "--json"]);
+    assert_eq!(look.status.code(), Some(124), "{}", sandbox.describe(&look));
+    let working: serde_json::Value = serde_json::from_slice(&look.stdout).expect("JSON");
+    assert_eq!(working["outcome"], "timeout");
+    let front = sandbox.home.path().join("front.sock");
+    let requests = in_front_of(sandbox.control_socket(), &front);
+    let mut wait = Command::new(env!("CARGO_BIN_EXE_splitty"));
+    wait.args(["wait", &id, "--json"]);
+    let mut wait = sandbox
+        .isolate(&mut wait)
+        .env("SPLITTY_SOCK", &front)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("wait");
+    let waiting = |line: String| line.contains("/wait?");
+    while !waiting(
+        requests
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a request"),
+    ) {}
 
     let restart = sandbox.splitty(&["daemon", "restart"]);
     assert!(restart.status.success(), "{}", sandbox.describe(&restart));
+    assert!(wait.try_wait().expect("wait").is_none(), "it goes on");
     assert_eq!(
         sandbox.json(&["inspect", &id, "--json"])["state"],
         "running"
@@ -3399,12 +3452,38 @@ fn a_job_outlives_a_daemon_restart() {
         "{logs}"
     );
     if let Some(cursor) = old_cursor.as_str() {
-        let stale = sandbox.splitty(&["logs", &id, "--cursor", cursor, "--json"]);
+        let stale = sandbox.splitty(&["logs", &id, "--since", cursor, "--json"]);
         assert!(
-            !stale.status.success(),
-            "a cursor from before the restart is invalid"
+            stdout(&stale).contains("invalid_cursor"),
+            "a cursor from before the restart is invalid: {}",
+            sandbox.describe(&stale)
         );
     }
+    let mut input = Command::new(env!("CARGO_BIN_EXE_splitty"));
+    input.args(["input", &id, "--json"]);
+    let mut input = sandbox
+        .isolate(&mut input)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("input");
+    let mut text = input.stdin.take().expect("stdin");
+    text.write_all(b"\n").expect("text");
+    drop(text);
+    assert!(input.wait().expect("input").success());
+    let waited = wait.wait_with_output().expect("wait");
+    assert_eq!(
+        waited.status.code(),
+        Some(0),
+        "{}",
+        sandbox.describe(&waited)
+    );
+    let done: serde_json::Value = serde_json::from_slice(&waited.stdout).expect("JSON");
+    assert_eq!(done["outcome"], "done");
+    // What was known before the restart hides nothing after it.
+    let known = working["cursor"].as_str().expect("cursor");
+    let again = sandbox.json(&["wait", &id, "--since", known, "--json"]);
+    assert_eq!(again["outcome"], "done");
     let stop = sandbox.json(&["stop", &id, "--json"]);
     assert_ne!(stop["state"], "running", "{stop}");
 }

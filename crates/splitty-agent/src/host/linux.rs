@@ -82,6 +82,15 @@ fn command(pid: u32, comm: &str) -> Option<&'static str> {
     cli(comm).or_else(|| installed(&std::fs::read_link(format!("/proc/{pid}/exe")).ok()?))
 }
 
+/// The parent of a process, and the agent that the process itself is.
+pub(super) fn parent(pid: u32) -> Option<(u32, Option<&'static str>)> {
+    let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = line.split_once(" (")?;
+    let (comm, tail) = rest.rsplit_once(") ")?;
+    let parent = tail.split_whitespace().nth(1)?.parse().ok()?;
+    Some((parent, command(pid, comm)))
+}
+
 pub(super) fn live_job(owner: &Identity, backend: Option<&str>) -> bool {
     let Ok(line) = std::fs::read_to_string(format!("/proc/{}/stat", owner.pid)) else {
         return false;

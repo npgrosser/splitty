@@ -173,8 +173,10 @@ impl Observer {
                     continue;
                 };
                 let mut info = session.title();
-                // The program at the root of such a terminal is no shell.
-                info.base_shell &= !entry.agent_root;
+                let busy = entry.agent_root || info.busy();
+                // The program at the root of such a terminal is no shell, and
+                // that of a job rarely is: its titles are its own.
+                info.base_shell &= !entry.agent_root && (entry.job_id.is_none() || info.is_shell());
                 let exited = *session.done().borrow();
                 let seen = self.see(entry, &session, exited);
                 let ran = seen.ran;
@@ -247,7 +249,7 @@ impl Observer {
                 } else {
                     false
                 };
-                let busy = !exited && (entry.agent_root || info.busy());
+                let busy = !exited && busy;
                 if entry.busy && !busy {
                     // The shell is the foreground process again: the program
                     // that ran ended, and its working, blocked and idle status

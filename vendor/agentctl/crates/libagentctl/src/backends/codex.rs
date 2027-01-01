@@ -1378,6 +1378,15 @@ fn normalize(thread: &Value) -> Result<Session> {
     }
     let mut session = Session::new(address, state);
     session.name = thread["name"].as_str().map(str::to_owned);
+    if session.name.is_none() {
+        // The CLI shows the first words of the first message until then.
+        let words = thread["preview"].as_str().unwrap_or_default();
+        let task = words.split_whitespace().take(200).collect::<Vec<_>>();
+        if !task.is_empty() {
+            let task = truncate_chars(&task.join(" "), 200);
+            session.ext.insert("intent".into(), task.into());
+        }
+    }
     // forkedFromId describes copied history, not an owning agent.
     if let Some(parent) = thread["parentThreadId"].as_str() {
         let parent = Address::new("codex", parent)?;
@@ -2219,6 +2228,24 @@ mod context_tests {
         assert!(err.as_protocol().request_sent);
         assert!(!err.as_protocol().retryable);
         server.await.unwrap();
+    }
+
+    /// The CLI shows these words in its title until the thread has a name.
+    #[test]
+    fn a_thread_without_a_name_carries_the_beginning_of_its_task() {
+        let task = |name: Value, preview: &str| {
+            let id = "019a5f00-1111-7222-8333-444455556666";
+            let thread = json!({"id":id, "status":{"type":"idle"}, "name":name, "preview":preview});
+            let session = normalize(&thread).unwrap();
+            let task = session.ext.get("intent")?.as_str()?;
+            Some(task.to_owned())
+        };
+        let words = task(Value::Null, " Fix the\n\nbuild ");
+        assert_eq!(words.as_deref(), Some("Fix the build"));
+        assert_eq!(task(json!("Build"), "Fix the build"), None);
+        assert_eq!(task(Value::Null, " \n"), None);
+        let long = task(Value::Null, &"word ".repeat(900)).unwrap();
+        assert_eq!(long.chars().count(), 200);
     }
 
     #[tokio::test]

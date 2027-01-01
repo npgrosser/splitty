@@ -5,7 +5,7 @@ model {
       metadata { module 'splitty_agent' }
     }
     agent_host = component 'Linux and macOS adapters, conversation on display and receipts' {
-      description 'Project native turns, reported subagent outcomes, background command results, explicit decisions, context and review changes, outgoing Codex messages, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Keep the text of answers in memory until the history has it, and offer the plugin through which Claude Code hands it over. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
+      description 'Project native turns, reported subagent outcomes, background command results, explicit decisions, context and review changes, outgoing Codex messages, goals, skills, settings, typed raster results and verified worker descendants into bounded conversation snapshots. Find the conversation a terminal shows from native process records and the reports of that terminal, also for callers without a window, and the agent above a process. Ask the CLIs for the usage limits of their accounts and keep one result per provider. Keep the text of answers in memory until the history has it, and offer the plugin through which Claude Code hands it over. Revalidate explicit Codex model changes and the addressed sends of older desktops.'
       metadata { module 'splitty_agent::host' }
     }
     agent_recorded = component 'Records of a text in work' {
@@ -33,5 +33,6 @@ model {
   splitty.client_core.client_workspace -> splitty.agent.agent_api 'Select the agent service for an attached host pane'
   splitty.client_core.native_workspace -> splitty.agent.agent_api 'Route observations through the current host connection'
   splitty.server.host -> splitty.agent.agent_api 'Serve subscriptions on compatible SSH connections'
+  splitty.server.cli -> splitty.agent.agent_api 'Name the agent in a job terminal and the one that runs the command'
   splitty.server.hub -> splitty.core.mux 'Recognize advertised host launchers'
 }

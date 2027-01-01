@@ -111,6 +111,10 @@ splitty logs <job-id> --tail 100 --json
 splitty stop <job-id> --json
 ```
 
+`splitty wait <job-id>` returns when the program has finished, needs an answer or has
+ended. Agents report that themselves, so one agent can start another and learn when it is
+done, without reading its output in a loop.
+
 The Splitty server owns these processes: they keep running when Claude Code restarts,
 and both you and the agent can read their output. Provision own-job access with
 `splitty agent create --name claude --json`, then launch Claude with

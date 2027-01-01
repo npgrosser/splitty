@@ -111,14 +111,33 @@ fn same_text(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
 }
 
+/// Codex shows the first words of the task until the thread has a name, without
+/// the marks of Markdown: `<words> | <project>`.
+fn begins(title: &str, task: &str, s: &Session) -> bool {
+    let (words, project) = match title.rsplit_once(" | ") {
+        Some((words, project)) => (words, Some(project)),
+        None => (title, None),
+    };
+    let dir = s.cwd.as_deref().map(std::path::Path::new);
+    if project.is_some_and(|project| !only_project(project, dir)) {
+        return false;
+    }
+    let plain = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let task = plain(task);
+    match words.strip_suffix("...") {
+        Some(cut) if cut.chars().count() >= 24 => task.starts_with(&plain(cut)),
+        _ => !task.is_empty() && task == plain(words),
+    }
+}
+
 fn named(cli: &str, title: &str, status: Option<&Report>, s: &Session) -> bool {
-    // Claude shows the task of a session that has no name yet.
+    // The task of a session that has no name yet.
     let task = s.ext.get("intent").and_then(|v| v.as_str());
     if cli == "claude" && task.is_some_and(|task| same_text(title, task)) {
         return true;
     }
     let Some(name) = s.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
-        return false;
+        return cli == "codex" && task.is_some_and(|task| begins(title, task, s));
     };
     match cli {
         // `<name> | <project>`. A long name ends in three dots.
@@ -337,12 +356,14 @@ async fn compare(host: &Host, pool: &[&Session], closed: bool, screen: &str) -> 
 }
 
 /// `project-name` is the directory of the repository or the working directory.
+/// A long one ends in three dots.
 fn only_project(title: &str, cwd: Option<&std::path::Path>) -> bool {
+    let cut = title.strip_suffix("...").filter(|cut| cut.len() >= 21);
     !title.is_empty()
         && cwd.is_some_and(|dir| {
             dir.ancestors()
                 .filter_map(|p| p.file_name()?.to_str())
-                .any(|name| same_text(name, title))
+                .any(|name| same_text(name, title) || cut.is_some_and(|cut| name.starts_with(cut)))
         })
 }
 

@@ -49,6 +49,7 @@ The answer to a wait SHALL carry a `cursor` for the status that the job has at t
 #### Scenario: Somebody looks at the result
 - **WHEN** a finished agent reports `idle` after a key press, and a caller waits with the cursor of the finished turn
 - **THEN** the wait goes on until the agent has worked again
+- **AND** a wait without a cursor ends with `done` at once
 
 #### Scenario: The server restarted
 - **WHEN** a caller waits with a cursor from before a daemon restart for a job whose agent is `done`

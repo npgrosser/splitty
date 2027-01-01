@@ -554,6 +554,9 @@ async fn the_mux_state_replies_carry_the_root_program_status() {
                 &reply["sessions"][sid.as_str()],
             ] {
                 assert!(record.is_object(), "{channel}: {record}");
+                let session = backend.get(sid.as_str()).expect("session");
+                assert_eq!(record["processId"], json!(session.shell_pid()));
+                assert!(record["processId"].is_u64(), "{channel}: {record}");
                 let status = record.get("programStatus");
                 if screen == "working" {
                     let status = status.expect("programStatus");
