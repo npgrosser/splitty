@@ -1057,6 +1057,9 @@ that area touches them.
   `remote_bridge_relays_native_bytes_and_detaches_without_ending_host_sessions`
   after a successful status reply. Three isolated reruns passed. Trace both
   transport shutdowns under concurrent test load.
+  On 2027-01-01 it failed in 1 of 11 runs of its own, without other load: after the complete reply
+  `Peer::finish` reported the `Broken pipe (os error 32)` of a write. Compare it with the end of an API stream
+  below (`saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_live`).
 - **`splitty-client-core`'s native workspace tests fail now and then when the module runs in parallel** (seen
   2026-11-12 under WSL 2, at `47f7e95` and later; each passes alone): one to three of
   `native_workspace::close_tests::worker_maximize_filters_stale_visibility_and_size_reports_without_losing_output`

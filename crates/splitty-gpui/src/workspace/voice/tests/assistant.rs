@@ -236,9 +236,16 @@ fn typing() -> VoiceSettings {
     }
 }
 
+/// What opens it on this system.
+const OPENS: &str = if cfg!(target_os = "macos") {
+    "alt-cmd-s"
+} else {
+    "alt-s"
+};
+
 /// The window types this for the mode and sends it.
 fn asks_for(window: &mut VisualTestContext, text: &str) {
-    tap(window, "alt-s");
+    tap(window, OPENS);
     goes_on(window, text);
 }
 
@@ -308,7 +315,7 @@ fn without_a_key_the_assistant_leads_to_its_settings() {
         let _receiver = setup(window, &view, attached_model());
         let nobody = Service::local(9);
         let _directory = speech(window, &nobody, None, talking());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         until(window, "the page", |window| {
             window.debug_bounds("voice-key-save").map(|_| ())
         });
@@ -316,7 +323,7 @@ fn without_a_key_the_assistant_leads_to_its_settings() {
         window.refresh().unwrap();
         pass(window, 0);
         assert!(window.debug_bounds("voice-key-remove").is_some());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(is_open(window));
     });
 }
@@ -346,7 +353,7 @@ fn a_typed_request_acts_and_the_mode_stays_for_the_next() {
         let mut receiver = setup(window, &view, two_screens());
         let _directory = speech(window, &service, Some(key()), typing());
         window.update(|window, _| window.activate_window());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(is_open(window));
         window.simulate_input("geh zu second");
         let mut commands = press(window, &mut receiver, "enter");
@@ -579,7 +586,7 @@ fn a_grave_message_waits_for(confirms: &'static str) {
         let (panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
         let _directory = speech(window, &service, Some(key()), typing());
         window.simulate_input("My own words");
-        tap(window, "alt-s");
+        tap(window, OPENS);
         window.simulate_input("gib ihm die Freigabe");
         down(window, confirms, false);
         let shown =
@@ -1689,7 +1696,7 @@ fn a_layout_is_saved_and_opened_by_its_name() {
         let mut settings = typing();
         settings.asks = Asks::Always;
         let _directory = speech(window, &service, Some(key()), settings);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         let owner = reads_monitoring(window, &view, &mut receiver, "htop");
 
         window.simulate_input("sichere das als Dev und öffne Monitoring");
@@ -2040,7 +2047,7 @@ fn a_held_key_listens_and_its_release_is_the_request() {
     with_view(|window, view| {
         let mut receiver = setup(window, &view, two_screens());
         let _directory = speech(window, &service, Some(key()), typing());
-        down(window, "alt-s", false);
+        down(window, OPENS, false);
         pass(window, 200);
         let sound = begins(window, &view);
         until(window, "the words", |window| {
@@ -2082,7 +2089,7 @@ fn what_it_hears_is_shown_on_request() {
                 ..talking()
             };
             let _directory = speech(window, &service, Some(key()), settings);
-            tap(window, "alt-s");
+            tap(window, OPENS);
             update(window, &view, |w, window, cx| {
                 w.assistant_returns_keyboard(window, cx)
             });
@@ -2096,7 +2103,7 @@ fn what_it_hears_is_shown_on_request() {
             pass(window, 0);
             let now = window.debug_bounds("assistant-pill").unwrap();
             assert_eq!(now.size.width > small.size.width, shows_words);
-            tap(window, "alt-s");
+            tap(window, OPENS);
         });
         script.join().unwrap();
     }
@@ -2126,7 +2133,7 @@ fn a_conversation_goes_on_until_the_user_ends_it() {
     with_view(|window, view| {
         let mut receiver = setup(window, &view, two_screens());
         let _directory = speech(window, &service, Some(key()), talking());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         let says = |window: &mut VisualTestContext| {
             update(window, &view, |w, _, _| {
                 let goals = w.voice.mode.as_ref()?.goals.iter();
@@ -2145,7 +2152,7 @@ fn a_conversation_goes_on_until_the_user_ends_it() {
             assert!(is_open(window));
         }
         // The microphone closes first where there is something to write to.
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(!is_open(window));
     });
     script.join().unwrap();
@@ -2180,7 +2187,7 @@ fn nothing_final_happens_while_the_user_speaks() {
         let mut cli = Cli::default();
         let (_panel, terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
         let _directory = speech(window, &service, Some(key()), talking());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         speaks(window, &view);
         let sound = begins(window, &view);
         until(window, "the call", |window| {
@@ -2257,7 +2264,7 @@ fn a_question_is_answered_by_voice() {
                     .then_some(())
             }
         };
-        tap(window, "alt-s");
+        tap(window, OPENS);
         speaks(window, &view);
         let sound = begins(window, &view);
         until(window, "the question", |window| {
@@ -2362,7 +2369,7 @@ fn a_stop_is_more_than_a_no() {
         let _receiver = setup(window, &view, attached_model());
         let _directory = speech(window, &service, Some(key()), talking());
         runs(&view, window, true);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         speaks(window, &view);
         until(window, "the question", |window| {
             (asks(window, &view).len() == 1).then_some(())
@@ -2841,7 +2848,7 @@ fn a_message_ends_with_the_assistant() {
             }
             assert!(cli.sent.is_empty(), "{:?}", cli.sent);
             // The panel is only out of sight for the picture.
-            tap(window, "alt-s");
+            tap(window, OPENS);
             assert!(is_open(window));
         });
         script.join().unwrap();
@@ -3028,7 +3035,7 @@ fn a_message_waits_while_somebody_speaks() {
                 ..talking()
             };
             let _directory = speech(window, &service, Some(key()), settings);
-            tap(window, "alt-s");
+            tap(window, OPENS);
             speaks(window, &view);
             let picture = until(window, "the picture on its way", |window| {
                 stores(&cli.run(window, &mut receiver, &terminal))
@@ -4091,7 +4098,7 @@ fn there_is_no_assistant_until_the_user_turns_it_on() {
         pass(window, 0);
         assert!(!is_open(window) && window.debug_bounds("drawer-assistant").is_none());
         sent(&mut receiver);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(!is_open(window));
         assert_eq!(inputs(&sent(&mut receiver)).concat(), b"\x1bs");
 
@@ -4108,7 +4115,7 @@ fn there_is_no_assistant_until_the_user_turns_it_on() {
         });
         pass(window, 0);
         assert!(window.debug_bounds("drawer-assistant").is_some());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(is_open(window));
 
         // Turned off, it ends in every window.
@@ -4137,7 +4144,7 @@ fn the_microphone_follows_the_settings_and_the_window() {
             });
         };
         assert_eq!(hearing(window), None);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         opens(window);
         // Its field has the keyboard, and the shortcuts of the window work.
         sent(&mut receiver);
@@ -4160,9 +4167,9 @@ fn the_microphone_follows_the_settings_and_the_window() {
         }
         assert_eq!(hearing(window), None);
         assert!(is_open(window));
-        tap(window, "alt-s");
+        tap(window, OPENS);
         opens(window);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert_eq!(hearing(window), None);
         assert!(!is_open(window));
 
@@ -4186,7 +4193,7 @@ fn the_microphone_follows_the_settings_and_the_window() {
             assert!(!w.voice.mode.as_ref().unwrap().listens());
         });
         // Nobody holds its key any more who comes back from another window.
-        down(window, "alt-s", false);
+        down(window, OPENS, false);
         pass(window, 400);
         let listens = |window: &mut VisualTestContext| {
             update(window, &view, |w, _, _| {
@@ -4252,7 +4259,7 @@ fn it_hears_nothing_of_a_dictation() {
             assert_eq!(hearing(window), None);
             assert!(is_open(window));
         };
-        tap(window, "alt-s");
+        tap(window, OPENS);
         opens(window);
         dictates(window);
         click(window, "agent-dictate");
@@ -4273,7 +4280,7 @@ fn it_hears_nothing_of_a_dictation() {
         opens(window);
         // Its key closes it from there as well.
         dictates(window);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(!is_open(window));
         click(window, "agent-dictate");
         pass(window, 1000);
@@ -4299,13 +4306,13 @@ fn a_microphone_that_was_closed_stays_closed() {
                 w.voice.mode.as_ref().is_some_and(|mode| mode.listens())
             })
         };
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(listens(window));
         click(window, "assistant-microphone");
         assert!(!listens(window) && has_keyboard(window, &view));
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(!is_open(window));
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(is_open(window) && !listens(window), "also the next time");
         click(window, "assistant-microphone");
         assert!(listens(window));
@@ -4316,7 +4323,7 @@ fn a_microphone_that_was_closed_stays_closed() {
             (!listens(window)).then_some(())
         });
         closes(window, &view);
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(is_open(window) && !listens(window));
     });
     script.join().unwrap();
@@ -4421,7 +4428,7 @@ fn in_the_drawer_it_covers_nothing_and_keeps_what_it_has_said() {
 
         click(window, "assistant-close");
         assert!(!is_in_view(window, "assistant"));
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert_eq!(told(window), ["5173", "main", "devbox"]);
         click(window, "assistant-show-all");
         click(window, "assistant-clear");
@@ -4451,7 +4458,7 @@ fn an_island_is_small_and_gives_way() {
         let mut receiver = setup(window, &view, two_screens());
         let _directory = speech(window, &service, Some(key()), talking());
         window.update(|window, _| window.activate_window());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         speaks(window, &view);
         // Whoever speaks does not type there.
         until(window, "the sign alone", |window| {
@@ -4509,7 +4516,7 @@ fn an_island_is_small_and_gives_way() {
         assert!(is_in_view(window, "assistant-says"));
         click(window, "assistant-fold");
         assert!(!is_in_view(window, "assistant") && is_open(window));
-        tap(window, "alt-s");
+        tap(window, OPENS);
         assert!(!is_open(window));
     });
     script.join().unwrap();
@@ -4622,7 +4629,7 @@ fn it_uses_a_skill_and_writes_one_down_once_the_user_agrees() {
     with_view(|window, view| {
         let mut receiver = setup(window, &view, attached_model());
         let _directory = speech(window, &service, Some(key()), typing());
-        tap(window, "alt-s");
+        tap(window, OPENS);
         let mail = ("mail", "Read my mail", "himalaya envelope list");
         let (request, asked) = asks_for_skills(window, &view, &mut receiver);
         assert!(matches!(asked, SkillsRequest::Read));
