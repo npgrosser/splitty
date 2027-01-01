@@ -8,21 +8,6 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Points
 
-- **[Waiting for jobs](changes/wait-for-jobs/design.md) WFJ-1 to WFJ-4** (2027-01-01, provisional, tbd)
-  - **WFJ-1** A reported status counts after one second, `idle` after 15. Shorter times would report turns that go on.
-  - **WFJ-2** One job per `splitty wait`. Several in one call would need a cursor each, and a shell can wait for several commands.
-  - **WFJ-3** Exit with 3 for a program that waits for input, with 4 for one that failed and with 124 for the timeout. A status per outcome would be harder to remember, and the JSON names the outcome anyway.
-  - **WFJ-4** Keep who started a job as a label in its record. The Agents overview could group agents by it later.
-
-- **[Jobs on hosts](changes/run-jobs-on-hosts/design.md) RJH-1 to RJH-3** (2027-01-01, provisional, tbd)
-  - **RJH-1** `--host` installs and updates nothing on a host. Opening the host in the window does, and asks before it ends connections.
-  - **RJH-2** `run --host` starts the host's daemon without asking, like opening the host. The other commands start nothing.
-  - **RJH-3** Without `--cwd` a job on a host starts in the home directory there. A folder derived from the local one would be a guess.
-
-- **[Where agents work](changes/show-where-agents-work/proposal.md) SWA-1 and SWA-2** (2027-01-01, provisional, tbd)
-  - **SWA-1** A terminal for a deleted folder starts in the nearest parent that exists. The main checkout of a deleted worktree would be closer to the work, but nothing in the folder names it any more.
-  - **SWA-2** The chat shows the branch alone, and the folder's name only where there is no branch. Both would take room from the model and the context.
-
 - **[Changes since the last commit](changes/show-file-changes/design.md) SFC-1 to SFC-4** (2026-12-31, provisional, tbd)
   - **SFC-1** Compare files and folders with the last commit. The index as base would hide what is staged.
   - **SFC-2** Show a rename as a deleted and a new file. Finding renames needs a comparison of the whole repository for each file.
