@@ -1127,6 +1127,10 @@ that area touches them.
   In another run that day `the_hub_waits_for_real_ssh_bind_after_the_pre_auth_gate` (`splitty-server`,
   `tests/remote_connect.rs`) still saw a listener right after its forward had ended ("owned listener is
   released"). It passed eight times alone and in three runs of the whole file; the cause is not known.
+- Seen on 2027-01-01 in one of three full runs with six threads, in `splitty-server` (`tests/remote_connect.rs`):
+  `the_hub_updates_a_host_daemon_of_another_version` and `the_hub_waits_for_real_ssh_bind_after_the_pre_auth_gate`
+  ended before their first connection, because the backend was not ready in time ("native backend preparation timed
+  out"). Five runs of the whole file over real SSH passed right after that.
 - Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
   `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
   66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,
