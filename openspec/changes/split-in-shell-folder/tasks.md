@@ -14,5 +14,9 @@
 ## 3. Documentation and verification
 
 - [x] 3.1 `docs/architecture.md`, `docs/protocol.ts`, the description of a split for the voice assistant.
-- [ ] 3.2 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
-- [ ] 3.3 Full check before the merge as listed in AGENTS.md under Checks.
+- [x] 3.2 Independent review of the integrated change by a non-builder from a different model family. Record the independent probe, result and lead decisions, then recheck confirmed blockers.
+  - The reviewer is a GPT model and did not build the change, whose builder is a Claude model. It reviewed the whole branch against `main` at `4cffb493`, on Linux with real terminals, macOS by reading.
+  - Its own probes. A job started in `app` whose shell goes to `app/tree` and then becomes `cat`. Expected: a split starts in `app`. Observed: in `app/tree` if the shell had been seen there. A job's record without the new field. Expected: the launch folder. Observed: that of the program. A shell in a shell whose folder has a name that is not UTF-8. Expected: its last known folder. Observed: that of the outer shell.
+  - Lead decisions. Fixed now: all three, in `fab6b46b`. The recheck closed the last two and found the first still open for a program in a folder that cannot be read. Its cause was that a missing shell and an unreadable folder were reported alike. `e9eb3cd2` separates them, and the second recheck closed all three and found no new blocker.
+- [x] 3.3 Full check before the merge as listed in AGENTS.md under Checks.
+  - At `e9eb3cd2`: format, 25 valid specs, the architecture check, Clippy for the workspace and all 3428 tests of the workspace, with the view tests.
