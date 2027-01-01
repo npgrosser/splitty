@@ -246,7 +246,8 @@ fn answers(command: &Commands, value: &Value, status: i32) -> bool {
         Commands::Run { request_id, .. } => job && value["requestId"] == json!(request_id),
         Commands::Inspect { id, .. } | Commands::Stop { id, .. } => job && value["jobId"] == **id,
         Commands::Wait { id, .. } => {
-            return job && value["jobId"] == **id && wait::status(value) == status;
+            let outcome = value["outcome"].is_string() && wait::status(value) == status;
+            return job && value["jobId"] == **id && outcome;
         }
         Commands::Logs { .. } => value["data"].is_string(),
         Commands::Input { .. } | Commands::Forget { .. } => value["ok"] == true,
@@ -272,12 +273,12 @@ fn read(host: &str, command: &Commands, answer: Answer) -> Result<(Value, i32), 
         }
     };
     if let Ok(mut value) = serde_json::from_slice::<Value>(&answer.stdout) {
-        // A job has no code of its own, and a failure always has one.
-        let Some(reason) = value["code"].as_str() else {
-            return match answers(command, &value, code) {
-                true => Ok((value, code)),
-                false => Err(unclear(host, &value.to_string())),
-            };
+        if answers(command, &value, code) {
+            return Ok((value, code));
+        }
+        // A failure always has a code, and its status says that it is one.
+        let Some(reason) = value["code"].as_str().filter(|_| code != 0) else {
+            return Err(unclear(host, &value.to_string()));
         };
         let error = value["error"].as_str().unwrap_or("the command failed");
         // This side writes only what a Splitty of its own version knows.

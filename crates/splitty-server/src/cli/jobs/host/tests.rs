@@ -176,6 +176,11 @@ async fn a_launch_on_a_host_has_its_folder_its_daemon_and_these_arguments() {
         assert!(launch.ends_with(&program.map(String::from)), "{launch:?}");
         ids.push(given(launch, "request-id").expect("ID").to_owned());
     }
+    // However an ID is written, a server names the attempt like this.
+    let spelled = ids[0].to_uppercase();
+    let again = ["run", "--request-id", &spelled, "--", "true"];
+    let (job, _, _) = machine.run(&again).await.expect("job");
+    assert_eq!(job["requestId"], json!(ids[0]));
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 5, "each launch is an attempt of its own");
@@ -382,45 +387,84 @@ async fn an_answer_that_is_none_is_no_success() {
     }
 }
 
-/// What another command, another job or another status would say is no answer
-/// either, whatever it looks like.
-#[tokio::test]
-async fn an_answer_about_something_else_is_no_answer() {
-    let fine = r#"{"jobId":"j1","state":"running","outcome":"done"}"#;
-    let other = r#"{"jobId":"j2","state":"running","outcome":"done"}"#;
-    for (said, status, args) in [
-        (r#"{"ok":true,"jobId":"j1"}"#, 0, &["run", "--", "true"][..]),
-        (fine, 0, &["run", "--", "true"]),
-        (other, 0, &["inspect", "j1"]),
-        (other, 0, &["stop", "j1"]),
-        (other, 0, &["wait", "j1"]),
-        (fine, 1, &["inspect", "j1"]),
-        (fine, 4, &["wait", "j1"]),
-        (r#"{"jobId":"j1","state":"running"}"#, 0, &["wait", "j1"]),
+/// cli, A Host That Cannot Be Used (An answer that is none): every form with
+/// every status. Only the answer of the command itself is a success, and no
+/// failure ends with the status of one.
+#[test]
+fn only_the_answer_of_the_command_is_a_success() {
+    use std::os::unix::process::ExitStatusExt;
+    let job = |id: &str, outcome: Option<&str>| {
+        let request = if id == "j1" { "r" } else { "r2" };
+        json!({"jobId":id,"requestId":request,"state":"running","outcome":outcome}).to_string()
+    };
+    let forms = [
+        ("list", json!({"jobs":[]}).to_string()),
+        ("text", json!({"data":"x"}).to_string()),
+        ("receipt", json!({"ok":true,"jobId":"j1"}).to_string()),
+        ("job", job("j1", None)),
+        ("done", job("j1", Some("done"))),
+        ("blocked", job("j1", Some("blocked"))),
+        // A later version can know more, and its status says what it means.
+        ("later", job("j1", Some("later"))),
+        ("other job", job("j2", Some("done"))),
         (
-            r#"{"jobId":"j1","state":"running","outcome":"new"}"#,
-            0,
-            &["wait", "j1"],
+            "no state",
+            json!({"jobId":"j1","requestId":"r","outcome":"done"}).to_string(),
         ),
-        (r#"{"jobs":[]}"#, 1, &["jobs"]),
+        ("failure", json!({"code":"x","error":"y"}).to_string()),
+        ("only a code", json!({"code":"success"}).to_string()),
+        (
+            "other types",
+            json!({"ok":1,"jobs":{},"data":1,"jobId":1,"code":1}).to_string(),
+        ),
+        ("null", "null".into()),
+        ("cut off", r#"{"jobId":"j1","requestId":"r","#.into()),
+        ("nothing", String::new()),
+    ];
+    for args in [
+        &["run", "--request-id=r", "--", "true"][..],
+        &["jobs"],
+        &["inspect", "j1"],
+        &["wait", "j1"],
+        &["logs", "j1"],
+        &["input", "j1"],
+        &["stop", "j1"],
+        &["forget", "j1"],
     ] {
-        let machine = Machine::new(&format!("echo '{said}'; exit {status}"));
-        let failure = machine.run(args).await.expect_err(said);
-        assert_eq!(failure.value["code"], "invalid_answer", "{args:?}: {said}");
+        let command = command(args);
+        let cases = forms.iter().flat_map(|(form, said)| {
+            let statuses = [0, 1, 2, 3, 4, 124];
+            statuses.map(|status| (*form, said.clone(), status))
+        });
+        for (form, said, status) in cases {
+            let right = match args[0] {
+                "jobs" => (form, status) == ("list", 0),
+                "logs" => (form, status) == ("text", 0),
+                "input" | "forget" => (form, status) == ("receipt", 0),
+                "wait" => [("done", 0), ("blocked", 3), ("later", 4)].contains(&(form, status)),
+                _ => status == 0 && ["job", "done", "blocked", "later"].contains(&form),
+            };
+            let case = format!("{} {form} {status}", args[0]);
+            let answer = Answer {
+                status: std::process::ExitStatus::from_raw(status << 8),
+                stdout: said.into_bytes(),
+                stderr: String::new(),
+            };
+            let (sure, failure) = match read("vm1", &command, answer) {
+                Ok((_, exit)) => {
+                    assert!(right && exit == status, "{case}");
+                    continue;
+                }
+                Err(Gap::Final(failure)) => (true, failure),
+                Err(Gap::Lost(failure) | Gap::Unclear(failure)) => (false, failure),
+            };
+            assert!(!right, "{case}");
+            assert_ne!(failure.exit, 0, "{case}");
+            // Of anything else nobody knows whether the command did its work.
+            let says_so = status != 0 && ["failure", "only a code"].contains(&form);
+            assert_eq!(sure, says_so, "{case}");
+        }
     }
-    // A server answers with its own spelling of a request ID.
-    let id = JobId::new().to_string();
-    let launch = ["run", "--request-id", &id.to_uppercase(), "--", "true"];
-    let fine = Machine::new(r#"echo "{$job}""#);
-    let (job, _, _) = fine.run(&launch).await.expect("run");
-    assert_eq!(job["requestId"], json!(id));
-    // A later version can know more outcomes. Its status says what to make of it.
-    let later = r#"echo "{$job,\"outcome\":\"new\"}"; exit 4"#;
-    let (job, exit, _) = Machine::new(later)
-        .run(&["wait", "j1"])
-        .await
-        .expect("wait");
-    assert_eq!((&job["outcome"], exit), (&json!("new"), 4));
 }
 
 /// access-control, Jobs On A Host Through The CLI (Hostile answers).
