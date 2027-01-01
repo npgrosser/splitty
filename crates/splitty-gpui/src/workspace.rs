@@ -3298,6 +3298,9 @@ impl Workspace {
                     Some(3) => Some(1),
                     answer => answer,
                 };
+                if answer != Some(1) {
+                    this.keeps_edits(&pending);
+                }
                 match answer {
                     Some(1 | 2) if this.service_has_ended() => {
                         this.request_window_close(window, cx);
@@ -3744,6 +3747,9 @@ impl Workspace {
                 };
                 let confirmed = (saves_first || answer == Some(1))
                     && !this.is_left_unsaved(&pending, !saves_first, cx);
+                if !confirmed {
+                    this.keeps_edits(&pending);
+                }
                 let is_over = this.worker_finished.load(Ordering::Acquire)
                     || this.cleanup_complete.load(Ordering::Acquire)
                     || this.service_has_ended();
@@ -3776,6 +3782,14 @@ impl Workspace {
         };
         if !has_new || !self.asks_before_end(ends, window, cx) {
             self.end_application(cx);
+        }
+    }
+
+    /// It was asked and stays open. Another question may be open elsewhere, and
+    /// its answer is not meant for what was written since.
+    fn keeps_edits(&mut self, pending: &PendingClose) {
+        for plan in std::iter::once(&pending.plan).chain(&pending.queued) {
+            self.give_up_edits(plan, false);
         }
     }
 

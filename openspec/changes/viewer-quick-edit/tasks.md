@@ -24,5 +24,6 @@
 
 ## 5. Completion
 
-- [ ] 5.1 Independent review by a non-builder from a different model family.
+- [x] 5.1 Independent review by a non-builder from a different model family.
+  A GPT model read the whole change, then the corrections three times, and probed the end of the service while a question is open (expected: the question stays; observed: the application ended). Corrected: that end, a draft that was lost when its file was no text any more, an undo during a save, a choice made for an older version, a save over a name that leads elsewhere by then, access lists of a folder, an answer that reached the wrong window, several saves at once, and text that was written after the question. Kept: who may write a file together with its group can change it at any time, so a save guards against that only in part.
 - [ ] 5.2 `scripts/check.py`.

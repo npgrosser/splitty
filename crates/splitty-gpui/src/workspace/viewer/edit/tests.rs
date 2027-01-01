@@ -588,7 +588,7 @@ fn a_save_under_way_is_known_to_the_next_pane() {
         assert_eq!(desk.file(), "1one");
         assert_eq!(desk.text().unwrap(), "one");
         assert!(desk.sees("viewer-edit-state-Not saved"));
-        desk.saves();
+        desk.clicks("viewer-save");
         assert_eq!(desk.file(), "one");
     });
 }
