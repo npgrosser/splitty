@@ -73,6 +73,9 @@ pub struct VoiceSettings {
     pub asks: Asks,
     pub place: Place,
     pub island: Spot,
+    /// Whether the island lists what the assistant works on. Otherwise it only
+    /// counts that.
+    pub tasks: bool,
     /// Whether the assistant may read what chats and terminals show.
     pub contents: bool,
     /// Whether what the service reports as used is added up on this computer.
@@ -95,6 +98,7 @@ impl Default for VoiceSettings {
             asks: Asks::Auto,
             place: Place::Island,
             island: Spot::default(),
+            tasks: true,
             contents: false,
             costs: false,
             web: true,

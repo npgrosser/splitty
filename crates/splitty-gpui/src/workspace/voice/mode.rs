@@ -252,6 +252,14 @@ pub(super) struct Mode {
     _forgotten: Option<Task<()>>,
 }
 
+/// The title of a goal, and what the model has to know for it.
+pub(super) type Wants = (String, String);
+
+pub(super) fn wants(goal: &Goal) -> Option<Wants> {
+    let said = goal.said.as_ref().filter(|_| goal.stage == Stage::Asks)?;
+    Some((goal.title.clone(), said.clone()))
+}
+
 impl Mode {
     /// Whether the keyboard is in it, also before its first frame.
     pub(super) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
@@ -309,9 +317,8 @@ impl Mode {
     }
 
     /// What the model wants to know and cannot go on without.
-    pub(super) fn questions(&self) -> impl Iterator<Item = &String> {
-        let goals = self.goals.iter().filter(|goal| goal.stage == Stage::Asks);
-        goals.filter_map(|goal| goal.said.as_ref())
+    pub(super) fn questions(&self) -> impl Iterator<Item = Wants> + '_ {
+        self.goals.iter().filter_map(wants)
     }
 
     /// Whether something waits for an answer of the user.
@@ -2004,9 +2011,10 @@ impl Workspace {
         };
         if !mode.has_keyboard(window, cx) {
             let now = cx.background_executor().now();
+            let goes_on = self.user_types(cx).is_some();
             self.voice.typed = Some(now);
             self.assistant_gives_way(cx);
-            self.assistant_is_passed(now, cx);
+            self.assistant_is_passed(now, goes_on, cx);
             return false;
         }
         let key = &event.keystroke;

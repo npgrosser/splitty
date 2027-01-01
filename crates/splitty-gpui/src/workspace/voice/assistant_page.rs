@@ -268,6 +268,14 @@ impl AssistantPage {
             .child(Field::new().label("Place").description(stands).child(places))
             .child(
                 Field::new()
+                    .label("List its tasks")
+                    .description("The island lists what it works on until that is done, you type on, or you put the list away. Otherwise the pill only counts.")
+                    .child(switch("assistant-tasks", settings.tasks, true, |settings, on| {
+                        settings.tasks = on
+                    })),
+            )
+            .child(
+                Field::new()
                     .label("Listen when it opens")
                     .description("Otherwise it opens for typing, and listens only while you hold its key. The microphone in its panel turns this on and off as well. The page Voice has the languages and the microphone.")
                     .child(switch("assistant-listen", settings.listen, true, |settings, on| {

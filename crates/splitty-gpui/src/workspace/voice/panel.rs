@@ -5,13 +5,13 @@
 //! where it is. What was said or is asked opens beside it and goes by itself,
 //! and the field and the controls come only when the user wants them.
 use super::acts::{Ground, MARKED};
-use super::mode::{Agrees, Ask, Ear, Mode, Trouble};
+use super::mode::{wants, Agrees, Ask, Ear, Mode, Trouble, Wants};
 use super::*;
 use crate::voice::Voice;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::input::Textarea;
 use splitty_client_core::assistant::{
-    Action, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
+    is_among, Action, Goal, Goals, Outcome, Scene, Shot, Stage, Target, Told, View,
 };
 use splitty_client_core::external_links::WebUrl;
 use splitty_voice::settings::{Place, Spot};
@@ -89,6 +89,9 @@ struct Drawn {
     rows: usize,
     /// Those of them that were not about to go.
     stood: Vec<usize>,
+    /// The goals below them, each with its place among all, and whether it was
+    /// not about to go.
+    goals: Vec<(usize, Goal, bool)>,
     shape: Shape,
     trouble: Option<Trouble>,
     /// The user was asked something. That is not there any more once they have
@@ -96,11 +99,21 @@ struct Drawn {
     asked: bool,
 }
 
-/// A message that makes room for the others.
-struct Leaving {
-    number: usize,
+/// A message or a goal that makes room for the others.
+struct Leaving<T> {
+    what: T,
     since: Instant,
     height: Pixels,
+}
+
+/// How much of the time has passed in which a row goes, and how high it was.
+type Gone = Option<(f32, Pixels)>;
+
+impl<T> Leaving<T> {
+    fn gone(&self, now: Instant) -> Gone {
+        let time = now.duration_since(self.since).as_secs_f32() / GOES.as_secs_f32();
+        Some((time.min(1.), self.height))
+    }
 }
 
 /// The user moves the island.
@@ -127,7 +140,7 @@ pub(super) struct Shows {
     /// The trouble that they have put away.
     trouble: Option<SharedString>,
     /// The questions of the model that they have put away.
-    put_off: Vec<String>,
+    put_off: Vec<Wants>,
     /// Since when they type elsewhere with this message in view.
     typed: Option<(usize, Instant)>,
     /// Since when a message is there to be read.
@@ -142,7 +155,12 @@ pub(super) struct Shows {
     /// The pointer was in the window.
     had_pointer: Cell<bool>,
     drawn: RefCell<Drawn>,
-    leaving: RefCell<Vec<Leaving>>,
+    leaving: RefCell<Vec<Leaving<usize>>>,
+    goals_leaving: RefCell<Vec<Leaving<(usize, Goal)>>>,
+    /// The goals that the user has had in view, and those that they have put
+    /// away in the island. The list is back with the next one.
+    listed: RefCell<Vec<String>>,
+    unlisted: RefCell<Vec<String>>,
     /// What they were told before the panel was closed.
     pub(super) before: Goals,
     scroll: ScrollHandle,
@@ -288,7 +306,40 @@ impl Workspace {
     /// others.
     fn asks_user(&self, mode: &Mode) -> bool {
         let mut questions = mode.questions();
-        !mode.asks.is_empty() || questions.any(|it| !self.voice.shows.put_off.contains(it))
+        !mode.asks.is_empty() || questions.any(|it| !self.voice.shows.put_off.contains(&it))
+    }
+
+    /// What it works on, as the island lists it. An answer stands for its goal
+    /// by itself, and a question comes alone.
+    fn tasks<'a>(&self, mode: &'a Mode, cx: &App) -> Vec<(usize, &'a Goal)> {
+        let is_task = |goal: &Goal| {
+            let is_told = goal.is_over() && goal.said.is_some();
+            !goal.title.is_empty() && goal.stage != Stage::Asks && !is_told
+        };
+        let goals = mode.goals.iter().enumerate();
+        let tasks: Vec<_> = goals.filter(|(_, goal)| is_task(goal)).collect();
+        let unlisted = self.voice.shows.unlisted.borrow();
+        let is_new = |goal: &Goal| !is_among(&unlisted, &goal.title);
+        let lists = Voice::lists_tasks(cx) && !self.asks_user(mode);
+        match lists && tasks.iter().any(|(_, goal)| is_new(goal)) {
+            true => tasks,
+            false => Vec::new(),
+        }
+    }
+
+    /// A goal that has come brings the list back, with all that is in there.
+    fn note_tasks(&self, mode: &Mode, cx: &App) {
+        let shows = &self.voice.shows;
+        if !self.tasks(mode, cx).is_empty() {
+            shows.unlisted.take();
+        }
+        let goals = mode.goals.iter();
+        let goals = goals.filter(|goal| !(goal.is_over() && goal.said.is_some()));
+        let titles: Vec<_> = goals.map(|goal| goal.title.clone()).collect();
+        for list in [&shows.listed, &shows.unlisted] {
+            let mut list = list.borrow_mut();
+            list.retain(|title| is_among(&titles, title));
+        }
     }
 
     /// Whether more of it is there than its sign. What waits for an answer is
@@ -300,7 +351,9 @@ impl Workspace {
         let has_news = || {
             let now = cx.background_executor().now();
             let is_new = mode.goals.last_told() > self.voice.shows.folded;
-            (is_new && !self.messages_in_view(mode, now).is_empty()) || self.has_trouble(mode)
+            (is_new && !self.messages_in_view(mode, now).is_empty())
+                || self.has_trouble(mode)
+                || !self.tasks(mode, cx).is_empty()
         };
         match self.assistant_home(cx) {
             // It covers nothing there, so that it is open or closed.
@@ -325,7 +378,7 @@ impl Workspace {
         let Some(mode) = self.voice.mode.as_ref().filter(|it| it.asks.is_empty()) else {
             return;
         };
-        self.voice.shows.put_off = mode.questions().cloned().collect();
+        self.voice.shows.put_off = mode.questions().collect();
         self.assistant_returns_keyboard(window, cx);
         self.put_assistant_away(true, cx);
     }
@@ -339,7 +392,9 @@ impl Workspace {
         let trouble = trouble.map(|trouble| trouble.text.clone());
         let is_seen = is_seen || !self.has_unread(mode, cx);
         let told: Vec<_> = mode.goals.told().iter().map(|told| told.number).collect();
+        let goals = mode.goals.iter().map(|goal| goal.title.clone()).collect();
         let shows = &mut self.voice.shows;
+        shows.unlisted.replace(goals);
         (shows.folded, shows.trouble) = (last, trouble);
         if is_seen {
             shows.seen = last;
@@ -395,8 +450,14 @@ impl Workspace {
     }
 
     /// The user types somewhere else. What has opened by itself above their
-    /// terminal does not stay there.
-    pub(super) fn assistant_is_passed(&mut self, now: Instant, cx: &mut Context<Self>) {
+    /// terminal does not stay there. `goes_on` is whether they have not paused
+    /// since the key before.
+    pub(super) fn assistant_is_passed(
+        &mut self,
+        now: Instant,
+        goes_on: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mode) = &self.voice.mode else {
             return;
         };
@@ -407,13 +468,20 @@ impl Workspace {
         let was_there = is_new && shows.came.borrow().contains_key(&last);
         let trouble = mode.trouble.as_ref().filter(|_| self.has_trouble(mode));
         let had_trouble = trouble.is_some_and(|trouble| trouble.came.get().is_some());
+        let (listed, tasks) = (shows.listed.borrow(), self.tasks(mode, cx));
+        let mut tasks = tasks.iter().map(|(_, goal)| &goal.title);
+        let has_tasks = tasks.len() > 0;
+        let is_unseen = (is_new && !was_there)
+            || (trouble.is_some() && !had_trouble)
+            || tasks.any(|it| !is_among(&listed, it));
+        drop(listed);
         let shows = &mut self.voice.shows;
-        if !was_there && (is_new || !had_trouble) {
+        if is_unseen || !(was_there || had_trouble || has_tasks) {
             shows.typed = None;
             return;
         }
         match shows.typed {
-            Some((number, since)) if number == last => {
+            Some((number, since)) if number == last && goes_on => {
                 if now.duration_since(since) >= READ {
                     shows.typed = None;
                     self.put_assistant_away(false, cx);
@@ -480,6 +548,9 @@ impl Workspace {
     fn render_island(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.assistant_home(cx) != Home::Island || !Voice::has_assistant(cx) {
             return None;
+        }
+        if let Some(mode) = &self.voice.mode {
+            self.note_tasks(mode, cx);
         }
         let bubble = self.render_bubble(window, cx);
         let pill = self.render_pill(window, cx);
@@ -597,7 +668,8 @@ impl Workspace {
         let shown = transition("assistant-bubble", to, motion, window, cx);
         let (shape, can_fade) = {
             let drawn = shows.drawn.borrow();
-            let has_some = !drawn.stood.is_empty() || drawn.trouble.is_some();
+            let has_goals = drawn.goals.iter().any(|(.., stood)| *stood);
+            let has_some = has_goals || !drawn.stood.is_empty() || drawn.trouble.is_some();
             let is_there = has_some || drawn.shape == Shape::Panel;
             (drawn.shape, is_there && !drawn.asked)
         };
@@ -605,6 +677,7 @@ impl Workspace {
         let Some(mode) = mode else {
             shows.drawn.take();
             shows.leaving.take();
+            shows.goals_leaving.take();
             shows.is_pointed_at.set(false);
             // Nothing of the next question was in view.
             shows.questions.set((0, 0));
@@ -677,11 +750,17 @@ impl Workspace {
             return (shown > 0.).then(|| pill.into_any_element());
         }
         let sign = self.voice.mode.as_ref().map(|mode| {
-            let (label, color) = self.news(mode, is_open, cx).unzip();
+            let has_keyboard = mode.has_keyboard(window, cx);
+            // A question that was put away is not in what is open.
+            let has_all = has_keyboard || self.asks_user(mode) || !mode.has_question();
+            let (label, color) = self.news(mode, is_open && has_all, cx).unzip();
+            // What is listed beside it needs no number.
+            let lists = has_keyboard || !self.tasks(mode, cx).is_empty();
+            let counts = mode.goals.is_open() && !(is_open && lists);
             let words = Voice::settings(cx).shows_words && !mode.words.is_empty();
             let label = label
                 .or_else(|| words.then(|| mode.words.to_string()))
-                .or_else(|| doing(mode).filter(|_| mode.goals.is_open()));
+                .or_else(|| doing(mode).filter(|_| counts));
             let muted = cx.theme().muted_foreground;
             let sign = match mode.listens() {
                 true => level(mode.level, muted).into_any_element(),
@@ -1073,21 +1152,28 @@ impl Workspace {
             self.note_questions(mode);
         }
         let messages = self.messages_drawn(mode, fades, window, cx);
+        let goals = self.goals_drawn(mode, shape, fades, window, cx);
         let drawn = messages.iter().map(|(told, _)| told.number).collect();
-        let (rows, first) = self.render_rows(mode, shape, messages, cx);
+        let goals_drawn = goals
+            .iter()
+            .map(|(n, goal, gone)| (*n, goal.clone(), gone.is_none()));
+        let goals_drawn: Vec<_> = goals_drawn.collect();
+        let (rows, first) = self.render_rows(mode, shape, messages, goals, cx);
         if !fades {
             let shows = &self.voice.shows;
             let drawn = Drawn {
                 messages: drawn,
                 rows: rows.len(),
                 stood: shows.in_view.borrow().clone(),
+                goals: goals_drawn,
                 shape,
                 trouble: trouble.clone(),
                 asked: mode.has_question(),
             };
             let before = shows.drawn.replace(drawn);
             let drawn = shows.drawn.borrow();
-            let is_other = (&before.messages, before.rows) != (&drawn.messages, drawn.rows);
+            let is_other = (&before.messages, &before.goals, before.rows)
+                != (&drawn.messages, &drawn.goals, drawn.rows);
             let questions = (first, mode.asks.len());
             if shows.questions.replace(questions) != questions || is_other {
                 // Only then it is known what of them is in view.
@@ -1334,15 +1420,29 @@ impl Workspace {
             shows.is_pointed_at.set(false);
         }
         let (view, moved) = (shows.scroll.bounds(), shows.scroll.offset().y);
-        let drawn = &shows.drawn.borrow().messages;
+        let drawn = shows.drawn.borrow();
         let begins_in_view = |number: usize| {
-            let row = drawn.iter().position(|drawn| *drawn == number);
+            let row = drawn.messages.iter().position(|drawn| *drawn == number);
             let row = row.and_then(|row| shows.scroll.bounds_for_item(row));
             row.is_some_and(|row| {
                 let top = row.top() + moved;
                 top + px(1.) >= view.top() && top < view.bottom()
             })
         };
+        let is_all_in_view = |row: usize| {
+            shows.scroll.bounds_for_item(row).is_some_and(|row| {
+                let (top, bottom) = (row.top() + moved, row.bottom() + moved);
+                top + px(1.) >= view.top() && bottom <= view.bottom() + px(1.)
+            })
+        };
+        let mut listed = shows.listed.borrow_mut();
+        for (row, (_, goal, _)) in drawn.goals.iter().enumerate().filter(|_| is_shown) {
+            let row = drawn.messages.len() + row;
+            if !is_among(&listed, &goal.title) && is_all_in_view(row) {
+                listed.push(goal.title.clone());
+            }
+        }
+        drop(listed);
         let mut is_new = false;
         for told in mode.goals.told() {
             let mut came = shows.came.borrow_mut();
@@ -1411,7 +1511,7 @@ impl Workspace {
         fades: bool,
         window: &Window,
         cx: &App,
-    ) -> Vec<(&'a Told, Option<(f32, Pixels)>)> {
+    ) -> Vec<(&'a Told, Gone)> {
         let (now, shows) = (cx.background_executor().now(), &self.voice.shows);
         let (drawn, mut leaving) = (shows.drawn.borrow(), shows.leaving.borrow_mut());
         let stays: Vec<_> = match fades {
@@ -1425,24 +1525,82 @@ impl Workspace {
             let row = shows.scroll.bounds_for_item(n);
             let row = row.filter(|_| drawn.stood.contains(number) && !stays.contains(number));
             leaving.extend(row.filter(|_| !cx.reduce_motion()).map(|row| Leaving {
-                number: *number,
+                what: *number,
                 since: now,
                 height: row.size.height,
             }));
         }
-        leaving.retain(|it| now.duration_since(it.since) < GOES && !stays.contains(&it.number));
+        leaving.retain(|it| now.duration_since(it.since) < GOES && !stays.contains(&it.what));
         if !leaving.is_empty() {
             window.request_animation_frame();
         }
         let messages = mode.goals.told().iter().filter_map(|told| {
-            let left = leaving.iter().find(|it| it.number == told.number);
-            let gone = left.map(|it| {
-                let time = now.duration_since(it.since).as_secs_f32() / GOES.as_secs_f32();
-                (time.min(1.), it.height)
-            });
+            let left = leaving.iter().find(|it| it.what == told.number);
+            let gone = left.and_then(|it| it.gone(now));
             (gone.is_some() || stays.contains(&told.number)).then_some((told, gone))
         });
         messages.collect()
+    }
+
+    /// The goals below the messages, in their order, with those that are over
+    /// and on their way out.
+    fn goals_drawn(
+        &self,
+        mode: &Mode,
+        shape: Shape,
+        fades: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(usize, Goal, Gone)> {
+        let (now, shows) = (cx.background_executor().now(), &self.voice.shows);
+        let (drawn, mut leaving) = (shows.drawn.borrow(), shows.goals_leaving.borrow_mut());
+        let goals = mode.goals.iter().enumerate();
+        let mut goals: Vec<_> = match shape {
+            _ if fades => {
+                let stood = drawn.goals.iter().filter(|(.., stood)| *stood);
+                stood.map(|(n, goal, _)| (*n, goal.clone(), None)).collect()
+            }
+            // The question of the model, and what it works on.
+            Shape::Bubble => {
+                let tasks = self.tasks(mode, cx);
+                let asks = |goal: &Goal| wants(goal).is_some_and(|it| !shows.put_off.contains(&it));
+                let is_there = |n| tasks.iter().any(|(task, _)| *task == n);
+                goals
+                    .filter(|(n, goal)| asks(goal) || is_there(*n))
+                    .map(|(n, goal)| (n, goal.clone(), None))
+                    .collect()
+            }
+            // Those that have said something with their end are messages.
+            _ => goals
+                .filter(|(_, goal)| !(goal.is_over() && goal.said.is_some()))
+                .map(|(n, goal)| (n, goal.clone(), None))
+                .collect(),
+        };
+        // One that is a message now, or a question, has that in its place.
+        let titles: Vec<_> = mode.goals.iter().map(|goal| goal.title.clone()).collect();
+        let is_there = |goal: &Goal| is_among(&titles, &goal.title);
+        for (row, (n, goal, stood)) in drawn.goals.iter().enumerate() {
+            let row = shows.scroll.bounds_for_item(drawn.messages.len() + row);
+            let row = row.filter(|_| *stood && !fades && goal.is_over() && !is_there(goal));
+            leaving.extend(row.filter(|_| !cx.reduce_motion()).map(|row| Leaving {
+                what: (*n, goal.clone()),
+                since: now,
+                height: row.size.height,
+            }));
+        }
+        // A question comes alone, and does not move.
+        let is_asked = shape == Shape::Bubble && !fades && self.asks_user(mode);
+        leaving
+            .retain(|it| !is_asked && now.duration_since(it.since) < GOES && !is_there(&it.what.1));
+        if !leaving.is_empty() {
+            window.request_animation_frame();
+        }
+        for it in leaving.iter() {
+            let (n, goal) = &it.what;
+            let at = goals.iter().position(|(other, ..)| other >= n);
+            goals.insert(at.unwrap_or(goals.len()), (*n, goal.clone(), it.gone(now)));
+        }
+        goals
     }
 
     /// The rows that scroll, and which one the user is to see first.
@@ -1450,7 +1608,8 @@ impl Workspace {
         &self,
         mode: &Mode,
         shape: Shape,
-        messages: Vec<(&Told, Option<(f32, Pixels)>)>,
+        messages: Vec<(&Told, Gone)>,
+        goals: Vec<(usize, Goal, Gone)>,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let came = self.voice.shows.came.borrow();
@@ -1458,44 +1617,20 @@ impl Workspace {
             .iter()
             .position(|(told, _)| !came.contains_key(&told.number));
         drop(came);
-        let messages = messages.into_iter().map(|(told, gone)| {
-            let message = render_message(told, shape, cx);
-            match gone {
-                None => message.into_any_element(),
-                // It fades first, and then the others close up.
-                Some((time, height)) => {
-                    let (fades, closes) = ((time / 0.5).min(1.), ((time - 0.4) / 0.6).max(0.));
-                    let closed = closes * closes * (3. - 2. * closes);
-                    div()
-                        .flex()
-                        .flex_none()
-                        .flex_col()
-                        .h(height * (1. - closed))
-                        .mb(chrome_rems(-GAPS * closed))
-                        .overflow_hidden()
-                        .opacity(1. - fades)
-                        .child(message)
-                        .into_any_element()
-                }
-            }
-        });
+        let messages = messages
+            .into_iter()
+            .map(|(told, gone)| goes(render_message(told, shape, cx).into_any_element(), gone));
         let mut rows: Vec<_> = messages.collect();
         let mut first = unread.take().unwrap_or(rows.len().saturating_sub(1));
-        // Those that have said something with their end are messages. In a
-        // bubble the sign beside it tells of the others.
-        let goals = mode.goals.iter().enumerate();
-        let goals = goals.filter(|(_, goal)| match shape {
-            Shape::Bubble => goal.stage == Stage::Asks && goal.said.is_some(),
-            _ => !(goal.is_over() && goal.said.is_some()),
-        });
         // In the island all text begins where that of a message does.
         let (sign, edge) = match shape {
             Shape::Drawer => (0., 0.),
             _ => (5.5, 4.),
         };
-        rows.extend(goals.map(|(n, goal)| {
-            let goal = render_goal(n, goal, cx).pl(chrome_rems(sign));
-            goal.pr(chrome_rems(edge * 3.)).into_any_element()
+        rows.extend(goals.iter().map(|(n, goal, gone)| {
+            let is_short = shape == Shape::Bubble;
+            let row = render_goal(*n, goal, is_short, cx).pl(chrome_rems(sign));
+            goes(row.pr(chrome_rems(edge * 3.)).into_any_element(), *gone)
         }));
         if !mode.asks.is_empty() {
             first = rows.len();
@@ -2114,7 +2249,27 @@ fn render_links(links: &[String], number: usize, cx: &App) -> Option<Div> {
     (!links.is_empty()).then(|| pressed(row.children(links)))
 }
 
-fn render_goal(n: usize, goal: &Goal, cx: &App) -> Div {
+/// A row on its way out. It fades first, and then the others close up.
+fn goes(row: AnyElement, gone: Gone) -> AnyElement {
+    let Some((time, height)) = gone else {
+        return row;
+    };
+    let (fades, closes) = ((time / 0.5).min(1.), ((time - 0.4) / 0.6).max(0.));
+    let closed = closes * closes * (3. - 2. * closes);
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .h(height * (1. - closed))
+        .mb(chrome_rems(-GAPS * closed))
+        .overflow_hidden()
+        .opacity(1. - fades)
+        .child(row)
+        .into_any_element()
+}
+
+/// A goal with its sign. `is_short` has one line for its title.
+fn render_goal(n: usize, goal: &Goal, is_short: bool, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let icon = |name: IconName, color: Hsla| {
         Icon::new(name)
@@ -2140,6 +2295,7 @@ fn render_goal(n: usize, goal: &Goal, cx: &App) -> Div {
                 true => muted,
                 false => cx.theme().foreground,
             })
+            .when(is_short, |title| title.truncate())
             .child(goal.title.clone())
     });
     // The question that the model has for it.

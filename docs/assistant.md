@@ -50,7 +50,11 @@ another screen comes up.
 
 **Where it is.** The island is a small pill at the top right. Drag it where you
 like; close to an edge it goes there, and it is in the same place the next time. An
-answer or a question opens beside it with nothing but its text. Click the pill to
+answer or a question opens beside it with nothing but its text, and so does what it
+works on, a line for each. A question comes without that list. The list goes when it is done, when you type on in a
+terminal, or with the × that is there while you point at it; the pill says how many
+are running then, and the next one brings the list back. If you never want the list,
+turn *List its tasks* off in the settings. Click the pill to
 write: then the field is there, with the microphone, all messages and the end beside
 it, and it goes when you click somewhere else. While you type in a terminal the island
 is hardly there and clicks go through it.

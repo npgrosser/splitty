@@ -4671,6 +4671,126 @@ fn an_answer_comes_alone_and_goes_by_itself() {
     script.join().unwrap();
 }
 
+/// What it works on is beside the pill, without a field or a control, for as
+/// long as that takes. It goes for whoever types on or puts it away, and for
+/// good for who only wants to see how much there is.
+#[test]
+fn an_island_lists_what_it_works_on() {
+    let (service, script) = serve(|fake| async move {
+        let mut mind = fake.accept().await;
+        let pause = |id, goal| call(id, "pause", &json!({"goal": goal, "seconds": 600}));
+        mind.asked().await;
+        let calls = [pause("c1", "Build"), pause("c2", "Tests")];
+        mind.respond("r1", calls).await;
+        mind.asked().await;
+        mind.respond("r2", [pause("c3", "Lint")]).await;
+        mind.asked().await;
+        let copy = act("c4", "copy", "Kopie", true, json!({"text": "main"}));
+        mind.respond("r3", [copy]).await;
+        let verdict = json!({"asked": true, "effect": "permission", "why": "Gibt etwas frei"});
+        mind.judged(&verdict).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let _directory = speech(window, &service, Some(key()), on_an_island());
+        window.update(|window, _| window.activate_window());
+        let lists = |window: &mut VisualTestContext, many: usize| {
+            let goals = [
+                "assistant-goal-0",
+                "assistant-goal-1",
+                "assistant-goal-2",
+                "assistant-goal-3",
+            ];
+            goals.iter().filter(|it| is_in_view(window, it)).count() == many
+        };
+        let works_on = |window: &mut VisualTestContext, goals: usize| {
+            until(window, "the goals", |window| {
+                let goals_now = update(window, &view, |w, _, _| {
+                    w.voice.mode.as_ref().unwrap().goals.iter().count()
+                });
+                (goals_now == goals).then_some(())
+            });
+            update(window, &view, |w, window, cx| {
+                w.assistant_returns_keyboard(window, cx)
+            });
+            pass(window, 0);
+        };
+        let pill = |window: &mut VisualTestContext| {
+            window.debug_bounds("assistant-pill").unwrap().size.width
+        };
+        asks_for(window, "achte auf Build und Tests");
+        works_on(window, 2);
+        assert!(lists(window, 2) && !is_in_view(window, "assistant-field"));
+        let without_number = pill(window);
+        // It takes longer than an answer takes to read.
+        pass(window, 60_000);
+        assert!(lists(window, 2));
+
+        for lists_tasks in [false, true] {
+            window.update(|_, cx| {
+                let change = |settings: &mut VoiceSettings| settings.tasks = lists_tasks;
+                Voice::change(change, cx).unwrap();
+            });
+            pass(window, 0);
+            assert!(lists(window, if lists_tasks { 2 } else { 0 }));
+            assert_eq!(pill(window) > without_number, !lists_tasks);
+        }
+
+        // A key now and then is not typing on.
+        for _ in 0..3 {
+            window.simulate_input("x");
+            pass(window, 0);
+            assert!(lists(window, 0));
+            pass(window, 3000);
+            assert!(lists(window, 2));
+        }
+        let types_on = |window: &mut VisualTestContext| {
+            for _ in 0..6 {
+                window.simulate_input("x");
+                pass(window, 500);
+                assert!(lists(window, 0));
+            }
+        };
+        // What has come meanwhile is there first.
+        window.simulate_input("x");
+        update(window, &view, |w, _, cx| {
+            w.assistant_fails("The microphone is gone.".into(), false, cx);
+        });
+        types_on(window);
+        pass(window, 3000);
+        assert!(lists(window, 2) && is_in_view(window, "assistant-trouble"));
+        types_on(window);
+        pass(window, 5000);
+        assert!(lists(window, 0) && pill(window) > without_number);
+
+        // With the next one all of them are back.
+        click(window, "assistant-unfold");
+        goes_on(window, "und auf Lint");
+        works_on(window, 3);
+        assert!(lists(window, 3));
+        click(window, "assistant-unfold");
+        goes_on(window, "kopier den Branch");
+        works_on(window, 4);
+        // A question comes alone.
+        is_asked(window, &view);
+        pass(window, 400);
+        assert!(lists(window, 0) && pill(window) > without_number);
+        click(window, "assistant-confirm");
+        works_on(window, 4);
+        assert!(lists(window, 4));
+        // What is done goes, and the others stay.
+        until(window, "its end", |window| lists(window, 3).then_some(()));
+        let goal = window.debug_bounds("assistant-goal-0").unwrap().center();
+        window.simulate_mouse_move(goal, None, Default::default());
+        pass(window, 0);
+        click(window, "assistant-fold");
+        pass(window, 0);
+        assert!(lists(window, 0) && pill(window) > without_number);
+    });
+    script.join().unwrap();
+}
+
 /// A problem goes like an answer. Only what the user has to set right is still
 /// told by the sign.
 #[test]
@@ -4742,6 +4862,26 @@ fn a_question_stays_until_the_user_puts_it_away() {
         click(window, "assistant-fold");
         assert!(!asks(window));
         click(window, "assistant-unfold");
+        assert!(asks(window));
+        // Another goal does not bring it back.
+        click(window, "assistant-fold");
+        update(window, &view, |w, _, cx| {
+            w.voice.mode.as_mut().unwrap().goals.works("Build");
+            cx.notify();
+        });
+        pass(window, 0);
+        assert!(is_in_view(window, "assistant-goal-1") && !asks(window));
+        // The pill still tells of it, and brings it back.
+        click(window, "assistant-unfold");
+        assert!(asks(window) && !has_keyboard(window, &view));
+        click(window, "assistant-fold");
+        // The same words for something else are another question.
+        update(window, &view, |w, _, cx| {
+            let question = Some("Wie soll er heißen?".to_owned());
+            w.voice.mode.as_mut().unwrap().goals.asks("Host", question);
+            cx.notify();
+        });
+        pass(window, 0);
         assert!(asks(window));
     });
     script.join().unwrap();

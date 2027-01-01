@@ -171,6 +171,12 @@ impl Voice {
         voice.map_or_else(Place::default, |voice| voice.file.settings().place)
     }
 
+    /// Whether the island lists what the assistant works on.
+    pub(crate) fn lists_tasks(cx: &App) -> bool {
+        let voice = cx.try_global::<Self>();
+        voice.is_none_or(|voice| voice.file.settings().tasks)
+    }
+
     /// Every window shows the change.
     pub(crate) fn change(
         change: impl FnOnce(&mut VoiceSettings),
