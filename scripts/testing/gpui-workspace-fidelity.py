@@ -340,6 +340,14 @@ def main():
                     result["checks"].append("active-last-screen-auto-revealed-and-clickable")
                     move("drawer.long_list_shift_point")
                     before_scroll = display.pixels(window, region("drawer.long_list_region"))
+                    display.wheel(4)
+                    display.sync()
+                    wait_until(lambda: display.pixels(window, region("drawer.long_list_region")) != before_scroll,
+                               "wheel did not scroll overflowing Drawer list")
+                    assert state()["activeScreenId"] == last_id, "wheel over an overflowing list selected a Screen"
+                    capture("long-list-wheel-overflow")
+                    result["checks"].append("wheel-scrolls-overflow-without-screen-navigation")
+                    time.sleep(.3)  # The next gesture, not the rest of the last one.
                     display.key("Shift_L", True)
                     try:
                         display.wheel(4)
@@ -347,11 +355,10 @@ def main():
                     finally:
                         display.key("Shift_L", False)
                         display.sync()
-                    wait_until(lambda: display.pixels(window, region("drawer.long_list_region")) != before_scroll,
-                               "Shift-wheel did not scroll overflowing Drawer list")
-                    assert state()["activeScreenId"] == last_id, "Shift-wheel selected a Screen"
-                    capture("long-list-shift-wheel-overflow")
-                    result["checks"].append("modified-wheel-scrolls-overflow-without-screen-navigation")
+                    wait_until(lambda: state()["activeScreenId"] == long_list["screenOrder"][-2],
+                               "Shift-wheel did not select the neighboring Screen of an overflowing list")
+                    capture("long-list-shift-wheel-selects")
+                    result["checks"].append("shift-wheel-selects-in-an-overflowing-list")
                 children |= set(performance.process_stats(app.pid)) - {app.pid}
                 close_app()
             elif args.setup_only:
@@ -519,7 +526,6 @@ def main():
                 click("drawer.first_screen")
                 wait_until(lambda: state()["activeScreenId"] == screen_id,
                            "screen did not reset before Shift-wheel")
-                before_overflow = state()["activeScreenId"]
                 move("drawer.list")
                 display.key("Shift_L", True)
                 try:
@@ -528,13 +534,16 @@ def main():
                 finally:
                     display.key("Shift_L", False)
                     display.sync()
-                assert state()["activeScreenId"] == before_overflow, "Shift-wheel selected a Screen"
+                wait_until(lambda: state()["activeScreenId"] == second_id,
+                           "Shift-wheel did not select next Screen")
                 wheel_stop.touch()
                 wait_until(lambda: wheel_input.exists(), "wheel-input reader did not finish", seconds=5)
                 assert wheel_input.read_text() == "", "Drawer wheel sent bytes to the terminal PTY"
-                capture("drawer-shift-wheel-overflow-path")
+                click("drawer.first_screen")
+                wait_until(lambda: state()["activeScreenId"] == screen_id,
+                           "screen did not reset after Shift-wheel")
                 capture("drawer-wheel-anywhere")
-                result["checks"].append("drawer-wheel-anywhere-one-neighbor-per-event-and-shift-overflow-path")
+                result["checks"].append("drawer-wheel-anywhere-one-neighbor-per-event-with-and-without-shift")
 
                 focused = drawer.selected(drawer.slots(state()["screens"][screen_id]["root"])[1])
                 focused_pid = next(pid for pid, shell in shells().items()

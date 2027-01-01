@@ -1500,6 +1500,7 @@ pub struct Workspace {
     tab_voids: HashMap<LayoutKey, Bounds<Pixels>>,
     tab_scrolls: HashMap<LayoutKey, TabScroll>,
     drawer_scroll: ScrollHandle,
+    drawer_list: Rc<drawer::ListPosition>,
     drop_target: Option<DropTarget>,
     drop_motion_generation: u64,
     drop_motion_duration: Duration,
@@ -2160,6 +2161,7 @@ impl Workspace {
             tab_voids: HashMap::new(),
             tab_scrolls: HashMap::new(),
             drawer_scroll: ScrollHandle::new(),
+            drawer_list: Rc::default(),
             drop_target: None,
             drop_motion_generation: 0,
             drop_motion_duration: Duration::from_millis(70),
@@ -3028,6 +3030,7 @@ impl Workspace {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
+        self.reveal_in_drawer(screen.clone());
         cx.notify();
     }
 
@@ -4464,21 +4467,7 @@ impl Workspace {
         if old_screen != new_screen || catalog_changed {
             self.wheel_navigation.reset();
             if let Some(key) = &new_screen {
-                if let Some(slot) = self.drawer_row_slots.borrow().get(key) {
-                    let viewport = self.drawer_scroll.bounds();
-                    let offset = self.drawer_scroll.offset();
-                    let top = px(slot.top) + offset.y;
-                    let bottom = top + px(slot.height);
-                    let delta = if top < viewport.top() {
-                        viewport.top() - top
-                    } else if bottom > viewport.bottom() {
-                        viewport.bottom() - bottom
-                    } else {
-                        px(0.)
-                    };
-                    self.drawer_scroll
-                        .set_offset(point(offset.x, offset.y + delta));
-                }
+                self.follow_selected_screen(key, old_screen != new_screen, window);
             }
         }
         if old_screen != new_screen {

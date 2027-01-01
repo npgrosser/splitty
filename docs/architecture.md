@@ -718,8 +718,9 @@ store. Relative Screen commands resolve the latest local selection on the
 worker's ordered queue, so successive wheel steps do not depend on UI refresh
 timing. Hovered-group tab navigation captures connection, shown Screen and group;
 the existing focused-group keyboard guard remains separate. Navigation clamps
-at both ends. Ordinary vertical wheel input anywhere over the Drawer navigates
-Screens once; Shift-wheel input retains list-overflow browsing.
+at both ends. Wheel input anywhere over the Drawer scrolls the list of Screens
+while that goes on beyond the Drawer. With Shift, or while all Screens are in
+sight, it navigates Screens once.
 Tab headers retain horizontal/Shift overflow scrolling and terminal content
 keeps its own wheel route. Editing, modal and drag ownership gates chrome
 gestures. Drawer pane rows derive from the canonical layout and capture their
@@ -780,7 +781,21 @@ pixels does not start a swipe; native line events already represent wheel
 movement. Ordinary selection and catalog acknowledgements preserve this gate so
 residual momentum cannot repeat the change. A touchpad swipe over a tab strip
 passes the same gate once it has gone 24 pixels; a mouse wheel steps there with
-each event. Terminal scrolling remains separate.
+each event. A swipe that scrolled the list of Screens makes no step, and the
+rest of one that made its step does not scroll. Terminal scrolling remains
+separate.
+
+The list of Screens takes no input of its own (`workspace/drawer/overflow.rs`).
+The wheel, a click on the hint at an end, the Screen that is selected or gets a
+new name and the row with the keyboard focus move it through its scroll handle.
+During a drag only the wheel does, and what is dragged stays at the pointer.
+What depends on the layout waits for it: once the list is laid out, the Screen to
+bring into sight gets its place, since a new one has none before, and the Screens
+beyond each end are counted for the hints. Both show in the next frame. A change
+of the catalog alone keeps the selected Screen in sight, but does not take the
+list back to it. Rows fade out toward an end where the list goes on through an
+opacity of their own (`FadingRow`): a gradient over them would show on a
+see-through Drawer.
 
 Screen navigation retains at most one outgoing `ScreenModel` projection for a
 200 ms vertical Kit transition. Its terminal surfaces reuse the existing painter

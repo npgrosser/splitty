@@ -293,11 +293,12 @@ impl Workspace {
             self.leave_drawer_focus(window, cx);
             return;
         }
-        if self.current_screen_key().is_none() {
+        let Some(shown) = self.current_screen_key() else {
             return;
-        }
+        };
         self.drawer_focus_row = None;
         self.reveal_drawer_for_keyboard(cx);
+        self.reveal_in_drawer(shown);
         self.drawer_focus.focus(window, cx);
         set_focus_visible(true, cx);
         cx.notify();
@@ -346,6 +347,7 @@ impl Workspace {
                 };
                 if let Some(next) = next {
                     self.drawer_focus_row = Some(opened[next].clone());
+                    self.reveal_in_drawer(opened[next].clone());
                     self.drawer_focus.focus(window, cx);
                     cx.notify();
                 }

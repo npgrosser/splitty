@@ -15,7 +15,9 @@ tests beside them, locally or on remote machines.
    beside it. The pin button hides the drawer; your choice is remembered.
 2. Split with **Mod+D** and **Mod+Shift+D**, open a tab with **Mod+T** and a
    screen with **Ctrl+Shift+Space**. **Ctrl+Tab** goes to the next screen,
-   **Mod+1** to **Mod+9** to a screen by number.
+   **Mod+1** to **Mod+9** to a screen by number. The mouse wheel over the drawer
+   goes from screen to screen as well. When there are more screens than fit, it
+   scrolls the list, and the wheel with **Shift** changes the screen.
 3. Double-click a tab, or the empty part of a tab bar, to see that group alone;
    the next double click brings the layout back. **Mod+M** does the same. The
    minus button in a tab bar puts a group aside: its programs run on, and it

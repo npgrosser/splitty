@@ -318,6 +318,17 @@ impl Workspace {
         }
     }
 
+    /// The list moved under the pointer, which is at `position`.
+    pub(super) fn track_drawer_drags(&mut self, position: Point<Pixels>) {
+        let pointer = f32::from(position.y - self.drawer_scroll.offset().y);
+        if let Some(session) = self.drawer_drag.as_mut().filter(|s| s.is_dragging()) {
+            session.track(pointer);
+        }
+        if let Some(session) = self.drawer_host_drag.as_mut().filter(|s| s.is_dragging()) {
+            session.track(pointer);
+        }
+    }
+
     /// A release anywhere ends the drag. A moved row submits its relative
     /// placement and keeps the dropped arrangement until the service's order
     /// arrives; anything else returns the rows to their slots at once.

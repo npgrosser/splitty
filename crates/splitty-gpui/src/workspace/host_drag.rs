@@ -1,4 +1,5 @@
 //! Whole-host dragging reuses the measured Screen motion and local metadata owner.
+use super::drawer::FadingRow;
 use super::hosts::HostGroupTarget;
 use super::*;
 
@@ -221,7 +222,7 @@ impl Workspace {
                 .absolute()
                 .inset_0(),
             )
-            .child(header)
+            .child(FadingRow::new(header, &self.drawer_scroll))
             .child(screens);
         if motion.lifted {
             screen_drag::RaisedInClip::new(block).into_any_element()

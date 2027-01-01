@@ -1,4 +1,8 @@
 //! Window-local Screen catalog presentation. The service catalog remains authoritative.
+mod overflow;
+
+pub(super) use self::overflow::{FadingRow, ListPosition};
+use self::overflow::{Notice, ScreenNotice};
 use super::popover::{MenuEntry, PopoverAnchor, PopoverKind};
 use super::*;
 use gpui_kit::assets::IconName;
@@ -242,7 +246,7 @@ impl Workspace {
                         if this.lifecycle_token() == owner
                             && !GlobalState::is_in_deferred_context(cx)
                         {
-                            this.switch_screen_key(select.clone(), window, cx);
+                            this.click_screen(select.clone(), event, window, cx);
                             this.focus_current(window, cx);
                         }
                     });
@@ -2410,6 +2414,8 @@ pub(super) struct WheelNavigation {
     pixels: f32,
     /// The swipe has done its step. What follows is its rest or momentum.
     switched: bool,
+    /// The swipe scrolls the list of Screens.
+    browses: bool,
     last_scroll: Option<Instant>,
     /// The swipe comes from a mouse wheel.
     lines: bool,
@@ -2462,9 +2468,24 @@ impl WheelNavigation {
         );
         if paused || contact || other_device {
             self.switched = false;
+            self.browses = false;
             self.reset();
         }
         true
+    }
+
+    /// Whether the event may scroll the list of Screens. A swipe does one
+    /// thing: the rest of one that changed a Screen or a tab does not scroll,
+    /// and one that scrolled changes nothing, also where the list ends up
+    /// short enough for the wheel to select.
+    fn browse(&mut self, event: &ScrollEvent, now: Instant) -> bool {
+        self.follow(&WheelTarget::Screens, event, now);
+        if !Self::vertical(event) {
+            return false;
+        }
+        self.browses |= !self.switched;
+        self.switched = true;
+        self.browses
     }
 
     /// One swipe is one step, for Screens and for tabs. A mouse wheel over
@@ -3132,7 +3153,9 @@ impl Workspace {
             .id("drawer-screen-list")
             .flex_shrink_1()
             .min_h_0()
-            .overflow_y_scroll()
+            // The wheel reaches it through `drawer_wheel`, from anywhere over
+            // the Drawer.
+            .overflow_hidden()
             .track_scroll(&self.drawer_scroll)
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ScreenDrag>, _, cx| {
@@ -3146,6 +3169,7 @@ impl Workspace {
             ))
             .pt(chrome_rems(LIST_PADDING_TOP))
             .pb(chrome_rems(LIST_PADDING_BOTTOM));
+        let mut notices = Vec::<ScreenNotice>::new();
         if let Some(window_model) = &self.model {
             // Per host target: its known ports and how many are forwarded.
             let mut port_counts = HashMap::<String, (usize, usize)>::new();
@@ -3408,7 +3432,7 @@ impl Workspace {
                                             );
                                         }
                                     } else if event.standard_click() {
-                                        this.switch_screen_key(select.clone(), window, cx);
+                                        this.click_screen(select.clone(), event, window, cx);
                                         this.focus_current(window, cx);
                                     }
                                 }
@@ -3586,7 +3610,7 @@ impl Workspace {
                                                 );
                                             }
                                         } else if event.standard_click() {
-                                            this.switch_screen_key(select.clone(), window, cx);
+                                            this.click_screen(select.clone(), event, window, cx);
                                             this.leave_drawer_focus(window, cx);
                                         }
                                     }
@@ -3607,11 +3631,17 @@ impl Workspace {
                 let unread = self
                     .notifications
                     .screen_severity(&key)
-                    .or(new_document.then_some(Severity::Info))
-                    .filter(|_| rows_hidden);
-                if self.screen_blocked(&key) {
+                    .or(new_document.then_some(Severity::Info));
+                let blocked = self.screen_blocked(&key);
+                notices.push((
+                    key.clone(),
+                    blocked
+                        .then_some(Notice::Blocked)
+                        .or(unread.map(Notice::Unread)),
+                ));
+                if blocked {
                     row = row.child(self.render_blocked_mark(format!("drawer-blocked-{key}"), cx));
-                } else if let Some(severity) = unread {
+                } else if let Some(severity) = unread.filter(|_| rows_hidden) {
                     row = row.child(program_status::render_dot(
                         format!("drawer-unread-{key}"),
                         mark_color(severity, cx),
@@ -3844,21 +3874,17 @@ impl Workspace {
                     .relative()
                     .top(px(offset))
                     .when(opacity < 1., |block| block.opacity(opacity))
-                    .rounded(chrome_rems(self.appearance.corner(CARD_RADIUS)))
-                    .bg(block_background)
-                    .when_some(
-                        active.then(|| self.appearance.card_border_rgba()).flatten(),
-                        |block, rim| {
-                            block.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(chrome_rems(self.appearance.corner(CARD_RADIUS)))
-                                    .border_1()
-                                    .border_color(rim),
-                            )
-                        },
-                    )
+                    .child(FadingRow::behind(
+                        div()
+                            .size_full()
+                            .rounded(chrome_rems(self.appearance.corner(CARD_RADIUS)))
+                            .bg(block_background)
+                            .when_some(
+                                active.then(|| self.appearance.card_border_rgba()).flatten(),
+                                |ground, rim| ground.border_1().border_color(rim),
+                            ),
+                        &self.drawer_scroll,
+                    ))
                     .when(!editing, |block| {
                         let select = key.clone();
                         let rename_on_click = key.clone();
@@ -3884,7 +3910,7 @@ impl Workspace {
                                             );
                                         }
                                     } else {
-                                        this.switch_screen_key(select.clone(), window, cx);
+                                        this.click_screen(select.clone(), event, window, cx);
                                         this.focus_current(window, cx);
                                     }
                                 }
@@ -3950,7 +3976,7 @@ impl Workspace {
                         })
                     })
                     .child(self.card_padding(&key, owner, editing, "top", CARD_PADDING_TOP, cx))
-                    .child(row);
+                    .child(FadingRow::new(row, &self.drawer_scroll));
                 if let Some(screen) = screen_snapshot {
                     let groups = drawer_pane_groups(screen);
                     let pane_source = window_model.execution_token(key.source_id());
@@ -3982,7 +4008,7 @@ impl Workspace {
                     for group in groups {
                         let mut group_view = div().relative().flex().flex_col().flex_none();
                         if let [first, _, ..] = group.as_slice() {
-                            group_view = group_view.child(
+                            group_view = group_view.child(FadingRow::behind(
                                 div()
                                     .when(cfg!(all(test, feature = "ui-test-support")), |rail| {
                                         rail.debug_selector(|| {
@@ -3998,7 +4024,8 @@ impl Workspace {
                                     // A border color disappears on the
                                     // selected card of some themes.
                                     .bg(card_muted.opacity(STACK_RAIL_OPACITY)),
-                            );
+                                &self.drawer_scroll,
+                            ));
                         }
                         for pane_id in group {
                             let Some((_, pane)) =
@@ -4107,7 +4134,7 @@ impl Workspace {
                                 }
                                 .into_any_element()
                             };
-                            group_view = group_view.child(
+                            let pane_row =
                                 div().id(SharedString::from(format!("drawer-pane-hover-{key}-{pane_id}")))
                                 .on_hover(move |hovered, _, cx| {
                                     let _ = hover_weak.update(cx, |this, cx| {
@@ -4226,7 +4253,7 @@ impl Workspace {
                                         )),
                                 )
                                 .on_click(
-                                    move |_, window, cx| {
+                                    move |event, window, cx| {
                                         cx.stop_propagation();
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.lifecycle_token() != owner
@@ -4256,7 +4283,7 @@ impl Workspace {
                                             }
                                             let token = pane_source
                                                 .expect("checked captured pane authority");
-                                            this.switch_screen_key(select_key.clone(), window, cx);
+                                            this.click_screen(select_key.clone(), event, window, cx);
                                             this.send_captured(
                                                 token,
                                                 Command::Select {
@@ -4268,8 +4295,9 @@ impl Workspace {
                                         });
                                     },
                                 ),
-                                ),
-                            );
+                                );
+                            group_view =
+                                group_view.child(FadingRow::new(pane_row, &self.drawer_scroll));
                         }
                         pane_list = pane_list.child(group_view);
                     }
@@ -4378,32 +4406,8 @@ impl Workspace {
                     this.close_drawer_panel(window, cx);
                 }
             }))
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered
-                    && this.drawer_overlay_open
-                    && !this.has_drawer_panel()
-                    && this.rename.is_none()
-                    && this.tab_context_menu.is_none()
-                    && this.profile_picker.is_none()
-                    && this
-                        .pending_close
-                        .as_ref()
-                        .is_none_or(|close| !close.prompting)
-                    && this.drag.is_none()
-                    && this.float_gesture.is_none()
-                    && !GlobalState::is_in_deferred_context(cx)
-                    && !cx.has_active_drag()
-                {
-                    this.close_drawer_overlay(cx);
-                }
-            }))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                if let Some(source) = owner {
-                    this.chrome_wheel(source, WheelTarget::Screens, event, window, cx);
-                } else if WheelNavigation::vertical(event) {
-                    cx.stop_propagation();
-                }
+                this.drawer_wheel(owner, event, window, cx);
             }))
             .child(
                 div()
@@ -4466,7 +4470,7 @@ impl Workspace {
                         }),
                     ),
             )
-            .child(list)
+            .child(self.render_drawer_list(list, notices, window, cx))
             .child(div().flex_1().min_h(chrome_rems(SPACER_MIN_HEIGHT)))
             .child(
                 div()
@@ -4539,6 +4543,34 @@ impl Workspace {
                     .absolute()
                     .size_0()
                 }),
+            )
+            .child(
+                // In front of everything in the Drawer: a hint keeps the mouse
+                // off the rows behind it, which is not leaving the Drawer.
+                div()
+                    .id("drawer-hover")
+                    .absolute()
+                    .inset_0()
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered
+                            && this.drawer_overlay_open
+                            && !this.has_drawer_panel()
+                            && this.rename.is_none()
+                            && this.tab_context_menu.is_none()
+                            && this.profile_picker.is_none()
+                            && this
+                                .pending_close
+                                .as_ref()
+                                .is_none_or(|close| !close.prompting)
+                            && this.drag.is_none()
+                            && this.float_gesture.is_none()
+                            && !GlobalState::is_in_deferred_context(cx)
+                            && !cx.has_active_drag()
+                        {
+                            this.close_drawer_overlay(cx);
+                        }
+                    })),
             )
             .into_any_element()
     }

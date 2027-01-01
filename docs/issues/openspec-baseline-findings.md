@@ -53,6 +53,8 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   a touchpad). The X11 client in `vendor/gpui_platform_linux` reports smooth
   scrolling as fractions of lines, and over tabs each line event is a step of a
   mouse wheel. Adding the fractions up to a whole line would tell them apart.
+  Such an event also leaves no trace of its step: the rest of the swipe scrolls a
+  long list of Screens once the pointer is over the Drawer (`drawer-list-scrolls`).
 
 - **A message can go out twice in one over a slow connection** (2026-12-23,
   `agent-chat-follows-terminal`, reduced by `calm-remote-reconnect` and `smooth-agent-chat` on 2026-12-29).
@@ -692,6 +694,13 @@ Hardening candidates, not open holes.
 
 ## Stale documentation
 
+- **The acceptance scripts of the desktop app no longer find its control socket** (2027-01-01,
+  `drawer-list-scrolls`). Eleven scripts in `scripts/testing/` (`gpui-screens.py`, `gpui-settings.py`,
+  `gpui-workspace-fidelity.py` and others) look for `run/spike-*.sock`. Since the handoff of Screens the app binds
+  `run/d/<instance>/c`, so each of them ends at "owned socket did not bind". Use one shared lookup for both, then
+  run every script once: its calibrated points and its theme are as old. What they say about the wheel over a long
+  list in the Drawer is up to date in `gpui-workspace-fidelity.py`, but was checked without it, in view tests and in
+  the app on a virtual display.
 - **`README.md` has no screenshots** (2026-11-15, `remove-browser-access`): the earlier ones showed the
   web client and went with it; captures of the desktop app are missing.
 - **`terminal-sessions` has a contradictory profile-failure scenario** (found 2026-11-07 during

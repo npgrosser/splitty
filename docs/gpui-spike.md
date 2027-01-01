@@ -201,12 +201,13 @@ intentional left-edge dwell and retracts without resizing terminals or writing
 settings. Its key (Alt+Shift+B, Cmd+Shift+B on macOS) toggles its transient visibility. The redundant workspace
 toolbar has been removed.
 
-Ordinary vertical wheel input anywhere over the Drawer moves through Screens.
-Over a tab header it selects a tab in that group, even when another group has
-keyboard focus. Both stop at the ends. Modified wheel input and the scrollbar
-retain Drawer overflow browsing; horizontal input and Shift+mouse-wheel browse
-overflowing tabs. Editing, close prompts and dragging take priority over this
-navigation. Terminal wheel handling stays inside the terminal view.
+Ordinary vertical wheel input anywhere over the Drawer moves through Screens
+while all of them are in sight. A list that goes on beyond the Drawer scrolls
+instead, and Shift+mouse-wheel moves through Screens. Over a tab header the wheel
+selects a tab in that group, even when another group has keyboard focus. Both stop
+at the ends. Horizontal input and Shift+mouse-wheel browse overflowing tabs.
+Editing, close prompts and dragging take priority over this navigation. Terminal
+wheel handling stays inside the terminal view.
 
 Each tab group has a **+** button and profile picker directly after its tabs.
 Split right/below, float/dock and maximize/restore controls stay at the trailing

@@ -461,7 +461,6 @@ Each point names what holds now, the alternative, and where it is recorded.
 - **Release versions** (provisional, tbd, 2026-10-15): one version for everything shipped, the workspace version in `Cargo.toml`; `scripts/release.sh <version>` copies it into `Cargo.lock`, commits `chore(release): v<version>` and tags; the release workflow fails a tag that disagrees. The first such release is 0.1.1, a patch step, since nothing promises compatibility before 1.0 anyway. Alternatives: let the workflow write the tag's version into the sources at build time (no commit, but the tagged sources would not say what they build). Where: `scripts/release.sh`, `.github/workflows/release.yml`.
 - **`sidebar-redesign`, hosts in a panel** (provisional, tbd, 2026-10-15): the screen list shows only the window's screens, with one caption per host that has open screens; every other host, its directory and all port controls are in the drawer's Hosts panel. Alternative: a folded Hosts section at the end of the screen list.
 - **`sidebar-redesign`, no port notices** (provisional, tbd, 2026-10-15): a port that appears is offered in the host caption's ports menu and the Hosts panel, never in a notice, also not with `remote.autoForwardPorts`. Alternative: one quiet notice per host and connection.
-- **`sidebar-redesign`, the wheel** (provisional, tbd, 2026-10-15): the wheel anywhere on the drawer switches screens, so the screen list never scrolls by wheel and follows the active screen instead. Alternative: switch only over the rows and scroll elsewhere.
 - **`sidebar-redesign`, reopen offer** (provisional, tbd, 2026-10-15): a host picked under the arrow next to New screen keeps the reopen offer; a caption's + and the panel's New screen create directly.
 - **`image-paste` D2** (provisional, tbd, 2026-10-15): a pasted image goes as one `save_image` message of at most 10 MiB (about 13.4 MiB base64, under the hub's 16 MiB); a large one holds up its connection's other messages while it is relayed. Alternative: chunks with acknowledgements.
 - **`image-paste` D3** (provisional, tbd, 2026-10-15): each save removes pasted images older than 24 hours and all but the newest 100 in `splitty/paste/` of the cache directory. Alternative: a longer age, or removal when the pane closes.
@@ -546,7 +545,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 ## Native workspace navigation (2026-11-07)
 
-- **`native-screen-drawer` NSD-1** (2026-11-07, provisional, tbd): wheel over the Drawer header/current-Screen control switches Screens; the list scrolls normally. Tab headers navigate the hovered group, clamping at both ends.
+- **`native-screen-drawer` NSD-1** (2026-11-07, provisional, tbd): the wheel over tab headers navigates the hovered group, clamping at both ends.
 - **`native-screen-drawer` NSD-2** (2026-11-07, provisional, tbd): native visibility reuses local `drawer.pinned` and bounded saved width, applying confirmed settings; edge reveal and resizing remain separate.
 - **`native-screen-drawer` NSD-3** (2026-11-07, provisional, tbd): use the pinned toolkit's styled controls while retaining the existing canonical mux projection; its stateful DockArea would introduce another layout tree and is not adopted.
 
@@ -581,7 +580,6 @@ Each point names what holds now, the alternative, and where it is recorded.
 - **`shell-default-follows-system` D3 no migration** (2026-11-07, provisional, tbd): a stored default shell profile stays an explicit choice, since it cannot be told apart from one resolved automatically before; switching to "System default" once makes it follow the login shell. Alternative: treat a stored id equal to the current system default as following it.
 
 - **`native-workspace-chrome`, NWC-1** (2026-11-07): superseded by `native-workspace-fidelity`; group actions stay in group headers and workspace navigation moves to the Drawer, without a redundant global toolbar.
-- **`native-workspace-chrome`, NWC-2** (2026-11-07): superseded by `native-workspace-fidelity`; ordinary vertical Drawer wheel input selects Screens, with Shift-wheel input for list overflow.
 - **`native-workspace-chrome`, NWC-3** (2026-11-07, provisional, tbd): adopt toolkit icons and controls with the existing appearance source first; native presets and full theme-token migration remain a separate change. Superseded by NTF-1 (2026-11-12).
 - **`native-host-directory`, HD1** (2026-11-07, provisional, tbd): share the directory response under core `native_api::directory`, with explicit server-side conversion from unchanged storage/source records.
 - **`native-host-directory`, HD3** (2026-11-07, provisional, tbd): the experimental native directory reader requires `hub-host-decisions-v1`; older local services report unavailable without a second legacy merge or polling implementation.
