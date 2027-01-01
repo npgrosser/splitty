@@ -1,10 +1,16 @@
 //! The daemon of the machine that the app runs on. Whoever works there over SSH
 //! from elsewhere uses it, and the app offers its Screens when the user is back.
-use super::{usable, Hub, Running, Screen};
-use splitty_core::native_api::directory::{Directory, DirectoryHost, DirectoryScreen};
+//! It goes on with its version when the app is updated, so the app names that too.
+use super::{running, usable, Hub, Running, Screen, VERSION};
+use splitty_core::native_api::directory::{
+    valid_version, Directory, DirectoryHost, DirectoryScreen,
+};
 use splitty_core::native_api::remembered::{MAX_ID, MAX_NAME, MAX_SCREENS};
+use splitty_remote::handshake::Handshake;
 use splitty_remote::ssh::{SshTarget, OWN_MACHINE};
+use splitty_remote::tunnel::older;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Several windows ask at the same time.
@@ -15,7 +21,10 @@ const LIMIT: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(super) struct OwnDaemon {
     offered: bool,
-    last: tokio::sync::Mutex<Option<(Instant, Vec<DirectoryScreen>)>>,
+    /// How many connections have reached it. Each may have replaced it.
+    reached: AtomicU64,
+    /// The answer, and the count from before it was asked for.
+    last: tokio::sync::Mutex<Option<(Instant, u64, Option<DirectoryHost>)>>,
 }
 
 impl Hub {
@@ -25,26 +34,31 @@ impl Hub {
         self
     }
 
-    /// [`Hub::directory`] with the Screens that the daemon of this machine has
-    /// now. It starts none, and one without Screens is left out.
+    /// [`Hub::directory`] with the daemon that runs on this machine now. It
+    /// starts none.
     pub async fn current_directory(&self) -> Directory {
-        let screens = self.own_screens().await;
+        let own = self.own_daemon().await;
         let mut directory = self.directory();
-        if !screens.is_empty() {
-            let mut own = DirectoryHost::new(OWN_MACHINE);
-            own.screens = screens;
-            directory.own_daemon = Some(own);
-        }
+        directory.own_daemon = own;
         directory
     }
 
-    async fn own_screens(&self) -> Vec<DirectoryScreen> {
+    /// A connection has reached the daemon of this machine. What was known of it
+    /// is over, also where somebody is asking just now.
+    pub(super) fn observe_own_daemon(&self) {
+        self.own.reached.fetch_add(1, Ordering::Relaxed);
+        self.changes.send();
+    }
+
+    async fn own_daemon(&self) -> Option<DirectoryHost> {
         if !self.own.offered || !self.connector.has_own_daemon() {
-            return Vec::new();
+            return None;
         }
         let mut last = self.own.last.lock().await;
-        if let Some((_, screens)) = last.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
-            return screens.clone();
+        let reached = self.own.reached.load(Ordering::Relaxed);
+        let fresh = |at: &Instant, seen: &u64| at.elapsed() < FRESH && *seen == reached;
+        if let Some((_, _, own)) = last.as_ref().filter(|(at, seen, _)| fresh(at, seen)) {
+            return own.clone();
         }
         let ask = async {
             let own = SshTarget::own_machine();
@@ -54,13 +68,28 @@ impl Hub {
                 .discover(&own, Running::Keep, &on_install, &|| Ok(()), &context)
                 .await;
             let (_, answer) = answer.ok()?;
-            usable(own.name(), &answer).then(|| offered(&answer.screens))
+            named(own.name(), &answer)
         };
-        let screens = tokio::time::timeout(LIMIT, ask).await;
-        let screens = screens.ok().flatten().unwrap_or_default();
-        *last = Some((Instant::now(), screens.clone()));
-        screens
+        let own = tokio::time::timeout(LIMIT, ask).await.ok().flatten();
+        *last = Some((Instant::now(), reached, own.clone()));
+        own
     }
+}
+
+/// One that this version cannot use shows none of its Screens. It is named
+/// while it is older, since this version can replace it.
+fn named(name: &str, answer: &Handshake) -> Option<DirectoryHost> {
+    let version = &running(name, answer).ok()?.version;
+    let usable = usable(name, answer);
+    if !usable && !older(version, VERSION) {
+        return None;
+    }
+    let mut own = DirectoryHost::new(OWN_MACHINE);
+    own.version = Some(version.clone()).filter(|version| valid_version(version));
+    if usable {
+        own.screens = offered(&answer.screens);
+    }
+    Some(own)
 }
 
 /// The Screens as a directory may have them. The daemon names them freely, and
@@ -102,6 +131,7 @@ mod tests {
         let offered = hub.current_directory().await;
         let own = offered.own_daemon.expect("the offer");
         assert_eq!(own.target, OWN_MACHINE);
+        assert_eq!(own.version.as_deref(), Some("0.1.0"));
         assert_eq!(own.screens[0].name.as_deref(), Some("api"));
         assert!(offered.hosts.is_empty(), "older clients refuse it there");
         // What was seen once is no host to connect to later.
@@ -113,26 +143,116 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_daemon_that_this_app_cannot_use_is_not_offered() {
+    async fn a_daemon_that_this_app_cannot_use_is_named_while_it_is_older() {
         let dir = tempfile::tempdir().unwrap();
-        for (other, offers) in [
+        let host = || ScriptedHost::new(dir.path());
+        // Its own server is too old to answer, and this one can ask it.
+        let silent = host()
+            .with_daemon("0.0.9", PROTOCOL_VERSION)
+            .with_daemon_server()
+            .with_silent_daemon_server();
+        for (other, seen) in [
+            (host().with_daemon("9.0.0", 99), None),
+            (host().with_daemon("unknown", 99), None),
+            (host().with_daemon("0.0.9", 99), Some((Some("0.0.9"), 0))),
+            (host().with_legacy_daemon(None), Some((Some("0.1.27"), 0))),
+            (silent, Some((Some("0.0.9"), 1))),
             (
-                ScriptedHost::new(dir.path()).with_daemon("9.0.0", 99),
-                false,
-            ),
-            // Its own server is too old to answer, and this one can ask it.
-            (
-                ScriptedHost::new(dir.path())
-                    .with_daemon("0.0.9", PROTOCOL_VERSION)
-                    .with_daemon_server()
-                    .with_silent_daemon_server(),
-                true,
+                host().with_daemon("0.0.9\n", PROTOCOL_VERSION),
+                Some((None, 1)),
             ),
         ] {
             let hub = Hub::new(Box::new(other), dir.path().into(), None).with_own_daemon();
-            let offered = hub.current_directory().await.own_daemon;
-            assert_eq!(offered.is_some(), offers);
+            let own = hub.current_directory().await.own_daemon;
+            let own = own.as_ref();
+            assert_eq!(
+                own.map(|own| (own.version.as_deref(), own.screens.len())),
+                seen
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_without_screens_is_named_and_an_answer_ends_with_a_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path())
+            .with_keeping_daemon("0.0.9", PROTOCOL_VERSION)
+            .without_screens();
+        let hub = Hub::new(Box::new(host.clone()), dir.path().into(), None).with_own_daemon();
+        let own = || async { hub.current_directory().await.own_daemon.expect("named") };
+        let seen = own().await;
+        assert_eq!(seen.version.as_deref(), Some("0.0.9"));
+        assert!(seen.screens.is_empty());
+        let asked = host.asked().len();
+        assert_eq!(own().await, seen);
+        assert_eq!(host.asked().len(), asked, "several windows ask at once");
+        let mut changes = hub.changes();
+        changes.borrow_and_update();
+        let (progress, _reports) = tokio::sync::mpsc::channel(8);
+        let context = splitty_transport::queue::Context::default();
+        let reached = hub
+            .reach(SshTarget::own_machine(), true, progress, &context)
+            .await
+            .expect("updated");
+        assert!(
+            changes.has_changed().unwrap(),
+            "every window reads it again"
+        );
+        assert_eq!(own().await.version.as_deref(), Some(VERSION));
+        let _ = reached.bridge.finish().await;
+    }
+
+    /// The daemon has been replaced, and the connection to the new one fails.
+    #[tokio::test]
+    async fn a_replaced_daemon_is_read_again_also_without_a_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path())
+            .with_keeping_daemon("0.0.9", PROTOCOL_VERSION)
+            .with_bridge("exit 1");
+        let hub = Hub::new(Box::new(host), dir.path().into(), None).with_own_daemon();
+        let version = || async { hub.current_directory().await.own_daemon.unwrap().version };
+        assert_eq!(version().await.as_deref(), Some("0.0.9"));
+        let mut changes = hub.changes();
+        changes.borrow_and_update();
+        let (progress, _reports) = tokio::sync::mpsc::channel(8);
+        let context = splitty_transport::queue::Context::default();
+        let reached = hub.reach(SshTarget::own_machine(), true, progress, &context);
+        assert!(reached.await.is_err(), "the bridge ends at once");
+        assert!(
+            changes.has_changed().unwrap(),
+            "every window reads it again"
+        );
+        assert_eq!(version().await.as_deref(), Some(VERSION));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_of_another_transport_is_named_and_comes_with_its_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ScriptedHost::new(dir.path())
+            .with_keeping_daemon("0.0.9", PROTOCOL_VERSION)
+            .with_foreign_transport();
+        let hub = Hub::new(Box::new(host), dir.path().into(), None).with_own_daemon();
+        let own = hub.current_directory().await.own_daemon.expect("named");
+        assert_eq!(own.version.as_deref(), Some("0.0.9"));
+        assert!(own.screens.is_empty());
+        let reach = |update| {
+            let (progress, _reports) = tokio::sync::mpsc::channel(8);
+            let context = splitty_transport::queue::Context::default();
+            let hub = &hub;
+            async move {
+                hub.reach(SshTarget::own_machine(), update, progress, &context)
+                    .await
+            }
+        };
+        let refused = reach(false).await.err().expect("another transport");
+        let failure = refused.failure(OWN_MACHINE);
+        assert_eq!(failure.code, Code::Incompatible, "{failure:?}");
+        assert_eq!(failure.version.as_deref(), Some("0.0.9"));
+        assert!(failure.message.contains("transport"), "{failure:?}");
+        let update = failure.update.expect("what an update would do");
+        assert!(update.available && update.keeps_sessions);
+        let reached = reach(true).await.expect("updated");
+        let _ = reached.bridge.finish().await;
     }
 
     #[test]

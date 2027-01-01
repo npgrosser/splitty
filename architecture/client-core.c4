@@ -228,6 +228,7 @@ model {
     client_hub -> client_workspace 'Capture immutable local execution tokens in host metadata requests and outcomes'
     client_hub -> splitty.core.native_api 'Use the shared directory, host metadata operations and their reply types'
     client_hub -> splitty.remote.ssh 'Validate canonical target identities without opening SSH'
+    client_hub -> splitty.remote.tunnel 'Compare the version of the own daemon with the app for display only'
     client_hub -> splitty.transport.budget 'Retain charged snapshots and admit validation scratch'
     client_hub -> splitty.transport.wire 'Exercise bounded native directory replies in tests'
     client_hub -> splitty.core.daemon 'Describe an owned fake native endpoint in directory tests'

@@ -2549,6 +2549,9 @@ async fn the_desktop_opens_the_screens_of_the_own_daemon_without_ssh() {
     assert_eq!(idle["daemon"]["running"], false, "the offer starts none");
 
     sandbox.start_daemon();
+    let empty = own_daemon().await;
+    assert_eq!(empty["version"], env!("CARGO_PKG_VERSION"), "{empty}");
+    assert_eq!(empty["screens"], serde_json::json!([]), "{empty}");
     let (screen, pane, _) = sandbox.shell();
     let offered = own_daemon().await;
     assert_eq!(offered["target"], OWN_MACHINE, "{offered}");

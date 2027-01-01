@@ -455,9 +455,11 @@ pub async fn prepare_own<E: Executor>(
     };
     let mut prepared = prepare(executor, version, running, payload_for, on_install).await?;
     // An update without a server to install is left to the one in the `PATH`, as
-    // on a host: a daemon must not come to run from the program of the app.
-    let cli_for_asking = cli.filter(|_| running != Running::Install);
-    if let (Server::Path, Some(cli)) = (&prepared.server, cli_for_asking.and_then(Path::to_str)) {
+    // on a host: a daemon must not come to run from the program of the app. For
+    // a question that program comes before a server that was installed once. The
+    // only one may be that of the daemon that could not answer.
+    let asks = running != Running::Install && prepared.kept.is_none();
+    if let Some(cli) = cli.filter(|_| asks).and_then(Path::to_str) {
         // The daemon of SSH clients has a directory of its own on macOS.
         let probe = &prepared.probe;
         let is_mac = probe.kernel == "Darwin";
@@ -1087,8 +1089,10 @@ mod tests {
         )
         .expect("fake ps");
         fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).expect("chmod");
+        // Nothing of the machine that runs the test, which may have a `splitty`.
+        let system = [bin.path().to_str().expect("path"), "/usr/bin", "/bin"];
         let mut host = LocalShell::new(home.path().to_path_buf());
-        host.bin = Some(bin.path().to_path_buf());
+        host.path = Some(system.join(":").into());
 
         let kept = prepare(
             &host,
@@ -1106,11 +1110,11 @@ mod tests {
             old.join("splitty").to_str().expect("path")
         );
         // On the own machine that is the same, and this client's own program
-        // stands in for an install.
-        // A server on PATH takes precedence over older installed versions.
-        // Supply it even on machines that have never installed the CLI.
-        let program = bin.path().join("splitty");
-        fs::copy(old.join("splitty"), &program).expect("host CLI");
+        // stands in for an install, also where the only server that is
+        // installed is the older one.
+        let app = tempfile::tempdir().expect("app");
+        let program = app.path().join("splitty");
+        fs::copy(old.join("splitty"), &program).expect("this client's program");
         let cli = Some(program.as_path());
         let none = |_: &str, _: &str| -> Result<Option<Payload>, InstallError> {
             panic!("nothing is installed for an offer")
@@ -1123,7 +1127,9 @@ mod tests {
         assert!(own.had_payload && !own.uploaded && own.kept.is_none());
         assert_eq!(host.uploads.load(Ordering::SeqCst), 0);
 
-        // An update without a payload does not fall back to that program.
+        // An update without a payload does not fall back to that program. A
+        // server on PATH takes precedence over older installed versions.
+        fs::copy(&program, bin.path().join("splitty")).expect("host CLI");
         let update = prepare_own(
             &host,
             "0.1.0",

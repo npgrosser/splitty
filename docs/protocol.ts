@@ -3358,11 +3358,14 @@ interface HubDirectory {
   hosts: { target: string; alias?: string; source?: "recent" | "ssh-config";
     lastConnected?: number; lastSeen?: number;
     screens: { id: string; name?: string; panes: number }[] }[];
-  /** The daemon of the service's own machine, while one runs that this version
-   * can use and that has Screens. Only the service of a desktop asks for it.
-   * Its target is reserved ("@this-computer"), is no SSH target and is reached
-   * without SSH. It stands apart since older clients refuse it among `hosts`. */
-  ownDaemon?: HubDirectory["hosts"][number];
+  /** The daemon of the service's own machine, while one runs. One that this
+   * version cannot use is named only while it is older than the service, and
+   * then without its Screens. Only the service of a desktop asks for it. Its
+   * target is reserved ("@this-computer"), is no SSH target and is reached
+   * without SSH. It stands apart since older clients refuse it among `hosts`.
+   * `version` is what it runs, for display. It is absent from older services
+   * and for a text that is no version. */
+  ownDaemon?: HubDirectory["hosts"][number] & { version?: string };
 }
 /** Sent only on the local service connection; no application frames are
  * injected into a host relay after remote.ready. Refresh passive reads. */

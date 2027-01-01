@@ -867,7 +867,8 @@ mod tests {
 
     #[test]
     fn a_typed_name_never_finds_the_own_daemon() {
-        let seen = HostDirectorySnapshot::ui_test_own_daemon_fixture(uuid::Uuid::new_v4(), &["a"]);
+        let seen =
+            HostDirectorySnapshot::ui_test_own_daemon_fixture(uuid::Uuid::new_v4(), None, &["a"]);
         let options = super::connect_options(Some(&seen), "this-computer");
         let targets: Vec<_> = options
             .iter()

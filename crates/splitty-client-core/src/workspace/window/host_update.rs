@@ -2,6 +2,7 @@
 //! or a second copy of the backend's replacement policy.
 use super::{HostActionTarget, SourceToken};
 use serde::Deserialize;
+use splitty_core::native_api::directory::valid_version;
 use splitty_transport::budget::{Charged, ConnectionBudget, Lease};
 use std::{io, sync::Arc};
 use uuid::Uuid;
@@ -81,9 +82,6 @@ pub(crate) fn daemon_version_from_ready(
     Some(Arc::new(lease.charge(version.to_owned())))
 }
 
-pub(crate) fn valid_version(version: &str) -> bool {
-    !version.is_empty() && version.len() <= 64 && !version.chars().any(char::is_control)
-}
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid host update offer")
 }

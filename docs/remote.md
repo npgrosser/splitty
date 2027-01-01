@@ -74,6 +74,13 @@ is still connected shows the same screens at the same time.
 - On a Mac this is the daemon that SSH clients use, not one that you have started with `splitty daemon start`. On Windows it is the daemon in the app's WSL distribution.
 - `ssh` to `localhost` still works and is a host like any other, because a tunnel can lead to another machine under that name.
 
+The daemon keeps running when you update the app, and with it the version it was
+started from. While that is older than the app, **Older background daemon** stands
+below the workspace, also when the daemon has no screens. Select it to open
+**Hosts** at **Background**, choose **Update…** there and confirm. Its terminals
+keep running. **Settings → About** and **Hosts** name the version as long as a
+daemon runs.
+
 ## Ports
 
 Dev servers on the host are one click away:

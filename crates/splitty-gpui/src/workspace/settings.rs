@@ -211,7 +211,7 @@ impl Section {
             Self::Voice => "Dictation",
             Self::Assistant => "An AI that works for you (experimental)",
             Self::Wsl => "The distribution local terminals run in",
-            Self::About => "This build and the local backend it uses",
+            Self::About => "This build and what runs beside it",
         }
     }
 }
@@ -230,10 +230,16 @@ fn known_commit(commit: Option<&'static str>) -> Option<&'static str> {
         .flatten()
 }
 
+/// A version as another process names it, as bounded plain text.
+fn shown_version(version: Option<&str>) -> Option<String> {
+    version.map(|version| super::hosts::display(version).chars().take(64).collect())
+}
+
 /// The rows of the About section: a row is there only when its value is known.
 fn about_rows(
     commit: Option<&str>,
     backend_version: Option<&str>,
+    daemon_version: Option<&str>,
 ) -> Vec<(&'static str, &'static str, String)> {
     let mut rows = vec![("version", "Version", env!("CARGO_PKG_VERSION").to_owned())];
     if let Some(commit) = commit {
@@ -241,6 +247,9 @@ fn about_rows(
     }
     if let Some(version) = backend_version {
         rows.push(("backend", "Local backend", version.to_owned()));
+    }
+    if let Some(version) = daemon_version {
+        rows.push(("daemon", "Background daemon", version.to_owned()));
     }
     rows
 }
@@ -354,6 +363,8 @@ pub(super) struct SettingsView {
     wsl: WslChoice,
     /// The version the window's local backend reported, ready to show.
     backend_version: Option<String>,
+    /// The same for the daemon of this computer.
+    daemon_version: Option<String>,
     pub(super) keyboard: KeyboardPage,
     voice: Entity<VoicePage>,
     assistant: Entity<AssistantPage>,
@@ -443,6 +454,7 @@ impl SettingsView {
             writes: BTreeMap::new(),
             wsl,
             backend_version: None,
+            daemon_version: None,
             keyboard,
             voice: cx.new(|cx| VoicePage::new(window, cx)),
             assistant: cx.new(|cx| AssistantPage::new(workspace, window, cx)),
@@ -481,17 +493,27 @@ impl SettingsView {
     /// The version of the local backend the window is connected to, or none
     /// while it has not been read.
     pub(super) fn set_backend_version(&mut self, version: Option<&str>, cx: &mut Context<Self>) {
-        let version =
-            version.map(|version| super::hosts::display(version).chars().take(64).collect());
+        let version = shown_version(version);
         if self.backend_version != version {
             self.backend_version = version;
             cx.notify();
         }
     }
 
+    /// The version of the daemon that runs on this computer, or none.
+    pub(super) fn set_daemon_version(&mut self, version: Option<&str>, cx: &mut Context<Self>) {
+        let version = shown_version(version);
+        if self.daemon_version != version {
+            self.daemon_version = version;
+            cx.notify();
+        }
+    }
+
     fn render_about(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut form = Form::new();
-        for (id, label, value) in about_rows(build_commit(), self.backend_version.as_deref()) {
+        let (backend, daemon) = (&self.backend_version, &self.daemon_version);
+        for (id, label, value) in about_rows(build_commit(), backend.as_deref(), daemon.as_deref())
+        {
             form = form.child(
                 Field::new().label(label).child(
                     div()
@@ -2145,15 +2167,16 @@ mod about_tests {
     fn about_rows_name_only_what_the_build_and_the_backend_reported() {
         let version = env!("CARGO_PKG_VERSION");
         assert_eq!(
-            about_rows(None, None),
+            about_rows(None, None, None),
             [("version", "Version", version.to_owned())]
         );
         assert_eq!(
-            about_rows(Some("0123abcd4567"), Some("0.3.2")),
+            about_rows(Some("0123abcd4567"), Some("0.3.2"), Some("0.3.1")),
             [
                 ("version", "Version", version.to_owned()),
                 ("commit", "Commit", "0123abcd4567".to_owned()),
                 ("backend", "Local backend", "0.3.2".to_owned()),
+                ("daemon", "Background daemon", "0.3.1".to_owned()),
             ]
         );
     }
@@ -2272,6 +2295,12 @@ mod tests {
         });
         draw(window);
         assert!(window.debug_bounds("settings-about-version").is_some());
+        assert!(window.debug_bounds("settings-about-daemon").is_none());
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| view.set_daemon_version(Some("0.3.1"), cx));
+        });
+        draw(window);
+        assert!(window.debug_bounds("settings-about-daemon").is_some());
         assert_eq!(
             window.debug_bounds("settings-about-commit").is_some(),
             super::build_commit().is_some(),

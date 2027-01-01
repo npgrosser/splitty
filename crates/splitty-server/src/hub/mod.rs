@@ -681,6 +681,7 @@ impl Hub {
         context: &splitty_transport::queue::Context,
     ) -> Result<Reached, HubError> {
         let authentication = self.authentication.for_target(target.as_str());
+        let own = target.is_own_machine();
         let reached = authentication
             .scope(self.reach_authenticated(
                 target,
@@ -692,6 +693,11 @@ impl Hub {
             .await;
         if reached.is_err() {
             authentication.invalidate();
+        }
+        // An update may have replaced it, also where the connection to the new
+        // one has failed.
+        if own && (update || reached.is_ok()) {
+            self.observe_own_daemon();
         }
         reached
     }
@@ -906,7 +912,8 @@ impl Hub {
             let update_availability = failure::UpdateAvailability::new(daemon, replacement);
             // The window's protocol is this server's: the UI comes from it. A
             // daemon outside the window keeps running untouched.
-            if !compatible(daemon.protocol, PROTOCOL_VERSION) {
+            if !compatible(daemon.protocol, PROTOCOL_VERSION) || !daemon.supports_native() {
+                let transport = Some(u32::from(wire::VERSION));
                 return Err(HubError::Incompatible {
                     host,
                     version: daemon.version.clone(),
@@ -914,12 +921,10 @@ impl Hub {
                     keeps_sessions: daemon.keeps_sessions,
                     update_available: update_availability.available,
                     ours: PROTOCOL_VERSION,
+                    is_later: daemon.protocol > PROTOCOL_VERSION
+                        || daemon.transport_version > transport,
                     screens: handshake.screens,
                 });
-            }
-
-            if !daemon.supports_native() {
-                return Err(HubError::NativeTransport { host });
             }
             report(
                 Step::Bridge,
@@ -1488,6 +1493,7 @@ mod tests {
             keeps_sessions: true,
             update_available: false,
             ours: 1,
+            is_later: true,
             screens: vec![Screen {
                 id: "s1".into(),
                 name: None,

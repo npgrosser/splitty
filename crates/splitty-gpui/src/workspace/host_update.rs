@@ -1,6 +1,7 @@
 //! Captured native Host Update confirmation; the worker owns admission and execution.
 use super::*;
 use gpui_kit::component::dialog::DialogFooter;
+use splitty_client_core::hub::OWN_MACHINE;
 use splitty_client_core::workspace::{HostActionTarget, HostUpdatePlan};
 
 impl Workspace {
@@ -148,12 +149,13 @@ impl Workspace {
             let Some(view) = weak.upgrade() else {
                 return dialog.title("Update host");
             };
-            let Some((request_id, target, from, to, legacy, error)) = ({
+            let Some((request_id, own, target, from, to, legacy, error)) = ({
                 let workspace = view.read(cx);
                 workspace.hosts.update_prompt.as_ref().and_then(|prompt| {
                     let plan = prompt.plan.as_ref()?;
                     Some((
                         prompt.request_id,
+                        plan.target().target() == OWN_MACHINE,
                         hosts::display(plan.target().target()),
                         hosts::display(plan.from_version()),
                         hosts::display(plan.to_version()),
@@ -166,9 +168,21 @@ impl Workspace {
             };
             let cancel_weak = weak.clone();
             let confirm_weak = weak.clone();
+            let (title, confirm, effect) = match own {
+                true => (
+                    "Update background daemon",
+                    "Update",
+                    "Its terminals keep running. Its Screens are interrupted for a moment, here and on other devices that show them.",
+                ),
+                false => (
+                    "Update host",
+                    "Update host",
+                    "Keeper-managed sessions are preserved. The connection and open Screens will be briefly interrupted while the host reconnects.",
+                ),
+            };
             dialog
                 .when(cx.theme().background.a < 1., |d| d.bg(cx.theme().popover))
-                .title("Update host")
+                .title(title)
                 .overlay_closable(false)
                 .keyboard(true)
                 .close_button(false)
@@ -196,10 +210,14 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(format!("SSH target: {target}"))
-                        .child(format!("Current host: {from}"))
+                        .map(|view| match own {
+                            true => view.child(format!("On this computer: {from}")),
+                            false => view
+                                .child(format!("SSH target: {target}"))
+                                .child(format!("Current host: {from}")),
+                        })
                         .child(format!("Replacement: {to}"))
-                        .child("Keeper-managed sessions are preserved. The connection and open Screens will be briefly interrupted while the host reconnects.")
+                        .child(effect)
                         .when_some(legacy, |view, count| {
                             view.child(format!(
                                 "Legacy migration: {count} sessions were observed. The backend checks them again before changing anything."
@@ -224,7 +242,7 @@ impl Workspace {
                         .child(
                             Button::new("host-update-confirm")
                                 .debug_selector(|| "host-update-confirm".into())
-                                .label("Update host")
+                                .label(confirm)
                                 .on_click(move |_, window, cx| {
                                     let _ = confirm_weak.update(cx, |this, cx| {
                                         this.confirm_host_update(request_id, window, cx)

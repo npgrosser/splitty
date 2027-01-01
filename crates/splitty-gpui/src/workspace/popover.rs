@@ -683,11 +683,19 @@ impl Workspace {
             else {
                 continue;
             };
-            known |= target == query;
-            if !format!("{title} {target}").to_lowercase().contains(&needle) {
+            // A typed target is one for SSH and is meant before everything else.
+            // The own daemon is found by its name alone.
+            let own = target == OWN_MACHINE;
+            let is_typed = target == query && !own;
+            known |= is_typed;
+            let address = if own { "" } else { target.as_str() };
+            if !format!("{title} {address}")
+                .to_lowercase()
+                .contains(&needle)
+            {
                 continue;
             }
-            if content.entries.len() >= MAX_MENU_HOSTS {
+            if !is_typed && content.entries.len() >= MAX_MENU_HOSTS {
                 hidden += 1;
                 continue;
             }
@@ -715,7 +723,8 @@ impl Workspace {
             } else if remembered > 1 {
                 entry = entry.meta(format!("{remembered} Screens"));
             }
-            content.entries.push(entry);
+            let place = if is_typed { 0 } else { content.entries.len() };
+            content.entries.insert(place, entry);
         }
         if !known && HostManagementRequest::connect(&query, None).is_ok() {
             let typed = query.clone();
@@ -1077,6 +1086,17 @@ impl Workspace {
                 .meta(if on { "On" } else { "Off" })
                 .keep_open()
                 .separated(),
+            );
+        }
+        if target == OWN_MACHINE && self.older_own_daemon().is_some() {
+            content.entries.push(
+                MenuEntry::new("host-update", "Update…", |this, window, cx| {
+                    this.review_own_daemon_from_panel(window, cx)
+                })
+                .icon(IconName::RefreshCw)
+                .detail("It is older than this app")
+                .keep_open()
+                .separated_if(!self.hosts.is_saved(target)),
             );
         }
         if target != OWN_MACHINE {

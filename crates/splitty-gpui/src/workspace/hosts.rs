@@ -147,7 +147,7 @@ pub(super) struct HostsView {
     state: HostDirectoryState,
     pub(super) command_error: Option<String>,
     scroll: UniformListScrollHandle,
-    selected: Option<String>,
+    pub(super) selected: Option<String>,
     pub(super) section: HostSection,
     unopened_only: bool,
     search: Option<Entity<InputState>>,
@@ -1162,34 +1162,54 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Re-evaluate the current list at the click. Selecting a host starts
-    /// neither a connection nor maintenance, including after a retry.
+    /// Re-evaluate the current list at the click.
     pub(super) fn review_host_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        let host = model
-            .hosts()
+        let hosts = || backend_updates::other_hosts(model);
+        let host = hosts()
             .find(|h| h.is_update_available())
-            .or_else(|| model.hosts().find(|h| backend_updates::older_host(h)));
-        let Some(target) = host.map(|h| h.action_target().target().to_owned()) else {
-            return;
-        };
+            .or_else(|| hosts().find(|h| backend_updates::older_host(h)));
+        if let Some(target) = host.map(|h| h.action_target().target().to_owned()) {
+            self.review_host(target, window, cx);
+        }
+    }
+
+    /// Select a host in the list, for a look at its version. This starts neither
+    /// a connection nor maintenance, including after a retry.
+    pub(super) fn review_host(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.destination != Destination::Screens
             || self.hosts.has_open_form()
             || self.ports.has_open_form()
             || cx.has_active_drag()
         {
-            return;
+            return false;
         }
+        self.reveal_host(target, window, cx)
+    }
+
+    /// Show the list of hosts with this one selected, whatever was searched there.
+    pub(super) fn reveal_host(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.show_hosts(window, cx);
         if self.destination != Destination::Hosts {
-            return;
+            return false;
         }
         if let Some(search) = &self.hosts.search {
             search.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.focus_host_section(target, HostSection::Host, window, cx);
+        true
     }
 
     /// Reveal one current host section without making a connection or changing a mapping.
@@ -1564,17 +1584,25 @@ impl Workspace {
                     Some(SourceStatus::Closing) => "Closing…",
                 },
             };
-            let version = presentation
-                .and_then(|host| host.daemon_version())
-                .map(version_label);
+            // The daemon of this computer names its version without a connection.
+            let own = target == OWN_MACHINE;
+            let (version, older) = match own {
+                true => (self.own_daemon_version(), self.older_own_daemon().is_some()),
+                false => (
+                    presentation.and_then(|host| host.daemon_version()),
+                    presentation.is_some_and(backend_updates::older_host),
+                ),
+            };
+            let version = version.map(version_label);
             let mut state = state_with_version(connection, version.as_deref());
-            let older_without_offer =
-                update.is_none() && presentation.is_some_and(backend_updates::older_host);
             if update.is_some() {
                 state.push_str(" · Update available");
-            } else if older_without_offer {
+            } else if older {
                 state.push_str(" · Older than app");
             }
+            let older_without_offer = older
+                && update.is_none()
+                && presentation.is_some_and(|host| host.status() == SourceStatus::Ready);
             let mut detail = presentation
                 .and_then(|host| {
                     host.diagnostic()
@@ -1599,7 +1627,11 @@ impl Workspace {
                         .map(|seen| format!("Last observed {}", age(seen, now)))
                 })
                 .unwrap_or_else(|| {
-                    if saved {
+                    if own && older {
+                        "Runs on this computer · Connect to update it".into()
+                    } else if own {
+                        "Runs on this computer for connections over SSH".into()
+                    } else if saved {
                         "Reachability has not been checked".into()
                     } else {
                         "Not saved in the host list".into()

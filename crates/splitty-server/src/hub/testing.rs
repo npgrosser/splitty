@@ -103,6 +103,7 @@ struct Daemon {
     version: String,
     protocol: u32,
     keeps_sessions: bool,
+    transport: u16,
     legacy: bool,
     legacy_migration: Option<handshake::LegacyMigration>,
 }
@@ -128,6 +129,7 @@ pub struct ScriptedHost {
     /// An optional failure script, run instead of the native fixture.
     bridge: Option<&'static str>,
     welcome: &'static str,
+    has_screens: bool,
     daemon: Arc<Mutex<Option<Daemon>>>,
     asked: Arc<Mutex<Vec<String>>>,
     bridge_pid: Arc<Mutex<Option<u32>>>,
@@ -171,6 +173,7 @@ impl ScriptedHost {
             stops: true,
             bridge: None,
             welcome: WELCOME,
+            has_screens: true,
             daemon: Arc::default(),
             asked: Arc::default(),
             bridge_pid: Arc::default(),
@@ -275,6 +278,7 @@ impl ScriptedHost {
             version: version.to_owned(),
             protocol,
             keeps_sessions: false,
+            transport: wire::VERSION,
             legacy: false,
             legacy_migration: None,
         });
@@ -288,9 +292,24 @@ impl ScriptedHost {
             version: version.to_owned(),
             protocol,
             keeps_sessions: true,
+            transport: wire::VERSION,
             legacy: false,
             legacy_migration: None,
         });
+        self
+    }
+
+    /// Its daemon has no Screens.
+    pub fn without_screens(mut self) -> Self {
+        self.has_screens = false;
+        self
+    }
+
+    /// The daemon that already runs speaks a transport of its own.
+    pub fn with_foreign_transport(self) -> Self {
+        let mut daemon = self.daemon.lock().expect("daemon");
+        daemon.as_mut().expect("a daemon").transport = wire::VERSION + 1;
+        drop(daemon);
         self
     }
 
@@ -299,6 +318,7 @@ impl ScriptedHost {
             version: "0.1.27".into(),
             protocol: PROTOCOL_VERSION,
             keeps_sessions: true,
+            transport: wire::VERSION,
             legacy: true,
             legacy_migration: migration,
         });
@@ -542,21 +562,26 @@ impl Connector for ScriptedHost {
                     version: self.server_version.to_owned(),
                     protocol: self.protocol,
                     keeps_sessions: true,
+                    transport: wire::VERSION,
                     legacy: false,
                     legacy_migration: None,
                 });
                 (daemon.clone(), started)
             };
+            let screens = match self.has_screens {
+                true => serde_json::json!([{"id": "s1", "name": "api", "panes": 3}]),
+                false => serde_json::json!([]),
+            };
             let answer = serde_json::json!({
                 "handshake": 2,
                 "server": {"version": prepared.kept.as_deref().unwrap_or(self.server_version), "protocol": self.protocol, "path": "/p", "transportVersions":[1]},
                 "daemon": {
-                    "running": true, "pid": 4711, "instance": if daemon.legacy { None } else { Some("0123456789abcdef0123456789abcdef") }, "transportVersion": if daemon.legacy { None } else { Some(1) }, "version": daemon.version,
+                    "running": true, "pid": 4711, "instance": if daemon.legacy { None } else { Some("0123456789abcdef0123456789abcdef") }, "transportVersion": if daemon.legacy { None } else { Some(daemon.transport) }, "version": daemon.version,
                     "legacy": daemon.legacy, "legacyMigration": daemon.legacy_migration,
                     "protocol": daemon.protocol, "startedAt": "1760",
                     "keepsSessions": daemon.keeps_sessions, "started": started,
                 },
-                "screens": [{"id": "s1", "name": "api", "panes": 3}],
+                "screens": screens,
             });
             let answer = serde_json::to_vec(&answer).expect("JSON");
             Ok(handshake::parse_budgeted(

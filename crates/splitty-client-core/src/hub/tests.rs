@@ -39,10 +39,31 @@ fn the_own_daemon_joins_the_hosts_and_an_invalid_one_takes_none_along() {
     assert_eq!(targets(own.clone()), [OWN_MACHINE, "build.example"]);
     own.screens[0].name = Some("x".repeat(201));
     assert_eq!(targets(own), ["build.example"]);
+    let mut own = DirectoryHost::new(OWN_MACHINE);
+    own.version = Some("0.7.16".into());
+    assert_eq!(targets(own.clone()), [OWN_MACHINE, "build.example"]);
+    own.version = Some("0.7.16\n".into());
+    assert_eq!(targets(own), ["build.example"]);
     assert_eq!(targets(DirectoryHost::new("vm1")), ["build.example"]);
     // It is offered; what a user types is an SSH target.
     assert!(HostManagementRequest::connect(OWN_MACHINE, None).is_err());
     assert!(HostManagementRequest::connect("this-computer", None).is_ok());
+}
+
+#[test]
+fn only_an_older_version_of_the_own_daemon_counts_as_older() {
+    let older = |version| {
+        let seen = HostDirectorySnapshot::ui_test_own_daemon_fixture(Uuid::nil(), version, &[]);
+        seen.older_own_daemon("0.8.0-rc.1").map(str::to_owned)
+    };
+    assert_eq!(older(Some("0.7.16")).as_deref(), Some("0.7.16"));
+    assert_eq!(older(Some("0.8.0-dev.3")).as_deref(), Some("0.8.0-dev.3"));
+    for version in ["0.8.0-rc.1", "0.8.0-rc.1+build", "0.8.0", "unknown"] {
+        assert_eq!(older(Some(version)), None, "{version}");
+    }
+    assert_eq!(older(None), None);
+    let none = HostDirectorySnapshot::ui_test_fixture(Uuid::nil(), 1, &["vm1"]).unwrap();
+    assert_eq!(none.own_daemon_version(), None);
 }
 
 #[test]

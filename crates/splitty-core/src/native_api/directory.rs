@@ -13,9 +13,9 @@ pub struct Directory {
     pub version: u32,
     pub order: Vec<String>,
     pub hosts: Vec<DirectoryHost>,
-    /// The daemon of the service's own machine, while it has Screens. It is no
-    /// SSH target, so it stands apart: a client that does not know it refuses
-    /// a list of hosts that has it.
+    /// The daemon of the service's own machine, while one runs. It is no SSH
+    /// target, so it stands apart: a client that does not know it refuses a
+    /// list of hosts that has it.
     #[serde(default, rename = "ownDaemon", skip_serializing_if = "Option::is_none")]
     pub own_daemon: Option<DirectoryHost>,
 }
@@ -45,6 +45,10 @@ pub struct DirectoryHost {
     pub last_connected: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// What its daemon runs. Without a connection only that of the own machine
+    /// says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub screens: Vec<DirectoryScreen>,
 }
 
@@ -56,9 +60,15 @@ impl DirectoryHost {
             source: None,
             last_connected: None,
             last_seen: None,
+            version: None,
             screens: Vec::new(),
         }
     }
+}
+
+/// Whether the text that a daemon names as its version can be shown as one.
+pub fn valid_version(version: &str) -> bool {
+    !version.is_empty() && version.len() <= 64 && !version.chars().any(char::is_control)
 }
 
 /// A cached observation, not an opened or currently reachable Screen.
@@ -159,6 +169,21 @@ mod tests {
         assert_eq!(
             serde_json::to_value(DirectoryScreen::new("s1", None, 0)).unwrap(),
             json!({"id":"s1","panes":0})
+        );
+    }
+
+    #[test]
+    fn a_daemon_without_screens_still_names_its_version() {
+        let mut own = DirectoryHost::new("@this-computer");
+        own.version = Some("0.7.16".into());
+        let mut directory = Directory::new(vec![], vec![]);
+        directory.own_daemon = Some(own);
+        let expected = json!({"version":1,"order":[],"hosts":[],
+            "ownDaemon":{"target":"@this-computer","version":"0.7.16","screens":[]}});
+        assert_eq!(serde_json::to_value(&directory).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<Directory>(expected).unwrap(),
+            directory
         );
     }
 

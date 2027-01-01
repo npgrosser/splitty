@@ -43,8 +43,8 @@ pub enum HubError {
     NoDaemon { host: String },
 
     #[error(
-        "{host} runs Splitty {version} (protocol {protocol}); this Splitty needs protocol {}.",
-        supported(*ours)
+        "{host} runs Splitty {version} (protocol {protocol}); this Splitty {}.",
+        needed(*protocol, *ours)
     )]
     Incompatible {
         host: String,
@@ -55,6 +55,8 @@ pub enum HubError {
         /// Eligibility from the exact discovered daemon and replacement binary.
         update_available: bool,
         ours: u32,
+        /// Whether it speaks a later protocol or transport than this client.
+        is_later: bool,
         /// The daemon's screens, so the client can say what an update ends.
         screens: Vec<Screen>,
     },
@@ -281,6 +283,14 @@ impl Failure {
 /// same version or the one before (`remote-hosts`, Protocol Version).
 pub fn compatible(theirs: u32, ours: u32) -> bool {
     theirs == ours || theirs.checked_add(1) == Some(ours)
+}
+
+/// What a client of `ours` misses in a daemon that it cannot use.
+fn needed(protocol: u32, ours: u32) -> String {
+    match compatible(protocol, ours) {
+        true => "cannot use its transport".to_owned(),
+        false => format!("needs protocol {}", supported(ours)),
+    }
 }
 
 /// The protocol versions a client of `ours` supports, for a message.
@@ -511,11 +521,11 @@ impl HubError {
                 protocol,
                 keeps_sessions,
                 update_available,
-                ours,
+                is_later,
                 screens,
                 ..
             } => {
-                let hint = if protocol > ours {
+                let hint = if *is_later {
                     format!("Update this Splitty to use {host}. Its daemon keeps running.")
                 } else {
                     format!(
@@ -688,6 +698,7 @@ mod tests {
                 keeps_sessions: false,
                 update_available: false,
                 ours: 1,
+                is_later: true,
                 screens: metadata.screens,
             }),
         };
@@ -903,6 +914,7 @@ mod tests {
             keeps_sessions: false,
             update_available: false,
             ours: 3,
+            is_later: false,
             screens: vec![Screen {
                 id: "s1".into(),
                 name: Some("api".into()),
@@ -937,6 +949,7 @@ mod tests {
             keeps_sessions: true,
             update_available: false,
             ours: 1,
+            is_later: true,
             screens: Vec::new(),
         }
         .failure("vm");

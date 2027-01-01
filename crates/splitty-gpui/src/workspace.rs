@@ -5608,6 +5608,10 @@ impl Workspace {
                 } => self.remote_create_rejected(owner, source, request_id, reason, cx),
                 Update::HostDirectory(update) => {
                     if self.hosts.accept(update) {
+                        let hosts = self.hosts.snapshot();
+                        let daemon = hosts.and_then(|hosts| hosts.own_daemon_version());
+                        self.settings
+                            .update(cx, |view, cx| view.set_daemon_version(daemon, cx));
                         cx.notify();
                     }
                 }

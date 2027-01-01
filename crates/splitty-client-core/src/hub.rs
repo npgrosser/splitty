@@ -1,6 +1,9 @@
 //! Owner-bound host directory reads and identified local metadata mutations.
 use crate::api_stream::{decode, ApiStream};
-use splitty_core::native_api::{directory::Directory, Operation};
+use splitty_core::native_api::{
+    directory::{valid_version, Directory},
+    Operation,
+};
 use splitty_remote::ssh::SshTarget;
 pub use splitty_remote::ssh::OWN_MACHINE;
 use splitty_transport::budget::Charged;
@@ -50,22 +53,49 @@ impl HostDirectorySnapshot {
         Self::ui_test_fixture_with_aliases(connection_id, generation, &entries)
     }
 
-    /// The daemon of this computer with these Screens.
+    /// The daemon of this computer with this version and these Screens.
     #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
-    pub fn ui_test_own_daemon_fixture(connection_id: Uuid, screens: &[&str]) -> Self {
-        Self::ui_test_seen_fixture(connection_id, OWN_MACHINE, screens)
+    pub fn ui_test_own_daemon_fixture(
+        connection_id: Uuid,
+        version: Option<&str>,
+        screens: &[&str],
+    ) -> Self {
+        let mut own = Self::ui_test_seen_host(OWN_MACHINE, screens);
+        own.version = version.map(str::to_owned);
+        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![own])).unwrap()
+    }
+
+    /// These hosts after the daemon of this computer.
+    #[cfg(any(test, feature = "ui-test-support"))]
+    #[doc(hidden)]
+    pub fn ui_test_with_own_daemon_fixture(connection_id: Uuid, targets: &[&str]) -> Self {
+        let own = Self::ui_test_seen_host(OWN_MACHINE, &[]);
+        let others = targets
+            .iter()
+            .map(|target| Self::ui_test_seen_host(target, &[]));
+        let hosts = std::iter::once(own).chain(others).collect();
+        Self::ui_test_of(connection_id, 2, Directory::new(Vec::new(), hosts)).unwrap()
     }
 
     /// A host with the Screens that ran there when it was last connected.
     #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
     pub fn ui_test_seen_fixture(connection_id: Uuid, target: &str, screens: &[&str]) -> Self {
+        let host = Self::ui_test_seen_host(target, screens);
+        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![host])).unwrap()
+    }
+
+    #[cfg(any(test, feature = "ui-test-support"))]
+    fn ui_test_seen_host(
+        target: &str,
+        screens: &[&str],
+    ) -> splitty_core::native_api::directory::DirectoryHost {
         use splitty_core::native_api::directory::{DirectoryHost, DirectoryScreen};
         let mut host = DirectoryHost::new(target);
         let named = |id: &&str| DirectoryScreen::new(*id, Some((*id).into()), 1);
         host.screens = screens.iter().map(named).collect();
-        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![host])).unwrap()
+        host
     }
 
     #[cfg(any(test, feature = "ui-test-support"))]
@@ -115,6 +145,19 @@ impl HostDirectorySnapshot {
     }
     pub fn directory(&self) -> &Directory {
         &self.directory
+    }
+    /// What the daemon of this computer runs, known without a connection to it.
+    /// Nothing while none runs, or where an earlier service does not say.
+    pub fn own_daemon_version(&self) -> Option<&str> {
+        let mut hosts = self.directory.hosts.iter();
+        let own = hosts.find(|host| host.target == OWN_MACHINE)?;
+        own.version.as_deref()
+    }
+    /// That version, only while it predates the app. The comparison informs and
+    /// never grants an update.
+    pub fn older_own_daemon(&self, app: &str) -> Option<&str> {
+        self.own_daemon_version()
+            .filter(|version| splitty_remote::tunnel::older(version, app))
     }
 }
 
@@ -523,7 +566,10 @@ fn validate(
     }
     for host in &directory.hosts {
         valid_target(&host.target)?;
-        if !seen.insert(host.target.as_str()) || host.screens.len() > 200 {
+        if !seen.insert(host.target.as_str())
+            || host.screens.len() > 200
+            || host.version.as_ref().is_some_and(|v| !valid_version(v))
+        {
             return Err(invalid());
         }
         if host
