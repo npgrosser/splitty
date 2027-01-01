@@ -229,9 +229,10 @@ pub(super) trait ShowsCosts: Sized + 'static {
             .into_iter()
             .filter(|(_, costs)| is_used(costs))
             .collect();
-        let (has_plan, has_key) = (!on_plan.is_empty(), is_used(&sums));
+        let has_plan = !on_plan.is_empty();
+        let has_costs = is_used(&sums) || !has_plan;
         let mut notes = Vec::new();
-        if has_key || !has_plan {
+        if has_costs {
             let more = match sums[2].is_more {
                 true => " No price is known for “?”.",
                 false => "",
@@ -261,11 +262,11 @@ pub(super) trait ShowsCosts: Sized + 'static {
             .flex_col()
             .gap_1()
             .text_sm()
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Estimated cost"),
-            )
+            .child(div().font_weight(FontWeight::MEDIUM).child(if has_costs {
+                "Estimated cost"
+            } else {
+                "Used"
+            }))
             .child(line("", head).text_color(muted))
             .children(dictation.map(|(name, costs)| line(name, costs.map(amount))))
             .when(!assistant.is_empty(), |table| {
@@ -274,7 +275,7 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .child(div().pt_1().text_color(muted).child("Assistant"))
                     .children(rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2()))
             })
-            .when(has_key || !has_plan, |table| {
+            .when(has_costs, |table| {
                 let name = if has_plan { "Paid by key" } else { "Total" };
                 table.child(total(name, sums.map(amount)))
             })
@@ -301,15 +302,14 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .text_color(muted)
                     .child(notes.join(" ")),
             )
-            .child(
-                div().flex().child(
-                    Button::new("voice-costs-dashboard")
-                        .label("OpenAI dashboard")
-                        .link()
-                        .xsmall()
-                        .on_click(|_, _, cx| cx.open_url(DASHBOARD)),
-                ),
-            )
+            .when(has_costs, |table| {
+                let dashboard = Button::new("voice-costs-dashboard")
+                    .label("OpenAI dashboard")
+                    .link()
+                    .xsmall()
+                    .on_click(|_, _, cx| cx.open_url(DASHBOARD));
+                table.child(div().flex().child(dashboard))
+            })
             .children(unwritten.map(|why| div().text_color(cx.theme().danger).child(why)))
             .child(self.render_reset(cx));
         Some(table)

@@ -53,7 +53,7 @@ dictation, and apart from that what the [assistant](assistant.md) uses to
 listen, for its tasks, for the checks of a second model and for its web
 searches. It is off until you turn it on.
 
-OpenAI reports how much was used and no price, so this is an estimate. Splitty
+OpenAI reports how much your key has used and no price, so this is an estimate. Splitty
 has the prices in it, each with the day from which it holds, and the page says of
 which day they are. Once a later version knows a new price, the days since then
 are right as well. Your OpenAI dashboard has the exact amount. What is used while
