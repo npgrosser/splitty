@@ -4181,7 +4181,7 @@ fn a_plan_pays_for_it_without_a_key() {
 
 /// What the plan has paid for is beside the costs, and not in them.
 #[test]
-fn the_costs_say_what_the_plan_has_covered() {
+fn the_costs_say_what_the_plan_has_paid_for() {
     with_view(|window, view| {
         let _receiver = setup(window, &view, two_screens());
         let settings = VoiceSettings {
@@ -4198,6 +4198,7 @@ fn the_costs_say_what_the_plan_has_covered() {
                     model: "gpt-6.1-terra".into(),
                     tier: tier.into(),
                     amount: Amount {
+                        count: 1,
                         input: 1_000_000,
                         ..Amount::default()
                     },

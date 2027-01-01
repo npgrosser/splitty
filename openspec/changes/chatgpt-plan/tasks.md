@@ -12,7 +12,7 @@
 - [x] 2.1 Keep the sign-in in the credential store, and offer signing in and out and who pays in the settings of the assistant. View tests cover the address that opens, giving up, the choice, a plan that has gone, and signing out.
 - [x] 2.2 Let the assistant work without a key. A view test covers a plan without a key: why it does not listen, an answer to what was typed, and the end of both with a sign-out.
 
-- [x] 2.3 Show what the plan has covered beside the costs, by purpose. A unit test covers the sums, and a view test that it has a part of its own.
+- [x] 2.3 Show how many requests the plan has paid for beside the costs, by purpose. A unit test covers the counts, and a view test that it has a part of its own.
 
 ## 3. Documentation
 

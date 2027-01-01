@@ -38,7 +38,7 @@ The assistant talks to a model over one WebSocket (`assistant`, H1 to H7), with 
 
 **P10. Between two payers.** A conversation has one payer from its beginning to its end. After a change the next words begin a new one, as soon as nothing is under way any more: a verdict or a search of the old one must not be taken for one of the new one.
 
-**P11. What the plan covers, in dollars.** (provisional, tbd) OpenAI names no amount of a plan that a request takes, only tokens, and tokens of different kinds do not add up to anything that a reader can judge. So the use on a plan gets the prices of the key, always those of the standard tier since the service reports no other, and stands beside the costs under a name of its own.
+**P11. What the plan pays for is counted in requests.** OpenAI reports the tokens of a request on a plan, and neither what it takes from the plan nor the tier that it was answered with. An amount in dollars, or a share of the plan, would be a guess beside an estimate that rests on what was reported. So the use on a plan is a number of requests, and the exact share is in the settings of ChatGPT, where a link leads.
 
 ## Risks / Trade-offs
 
@@ -54,4 +54,4 @@ The assistant talks to a model over one WebSocket (`assistant`, H1 to H7), with 
 
 ## Provisional decisions
 
-- 2027-01-01: P6, P7, P11.
+- 2027-01-01: P6, P7.

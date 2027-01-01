@@ -212,11 +212,11 @@ pub(super) trait ShowsCosts: Sized + 'static {
         let unwritten = file.unwritten().map(str::to_owned);
         let times = [&today[..], &today[..7], ""];
         let rows = Item::ALL.map(|item| (purpose(item), times.map(|date| file.cost(item, date))));
-        let covered =
-            Item::ALL.map(|item| (purpose(item), times.map(|date| file.covered(item, date))));
-        let (sums, covers) = (sum(&rows), sum(&covered));
+        let on_plan =
+            Item::ALL.map(|item| (purpose(item), times.map(|date| file.on_plan(item, date))));
+        let on_plan: Vec<_> = on_plan.into_iter().filter(|(_, it)| it[2] > 0).collect();
+        let sums = sum(&rows);
         let is_used = |costs: &[Cost; 3]| costs[2] != Cost::default();
-        let has_plan = is_used(&covers);
         let line = |name: &'static str, cells: [String; 3]| {
             let cells = cells.map(|cell| div().w(px(58.)).flex_none().text_right().child(cell));
             let name = div().flex_1().min_w_0().truncate().child(name);
@@ -229,24 +229,27 @@ pub(super) trait ShowsCosts: Sized + 'static {
             .into_iter()
             .filter(|(_, costs)| is_used(costs))
             .collect();
-        let more = match sums[2].is_more || covers[2].is_more {
-            true => " No price is known for “?”.",
-            false => "",
-        };
-        let mut note = format!(
-            "An estimate from usage and OpenAI's prices of {}.{more}",
-            splitty_voice::costs::PRICES_OF
-        );
-        let has_key = is_used(&sums) || !has_plan;
-        if has_key {
-            note += " Your OpenAI dashboard has the exact amount.";
+        let (has_plan, has_key) = (!on_plan.is_empty(), is_used(&sums));
+        let mut notes = Vec::new();
+        if has_key || !has_plan {
+            let more = match sums[2].is_more {
+                true => " No price is known for “?”.",
+                false => "",
+            };
+            notes.push(format!(
+                "An estimate from usage and OpenAI's prices of {}.{more} Your OpenAI dashboard \
+                 has the exact amount.",
+                splitty_voice::costs::PRICES_OF
+            ));
         }
         if has_plan {
-            note += " What your plan has covered is not billed. It is shown as what it would cost \
-                     with a key at the Standard speed.";
+            notes.push(
+                "Your plan is counted in requests: OpenAI does not say how much of it they take."
+                    .into(),
+            );
         }
-        let total = |name, sums: [Cost; 3]| {
-            line(name, sums.map(amount))
+        let total = |name, cells: [String; 3]| {
+            line(name, cells)
                 .pt_1()
                 .border_t_1()
                 .border_color(cx.theme().border)
@@ -271,22 +274,23 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .child(div().pt_1().text_color(muted).child("Assistant"))
                     .children(rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2()))
             })
-            .when(has_key, |table| {
+            .when(has_key || !has_plan, |table| {
                 let name = if has_plan { "Paid by key" } else { "Total" };
-                table.child(total(name, sums))
+                table.child(total(name, sums.map(amount)))
             })
             .when(has_plan, |table| {
-                let rows = covered.into_iter().filter(|(_, costs)| is_used(costs));
-                let rows = rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2());
+                let counts = [0, 1, 2].map(|time| on_plan.iter().map(|(_, it)| it[time]).sum());
+                let text = |counts: [u64; 3]| counts.map(|count| count.to_string());
+                let rows = on_plan.into_iter();
                 let plan = div()
                     .debug_selector(|| "voice-costs-plan".into())
                     .flex()
                     .flex_col()
                     .gap_1()
                     .pt_2()
-                    .child(div().text_color(muted).child("ChatGPT plan"))
-                    .children(rows)
-                    .child(total("Covered by plan", covers));
+                    .child(div().text_color(muted).child("ChatGPT plan, requests"))
+                    .children(rows.map(|(name, counts)| line(name, text(counts)).pl_2()))
+                    .child(total("Paid by plan", text(counts)));
                 table.child(plan)
             })
             .child(
@@ -295,7 +299,7 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .pt_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(note),
+                    .child(notes.join(" ")),
             )
             .child(
                 div().flex().child(

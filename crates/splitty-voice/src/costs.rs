@@ -140,9 +140,6 @@ pub const PRICES_OF: &str = "2027-01-01";
 
 /// The tier of what the plan of the user pays for. Nobody bills that.
 pub const PLAN: &str = "plan";
-/// What the same would cost with a key: the service does not say which tier it
-/// was.
-const SAME_AS_PLAN: &str = "default";
 
 const FREE: Price = Price {
     model: "",
@@ -190,11 +187,8 @@ const PRICES: [Price; 3] = [
 
 /// None where nobody knows a price.
 fn dollars(row: &Row, day: &str) -> Option<f64> {
-    let tier = match row.tier.as_str() {
-        PLAN => SAME_AS_PLAN,
-        tier => tier,
-    };
-    let is_its = |price: &&Price| price.model == row.model && price.tiers.contains(&tier);
+    let is_its =
+        |price: &&Price| price.model == row.model && price.tiers.contains(&row.tier.as_str());
     let mut prices = PRICES.iter().filter(is_its);
     let first = prices.clone().next();
     let price = prices.rfind(|price| price.from <= day).or(first)?;
@@ -356,31 +350,28 @@ impl CostFile {
 
     /// What it has cost on the days whose dates begin like this.
     pub fn cost(&self, item: Item, date: &str) -> Cost {
-        self.sum(item, date, false)
-    }
-
-    /// What the plan of the user has paid for on these days, as if it had been
-    /// their key.
-    pub fn covered(&self, item: Item, date: &str) -> Cost {
-        self.sum(item, date, true)
-    }
-
-    fn sum(&self, item: Item, date: &str, by_plan: bool) -> Cost {
-        let days = self
-            .all
-            .days
-            .iter()
-            .filter(|(day, _)| day.starts_with(date));
-        let rows = days.flat_map(|(day, rows)| rows.iter().map(move |row| (day, row)));
         let mut cost = Cost::default();
-        let is_its = |row: &Row| row.item == item && (row.tier == PLAN) == by_plan;
-        for (day, row) in rows.filter(|(_, row)| is_its(row)) {
+        for (day, row) in self.rows(item, date).filter(|(_, row)| row.tier != PLAN) {
             match dollars(row, day) {
                 Some(dollars) => cost.dollars += dollars,
                 None => cost.is_more = true,
             }
         }
         cost
+    }
+
+    /// How many requests the plan of the user has paid for on these days. The
+    /// service does not say what they take from it.
+    pub fn on_plan(&self, item: Item, date: &str) -> u64 {
+        let rows = self.rows(item, date).filter(|(_, row)| row.tier == PLAN);
+        rows.map(|(_, row)| row.amount.count).sum()
+    }
+
+    fn rows<'a>(&'a self, item: Item, date: &'a str) -> impl Iterator<Item = (&'a str, &'a Row)> {
+        let days = self.all.days.iter();
+        let days = days.filter(move |(day, _)| day.starts_with(date));
+        let rows = days.flat_map(|(day, rows)| rows.iter().map(move |row| (day.as_str(), row)));
+        rows.filter(move |(_, row)| row.item == item)
     }
 }
 
@@ -454,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_plan_covers_is_kept_apart_from_costs() {
+    fn what_a_plan_pays_for_is_counted_and_costs_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let mut file = CostFile::open(directory.path().join(FILE_NAME));
         let by_key = Usage::of(&answer("mind", "default"), Item::Tasks, "").unwrap();
@@ -462,13 +453,16 @@ mod tests {
             tier: PLAN.into(),
             ..by_key.clone()
         };
-        file.add("2027-01-01", &by_plan);
+        for day in ["2027-01-01", "2027-01-01", "2027-01-02"] {
+            file.add(day, &by_plan);
+        }
         assert!(close(file.cost(Item::Tasks, ""), 0.));
+        let counts = ["2027-01-01", "2027-01", ""].map(|date| file.on_plan(Item::Tasks, date));
+        assert_eq!(counts, [2, 3, 3]);
+        assert_eq!(file.on_plan(Item::Checks, ""), 0);
         file.add("2027-01-01", &by_key);
-        // The same use at the same price.
-        let cost = file.cost(Item::Tasks, "");
-        assert!(cost.dollars > 0. && file.covered(Item::Tasks, "") == cost);
-        assert!(close(file.covered(Item::Checks, ""), 0.));
+        assert!(file.cost(Item::Tasks, "").dollars > 0.);
+        assert_eq!(file.on_plan(Item::Tasks, ""), 3);
     }
 
     #[test]
