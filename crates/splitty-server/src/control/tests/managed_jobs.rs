@@ -861,6 +861,31 @@ async fn grants_filter_every_route_and_anchors_never_grant_terminal_access() {
         call(&scoped, "POST", "/api/jobs", Some(&request)).await.0,
         StatusCode::CREATED
     );
+
+    // managed-jobs, Where A Job Was Started From (A job given to a grant).
+    let mut request = launch(dir.path(), "read line");
+    request["startedFrom"] = json!({"paneId":"p1","agent":"claude:one"});
+    let (_, given) = call(&app, "POST", "/api/jobs", Some(&request)).await;
+    let id = given["jobId"].as_str().expect("id");
+    let path = format!("/api/jobs/{id}");
+    let (wait, stop) = (format!("{path}/wait?waitMs=0"), format!("{path}/stop"));
+    let grant = json!({"agentId":other["agentId"]});
+    let (status, _) = call(&app, "POST", &format!("{path}/owner"), Some(&grant)).await;
+    assert_eq!(status, StatusCode::OK);
+    for (method, path) in [
+        ("GET", "/api/jobs"),
+        ("GET", &path),
+        ("GET", &wait),
+        ("POST", &stop),
+    ] {
+        let (status, answer) = call(&second, method, path, Some(&json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let text = answer.to_string();
+        assert!(text.contains(id), "{path}: {text}");
+        assert!(!text.contains("claude:one"), "{path}: {text}");
+    }
+    let (_, seen) = call(&app, "GET", &path, None).await;
+    assert_eq!(seen["startedFrom"], request["startedFrom"]);
     state.client_state.jobs.shutdown().await;
 }
 

@@ -460,6 +460,32 @@ fn a_blocked_part_holds_up_the_program() {
         .is_some_and(|r| r.kind.is_none()));
 }
 
+/// managed-jobs, Waiting For What Comes Next (Two parts ask one after the other).
+#[test]
+fn another_part_that_asks_the_same_is_another_question() {
+    let mut store = StatusStore::new();
+    let ask = |part: &str, title: &str| {
+        let title = STANDARD.encode(title);
+        format!("id={part}:state=blocked:kind=permission:title={title}")
+    };
+    let mut asks = |payload: &str| {
+        store.apply(payload.as_bytes(), false, NOW);
+        let standing = store.standing();
+        let title = standing.record.as_ref().and_then(|r| r.title.clone());
+        (standing.number, title)
+    };
+    let shown = |number, title: &str| (number, Some(title.to_owned()));
+    assert_eq!(asks(&ask("alpha", "Alpha")), shown(1, "Alpha"));
+    assert_eq!(asks(&ask("beta", "Beta")), shown(1, "Alpha"));
+    // Another title alone is no other question.
+    assert_eq!(asks(&ask("alpha", "Alpha 2")), shown(1, "Alpha 2"));
+    assert_eq!(asks("id=alpha:state=clear"), shown(2, "Beta"));
+    // The program itself asks, and then the part is still there.
+    let own = ask("", "Own").replace("id=:", "");
+    assert_eq!(asks(&own), shown(3, "Own"));
+    assert_eq!(asks("state=working"), shown(4, "Beta"));
+}
+
 #[test]
 fn a_standing_ends_with_the_program_unless_it_is_a_result() {
     let mut store = fed(&report("id=part:state=blocked"));

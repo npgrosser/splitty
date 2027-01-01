@@ -460,6 +460,7 @@ interface ManagedJob {
   jobId: string; requestId: string; screenId: string; paneId: string; sessionId: string;
   argv: string[]; cwd: string; name: string | null;
   createdBy: string | null; owner: string | null;
+  /** Always null on an agent socket. */
   startedFrom: JobStarter | null;
   createdAt: number; startedAt: number | null; endedAt: number | null;
   state: ManagedJobRecord["state"];

@@ -105,7 +105,7 @@ the start, and for a Codex with full access until its conversation has a name.
 `startedFrom` names where a job was started from, as far as the CLI knows: the pane as
 `paneId` and the calling agent as `agent`. It is a label for you and for other agents.
 It gives no access and is not checked. Jobs started under an agent grant have `createdBy`
-instead.
+instead, and a grant that you give a job does not see where it came from.
 
 ## Jobs on a host
 

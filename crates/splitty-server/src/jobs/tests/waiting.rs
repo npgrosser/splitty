@@ -164,7 +164,7 @@ async fn a_cursor_waits_for_what_comes_next() {
     f.say(&id, &["state=idle"]).await;
     let status = || {
         let job = f.jobs.store.job(&id).expect("job");
-        f.jobs.view(&job)["programStatus"]["state"] == "idle"
+        f.jobs.view(&Actor::User, &job)["programStatus"]["state"] == "idle"
     };
     assert!(wait_until(Duration::from_secs(5), status).await);
     let seen = f.wait(&user, &id, known, Duration::from_millis(1300)).await;

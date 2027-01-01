@@ -321,6 +321,13 @@ fn codex_titles_begin_with_the_task_of_a_thread_without_a_name() {
     }
     pool[1].cwd = pool[0].cwd.clone();
     assert_eq!(look(&pool, cut), Verdict::Open, "the same task twice");
+    // Marks alone begin every task, and one word begins many.
+    for title in [
+        "------------------------... | app",
+        "Fix ========================... | app",
+    ] {
+        assert_eq!(look(&pool[2..], title), Verdict::Open, "{title}");
+    }
 }
 
 #[test]

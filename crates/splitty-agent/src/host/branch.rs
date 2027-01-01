@@ -4,6 +4,7 @@ use super::*;
 use splitty_core::pty::plain_title;
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// How often an open chat looks again.
@@ -59,11 +60,8 @@ fn of(folder: &Path) -> Option<Checkout> {
     if !folder.is_absolute() || !folder.is_dir() {
         return None;
     }
-    let (root, git) = folder
-        .ancestors()
-        .take(ABOVE)
-        .find_map(|dir| Some((dir, directory(dir)?)))?;
-    let head = line(&git.join("HEAD"))?;
+    let (root, head) = repository(folder)?;
+    let head = line(&head)?;
     let branch = head.strip_prefix("ref:").map(str::trim);
     let name = match branch {
         // Another storage for references keeps a name here that is none.
@@ -79,27 +77,37 @@ fn of(folder: &Path) -> Option<Checkout> {
     })
 }
 
-/// Where Git keeps what it knows about a worktree: in the folder `.git`, or
-/// where a file of this name points to.
-fn directory(dir: &Path) -> Option<PathBuf> {
-    let git = dir.join(".git");
-    let found = git.symlink_metadata().ok()?;
-    if git.is_dir() {
-        return Some(git);
+/// The repository or worktree around `folder` and its `HEAD`, as Git finds them:
+/// in a folder `.git`, or where a file of this name points to.
+fn repository(folder: &Path) -> Option<(&Path, PathBuf)> {
+    for dir in folder.ancestors().take(ABOVE) {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            let head = git.join("HEAD");
+            // Git passes by a folder that only has this name.
+            if head.symlink_metadata().is_ok() {
+                return Some((dir, head));
+            }
+        } else if git.symlink_metadata().is_ok() {
+            // Whatever this file says, the repository around it is another one.
+            let target = line(&git)?;
+            let target = target.strip_prefix("gitdir:")?.trim();
+            return (!target.is_empty()).then(|| (dir, dir.join(target).join("HEAD")));
+        }
     }
-    let target = line(&git).filter(|_| !found.is_dir())?;
-    let target = target.strip_prefix("gitdir:")?.trim();
-    (!target.is_empty()).then(|| dir.join(target))
+    None
 }
 
-/// The first line of a small regular file. Git never waits for a writer, so
-/// neither does this.
+/// The first line of a small regular file. Another kind of file is never waited
+/// for, however it came there.
 fn line(path: &Path) -> Option<String> {
-    if !path.metadata().ok()?.is_file() {
+    let at_once = rustix::fs::OFlags::NONBLOCK.bits().try_into().ok()?;
+    let file = File::options().read(true).custom_flags(at_once).open(path);
+    let file = file.ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut text = String::new();
-    let file = File::open(path).ok()?;
     file.take(LINE + 1).read_to_string(&mut text).ok()?;
     let short = text.len() as u64 <= LINE;
     short.then(|| text.lines().next().unwrap_or_default().trim().to_owned())
@@ -189,10 +197,17 @@ mod tests {
         }
         fs::write(at("odd/.git/HEAD"), b"ref: refs/heads/\xff").expect("file");
         assert_eq!(of(&at("odd")), None, "no UTF-8");
-        for file in ["", "gitdir:", "gitdir: ../nowhere", "something else"] {
-            write(&at("link/.git"), file);
-            assert_eq!(of(&at("link")), None, "{file}");
+        // Not even that of the repository around it, which is another one.
+        write(&at("outer/.git/HEAD"), "ref: refs/heads/main\n");
+        let long = format!("gitdir: {}", "x".repeat(LINE as usize));
+        for file in ["", "gitdir:", "gitdir: ../nowhere", "something else", &long] {
+            write(&at("outer/link/.git"), file);
+            fs::create_dir_all(at("outer/link/src")).expect("folder");
+            assert_eq!(of(&at("outer/link/src")), None, "{file:.40}");
         }
+        // Git passes by a folder of this name that holds no repository.
+        fs::create_dir_all(at("outer/odd/.git/info")).expect("folder");
+        assert_eq!(of(&at("outer/odd")).expect("branch").name, "main");
         // The name is shown as it is, without what would change the line.
         write(
             &at("odd/.git/HEAD"),
@@ -217,5 +232,6 @@ mod tests {
             .status();
         assert!(pipe.expect("mkfifo").success());
         assert_eq!(of(home.path()), None);
+        assert_eq!(line(&git.join("HEAD")), None);
     }
 }

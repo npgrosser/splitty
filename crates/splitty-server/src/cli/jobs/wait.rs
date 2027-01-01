@@ -44,6 +44,20 @@ fn away(failure: &Failure) -> bool {
     failure.value["code"] == "request_failed" || failure.value["code"] == "shutting_down"
 }
 
+/// The jobs of a server that a wait finds while it starts again.
+pub async fn list(server: &ServerInfo, timeout: Option<Duration>) -> Result<Value, Failure> {
+    let longest = timeout.map_or(OUTAGE, |timeout| timeout.min(OUTAGE));
+    let begun = Instant::now();
+    loop {
+        match request(server, "GET", "/api/jobs", None).await {
+            Err(failure) if away(&failure) && begun.elapsed() < longest => {
+                tokio::time::sleep(RETRY.min(longest)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
+
 pub async fn wait(
     server: &ServerInfo,
     id: &str,
@@ -201,6 +215,40 @@ mod tests {
         let job = waiting.await.expect("task").expect("outcome");
         assert_eq!(job["outcome"], "done");
         assert_eq!(asked.lock().expect("asked")[0]["since"], "c1");
+    }
+
+    /// cli, A Wait Outlasts Interruptions (Started during a restart).
+    #[tokio::test]
+    async fn a_wait_finds_a_server_that_is_just_starting() {
+        use super::super::{execute_at, tests::command, Caller};
+        let directory = tempfile::tempdir().expect("fixture");
+        let socket = directory.path().join("api.sock");
+        let gone = Served::at(&socket, Router::new());
+        let server = gone.server.clone();
+        drop(gone);
+        std::fs::remove_file(&socket).expect("socket");
+        let run = |line: &'static [&'static str]| {
+            let server = server.clone();
+            async move { execute_at(command(line), server, &Caller::default()).await }
+        };
+        let started = Instant::now();
+        let error = run(&["wait", "job", "--timeout", "1s"]).await;
+        let error = error.expect_err("nobody came");
+        assert_eq!(error.value["code"], "request_failed");
+        assert!(started.elapsed() >= Duration::from_secs(1), "it looked");
+
+        let waiting = tokio::spawn(run(&["wait", "job", "--timeout", "25s"]));
+        tokio::time::sleep(RETRY * 2).await;
+        assert!(!waiting.is_finished());
+        let (router, asked) = answers(&[json!("done")]);
+        let list = json!({"capabilities":["managed-jobs-v1","job-wait-v1"],"jobs":[]});
+        let router = router.route("/api/jobs", get(move || async move { Json(list) }));
+        let _served = Served::at(&socket, router);
+        let (job, exit, _) = waiting.await.expect("task").expect("outcome");
+        assert_eq!((&job["outcome"], exit), (&json!("done"), 0));
+        // The time until then counts.
+        let left = asked.lock().expect("asked")[0]["waitMs"].parse::<u64>();
+        assert!(left.expect("waitMs") <= 24_000);
     }
 
     /// An answer that refuses is none that is missing.

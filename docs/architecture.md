@@ -1379,10 +1379,12 @@ standing, since a look at the result is no new turn. A wait subscribes to that v
 and not to the output, so a busy terminal wakes nobody. It ends once the standing is old enough
 and newer than the caller's cursor, which names the job, the output generation and the number.
 A cursor of another generation counts as older than everything: after a daemon restart a
-caller can see a result twice, but never waits for one that is there already.
+caller can see a result twice. The new daemon reads the status again from the output that the
+keeper holds, so one that lies further back than this megabyte is unknown until the next report.
 
 The record of a job also has what a client says about its origin (`startedFrom`), stored beside
-the launch and not in it: the launch identifies an attempt and has a strict stored format.
+the launch and not in it: the launch identifies an attempt and has a strict stored format. An
+agent grant never sees it, since it would name a pane and an agent outside the grant.
 Process, title and status are read from the live session with each answer.
 
 `splitty wait` repeats the bounded request. It survives 30 seconds without a server and ends

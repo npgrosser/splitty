@@ -556,11 +556,9 @@ impl Ssh {
             command.arg("-c").arg(line).kill_on_drop(true);
             // As in a login over SSH: nothing names the service or the pane
             // that this process belongs to.
-            for (name, _) in std::env::vars_os() {
-                if names_a_service(&name.to_string_lossy()) {
-                    command.env_remove(name);
-                }
-            }
+            leave_out(&mut command, |name| {
+                names_a_place(name) && name != CONFIG_DIR_VARIABLE
+            });
             return command;
         }
         let mut command = self.command();
@@ -575,6 +573,8 @@ impl Ssh {
     /// without a console window.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
+        // A configuration can send variables to the host (`SendEnv`).
+        leave_out(&mut command, names_a_place);
         let mut hardening = hardening_options();
         if let Some(program) = crate::askpass::configure(&mut command, self.target.as_str()) {
             configure_askpass(&mut command, &mut hardening, &program);
@@ -592,10 +592,27 @@ impl Ssh {
     }
 }
 
-/// Whether a variable tells a program in which service, screen or pane it runs.
-/// The configuration directory is a choice of the user, and the daemon has it too.
-fn names_a_service(variable: &str) -> bool {
-    variable.starts_with("SPLITTY_") && variable != CONFIG_DIR_VARIABLE
+/// Whether a variable tells a program in which service, pane or conversation it
+/// runs, or proves that it runs there. A place on one machine is none on another.
+/// On the same one the configuration directory is a choice of the user, and the
+/// daemon has it too.
+fn names_a_place(variable: &str) -> bool {
+    variable.starts_with("SPLITTY_")
+        || [
+            "OSC7577_TOKEN",
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+        ]
+        .contains(&variable)
+}
+
+fn leave_out(command: &mut Command, variables: impl Fn(&str) -> bool) {
+    for (name, _) in std::env::vars_os() {
+        if variables(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
 }
 
 fn configure_askpass(command: &mut Command, options: &mut [String], program: &Path) {
@@ -1705,11 +1722,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(nix::sys::signal::kill(pid, None).is_err(), "still runs");
-        for ours in ["SPLITTY_SOCK", "SPLITTY_PANE_ID", "SPLITTY_ASKPASS_TOKEN"] {
-            assert!(names_a_service(ours));
+        for ours in ["SPLITTY_SOCK", "SPLITTY_PANE_ID", "OSC7577_TOKEN"] {
+            assert!(names_a_place(ours));
         }
-        for other in ["SPLITTY_CONFIG_DIR", "HOME", "PATH"] {
-            assert!(!names_a_service(other));
+        for other in ["HOME", "PATH", "SSH_AUTH_SOCK"] {
+            assert!(!names_a_place(other));
         }
     }
 

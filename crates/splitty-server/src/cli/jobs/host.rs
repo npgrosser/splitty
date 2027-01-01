@@ -157,6 +157,8 @@ fn arguments(command: &Commands) -> Result<Vec<String>, Failure> {
 enum Gap {
     /// The connection is gone, and the host may be back soon.
     Lost(Failure),
+    /// What came back is no answer. It says nothing about what happened.
+    Unclear(Failure),
     Final(Failure),
 }
 
@@ -189,15 +191,27 @@ fn refused(host: &str, error: impl Into<HubError>) -> Gap {
             Gap::Lost(failure(host, code, failed.message, Some(hint)))
         }
         // The window tried to install Splitty then, and says so.
-        Code::Install => Gap::Final(invalid(host, &error.to_string())),
+        Code::Install => unclear(host, &error.to_string()),
         _ => Gap::Final(failure(host, code, failed.message, failed.hint)),
     }
 }
 
-fn invalid(host: &str, said: &str) -> Failure {
+fn unclear(host: &str, said: &str) -> Gap {
     let said: String = said.chars().take(500).collect();
     let error = format!("{host} gave an unexpected answer: {said}");
-    failure(host, "invalid_answer", error, None)
+    Gap::Unclear(failure(host, "invalid_answer", error, None))
+}
+
+/// The Splitty there is older than this command.
+fn outdated(host: &str, error: String) -> Gap {
+    let update = format!("Open {host} in Splitty, which offers the update.");
+    Gap::Final(failure(host, "unsupported", error, Some(update)))
+}
+
+/// What another machine says, without what a terminal would act on.
+fn plain(text: &str) -> String {
+    let harmless = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    text.chars().filter(harmless).collect()
 }
 
 /// Find the Splitty of the host, and for a launch its folder and its daemon.
@@ -225,8 +239,22 @@ async fn connect(ssh: &Ssh, host: &str, command: &mut Commands) -> Result<Vec<St
     Ok(prepared.server.words())
 }
 
+/// Whether this answers the command. Other JSON says as little as none.
+fn answers(command: &Commands, value: &Value) -> bool {
+    match command {
+        Commands::Jobs { .. } => value["jobs"].is_array(),
+        Commands::Run { .. } | Commands::Inspect { .. } | Commands::Stop { .. } => {
+            value["jobId"].is_string()
+        }
+        Commands::Wait { .. } => value["jobId"].is_string() && value["outcome"].is_string(),
+        Commands::Logs { .. } => value["data"].is_string(),
+        Commands::Input { .. } | Commands::Forget { .. } => value["ok"] == true,
+        Commands::Agent { .. } => false,
+    }
+}
+
 /// Read the answer of a command. 255 is the status of `ssh` itself.
-fn read(host: &str, answer: Answer) -> Result<(Value, i32), Gap> {
+fn read(host: &str, command: &Commands, answer: Answer) -> Result<(Value, i32), Gap> {
     let code = match answer.status.code() {
         Some(127) => return Err(missing(host)),
         Some(code) if code != 255 => code,
@@ -243,10 +271,22 @@ fn read(host: &str, answer: Answer) -> Result<(Value, i32), Gap> {
     };
     if let Ok(mut value) = serde_json::from_slice::<Value>(&answer.stdout) {
         // A job has no code of its own, and a failure always has one.
-        if !value["code"].is_string() {
-            return Ok((value, code));
-        }
+        let Some(reason) = value["code"].as_str() else {
+            return match answers(command, &value) {
+                true => Ok((value, code)),
+                false => Err(unclear(host, &value.to_string())),
+            };
+        };
         let error = value["error"].as_str().unwrap_or("the command failed");
+        // This side writes only what a Splitty of its own version knows.
+        let unknown = ["unrecognized subcommand", "unexpected argument"];
+        if reason == "usage" && unknown.iter().any(|text| error.contains(text)) {
+            let error = format!("The Splitty on {host} does not know this command.");
+            return Err(outdated(host, error));
+        }
+        if reason == "unsupported" {
+            return Err(outdated(host, format!("{host}: {error}")));
+        }
         if error.contains("no running Splitty server found") {
             let host = host.to_owned();
             return Err(refused(&host.clone(), HubError::NoDaemon { host }));
@@ -255,20 +295,11 @@ fn read(host: &str, answer: Answer) -> Result<(Value, i32), Gap> {
         value["host"] = json!(host);
         return Err(Gap::Final(Failure { value, exit: code }));
     }
-    let unknown = ["unrecognized subcommand", "unexpected argument"];
-    if code == 2 && unknown.iter().any(|text| answer.stderr.contains(text)) {
-        return Err(Gap::Final(failure(
-            host,
-            "unsupported",
-            format!("The Splitty on {host} does not know this command."),
-            Some(format!("Open {host} in Splitty, which offers the update.")),
-        )));
-    }
     // Its error output can hold a banner of the host as well.
     let output = String::from_utf8_lossy(&answer.stdout);
     let said = [output.trim(), answer.stderr.as_str(), "nothing"];
     let said = said.into_iter().find(|text| !text.is_empty());
-    Err(Gap::Final(invalid(host, said.unwrap_or_default())))
+    Err(unclear(host, said.unwrap_or_default()))
 }
 
 /// Since when a wait has looked for a host that it has lost.
@@ -316,14 +347,15 @@ async fn attempt(
         None => call.await,
     };
     let answer = answer.map_err(|error| match error.kind() {
+        // Nothing was sent.
         std::io::ErrorKind::InvalidInput => Gap::Final(usage(error)),
-        _ => refused(host, InstallError::Ssh(SshError::Spawn(error))),
+        _ => unclear(host, &error.to_string()),
     })?;
     // Warnings of `ssh` are for who reads the errors of this command.
     if !answer.stderr.is_empty() && !matches!(answer.status.code(), None | Some(255)) {
-        eprintln!("{}", answer.stderr);
+        eprintln!("{}", plain(&answer.stderr));
     }
-    read(host, answer)
+    read(host, command, answer)
 }
 
 pub async fn execute(
@@ -344,10 +376,12 @@ pub async fn execute(
         // Only the command itself: a host with several addresses takes long to
         // turn out to be away.
         let mut ran = Duration::ZERO;
+        // Whether the command may have reached the host.
+        let mut sent = false;
         // After an outage another version can run there.
         let answer = match connect(ssh, &host, &mut command).await {
             Ok(server) => {
-                reached = true;
+                (reached, sent) = (true, true);
                 let begun = Instant::now();
                 let input = input.clone();
                 let answer = attempt(ssh, &host, &server, &mut command, input, left()).await;
@@ -356,7 +390,7 @@ pub async fn execute(
             }
             Err(gap) => Err(gap),
         };
-        let failure = match answer {
+        let (failure, unknown) = match answer {
             Ok((value, exit)) => return Ok(outcome(&command, value, exit)),
             Err(Gap::Lost(failure)) if reached && matches!(command, Commands::Wait { .. }) => {
                 let over = left().is_some_and(|left| left.is_zero());
@@ -364,18 +398,19 @@ pub async fn execute(
                     tokio::time::sleep(RETRY).await;
                     continue;
                 }
-                failure
+                (failure, false)
             }
-            Err(Gap::Lost(failure) | Gap::Final(failure)) => failure,
+            Err(Gap::Lost(failure) | Gap::Unclear(failure)) => (failure, sent),
+            Err(Gap::Final(failure)) => (failure, false),
         };
-        return Err(unfinished(&command, failure));
+        return Err(unfinished(&command, failure, unknown));
     }
 }
 
 fn outcome(command: &Commands, value: Value, exit: i32) -> Outcome {
     // What a person reads are the logs, not their description.
     let text = match command {
-        Commands::Logs { .. } => value["data"].as_str().map(str::to_owned),
+        Commands::Logs { .. } => value["data"].as_str().map(plain),
         _ => None,
     };
     (value, exit, text)
@@ -383,7 +418,7 @@ fn outcome(command: &Commands, value: Value, exit: i32) -> Outcome {
 
 /// A launch names its attempt, and whoever changes something on the host hears
 /// when nobody knows whether it happened.
-fn unfinished(command: &Commands, mut failure: Failure) -> Failure {
+fn unfinished(command: &Commands, mut failure: Failure, unknown: bool) -> Failure {
     if let Commands::Run {
         request_id: Some(id),
         ..
@@ -398,8 +433,13 @@ fn unfinished(command: &Commands, mut failure: Failure) -> Failure {
             | Commands::Wait { .. }
             | Commands::Logs { .. }
     );
-    if !reads && failure.value["code"] == "connection_lost" {
+    if unknown && !reads {
         failure.value["outcome"] = json!("unknown");
+    }
+    for part in ["error", "hint"] {
+        if let Some(text) = failure.value[part].as_str() {
+            failure.value[part] = json!(plain(text));
+        }
     }
     failure
 }

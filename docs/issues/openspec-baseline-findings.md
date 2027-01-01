@@ -18,6 +18,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   `each_codex_item_reconciles_its_own_text_on_rejoin` checks two items on one
   resumed stream for duplicate or missing words. The tests simulate the replay.
 
+- **A daemon restart forgets a status that lies more than a megabyte of output back** (2027-01-01,
+  `wait-for-jobs`). The new daemon has no record of its own and reads the status again from the output
+  that the keeper holds. A program that reports `done`, prints more than that without another report and
+  then sees a restart has no status any more, so `splitty wait` waits for its next report. Agents print
+  little after `done`, and one at work reports its next status anyway. The title has the same limit. To
+  see it, let a job report `done`, print 1.3 MB and sleep, restart the daemon and wait for the job. A
+  remedy would keep the last status beside the session, as the registration of Codex is kept.
 - **Most commands of Codex act on the pane that started its service** (2027-01-01, `wait-for-jobs`).
   Codex runs the commands of all its terminals in one background service, with the environment of the
   terminal that started it. `split`, `open`, `review`, `comments`, `download` and the other commands
@@ -406,6 +413,13 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
 
 Hardening candidates, not open holes.
 
+- **An SSH configuration that sends `SPLITTY_*` breaks a remote screen** (2027-01-01, `run-jobs-on-hosts`).
+  The window gives `ssh` the address and the token of its password helper in the environment
+  (`askpass::configure` in `crates/splitty-remote/src/askpass.rs`). With `SendEnv SPLITTY_*` or `SendEnv *`
+  and a host that accepts them they go there as well, and the `splitty` on the host takes itself for the
+  helper and exits. OpenSSH cannot take a pattern of the configuration back from the command line. To see
+  it, add both options to the configurations in `crates/splitty-server/tests/remote_connect.rs`. Job
+  commands with `--host` have no helper and leave these variables out.
 - **Resolved by removal (2026-11-15, `remove-browser-access`).** Historical: **The session cookie reaches every server on `127.0.0.1`** (found while planning `remote-screens`).
   Cookies are not port-scoped, so the browser sends `splitty-session` to any loopback server it visits,
   for example a dev server in a Docker container. SR-31 stops *page script* from other ports (Fetch

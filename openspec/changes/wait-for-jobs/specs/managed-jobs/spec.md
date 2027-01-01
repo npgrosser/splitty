@@ -51,8 +51,12 @@ The answer to a wait SHALL carry a `cursor` for the status that the job has at t
 - **THEN** the wait goes on until the agent has worked again
 - **AND** a wait without a cursor ends with `done` at once
 
+#### Scenario: Two parts ask one after the other
+- **WHEN** two parts of a program wait for a permission and the first one gets its answer
+- **THEN** a wait with the cursor of the first request ends with the second
+
 #### Scenario: The server restarted
-- **WHEN** a caller waits with a cursor from before a daemon restart for a job whose agent is `done`
+- **WHEN** a caller waits with a cursor from before a daemon restart for a job whose agent is `done`, and that report is among the output that the terminal still keeps
 - **THEN** the wait ends with `done`
 
 #### Scenario: Cursor of another job
@@ -71,15 +75,19 @@ A job's record SHALL carry what its terminal knows about the program: `processId
 - **THEN** its record carries `processId` `null` and keeps a `done` or `error` that the program left
 
 ### Requirement: Where A Job Was Started From
-A launch by the user MAY name where it comes from in `startedFrom`: the caller's pane as `paneId` and the address of an agent as `agent`. The job's record SHALL keep it across restarts of the server. It SHALL be a label like the job's name: it proves no ownership, grants no access, addresses nothing by itself and SHALL NOT count when launches with one `requestId` are compared. A launch through an agent grant SHALL NOT carry it, because `createdBy` names the grant.
+A launch by the user MAY name where it comes from in `startedFrom`: the caller's pane as `paneId` and the address of an agent as `agent`. The job's record SHALL keep it across restarts of the server. It SHALL be a label like the job's name: it proves no ownership, grants no access, addresses nothing by itself and SHALL NOT count when launches with one `requestId` are compared. A launch through an agent grant SHALL NOT carry it, because `createdBy` names the grant. What a grant gets to see of a job SHALL have `null` there, also for a job that the user started and gave to the grant.
 
 #### Scenario: An agent starts another one
 - **WHEN** an agent launches a job with its own pane and address in `startedFrom`
-- **THEN** every later record of the job names that pane and address
+- **THEN** every later record of the job that the user gets names that pane and address
 
 #### Scenario: Retry from elsewhere
 - **WHEN** a launch is repeated with the same `requestId` and the same launch data from another pane
 - **THEN** it resolves to the same job, which keeps its first starter
+
+#### Scenario: A job given to a grant
+- **WHEN** the user gives a grant a job that an agent in another pane has started
+- **THEN** nothing that the grant reads, waits for or stops names that pane or that agent
 
 #### Scenario: Claimed through a grant
 - **WHEN** a launch through a grant socket carries `startedFrom`

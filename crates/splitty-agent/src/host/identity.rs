@@ -125,7 +125,11 @@ fn begins(title: &str, task: &str, s: &Session) -> bool {
     let plain = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
     let task = plain(task);
     match words.strip_suffix("...") {
-        Some(cut) if cut.chars().count() >= 24 => task.starts_with(&plain(cut)),
+        // Without its marks it can have few words left, which fit many tasks.
+        Some(cut) if cut.chars().count() >= 24 => {
+            let cut = plain(cut);
+            cut.chars().count() >= 12 && task.starts_with(&cut)
+        }
         _ => !task.is_empty() && task == plain(words),
     }
 }

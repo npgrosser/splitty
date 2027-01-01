@@ -264,21 +264,19 @@ pub async fn run(command: Commands) -> i32 {
         Ok((value, exit, text)) => {
             if !value.is_null() {
                 if json_output {
-                    println!("{value}");
+                    println!("{}", escaped(value.to_string()));
                 } else if let Some(text) = text {
                     print!("{text}");
                 } else {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&value).expect("JSON value")
-                    );
+                    let text = serde_json::to_string_pretty(&value).expect("JSON value");
+                    println!("{}", escaped(text));
                 }
             }
             exit
         }
         Err(failure) => {
             if json_output {
-                println!("{}", failure.value);
+                println!("{}", escaped(failure.value.to_string()));
             } else {
                 eprintln!(
                     "Error: {}",
@@ -295,6 +293,23 @@ pub async fn run(command: Commands) -> i32 {
         }
     }
 }
+/// JSON escapes only the control characters of ASCII, and a terminal acts on the
+/// others as well.
+fn escaped(json: String) -> String {
+    let acts = |c: char| matches!(c, '\u{7f}'..='\u{9f}');
+    if !json.contains(acts) {
+        return json;
+    }
+    let mut text = String::with_capacity(json.len() + 16);
+    for c in json.chars() {
+        match acts(c) {
+            true => text.push_str(&format!("\\u{:04x}", u32::from(c))),
+            false => text.push(c),
+        }
+    }
+    text
+}
+
 async fn execute(command: Commands) -> Result<Outcome, Failure> {
     if let Commands::Agent {
         action: action @ (AgentCommand::Guide | AgentCommand::Skill),
@@ -383,9 +398,14 @@ async fn execute_at(
     }
     // A grant sees its jobs, not the agents of this machine.
     let owner = server.source != "agent";
+    let begun = tokio::time::Instant::now();
     let mut waits = false;
     if !command.is_admin() {
-        let mut listed=request(&server,"GET","/api/jobs",None).await.map_err(|mut e|{if e.value["status"]==404{e.value=json!({"code":"unsupported","error":"server does not support managed jobs; update Splitty"});}e})?;
+        let listed = match &command {
+            Commands::Wait { timeout, .. } => wait::list(&server, *timeout).await,
+            _ => request(&server, "GET", "/api/jobs", None).await,
+        };
+        let mut listed=listed.map_err(|mut e|{if e.value["status"]==404{e.value=json!({"code":"unsupported","error":"server does not support managed jobs; update Splitty"});}e})?;
         let supports = |name: &str| {
             let capabilities = listed["capabilities"].as_array();
             capabilities.is_some_and(|list| list.iter().any(|c| c == name))
@@ -436,13 +456,15 @@ async fn execute_at(
             } else {
                 json!({"kind":"screen"})
             };
-            // An older server cannot tell which process a terminal runs.
-            let elsewhere = owner && waits && caller.in_shared_service();
+            // The environment is that of another terminal then, whatever the
+            // server can tell about it.
+            let elsewhere = owner && caller.in_shared_service();
+            let named = screen.is_some() || pane.is_some();
             let place = if elsewhere {
                 match request(&server, "GET", "/api/mux/state", None).await {
                     Ok(workspace) => agents::place(&workspace, caller, agents::locate).await,
                     // Only a label then, which a launch can do without.
-                    Err(_) if placement["kind"] == "screen" => None,
+                    Err(_) if named || placement["kind"] == "screen" => None,
                     Err(failure) => return Err(failure),
                 }
             } else {
@@ -493,6 +515,7 @@ async fn execute_at(
         Commands::Wait {
             id, since, timeout, ..
         } => {
+            let timeout = timeout.map(|timeout| timeout.saturating_sub(begun.elapsed()));
             let mut job = wait::wait(&server, &id, since.as_deref(), timeout).await?;
             if owner {
                 agents::name(std::slice::from_mut(&mut job)).await;
@@ -839,13 +862,48 @@ mod tests {
         let body = last().expect("launch");
         assert_eq!(body["placement"], json!({"kind":"tab"}));
         assert!(body.get("startedFrom").is_none());
+        let mut workspace = workspace;
+        workspace["screens"]["s2"]["sessions"]["a"] = json!({"displayTitle":"codex"});
         let (router, launched) = launches(json!(["managed-jobs-v1"]), workspace);
         let older = Served::new(router);
+        let last = || launched.lock().expect("launches").pop();
         execute_at(run(&[]), older.server.clone(), &inside)
             .await
             .expect("older");
+        assert!(last().expect("launch").get("startedFrom").is_none());
+        // It does not say which process a terminal runs, so the pane has to be
+        // named.
+        let error = execute_at(run(&["--tab"]), older.server.clone(), &inside).await;
+        let error = error.expect_err("no pane").value["error"].to_string();
+        assert!(error.contains("a service for all its terminals"), "{error}");
+        assert!(last().is_none(), "no launch");
+
+        // With a named pane nobody has to be asked.
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let keep = launched.clone();
+        let launch = move |axum::Json(body): axum::Json<Value>| async move {
+            keep.lock().expect("launches").push(body.clone());
+            axum::Json(body)
+        };
+        let list = json!({"capabilities":["managed-jobs-v1","job-wait-v1"],"jobs":[]});
+        let list = axum::routing::get(move || async move { axum::Json(list) });
+        let silent = Served::new(axum::Router::new().route("/api/jobs", list.post(launch)));
+        execute_at(run(&place), silent.server.clone(), &nowhere)
+            .await
+            .expect("named");
         let body = launched.lock().expect("launches").pop().expect("launch");
-        assert!(body.get("startedFrom").is_none());
+        assert_eq!(body["placement"]["paneId"], "p1");
+    }
+
+    /// access-control, Jobs On A Host Through The CLI (Hostile answers).
+    #[test]
+    fn printed_json_holds_nothing_that_a_terminal_acts_on() {
+        let value = json!({"a":"\u{1b}]0;x\u{7}\u{9b}31m\u{7f}ö\n"});
+        let text = escaped(value.to_string());
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(text.contains('ö'));
+        let again: Value = serde_json::from_str(&text).expect("the same JSON");
+        assert_eq!(again, value);
     }
 
     #[test]

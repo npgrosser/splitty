@@ -279,7 +279,10 @@ impl Jobs {
             .ok_or_else(JobError::missing)
     }
     /// The record of a job, with what its terminal knows about the program.
-    fn view(&self, job: &JobRecord) -> Value {
+    fn view(&self, actor: &Actor, job: &JobRecord) -> Value {
+        // A grant that was given the job knows nothing of other panes and agents.
+        let started_from = job.started_from.as_ref();
+        let started_from = started_from.filter(|_| matches!(actor, Actor::User));
         let session = self.live(&job.job_id).ok().and_then(|live| live.session());
         let session = session.as_deref();
         let title = session
@@ -290,7 +293,7 @@ impl Jobs {
         let status = session.and_then(|session| session.program_status().record);
         json!({"jobId":job.job_id,"requestId":job.launch.request_id,"screenId":job.screen_id,"paneId":job.pane_id,
             "sessionId":job.session_id,"argv":job.launch.argv,"cwd":job.launch.cwd,"name":job.launch.name,
-            "createdBy":job.created_by,"owner":job.owner,"startedFrom":job.started_from,
+            "createdBy":job.created_by,"owner":job.owner,"startedFrom":started_from,
             "createdAt":job.created_at,"startedAt":job.started_at,"endedAt":job.ended_at,"state":job.state,
             "exitCode":job.result.exit_code,"signal":job.result.signal,"error":job.error,
             "processId":session.and_then(SessionHandle::shell_pid),"title":title,"programStatus":status})
@@ -334,7 +337,7 @@ impl Jobs {
             .collect();
         jobs.sort_by_key(|j| (j.created_at, j.job_id.to_string()));
         Ok(Access {
-            value: json!({"capabilities":[MANAGED_JOBS,JOB_WAIT],"jobs":jobs.iter().map(|job|self.view(job)).collect::<Vec<_>>()}),
+            value: json!({"capabilities":[MANAGED_JOBS,JOB_WAIT],"jobs":jobs.iter().map(|job|self.view(actor,job)).collect::<Vec<_>>()}),
             _actor: guard,
             _job: None,
         })
@@ -344,7 +347,7 @@ impl Jobs {
         let lane = self.live(id)?.lane.clone().lock_owned().await;
         let job = self.owned(actor, id)?;
         Ok(Access {
-            value: self.view(&job),
+            value: self.view(actor, &job),
             _actor: guard,
             _job: Some(lane),
         })
@@ -430,7 +433,7 @@ impl Jobs {
                 },
             );
             return Ok(Access {
-                value: self.view(&self.owned(&Actor::User, id)?),
+                value: self.view(&Actor::User, &self.owned(&Actor::User, id)?),
                 _actor: None,
                 _job: Some(lane),
             });
@@ -844,7 +847,7 @@ impl Jobs {
             }
         }
         Ok(Access {
-            value: self.view(&self.owned(actor, id)?),
+            value: self.view(actor, &self.owned(actor, id)?),
             _actor: guard,
             _job: Some(lane),
         })

@@ -31,11 +31,15 @@
 - **THEN** the command exits with status 124, prints `outcome` `timeout` and the cursor, and the agent works on
 
 ### Requirement: A Wait Outlasts Interruptions
-A waiting `splitty wait` SHALL go on after an interruption of its connection to the server of up to 30 seconds, such as a daemon restart, and report a longer one as an error. It SHALL end within 30 seconds after the reader of its output has gone.
+`splitty wait` SHALL go on after an interruption of its connection to the server of up to 30 seconds, such as a daemon restart, also when it starts during one, and report a longer one as an error. That time counts for `--timeout`. It SHALL end within 30 seconds after the reader of its output has gone.
 
 #### Scenario: Daemon restarted
 - **WHEN** the daemon restarts while a command waits for an agent at work, and the agent finishes afterwards
 - **THEN** the command returns with `done`
+
+#### Scenario: Started during a restart
+- **WHEN** a command starts to wait while the server does not answer, and the server is back within 30 seconds
+- **THEN** the command waits for the job as usual
 
 #### Scenario: Nobody reads the answer
 - **WHEN** the process that reads the command's output ends while it waits

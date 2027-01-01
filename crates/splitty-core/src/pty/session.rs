@@ -477,9 +477,7 @@ impl Output {
         self.standing.send_if_modified(|standing| {
             let new = store.standing();
             let changed = standing.number != new.number;
-            if changed {
-                *standing = new.clone();
-            }
+            *standing = new.clone();
             changed
         });
     }

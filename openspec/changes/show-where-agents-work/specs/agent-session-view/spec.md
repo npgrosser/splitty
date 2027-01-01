@@ -16,5 +16,5 @@ The chat SHALL show the Git branch that is checked out in the folder of its conv
 - **THEN** the chat shows the new one while it stays open
 
 #### Scenario: No repository
-- **WHEN** no folder above the conversation's folder is a repository, or the files that say so cannot be read
-- **THEN** the chat shows no branch and works as before
+- **WHEN** no folder above the conversation's folder is a repository, or the files of the nearest one cannot be read
+- **THEN** the chat shows no branch, also not that of a repository around it, and works as before

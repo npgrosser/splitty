@@ -116,7 +116,6 @@ impl Ssh {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     fn words(words: &[&str]) -> Vec<String> {
@@ -191,15 +190,21 @@ mod tests {
         }
     }
 
-    /// `ssh` that runs the line here, in a folder that is the host.
+    /// `ssh` that runs the line here, in a folder that is the host. Another
+    /// process writes it: what other tests start at the same moment would hold a
+    /// file of this process open, and nobody can run it then.
     fn ssh(home: &Path, script: &str) -> Ssh {
         let program = home.join("ssh");
         let text = format!(
             "#!/bin/sh\ncd '{}' || exit 9\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n{script}\n",
             home.display()
         );
-        fs::write(&program, text).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let written = std::process::Command::new("sh")
+            .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&program)
+            .arg(text)
+            .status();
+        assert!(written.unwrap().success());
         Ssh::stdio_only(SshTarget::parse("vm1").unwrap()).with_program(program)
     }
 

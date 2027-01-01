@@ -138,6 +138,8 @@ pub struct Standing {
     pub since: Instant,
     /// The root record, or that of a part that waits for somebody.
     pub record: Option<ProgramStatus>,
+    /// The `id` of that part.
+    pub part: Option<String>,
 }
 
 impl Default for Standing {
@@ -146,6 +148,7 @@ impl Default for Standing {
             number: 0,
             since: Instant::now(),
             record: None,
+            part: None,
         }
     }
 }
@@ -277,24 +280,29 @@ impl StatusStore {
 
     /// Look again how the program stands, after every change of the records.
     fn stand(&mut self) {
-        let blocked = |record: &&ProgramStatus| record.state == StatusState::Blocked;
+        type Found<'a> = (Option<&'a String>, &'a ProgramStatus);
+        let blocked = |(_, record): &Found| record.state == StatusState::Blocked;
+        let parts = self
+            .children
+            .iter()
+            .map(|(id, entry)| (Some(id), &entry.record));
+        let root = self.root.as_ref().map(|record| (None, record));
         // Of several blocked parts always the same one, however often each of
         // them reports.
-        let part = || {
-            let parts = self.children.iter();
-            parts
-                .filter(|(_, entry)| blocked(&&entry.record))
-                .min_by_key(|(id, _)| *id)
-                .map(|(_, entry)| &entry.record)
-        };
-        let root = self.root.as_ref();
-        let record = root.filter(blocked).or_else(part).or(root);
-        if !stands_still(self.standing.record.as_ref(), record) {
-            self.standing = Standing {
-                number: self.standing.number + 1,
+        let part = || parts.filter(blocked).min_by_key(|(id, _)| *id);
+        let found = root.filter(blocked).or_else(part).or(root);
+        let (part, record) = found.map_or((None, None), |(part, record)| (part, Some(record)));
+        let old = &mut self.standing;
+        if old.part.as_ref() != part || !stands_still(old.record.as_ref(), record) {
+            *old = Standing {
+                number: old.number + 1,
                 since: Instant::now(),
                 record: record.cloned(),
+                part: part.cloned(),
             };
+        } else if old.record.as_ref().map(|old| old.state) == record.map(|new| new.state) {
+            // The same status can have another title.
+            old.record = record.cloned();
         }
     }
 

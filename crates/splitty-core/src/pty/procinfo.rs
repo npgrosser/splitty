@@ -125,21 +125,24 @@ pub fn process_info(pid: u32) -> Option<ProcessInfo> {
         _ => name.clone(),
     };
 
-    let cwd = fs::read_link(format!("/proc/{}/cwd", pid))
-        .ok()
-        .and_then(|p| p.to_str().map(folder))
-        .unwrap_or_default();
+    let cwd = folder(format!("/proc/{}/cwd", pid).as_ref()).unwrap_or_default();
 
     Some(ProcessInfo { name, cmdline, cwd })
 }
 
 /// The folder behind a link of `/proc`, which marks one that was deleted. A
-/// folder that is there can have a name that ends like the mark.
+/// folder that is there can have a name that ends like the mark, also beside the
+/// one that was deleted. The link still leads to that one, which nothing names
+/// any more. Not every file system counts names, so the path counts as well.
 #[cfg(target_os = "linux")]
-fn folder(link: &str) -> String {
-    let gone = link.strip_suffix(" (deleted)");
-    let gone = gone.filter(|_| !std::path::Path::new(link).exists());
-    gone.unwrap_or(link).to_owned()
+fn folder(link: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let target = std::fs::read_link(link).ok()?;
+    let path = target.to_str()?;
+    let unnamed = || std::fs::metadata(link).is_ok_and(|folder| folder.nlink() == 0);
+    let gone = path.strip_suffix(" (deleted)");
+    let gone = gone.filter(|_| unnamed() || !target.exists());
+    Some(gone.unwrap_or(path).to_owned())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -178,7 +181,8 @@ mod tests {
     #[test]
     fn a_deleted_folder_keeps_its_path_and_no_mark() {
         let home = tempfile::tempdir().expect("fixture");
-        for name in ["fix", "odd (deleted)"] {
+        std::fs::create_dir(home.path().join("tree (deleted)")).expect("folder");
+        for name in ["fix", "odd (deleted)", "tree"] {
             let path = home.path().join(name);
             std::fs::create_dir(&path).expect("folder");
             let mut program = std::process::Command::new("sleep")

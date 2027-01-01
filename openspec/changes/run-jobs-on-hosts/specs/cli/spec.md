@@ -39,7 +39,7 @@ With `--host`, `run` without `--cwd` SHALL start in the home directory of the ho
 - **THEN** the command fails, names the host and starts no daemon
 
 ### Requirement: A Host That Cannot Be Used
-A host that cannot be reached, that asks for a password or a confirmation, that has no Splitty, or whose Splitty does not know the command SHALL be reported with the host's name and what to do about it, with status 1, and with `--json` as one error with a stable code. The command SHALL neither install nor update anything there and SHALL ask the user nothing. When the connection is lost after a launch may have reached the host, the error SHALL carry the request ID and say that the outcome is unknown. `@this-computer` SHALL be refused as a target.
+A host that cannot be reached, that asks for a password or a confirmation, that has no Splitty, or whose Splitty does not know the command SHALL be reported with the host's name and what to do about it, with status 1, and with `--json` as one error with a stable code. The command SHALL neither install nor update anything there and SHALL ask the user nothing. An answer that is not that of the command SHALL be reported as an error too, never as a success. When the connection is lost or such an answer arrives after a launch may have reached the host, the error SHALL carry the request ID and say that the outcome is unknown. `@this-computer` SHALL be refused as a target.
 
 #### Scenario: No login without a question
 - **WHEN** a host asks for a password
@@ -48,6 +48,14 @@ A host that cannot be reached, that asks for a password or a confirmation, that 
 #### Scenario: No Splitty there
 - **WHEN** a host has no Splitty
 - **THEN** the command fails and says that opening the host in Splitty installs it
+
+#### Scenario: An older Splitty there
+- **WHEN** the Splitty of a host does not know `wait`
+- **THEN** the command fails with the code `unsupported` and says that opening the host in Splitty offers the update
+
+#### Scenario: An answer that is none
+- **WHEN** the answer to `run --host` is cut off or is other JSON than a job
+- **THEN** the command fails with the request ID and an unknown outcome
 
 #### Scenario: Connection lost during a launch
 - **WHEN** the connection ends while `run --host` waits for the answer

@@ -2,7 +2,6 @@ use super::super::tests::command;
 use super::*;
 use clap::CommandFactory;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 /// A machine behind a scripted `ssh`: what would be its login shell runs here,
 /// with a home and programs of its own.
@@ -45,11 +44,18 @@ impl Machine {
         self.dir.path().join(name)
     }
 
+    /// Another process writes it. What other tests start at the same moment
+    /// would hold a file of this process open, and nobody can run it then.
     fn program(&self, name: &str, script: &str) {
         let path = self.path(name);
         fs::create_dir_all(path.parent().expect("parent")).expect("folder");
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("program");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
+        let written = std::process::Command::new("sh")
+            .args(["-c", write, "sh"])
+            .arg(path)
+            .arg(script)
+            .status();
+        assert!(written.expect("sh").success());
     }
 
     /// What its `splitty` was called with so far.
@@ -187,7 +193,7 @@ async fn the_server_of_the_running_daemon_does_the_work() {
         &format!("{installed}/splitty"),
         &format!(
             "if [ \"$1\" = daemon ]; then sleep 60; exit; fi\n\
-             echo \"$SPLITTY_CONFIG_DIR $*\" >> '{}'\necho '{{\"jobs\":[]}}'",
+             echo \"$SPLITTY_CONFIG_DIR $*\" >> '{}'\necho '{{\"jobs\":[],\"jobId\":\"j1\"}}'",
             log.display()
         ),
     );
@@ -240,7 +246,7 @@ async fn answers_keep_their_status_their_text_and_their_errors() {
         r#"case $1 in
 wait) echo '{"jobId":"j1","outcome":"blocked","error":null}'; exit 3;;
 logs) printf '%s\n' '{"data":"two\nlines","nextCursor":"c"}';;
-input) cat > typed; echo '{}';;
+input) cat > typed; echo '{"ok":true}';;
 stop) echo '{"code":"not_found","error":"job or grant not found"}'; exit 1;;
 esac"#,
     );
@@ -333,6 +339,74 @@ echo '{"jobId":"j1"}'"#,
     assert_eq!(failure.value["outcome"], "unknown");
 }
 
+/// cli, A Host That Cannot Be Used (An answer that is none): it says nothing
+/// about a launch, which can have happened.
+#[tokio::test]
+async fn an_answer_that_is_none_is_no_success() {
+    for said in [
+        "",
+        "null",
+        "{}",
+        "[]",
+        r#"{"foo":1}"#,
+        r#"{"jobId":"#,
+        r#"{"jobs":{},"jobId":1}"#,
+        r#"{"ok":false,"data":null}"#,
+    ] {
+        let machine = Machine::new(&format!("printf '%s' '{said}'"));
+        for args in [
+            &["jobs"][..],
+            &["inspect", "j1"],
+            &["wait", "j1"],
+            &["logs", "j1"],
+            &["run", "--", "true"],
+            &["input", "j1"],
+            &["stop", "j1"],
+            &["forget", "j1"],
+        ] {
+            let failure = machine.run(args).await.expect_err(said);
+            let value = &failure.value;
+            assert_eq!(
+                (&value["code"], failure.exit),
+                (&json!("invalid_answer"), 1)
+            );
+            let changes = ["run", "input", "stop", "forget"].contains(&args[0]);
+            let unknown = value["outcome"] == "unknown";
+            assert_eq!(unknown, changes, "{args:?}: {value}");
+            assert_eq!(value["requestId"].is_string(), args[0] == "run", "{value}");
+        }
+    }
+}
+
+/// access-control, Jobs On A Host Through The CLI (Hostile answers).
+#[tokio::test]
+async fn a_host_writes_nothing_that_a_terminal_acts_on() {
+    let machine = Machine::new(
+        r#"case $1 in
+logs) printf '%s\n' '{"data":"\u001b]0;title\u0007one\r\n\ttwo\u009b31m"}';;
+*) printf '%s\n' '{"code":"no\u001b[2J","error":"bad\u001b[2J\u0007"}'; exit 1;;
+esac"#,
+    );
+    let (logs, _, text) = machine.run(&["logs", "j1"]).await.expect("logs");
+    assert_eq!(text.as_deref(), Some("]0;titleone\n\ttwo31m"));
+    assert!(logs["data"]
+        .as_str()
+        .is_some_and(|data| data.contains('\u{1b}')));
+    let failure = machine.run(&["stop", "j1"]).await.expect_err("stop");
+    assert_eq!(failure.value["error"], "me@vm1: bad[2J");
+    fs::write(
+        machine.path("refuses"),
+        "\u{1b}[2JPermission denied\u{7} (publickey).",
+    )
+    .expect("script");
+    let failure = machine.run(&["jobs"]).await.expect_err("refused");
+    let error = failure.value["error"].as_str().expect("error");
+    assert!(
+        !error.chars().any(|c| c.is_control() && c != '\n'),
+        "{error:?}"
+    );
+}
+
 /// cli, A Host That Cannot Be Used (No login without a question, No Splitty
 /// there).
 #[tokio::test]
@@ -387,9 +461,19 @@ async fn a_host_that_cannot_be_used_says_what_to_do() {
         assert!(hint.contains("Open me@vm1 in Splitty"), "{hint}");
     }
 
-    let old = "echo \"error: unrecognized subcommand '$1'\" >&2; exit 2";
-    let failure = Machine::new(old).run(&["wait", "j1"]).await;
-    assert_eq!(failure.expect_err("old").value["code"], "unsupported");
+    // With `--json` an older program and an older server say it like this.
+    let parser = r#"printf '%s\n' '{"code":"usage","error":"error: unrecognized subcommand '"'$1'"'\n\nUsage: splitty <COMMAND>\n"}'; exit 2"#;
+    let server = r#"echo '{"code":"unsupported","error":"server does not support waiting for jobs"}'; exit 1"#;
+    for old in [parser, server] {
+        let failure = Machine::new(old).run(&["wait", "j1"]).await;
+        let failure = failure.expect_err("old");
+        assert_eq!(
+            (&failure.value["code"], failure.exit),
+            (&json!("unsupported"), 1)
+        );
+        let hint = failure.value["hint"].as_str().expect("hint");
+        assert!(hint.contains("Open me@vm1 in Splitty"), "{hint}");
+    }
     let talks = Machine::new("echo 'Welcome!'; exit 0").run(&["jobs"]).await;
     let failure = talks.expect_err("no answer");
     assert_eq!(failure.value["code"], "invalid_answer");

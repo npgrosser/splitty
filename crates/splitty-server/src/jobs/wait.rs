@@ -178,7 +178,7 @@ impl Jobs {
                 };
                 let (generation, standing) =
                     program.unwrap_or_else(|| (String::new(), Standing::default()));
-                let mut value = self.view(&job);
+                let mut value = self.view(actor, &job);
                 value["outcome"] = serde_json::json!(outcome);
                 value["cursor"] =
                     serde_json::json!(Cursor::encode(id, &generation, standing.number));
