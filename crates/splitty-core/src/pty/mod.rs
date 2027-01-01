@@ -417,9 +417,9 @@ pub trait SessionHandle: Send + Sync {
     /// foreground process again: its `working`, `blocked` and `idle` records
     /// go.
     fn end_program_status(&self) {}
-    /// How the program stands by its own reports, for those who wait for it.
-    fn standing_watch(&self) -> tokio::sync::watch::Receiver<status::Standing> {
-        tokio::sync::watch::channel(status::Standing::default()).1
+    /// What stands about the program by its own reports, for those who wait for it.
+    fn standings_watch(&self) -> tokio::sync::watch::Receiver<status::Standings> {
+        tokio::sync::watch::channel(status::Standings::default()).1
     }
     /// Names the output as this process records it, from the start of the
     /// session or its adoption on.

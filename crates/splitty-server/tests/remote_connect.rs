@@ -138,7 +138,7 @@ impl Lab {
                  export HOME={d_str}/home XDG_CONFIG_HOME={d_str}/home/.config \
                  XDG_DATA_HOME={d_str}/home/.local/share XDG_RUNTIME_DIR={d_str}/run\n\
                  export PATH={d_str}/host-bin:/usr/bin:/bin\n\
-                 [ -z \"$LAB_SENT$OSC7577_TOKEN\" ] || echo \"$LAB_SENT<$OSC7577_TOKEN>\" >> {d_str}/sent\n\
+                 [ -z \"$LAB_SENT\" ] || env | cut -d= -f1 >> {d_str}/sent\n\
                  cd \"$HOME\" || exit 1\n\
                  if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"; fi\n\
                  exec /bin/sh -l\n"
@@ -1920,7 +1920,7 @@ fn a_job_runs_on_the_host(lab: &Lab) {
     // variables. They name nothing on the host.
     let config = lab.dir.path().join("ssh_config");
     let mut text = fs::read_to_string(&config).expect("ssh_config");
-    text.push_str("Host *\n  SendEnv SPLITTY_* OSC7577_TOKEN CLAUDE_CODE_SESSION_ID LAB_*\n");
+    text.push_str("Host *\n  SendEnv *\n");
     fs::write(config, text).expect("ssh_config");
     let caller = || {
         let mut command = lab.client_command(env!("CARGO_BIN_EXE_splitty"));
@@ -1929,6 +1929,8 @@ fn a_job_runs_on_the_host(lab: &Lab) {
             ("SPLITTY_SCREEN_ID", "s1"),
             ("SPLITTY_PANE_ID", "p1"),
             ("CLAUDE_CODE_SESSION_ID", "one"),
+            ("CLAUDE_CODE_MESSAGING_TOKEN", "secret"),
+            ("OPENCODE_SESSION_ID", "two"),
             ("OSC7577_TOKEN", "0123456789abcdef0123456789abcdef"),
             ("LAB_SENT", "yes"),
         ]);
@@ -1959,9 +1961,18 @@ fn a_job_runs_on_the_host(lab: &Lab) {
     }
     let (status, none) = run(&["jobs"]);
     assert_eq!((status, &none["code"]), (Some(1), &"daemon".into()));
-    // The configuration does send variables, but not the proof of a terminal.
+    // The configuration does send variables, but none of these.
     let sent = fs::read_to_string(lab.dir.path().join("sent")).expect("sent");
-    assert!(sent.lines().all(|line| line == "yes<>"), "{sent}");
+    assert!(sent.lines().any(|name| name == "LAB_SENT"));
+    for of in [
+        "SPLITTY_",
+        "OSC7577_",
+        "CLAUDE_CODE_",
+        "OPENCODE_",
+        "CODEX_",
+    ] {
+        assert!(!sent.lines().any(|name| name.starts_with(of)), "{sent}");
+    }
 
     // `--host` and `--json` stand before the program.
     let launch = |id: Option<&str>| {

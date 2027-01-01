@@ -189,6 +189,51 @@ async fn a_cursor_waits_for_what_comes_next() {
     assert_eq!(error.err().expect("too long").code, "invalid_request");
 }
 
+/// managed-jobs, Waiting For What Comes Next (A question that comes and goes,
+/// Out of time beside a question).
+#[tokio::test]
+async fn a_question_that_comes_and_goes_disturbs_nobody() {
+    if !pty_available() {
+        return;
+    }
+    let f = Fixture::new();
+    let user = Actor::User;
+    let id = f.agent(&user).await;
+    let (stays, goes) = (
+        "id=beta:state=blocked:kind=permission",
+        "id=alpha:state=blocked:kind=permission",
+    );
+    f.say(&id, &[stays]).await;
+    let waiting = f.waiting(&user, &id);
+    let started = Instant::now();
+    while !waiting.is_finished() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it never counts"
+        );
+        for report in [goes, "id=alpha:state=clear"] {
+            f.say(&id, &[report]).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let first = waiting.await.expect("task").expect("wait");
+    assert_eq!(first["outcome"], "blocked");
+    let short = Duration::from_millis(1300);
+    let same = f.wait(&user, &id, Some(cursor(&first)), short).await;
+    assert_eq!(same["outcome"], Value::Null);
+    assert_eq!(same["cursor"], first["cursor"]);
+
+    // A wait runs out just after the next question, which the one after finds.
+    f.say(&id, &["id=beta:state=clear", "state=blocked:kind=question"])
+        .await;
+    let short = Duration::from_millis(300);
+    let late = f.wait(&user, &id, Some(cursor(&first)), short).await;
+    assert_eq!(late["outcome"], Value::Null);
+    let next = f.wait(&user, &id, Some(cursor(&late)), LONG).await;
+    assert_eq!(next["outcome"], "blocked");
+    assert_eq!(next["programStatus"]["kind"], "question");
+}
+
 /// managed-jobs, Waiting For A Job (The user interrupts the agent).
 #[tokio::test]
 async fn an_agent_that_stays_idle_waits_for_input() {

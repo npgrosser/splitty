@@ -22,6 +22,7 @@
 //! blocked holds it up ([`Standing`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -129,41 +130,56 @@ pub struct RootStatus {
     pub read_again: bool,
 }
 
-/// How the program stands, for whoever waits for it: the record that says so,
-/// and since when it does.
+/// What a record says about a program, for whoever waits for it, and since when
+/// it does.
 #[derive(Clone, Debug)]
 pub struct Standing {
-    /// Grows with every change, from 0 before the first report.
+    /// Each time a record says something else, it gets the next number of its
+    /// store.
     pub number: u64,
     pub since: Instant,
-    /// The root record, or that of a part that waits for somebody.
-    pub record: Option<ProgramStatus>,
-    /// The `id` of that part.
-    pub part: Option<String>,
+    pub record: Arc<ProgramStatus>,
+    /// It is the record of a part, and not that of the program itself.
+    pub part: bool,
 }
 
-impl Default for Standing {
-    fn default() -> Self {
-        Self {
-            number: 0,
-            since: Instant::now(),
-            record: None,
-            part: None,
+/// What stands at the moment, in the order in which somebody is told: first what
+/// waits for an answer, the longest first, and then the program itself.
+pub type Standings = Arc<[Standing]>;
+
+impl Standing {
+    /// How it goes on with `record`, which says the same as before or not.
+    fn follow(old: Option<Self>, record: ProgramStatus, part: bool, last: &mut u64) -> Self {
+        let same = |old: &Self| {
+            let old = &old.record;
+            (old.state, old.kind, &old.msg) == (record.state, record.kind, &record.msg)
+        };
+        // Somebody looked at the result. Nothing was worked on since.
+        let seen = |old: &Self| {
+            let result = matches!(old.record.state, StatusState::Done | StatusState::Error);
+            !part && result && record.state == StatusState::Idle
+        };
+        match old {
+            Some(old) if seen(&old) => old,
+            // It can have another title or progress.
+            Some(old) if same(&old) => Self {
+                record: Arc::new(record),
+                ..old
+            },
+            _ => {
+                *last += 1;
+                Self {
+                    number: *last,
+                    since: Instant::now(),
+                    record: Arc::new(record),
+                    part,
+                }
+            }
         }
     }
-}
 
-/// Whether the program still stands as `old` says when it reports `new`.
-fn stands_still(old: Option<&ProgramStatus>, new: Option<&ProgramStatus>) -> bool {
-    match (old, new) {
-        (None, None) => true,
-        (Some(old), Some(new)) => {
-            // Somebody looked at the result; nothing was worked on since.
-            let seen = new.state == StatusState::Idle
-                && matches!(old.state, StatusState::Done | StatusState::Error);
-            seen || (old.state, old.kind, &old.msg) == (new.state, new.kind, &new.msg)
-        }
-        _ => false,
+    fn waits(&self) -> bool {
+        self.record.state == StatusState::Blocked
     }
 }
 
@@ -181,7 +197,7 @@ enum Report {
 
 #[derive(Debug)]
 struct Entry {
-    record: ProgramStatus,
+    standing: Standing,
     /// When it was last reported, in the store's own order.
     reported: u64,
 }
@@ -195,7 +211,13 @@ pub struct StatusStore {
     reports: u64,
     revision: u64,
     read_again: bool,
-    standing: Standing,
+    /// What the root record says. A result outlasts a look at it.
+    program: Option<Standing>,
+    /// The number of the last standing.
+    last: u64,
+    /// When something last got its answer.
+    answered: Option<Instant>,
+    standings: Standings,
 }
 
 impl StatusStore {
@@ -231,6 +253,9 @@ impl StatusStore {
                 if self.root.is_none() {
                     self.make_room();
                 }
+                let old = self.program.take();
+                let new = Standing::follow(old, record.clone(), false, &mut self.last);
+                self.program = Some(new);
                 self.set_root(Some(record), read_again)
             }
             Report::Set {
@@ -238,16 +263,15 @@ impl StatusStore {
                 record,
             } => {
                 self.reports += 1;
-                if !self.children.contains_key(&id) {
+                let old = self.children.remove(&id).map(|entry| entry.standing);
+                if old.is_none() {
                     self.make_room();
                 }
-                self.children.insert(
-                    id,
-                    Entry {
-                        record,
-                        reported: self.reports,
-                    },
-                );
+                let entry = Entry {
+                    standing: Standing::follow(old, record, true, &mut self.last),
+                    reported: self.reports,
+                };
+                self.children.insert(id, entry);
                 false
             }
         }
@@ -257,7 +281,7 @@ impl StatusStore {
     /// `blocked` and `idle` records go. True when the root record changed.
     pub fn end_program(&mut self) -> bool {
         self.children
-            .retain(|_, entry| !entry.record.state.ends_with_program());
+            .retain(|_, entry| !entry.standing.record.state.ends_with_program());
         let changed = match &self.root {
             Some(root) if root.state.ends_with_program() => self.set_root(None, false),
             _ => false,
@@ -274,36 +298,32 @@ impl StatusStore {
         changed
     }
 
-    pub fn standing(&self) -> &Standing {
-        &self.standing
+    pub fn standings(&self) -> &Standings {
+        &self.standings
     }
 
-    /// Look again how the program stands, after every change of the records.
+    /// Look again what stands, after every change of the records.
     fn stand(&mut self) {
-        type Found<'a> = (Option<&'a String>, &'a ProgramStatus);
-        let blocked = |(_, record): &Found| record.state == StatusState::Blocked;
-        let parts = self
-            .children
-            .iter()
-            .map(|(id, entry)| (Some(id), &entry.record));
-        let root = self.root.as_ref().map(|record| (None, record));
-        // Of several blocked parts always the same one, however often each of
-        // them reports.
-        let part = || parts.filter(blocked).min_by_key(|(id, _)| *id);
-        let found = root.filter(blocked).or_else(part).or(root);
-        let (part, record) = found.map_or((None, None), |(part, record)| (part, Some(record)));
-        let old = &mut self.standing;
-        if old.part.as_ref() != part || !stands_still(old.record.as_ref(), record) {
-            *old = Standing {
-                number: old.number + 1,
-                since: Instant::now(),
-                record: record.cloned(),
-                part: part.cloned(),
-            };
-        } else if old.record.as_ref().map(|old| old.state) == record.map(|new| new.state) {
-            // The same status can have another title.
-            old.record = record.cloned();
+        if self.root.is_none() {
+            self.program = None;
         }
+        let parts = self.children.values().map(|entry| &entry.standing);
+        let all = self.program.iter().chain(parts);
+        let mut stands: Vec<_> = all.filter(|one| one.waits()).cloned().collect();
+        stands.sort_by_key(|one| one.number);
+        if stands.len() < self.standings.iter().filter(|one| one.waits()).count() {
+            self.answered = Some(Instant::now());
+        }
+        if let Some(program) = self.program.clone().filter(|one| !one.waits()) {
+            // With an answer the program can go on. What it said before counts
+            // only if nothing follows.
+            let since = self.answered.max(Some(program.since));
+            stands.push(Standing {
+                since: since.unwrap_or(program.since),
+                ..program
+            });
+        }
+        self.standings = stands.into();
     }
 
     pub fn root(&self) -> RootStatus {

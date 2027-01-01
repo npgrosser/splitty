@@ -11,8 +11,12 @@ struct Machine {
 
 const DAEMON: &str = r#"{"handshake":2,"server":{"version":"0.1.30","protocol":1,"path":"/x/splitty","transportVersions":[1]},"daemon":{"running":true,"pid":4711,"instance":"0123456789abcdef0123456789abcdef","transportVersion":1,"version":"0.1.30","protocol":1,"startedAt":"1760","keepsSessions":true,"started":true,"legacy":false},"screens":[]}"#;
 
+const JOB: &str = r#"for a do case $a in --request-id=*) id=${a#*=};; esac; done
+job="\"jobId\":\"j1\",\"requestId\":\"$id\",\"state\":\"running\"""#;
+
 impl Machine {
-    /// `answer` is what its `splitty` does with a job command, in `sh`.
+    /// `answer` is what its `splitty` does with a job command, in `sh`, where
+    /// `$job` has the fields of the job that the command is about.
     fn new(answer: &str) -> Self {
         let machine = Self {
             dir: tempfile::tempdir().expect("fixture"),
@@ -34,7 +38,7 @@ impl Machine {
             "calls='{root}/calls'\ncount=$(ls \"$calls\" | wc -l)\n\
              for a do printf '%s\\0' \"$a\"; done > \"$calls/$((count))\"\n\
              if [ \"$1\" = remote-handshake ]; then echo '{DAEMON}'; exit; fi\n\
-             cd '{root}'\n{answer}"
+             cd '{root}'\n{JOB}\n{answer}"
         );
         machine.program("bin/splitty", &splitty);
         machine
@@ -141,7 +145,7 @@ fn a_command_for_a_host_loses_no_option() {
 /// (No folder given, First job on a host).
 #[tokio::test]
 async fn a_launch_on_a_host_has_its_folder_its_daemon_and_these_arguments() {
-    let machine = Machine::new(r#"echo '{"jobId":"j1","state":"running"}'"#);
+    let machine = Machine::new(r#"echo "{$job}""#);
     let home = machine.path("home").to_str().expect("path").to_owned();
     let hostile = "Fix the \"export\" test:\n$(touch ran) `touch ran` 'it' !! \\n %s\n";
     let program = ["--", "codex", hostile, "-x", ""];
@@ -193,7 +197,7 @@ async fn the_server_of_the_running_daemon_does_the_work() {
         &format!("{installed}/splitty"),
         &format!(
             "if [ \"$1\" = daemon ]; then sleep 60; exit; fi\n\
-             echo \"$SPLITTY_CONFIG_DIR $*\" >> '{}'\necho '{{\"jobs\":[],\"jobId\":\"j1\"}}'",
+             echo \"$SPLITTY_CONFIG_DIR $*\" >> '{}'\n{JOB}\necho \"{{\\\"jobs\\\":[],$job}}\"",
             log.display()
         ),
     );
@@ -244,7 +248,7 @@ async fn only_a_launch_starts_the_daemon_of_a_host() {
 async fn answers_keep_their_status_their_text_and_their_errors() {
     let machine = Machine::new(
         r#"case $1 in
-wait) echo '{"jobId":"j1","outcome":"blocked","error":null}'; exit 3;;
+wait) echo "{$job,\"outcome\":\"blocked\",\"error\":null}"; exit 3;;
 logs) printf '%s\n' '{"data":"two\nlines","nextCursor":"c"}';;
 input) cat > typed; echo '{"ok":true}';;
 stop) echo '{"code":"not_found","error":"job or grant not found"}'; exit 1;;
@@ -274,7 +278,7 @@ esac"#,
 async fn a_wait_outlasts_a_lost_connection_and_its_time_goes_on() {
     let machine = Machine::new(
         r#"if [ ! -f again ]; then : > again; sleep 0.3; exit 255; fi
-echo '{"jobId":"j1","outcome":"done"}'"#,
+echo "{$job,\"outcome\":\"done\"}""#,
     );
     let args = ["wait", "j1", "--since", "c+/=", "--timeout", "1h"];
     let (job, exit, _) = machine.run(&args).await.expect("wait");
@@ -322,7 +326,7 @@ async fn a_wait_looks_for_its_host_for_half_a_minute() {
 async fn a_launch_whose_answer_is_lost_can_be_repeated() {
     let machine = Machine::new(
         r#"if [ ! -f again ]; then : > again; exit 255; fi
-echo '{"jobId":"j1"}'"#,
+echo "{$job}""#,
     );
     let launch = machine.run(&["run", "--", "true"]).await;
     let failure = launch.expect_err("lost");
@@ -378,33 +382,73 @@ async fn an_answer_that_is_none_is_no_success() {
     }
 }
 
+/// What another command, another job or another status would say is no answer
+/// either, whatever it looks like.
+#[tokio::test]
+async fn an_answer_about_something_else_is_no_answer() {
+    let fine = r#"{"jobId":"j1","state":"running","outcome":"done"}"#;
+    let other = r#"{"jobId":"j2","state":"running","outcome":"done"}"#;
+    for (said, status, args) in [
+        (r#"{"ok":true,"jobId":"j1"}"#, 0, &["run", "--", "true"][..]),
+        (fine, 0, &["run", "--", "true"]),
+        (other, 0, &["inspect", "j1"]),
+        (other, 0, &["stop", "j1"]),
+        (other, 0, &["wait", "j1"]),
+        (fine, 1, &["inspect", "j1"]),
+        (fine, 4, &["wait", "j1"]),
+        (r#"{"jobId":"j1","state":"running"}"#, 0, &["wait", "j1"]),
+        (
+            r#"{"jobId":"j1","state":"running","outcome":"new"}"#,
+            0,
+            &["wait", "j1"],
+        ),
+        (r#"{"jobs":[]}"#, 1, &["jobs"]),
+    ] {
+        let machine = Machine::new(&format!("echo '{said}'; exit {status}"));
+        let failure = machine.run(args).await.expect_err(said);
+        assert_eq!(failure.value["code"], "invalid_answer", "{args:?}: {said}");
+    }
+    // A later version can know more outcomes. Its status says what to make of it.
+    let later = r#"echo "{$job,\"outcome\":\"new\"}"; exit 4"#;
+    let (job, exit, _) = Machine::new(later)
+        .run(&["wait", "j1"])
+        .await
+        .expect("wait");
+    assert_eq!((&job["outcome"], exit), (&json!("new"), 4));
+}
+
 /// access-control, Jobs On A Host Through The CLI (Hostile answers).
 #[tokio::test]
 async fn a_host_writes_nothing_that_a_terminal_acts_on() {
-    let machine = Machine::new(
-        r#"case $1 in
-logs) printf '%s\n' '{"data":"\u001b]0;title\u0007one\r\n\ttwo\u009b31m"}';;
-*) printf '%s\n' '{"code":"no\u001b[2J","error":"bad\u001b[2J\u0007"}'; exit 1;;
-esac"#,
+    let odd = r"\u001b]0;title\u0007one\r\n\ttwo\u009b31m";
+    let machine = Machine::new(&format!(
+        "case $1 in\nlogs) printf '%s\\n' '{{\"data\":\"{odd}\"}}';;\n\
+         *) printf '%s\\n' '{{\"code\":\"{odd}\",\"error\":\"{odd}\",\"requestId\":\"{odd}\"}}'; exit 1;;\nesac"
+    ));
+    let acts = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+    let printed = async |args: &[&str], json| {
+        let (output, errors, _) = super::super::printed(machine.run(args).await, json);
+        let all = output + &errors;
+        assert!(!all.contains(acts), "{all:?}");
+        all
+    };
+    assert_eq!(
+        printed(&["logs", "j1"], false).await,
+        "]0;titleone\n\ttwo31m"
     );
-    let (logs, _, text) = machine.run(&["logs", "j1"]).await.expect("logs");
-    assert_eq!(text.as_deref(), Some("]0;titleone\n\ttwo31m"));
-    assert!(logs["data"]
-        .as_str()
-        .is_some_and(|data| data.contains('\u{1b}')));
-    let failure = machine.run(&["stop", "j1"]).await.expect_err("stop");
-    assert_eq!(failure.value["error"], "me@vm1: bad[2J");
+    let error = printed(&["stop", "j1"], false).await;
+    assert_eq!(error.matches("]0;titleone").count(), 2, "{error}");
+    // JSON keeps it, in writing.
+    let json = printed(&["stop", "j1"], true).await;
+    assert!(json.contains(r"\u001b]0;") && json.contains(r"\u009b31m"));
     fs::write(
         machine.path("refuses"),
         "\u{1b}[2JPermission denied\u{7} (publickey).",
     )
     .expect("script");
-    let failure = machine.run(&["jobs"]).await.expect_err("refused");
-    let error = failure.value["error"].as_str().expect("error");
-    assert!(
-        !error.chars().any(|c| c.is_control() && c != '\n'),
-        "{error:?}"
-    );
+    assert!(printed(&["jobs"], false)
+        .await
+        .contains("Permission denied"));
 }
 
 /// cli, A Host That Cannot Be Used (No login without a question, No Splitty

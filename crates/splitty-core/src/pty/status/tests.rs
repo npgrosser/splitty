@@ -351,14 +351,14 @@ fn the_record_serializes_as_the_wire_shape() {
     );
 }
 
-/// Feeds the reports one after the other and tells after each how the program
-/// stands: the number of its standing and the state that counts.
-fn stands(store: &mut StatusStore, payloads: &[&str]) -> Vec<(u64, Option<StatusState>)> {
+/// Feeds the reports one after the other and tells after each what is told
+/// first about the program: the number of that standing and its state.
+fn stands(store: &mut StatusStore, payloads: &[&str]) -> Vec<(u64, StatusState)> {
     let mut stands = Vec::new();
     for payload in payloads {
         store.apply(payload.as_bytes(), false, NOW);
-        let standing = store.standing();
-        stands.push((standing.number, standing.record.as_ref().map(|r| r.state)));
+        let first = &store.standings()[0];
+        stands.push((first.number, first.record.state));
     }
     stands
 }
@@ -368,7 +368,7 @@ fn stands(store: &mut StatusStore, payloads: &[&str]) -> Vec<(u64, Option<Status
 fn a_standing_changes_with_the_state_the_kind_and_the_message() {
     use StatusState::{Blocked, Done, Working};
     let mut store = StatusStore::new();
-    assert_eq!(store.standing().number, 0);
+    assert!(store.standings().is_empty());
     let one = format!("state=done:msg={}", STANDARD.encode("one"));
     let two = format!("state=done:msg={}", STANDARD.encode("two"));
     let steps = [
@@ -383,7 +383,7 @@ fn a_standing_changes_with_the_state_the_kind_and_the_message() {
     ];
     for (payload, number, state) in steps {
         let stands = stands(&mut store, &[payload]);
-        assert_eq!(stands, [(number, Some(state))], "{payload}");
+        assert_eq!(stands, [(number, state)], "{payload}");
     }
 }
 
@@ -405,16 +405,15 @@ fn a_result_stands_until_something_is_worked_on_again() {
                 "state=idle",
             ],
         );
-        let result = Some(result);
         assert_eq!(
             stands,
             [
-                (1, Some(Working)),
+                (1, Working),
                 (2, result),
                 (2, result),
                 (2, result),
-                (3, Some(Working)),
-                (4, Some(Idle)),
+                (3, Working),
+                (4, Idle),
             ]
         );
         // The record itself follows every report.
@@ -422,81 +421,101 @@ fn a_result_stands_until_something_is_worked_on_again() {
     }
     let mut store = StatusStore::new();
     let stands = stands(&mut store, &["state=blocked", "state=idle"]);
-    assert_eq!(stands, [(1, Some(Blocked)), (2, Some(Idle))]);
+    assert_eq!(stands, [(1, Blocked), (2, Idle)]);
 }
 
 /// managed-jobs, Waiting For A Job (A dialog before the first prompt).
 #[test]
 fn a_blocked_part_holds_up_the_program() {
     use StatusState::{Blocked, Working};
-    let blocked = Some(Blocked);
     let mut store = StatusStore::new();
     let steps = [
         // Without a root record, and then beside one that works.
         (
             "id=startup/trust:state=blocked:kind=permission",
-            (1, blocked),
+            (1, Blocked),
         ),
-        ("state=working", (1, blocked)),
-        // A second question waits until the first is answered, whichever of
-        // the two is repeated.
-        ("id=worker:state=blocked:kind=question", (1, blocked)),
+        ("state=working", (1, Blocked)),
+        // A second question comes after the first, whichever of the two is
+        // repeated.
+        ("id=asks:state=blocked:kind=permission", (1, Blocked)),
         (
             "id=startup/trust:state=blocked:kind=permission",
-            (1, blocked),
+            (1, Blocked),
         ),
-        ("id=startup/trust:state=clear", (2, blocked)),
-        ("id=worker:state=done", (3, Some(Working))),
+        ("id=startup/trust:state=clear", (3, Blocked)),
+        ("id=asks:state=done", (2, Working)),
         // Only a block of a part says something about the whole program.
-        ("id=worker:state=error", (3, Some(Working))),
+        ("id=asks:state=error", (2, Working)),
     ];
     for (payload, expected) in steps {
         assert_eq!(stands(&mut store, &[payload]), [expected], "{payload}");
     }
-    assert!(store
-        .standing()
-        .record
-        .as_ref()
-        .is_some_and(|r| r.kind.is_none()));
+    assert_eq!(store.standings().len(), 1);
 }
 
-/// managed-jobs, Waiting For What Comes Next (Two parts ask one after the other).
+/// managed-jobs, Waiting For What Comes Next (Two parts ask one after the other,
+/// A question that comes and goes).
 #[test]
-fn another_part_that_asks_the_same_is_another_question() {
+fn a_question_keeps_its_number_and_its_age_beside_others() {
     let mut store = StatusStore::new();
     let ask = |part: &str, title: &str| {
         let title = STANDARD.encode(title);
         format!("id={part}:state=blocked:kind=permission:title={title}")
     };
-    let mut asks = |payload: &str| {
+    let mut told = |payload: &str| {
         store.apply(payload.as_bytes(), false, NOW);
-        let standing = store.standing();
-        let title = standing.record.as_ref().and_then(|r| r.title.clone());
-        (standing.number, title)
+        let told = store.standings().iter();
+        told.map(|one| (one.number, one.record.title.clone().unwrap_or_default()))
+            .collect::<Vec<_>>()
     };
-    let shown = |number, title: &str| (number, Some(title.to_owned()));
-    assert_eq!(asks(&ask("alpha", "Alpha")), shown(1, "Alpha"));
-    assert_eq!(asks(&ask("beta", "Beta")), shown(1, "Alpha"));
-    // Another title alone is no other question.
-    assert_eq!(asks(&ask("alpha", "Alpha 2")), shown(1, "Alpha 2"));
-    assert_eq!(asks("id=alpha:state=clear"), shown(2, "Beta"));
-    // The program itself asks, and then the part is still there.
-    let own = ask("", "Own").replace("id=:", "");
-    assert_eq!(asks(&own), shown(3, "Own"));
-    assert_eq!(asks("state=working"), shown(4, "Beta"));
+    let named = |list: &[(u64, &str)]| {
+        let named = list
+            .iter()
+            .map(|(number, title)| (*number, (*title).to_owned()));
+        named.collect::<Vec<_>>()
+    };
+    assert_eq!(told(&ask("beta", "Beta")), named(&[(1, "Beta")]));
+    let both = named(&[(1, "Beta"), (2, "Alpha")]);
+    assert_eq!(told(&ask("alpha", "Alpha")), both);
+    assert_eq!(told("id=alpha:state=clear"), named(&[(1, "Beta")]));
+    // Another title alone is no other question, and another message is one.
+    assert_eq!(told(&ask("beta", "Beta 2")), named(&[(1, "Beta 2")]));
+    let other = format!("{}:msg={}", ask("beta", "Beta 3"), STANDARD.encode("x"));
+    assert_eq!(told(&other), named(&[(3, "Beta 3")]));
+}
+
+/// managed-jobs, Waiting For A Job: what the program said before an answer counts
+/// from the answer on, since it goes on then as a rule.
+#[test]
+fn an_answer_starts_the_time_of_the_program_again() {
+    let mut store = StatusStore::new();
+    store.apply(b"state=idle", false, NOW);
+    let idle = store.standings()[0].since;
+    store.apply(b"id=trust:state=blocked", false, NOW);
+    let asked = store.standings()[0].since;
+    assert_eq!(store.standings()[1].since, idle, "behind a question");
+    store.apply(b"id=other:state=blocked", false, NOW);
+    store.apply(b"id=other:state=clear", false, NOW);
+    assert_eq!(store.standings()[0].since, asked, "another answer");
+    store.apply(b"id=trust:state=clear", false, NOW);
+    let [program] = &store.standings()[..] else {
+        panic!("only the program");
+    };
+    assert_eq!(program.number, 1);
+    assert!(program.since > asked);
 }
 
 #[test]
 fn a_standing_ends_with_the_program_unless_it_is_a_result() {
     let mut store = fed(&report("id=part:state=blocked"));
     store.end_program();
-    assert_eq!(store.standing().number, 2);
-    assert!(store.standing().record.is_none());
+    assert!(store.standings().is_empty());
     feed(&mut store, &report("state=done"));
     store.end_program();
-    assert_eq!(store.standing().number, 3);
-    assert!(store.standing().record.is_some());
+    assert_eq!(store.standings()[0].number, 2);
     store.reset();
-    assert_eq!(store.standing().number, 4);
-    assert!(store.standing().record.is_none());
+    assert!(store.standings().is_empty());
+    feed(&mut store, &report("state=done"));
+    assert_eq!(store.standings()[0].number, 3, "no number comes twice");
 }

@@ -80,16 +80,21 @@ fn of(folder: &Path) -> Option<Checkout> {
 /// The repository or worktree around `folder` and its `HEAD`, as Git finds them:
 /// in a folder `.git`, or where a file of this name points to.
 fn repository(folder: &Path) -> Option<(&Path, PathBuf)> {
+    // What is there and cannot be read still is the nearest one. The repository
+    // around it is another one.
+    let missing = |path: &Path| {
+        let found = path.symlink_metadata();
+        found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
     for dir in folder.ancestors().take(ABOVE) {
         let git = dir.join(".git");
         if git.is_dir() {
             let head = git.join("HEAD");
             // Git passes by a folder that only has this name.
-            if head.symlink_metadata().is_ok() {
+            if !missing(&head) {
                 return Some((dir, head));
             }
-        } else if git.symlink_metadata().is_ok() {
-            // Whatever this file says, the repository around it is another one.
+        } else if !missing(&git) {
             let target = line(&git)?;
             let target = target.strip_prefix("gitdir:")?.trim();
             return (!target.is_empty()).then(|| (dir, dir.join(target).join("HEAD")));
@@ -204,6 +209,21 @@ mod tests {
             write(&at("outer/link/.git"), file);
             fs::create_dir_all(at("outer/link/src")).expect("folder");
             assert_eq!(of(&at("outer/link/src")), None, "{file:.40}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let closed = |mode| {
+                let mode = fs::Permissions::from_mode(mode);
+                fs::set_permissions(at("outer/inner/.git"), mode).expect("mode");
+            };
+            write(&at("outer/inner/.git/HEAD"), "ref: refs/heads/inner\n");
+            closed(0);
+            // The administrator can read it nevertheless.
+            let seen = of(&at("outer/inner")).map(|place| place.name);
+            closed(0o755);
+            assert_ne!(seen.as_deref(), Some("main"));
+            assert_eq!(of(&at("outer/inner")).expect("branch").name, "inner");
         }
         // Git passes by a folder of this name that holds no repository.
         fs::create_dir_all(at("outer/odd/.git/info")).expect("folder");

@@ -597,14 +597,12 @@ impl Ssh {
 /// On the same one the configuration directory is a choice of the user, and the
 /// daemon has it too.
 fn names_a_place(variable: &str) -> bool {
-    variable.starts_with("SPLITTY_")
-        || [
-            "OSC7577_TOKEN",
-            "CLAUDE_CODE_SESSION_ID",
-            "CODEX_THREAD_ID",
-            "CODEX_SESSION_ID",
-        ]
-        .contains(&variable)
+    // An agent tells its programs who they belong to, and how to reach it.
+    let ours = ["SPLITTY_", "CLAUDE_CODE_", "CODEX_", "OPENCODE_"];
+    let named = ["_SESSION_ID", "_THREAD_ID", "_CONVERSATION_ID"];
+    ours.iter().any(|start| variable.starts_with(start))
+        || named.iter().any(|end| variable.ends_with(end))
+        || variable == "OSC7577_TOKEN"
 }
 
 fn leave_out(command: &mut Command, variables: impl Fn(&str) -> bool) {
@@ -1722,11 +1720,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(nix::sys::signal::kill(pid, None).is_err(), "still runs");
-        for ours in ["SPLITTY_SOCK", "SPLITTY_PANE_ID", "OSC7577_TOKEN"] {
-            assert!(names_a_place(ours));
+        for ours in [
+            "SPLITTY_SOCK",
+            "SPLITTY_PANE_ID",
+            "OSC7577_TOKEN",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CODEX_THREAD_ID",
+            "OPENCODE_SESSION_ID",
+            "OTHER_CONVERSATION_ID",
+        ] {
+            assert!(names_a_place(ours), "{ours}");
         }
-        for other in ["HOME", "PATH", "SSH_AUTH_SOCK"] {
-            assert!(!names_a_place(other));
+        // A proxy command of the user can need any other one.
+        for other in ["HOME", "PATH", "SSH_AUTH_SOCK", "AWS_PROFILE", "TMPDIR"] {
+            assert!(!names_a_place(other), "{other}");
         }
     }
 

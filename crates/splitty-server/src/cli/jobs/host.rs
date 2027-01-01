@@ -1,7 +1,7 @@
 //! Job commands on another machine. The Splitty of the host runs the same
 //! command there, so that whatever depends on the machine is right by itself:
 //! its paths, its socket and the agents in its terminals.
-use super::{usage, Commands, Failure, Outcome};
+use super::{plain, usage, wait, Commands, Failure, Outcome};
 use crate::hub::{Code, HubError};
 use serde_json::{json, Value};
 use splitty_core::ids::JobId;
@@ -208,12 +208,6 @@ fn outdated(host: &str, error: String) -> Gap {
     Gap::Final(failure(host, "unsupported", error, Some(update)))
 }
 
-/// What another machine says, without what a terminal would act on.
-fn plain(text: &str) -> String {
-    let harmless = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
-    text.chars().filter(harmless).collect()
-}
-
 /// Find the Splitty of the host, and for a launch its folder and its daemon.
 /// Returns the words that run it.
 async fn connect(ssh: &Ssh, host: &str, command: &mut Commands) -> Result<Vec<String>, Gap> {
@@ -239,18 +233,22 @@ async fn connect(ssh: &Ssh, host: &str, command: &mut Commands) -> Result<Vec<St
     Ok(prepared.server.words())
 }
 
-/// Whether this answers the command. Other JSON says as little as none.
-fn answers(command: &Commands, value: &Value) -> bool {
-    match command {
+/// Whether this answers the command, with the status that belongs to it. Other
+/// JSON says as little about what happened as none.
+fn answers(command: &Commands, value: &Value, status: i32) -> bool {
+    let job = value["jobId"].is_string() && value["state"].is_string();
+    let found = match command {
         Commands::Jobs { .. } => value["jobs"].is_array(),
-        Commands::Run { .. } | Commands::Inspect { .. } | Commands::Stop { .. } => {
-            value["jobId"].is_string()
+        Commands::Run { request_id, .. } => job && value["requestId"] == json!(request_id),
+        Commands::Inspect { id, .. } | Commands::Stop { id, .. } => job && value["jobId"] == **id,
+        Commands::Wait { id, .. } => {
+            return job && value["jobId"] == **id && wait::status(value) == status;
         }
-        Commands::Wait { .. } => value["jobId"].is_string() && value["outcome"].is_string(),
         Commands::Logs { .. } => value["data"].is_string(),
         Commands::Input { .. } | Commands::Forget { .. } => value["ok"] == true,
         Commands::Agent { .. } => false,
-    }
+    };
+    found && status == 0
 }
 
 /// Read the answer of a command. 255 is the status of `ssh` itself.
@@ -272,7 +270,7 @@ fn read(host: &str, command: &Commands, answer: Answer) -> Result<(Value, i32), 
     if let Ok(mut value) = serde_json::from_slice::<Value>(&answer.stdout) {
         // A job has no code of its own, and a failure always has one.
         let Some(reason) = value["code"].as_str() else {
-            return match answers(command, &value) {
+            return match answers(command, &value, code) {
                 true => Ok((value, code)),
                 false => Err(unclear(host, &value.to_string())),
             };
@@ -410,7 +408,7 @@ pub async fn execute(
 fn outcome(command: &Commands, value: Value, exit: i32) -> Outcome {
     // What a person reads are the logs, not their description.
     let text = match command {
-        Commands::Logs { .. } => value["data"].as_str().map(plain),
+        Commands::Logs { .. } => value["data"].as_str().map(str::to_owned),
         _ => None,
     };
     (value, exit, text)
@@ -435,11 +433,6 @@ fn unfinished(command: &Commands, mut failure: Failure, unknown: bool) -> Failur
     );
     if unknown && !reads {
         failure.value["outcome"] = json!("unknown");
-    }
-    for part in ["error", "hint"] {
-        if let Some(text) = failure.value[part].as_str() {
-            failure.value[part] = json!(plain(text));
-        }
     }
     failure
 }

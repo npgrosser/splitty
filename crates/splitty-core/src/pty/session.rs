@@ -31,7 +31,7 @@ use super::probe::ProbeMatcher;
 use super::procinfo;
 use super::ringbuffer::RingBuffer;
 use super::startup::build_command_args;
-use super::status::{RootStatus, Standing, StatusStore};
+use super::status::{RootStatus, Standings, StatusStore};
 use super::terminal::{Feed, LocalTerminals, SessionSpec, Terminal, TerminalFactory};
 use super::virtual_terminal::VirtualTerminal;
 use super::{
@@ -141,8 +141,8 @@ struct Output {
     status: Mutex<StatusStore>,
     /// The root record's revision, for a check without the lock.
     status_revision: AtomicU64,
-    /// How the program stands, for those who wait for it.
-    standing: watch::Sender<Standing>,
+    /// What stands about the program, for those who wait for it.
+    standings: watch::Sender<Standings>,
 }
 
 /// Each record occupies one position in the same FIFO. A checkpoint is
@@ -474,10 +474,11 @@ impl Output {
             self.status_revision
                 .store(store.revision(), Ordering::Release);
         }
-        self.standing.send_if_modified(|standing| {
-            let new = store.standing();
-            let changed = standing.number != new.number;
-            *standing = new.clone();
+        self.standings.send_if_modified(|standings| {
+            let new = store.standings();
+            let numbers = new.iter().map(|one| one.number);
+            let changed = !standings.iter().map(|one| one.number).eq(numbers);
+            *standings = new.clone();
             changed
         });
     }
@@ -751,7 +752,7 @@ impl Session {
             bell_tx,
             status: Mutex::new(StatusStore::new()),
             status_revision: AtomicU64::new(0),
-            standing: watch::channel(Standing::default()).0,
+            standings: watch::channel(Standings::default()).0,
         });
         let terminal = start(Arc::clone(&output) as Arc<dyn Feed>)?;
         // A terminal adopted from a keeper has the size of its last resize.
@@ -1247,8 +1248,8 @@ impl SessionHandle for Session {
         self.output.change_status(StatusStore::end_program);
     }
 
-    fn standing_watch(&self) -> watch::Receiver<Standing> {
-        self.output.standing.subscribe()
+    fn standings_watch(&self) -> watch::Receiver<Standings> {
+        self.output.standings.subscribe()
     }
 
     fn generation(&self) -> &str {

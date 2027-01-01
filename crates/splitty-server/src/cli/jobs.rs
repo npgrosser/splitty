@@ -260,54 +260,62 @@ pub async fn run(command: Commands) -> i32 {
         () = wait::unread(), if waits => return 1,
         status = host::ended(), if away => return status,
     };
+    let (output, errors, exit) = printed(result, json_output);
+    print!("{output}");
+    eprint!("{errors}");
+    exit
+}
+
+/// What a command writes to its output and to its error output. Both can hold
+/// what a program in a terminal or another machine has said.
+fn printed(result: Result<Outcome, Failure>, json: bool) -> (String, String, i32) {
     match result {
-        Ok((value, exit, text)) => {
-            if !value.is_null() {
-                if json_output {
-                    println!("{}", escaped(value.to_string()));
-                } else if let Some(text) = text {
-                    print!("{text}");
-                } else {
-                    let text = serde_json::to_string_pretty(&value).expect("JSON value");
-                    println!("{}", escaped(text));
-                }
-            }
-            exit
+        Ok((Value::Null, exit, _)) => (String::new(), String::new(), exit),
+        Ok((value, exit, _)) if json => (format!("{}\n", escaped(&value)), String::new(), exit),
+        Ok((_, exit, Some(text))) => (plain(&text), String::new(), exit),
+        Ok((value, exit, None)) => (format!("{:#}\n", escaped(&value)), String::new(), exit),
+        Err(failure) if json => {
+            let text = format!("{}\n", escaped(&failure.value));
+            (text, String::new(), failure.exit)
         }
         Err(failure) => {
-            if json_output {
-                println!("{}", escaped(failure.value.to_string()));
-            } else {
-                eprintln!(
-                    "Error: {}",
-                    failure.value["error"].as_str().unwrap_or("command failed")
-                );
-                if let Some(hint) = failure.value["hint"].as_str() {
-                    eprintln!("{hint}");
-                }
-                if let Some(id) = failure.value["requestId"].as_str() {
-                    eprintln!("Request ID: {id} (retry this ID if the launch outcome is unknown)");
-                }
-            }
-            failure.exit
+            let said = |part: &str| failure.value[part].as_str().map(plain);
+            let error = said("error").unwrap_or_else(|| "command failed".into());
+            let mut text = format!("Error: {error}\n");
+            text.extend(said("hint").map(|hint| format!("{hint}\n")));
+            text.extend(said("requestId").map(|id| {
+                format!("Request ID: {id} (retry this ID if the launch outcome is unknown)\n")
+            }));
+            (String::new(), text, failure.exit)
         }
     }
 }
-/// JSON escapes only the control characters of ASCII, and a terminal acts on the
-/// others as well.
-fn escaped(json: String) -> String {
-    let acts = |c: char| matches!(c, '\u{7f}'..='\u{9f}');
-    if !json.contains(acts) {
-        return json;
+
+/// Text without what a terminal would act on.
+fn plain(text: &str) -> String {
+    let harmless = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    text.chars().filter(harmless).collect()
+}
+/// JSON that is written with an escape for each control character. By itself it
+/// escapes only those of ASCII, and a terminal acts on the others as well.
+struct Escaped<'a>(&'a Value);
+
+fn escaped(value: &Value) -> Escaped<'_> {
+    Escaped(value)
+}
+
+impl std::fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write;
+        let json = match f.alternate() {
+            true => format!("{:#}", self.0),
+            false => self.0.to_string(),
+        };
+        json.chars().try_for_each(|c| match c {
+            '\u{7f}'..='\u{9f}' => write!(f, "\\u{:04x}", u32::from(c)),
+            _ => f.write_char(c),
+        })
     }
-    let mut text = String::with_capacity(json.len() + 16);
-    for c in json.chars() {
-        match acts(c) {
-            true => text.push_str(&format!("\\u{:04x}", u32::from(c))),
-            false => text.push(c),
-        }
-    }
-    text
 }
 
 async fn execute(command: Commands) -> Result<Outcome, Failure> {
@@ -401,10 +409,7 @@ async fn execute_at(
     let begun = tokio::time::Instant::now();
     let mut waits = false;
     if !command.is_admin() {
-        let listed = match &command {
-            Commands::Wait { timeout, .. } => wait::list(&server, *timeout).await,
-            _ => request(&server, "GET", "/api/jobs", None).await,
-        };
+        let listed = request(&server, "GET", "/api/jobs", None).await;
         let mut listed=listed.map_err(|mut e|{if e.value["status"]==404{e.value=json!({"code":"unsupported","error":"server does not support managed jobs; update Splitty"});}e})?;
         let supports = |name: &str| {
             let capabilities = listed["capabilities"].as_array();
@@ -897,13 +902,35 @@ mod tests {
 
     /// access-control, Jobs On A Host Through The CLI (Hostile answers).
     #[test]
-    fn printed_json_holds_nothing_that_a_terminal_acts_on() {
-        let value = json!({"a":"\u{1b}]0;x\u{7}\u{9b}31m\u{7f}ö\n"});
-        let text = escaped(value.to_string());
-        assert!(!text.chars().any(char::is_control), "{text:?}");
-        assert!(text.contains('ö'));
-        let again: Value = serde_json::from_str(&text).expect("the same JSON");
-        assert_eq!(again, value);
+    fn nothing_that_is_printed_acts_on_a_terminal() {
+        let odd = "\u{1b}]0;x\u{7}\u{9b}31m\u{7f}ö\r\n\tend";
+        let value = json!({"error":odd,"hint":odd,"requestId":odd,"data":odd});
+        let text = || Some(odd.to_owned());
+        let failure = || Failure {
+            value: value.clone(),
+            exit: 7,
+        };
+        for json in [true, false] {
+            for result in [
+                Ok((value.clone(), 7, text())),
+                Ok((value.clone(), 7, None)),
+                Err(failure()),
+            ] {
+                let (output, errors, exit) = printed(result, json);
+                assert_eq!(exit, 7);
+                let all = output.clone() + &errors;
+                let acts = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+                assert!(!all.contains(acts), "{all:?}");
+                assert!(all.contains('ö') && all.ends_with(['\n', 'd']));
+                if json {
+                    assert!(errors.is_empty());
+                    let again: Value = serde_json::from_str(&output).expect("JSON");
+                    assert_eq!(again, value, "nothing is lost");
+                }
+            }
+        }
+        assert_eq!(printed(Err(failure()), false).1.matches("end").count(), 3);
+        assert_eq!(printed(Ok((Value::Null, 0, None)), false).0, "");
     }
 
     #[test]

@@ -36,7 +36,7 @@ A caller that may inspect a job SHALL be able to wait for it, for at most the re
 - **THEN** the wait ends with `ended` and the exit code
 
 ### Requirement: Waiting For What Comes Next
-The answer to a wait SHALL carry a `cursor` for the status that the job has at that moment. A wait that is given this cursor SHALL end only for a status reported after it, or for the end of the job. A `done` or `error` that turns into `idle` without work in between SHALL still count as the same status. A cursor from before a restart of the server SHALL count as older than every status. A malformed cursor and one of another job SHALL be refused with `invalid_cursor`.
+The answer to a wait SHALL carry a `cursor`, which knows the status that this answer gives as its outcome and every one that the cursor of this wait knew. A wait that is given a cursor SHALL end only for a status that it does not know, or for the end of the job. Each part of a program that waits for an answer SHALL have a status of its own, which keeps its age whatever other parts report; of several unknown ones the oldest SHALL end the wait, and then the status of the program itself. A `done` or `error` that turns into `idle` without work in between SHALL still count as the same status. A wait that runs out of time SHALL add nothing to the cursor, so that a status that is about to count is not lost. A cursor from before a restart of the server SHALL know nothing. A malformed cursor and one of another job SHALL be refused with `invalid_cursor`.
 
 #### Scenario: A follow-up
 - **WHEN** a wait ended with `done`, the caller sends the agent another task and waits with the cursor of that answer
@@ -54,6 +54,14 @@ The answer to a wait SHALL carry a `cursor` for the status that the job has at t
 #### Scenario: Two parts ask one after the other
 - **WHEN** two parts of a program wait for a permission and the first one gets its answer
 - **THEN** a wait with the cursor of the first request ends with the second
+
+#### Scenario: A question that comes and goes
+- **WHEN** a part of a program waits for a permission, and another part asks for one and gets it meanwhile
+- **THEN** the first request ends a wait once, as if the other part had not asked
+
+#### Scenario: Out of time beside a question
+- **WHEN** a wait runs out of time half a second after the program has asked, and the caller waits again with the cursor of that answer
+- **THEN** the wait ends with `blocked`
 
 #### Scenario: The server restarted
 - **WHEN** a caller waits with a cursor from before a daemon restart for a job whose agent is `done`, and that report is among the output that the terminal still keeps

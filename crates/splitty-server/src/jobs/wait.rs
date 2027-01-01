@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use splitty_core::ids::JobId;
 use splitty_core::mux::jobs::JobState;
-use splitty_core::pty::status::{Standing, StatusState};
+use splitty_core::pty::status::{Standing, Standings, StatusState};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -30,27 +30,42 @@ fn settles_after(state: StatusState) -> Option<Duration> {
     }
 }
 
-/// The status a caller has seen. Another process records the output anew and
-/// counts from the start, so a cursor is worth nothing beyond its generation.
-#[derive(Debug, Serialize, Deserialize)]
+/// The outcomes a caller knows: the last one of the program itself, and the last
+/// one of its parts, which are told in the order of their numbers. Another
+/// process records the output anew and counts from the start, so a cursor is
+/// worth nothing beyond its generation.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
     v: u8,
     job: String,
     generation: String,
-    standing: u64,
+    program: u64,
+    parts: u64,
 }
 
 impl Cursor {
-    fn encode(job: &JobId, generation: &str, standing: u64) -> String {
-        let cursor = Cursor {
+    /// What a caller knows after an answer with this outcome. One that ran out
+    /// of time says nothing new, whatever is about to count.
+    fn after(known: Option<&Self>, job: &JobId, generation: &str, told: Option<&Standing>) -> Self {
+        let known = known.filter(|known| known.generation == generation);
+        let mut cursor = known.cloned().unwrap_or_else(|| Self {
             v: 1,
             job: job.to_string(),
             generation: generation.into(),
-            standing,
-        };
+            ..Self::default()
+        });
+        match told {
+            Some(told) if told.part => cursor.parts = told.number,
+            Some(told) => cursor.program = told.number,
+            None => {}
+        }
+        cursor
+    }
+
+    fn encode(&self) -> String {
         URL_SAFE_NO_PAD
-            .encode(serde_json::to_vec(&cursor).expect("a cursor has only strings and numbers"))
+            .encode(serde_json::to_vec(self).expect("a cursor has only strings and numbers"))
     }
 
     fn parse(text: &str, job: &JobId) -> Result<Self> {
@@ -73,43 +88,43 @@ impl Cursor {
     }
 
     fn knows(&self, generation: &str, standing: &Standing) -> bool {
-        self.generation == generation && standing.number <= self.standing
+        let last = match standing.part {
+            true => self.parts,
+            false => self.program,
+        };
+        self.generation == generation && standing.number <= last
     }
 }
 
 /// What a wait finds when it looks.
 enum Look {
-    Over(&'static str),
-    /// Nothing yet; the status counts at the given time if it still stands.
+    Ended,
+    Stands(Standing),
+    /// Nothing yet; something counts at the given time if it still stands.
     Goes(Option<Instant>),
 }
 
 fn look(
     state: JobState,
-    program: Option<&(String, Standing)>,
+    program: Option<&(String, Standings)>,
     since: Option<&Cursor>,
     now: Instant,
 ) -> Look {
     if state.is_terminal() {
-        return Look::Over("ended");
+        return Look::Ended;
     }
-    let Some((generation, standing)) = program else {
+    let Some((generation, standings)) = program else {
         return Look::Goes(None);
     };
-    let (Some(record), false) = (
-        &standing.record,
-        since.is_some_and(|since| since.knows(generation, standing)),
-    ) else {
-        return Look::Goes(None);
-    };
-    let Some(settled) = settles_after(record.state) else {
-        return Look::Goes(None);
-    };
-    let counts = Instant::from_std(standing.since) + settled;
-    if counts <= now {
-        Look::Over(record.state.as_str())
-    } else {
-        Look::Goes(Some(counts))
+    let next = standings.iter().find_map(|standing| {
+        let known = since.is_some_and(|since| since.knows(generation, standing));
+        let settled = settles_after(standing.record.state).filter(|_| !known)?;
+        Some((standing, Instant::from_std(standing.since) + settled))
+    });
+    match next {
+        Some((standing, counts)) if counts <= now => Look::Stands(standing.clone()),
+        Some((_, counts)) => Look::Goes(Some(counts)),
+        None => Look::Goes(None),
     }
 }
 
@@ -157,34 +172,35 @@ impl Jobs {
             // Whoever lost the job or the grant meanwhile learns nothing more.
             let job = self.owned(actor, id)?;
             let session = live.session();
-            let mut standing = session.as_ref().map(|session| session.standing_watch());
+            let mut standings = session.as_ref().map(|session| session.standings_watch());
             let program = || {
-                let (session, standing) = (session.as_ref()?, standing.as_ref()?);
-                Some((session.generation().to_owned(), standing.borrow().clone()))
+                let (session, standings) = (session.as_ref()?, standings.as_ref()?);
+                Some((session.generation().to_owned(), standings.borrow().clone()))
             };
             let now = Instant::now();
             let first = look(job.state, program().as_ref(), since.as_ref(), now);
-            if matches!(first, Look::Over(_)) || now >= deadline {
+            if !matches!(first, Look::Goes(_)) || now >= deadline {
                 // What is answered is what holds under the guards.
                 let guard = self.authority(actor).await?;
                 let lane = live.lane.clone().lock_owned().await;
                 let job = self.owned(actor, id)?;
                 let program = program();
                 let now = Instant::now();
-                let outcome = match look(job.state, program.as_ref(), since.as_ref(), now) {
-                    Look::Over(outcome) => Some(outcome),
-                    Look::Goes(_) if now >= deadline => None,
+                let (outcome, told) = match look(job.state, program.as_ref(), since.as_ref(), now) {
+                    Look::Ended => (Some("ended"), None),
+                    Look::Stands(told) => (Some(told.record.state.as_str()), Some(told)),
+                    Look::Goes(_) if now >= deadline => (None, None),
                     Look::Goes(_) => continue,
                 };
-                let (generation, standing) =
-                    program.unwrap_or_else(|| (String::new(), Standing::default()));
+                let generation = program.map(|(generation, _)| generation);
+                let generation = generation.unwrap_or_default();
+                let cursor = Cursor::after(since.as_ref(), id, &generation, told.as_ref());
                 let mut value = self.view(actor, &job);
                 value["outcome"] = serde_json::json!(outcome);
-                value["cursor"] =
-                    serde_json::json!(Cursor::encode(id, &generation, standing.number));
-                if outcome == Some(StatusState::Blocked.as_str()) {
-                    // It can be a part of the program that waits.
-                    value["programStatus"] = serde_json::json!(standing.record);
+                value["cursor"] = serde_json::json!(cursor.encode());
+                if let Some(told) = told.filter(|told| told.part) {
+                    // The record of the job has only that of the whole program.
+                    value["programStatus"] = serde_json::json!(*told.record);
                 }
                 return Ok(Access {
                     value,
@@ -199,7 +215,7 @@ impl Jobs {
             tokio::select! {
                 () = tokio::time::sleep_until(counts) => {}
                 _ = changes.changed() => {}
-                () = now_or(standing.as_mut()) => {}
+                () = now_or(standings.as_mut()) => {}
                 () = now_or(revocation.as_mut()) => return Err(JobError::missing()),
             }
         }
@@ -225,9 +241,9 @@ mod tests {
         ] {
             let mut store = StatusStore::new();
             store.apply(report.as_bytes(), false, 0);
-            let standing = store.standing().clone();
-            let since = Instant::from_std(standing.since);
-            let program = Some(("g".to_owned(), standing));
+            let standings = store.standings().clone();
+            let since = Instant::from_std(standings[0].since);
+            let program = Some(("g".to_owned(), standings));
             let look = |after: Duration, state| look(state, program.as_ref(), None, since + after);
             let day = 86400 * second;
             let Some(settled) = settled else {
@@ -240,18 +256,20 @@ mod tests {
                 "{report}"
             );
             assert!(
-                matches!(look(settled, JobState::Running), Look::Over(state) if report.ends_with(state)),
+                matches!(look(settled, JobState::Running), Look::Stands(told) if report.ends_with(told.record.state.as_str())),
                 "{report}"
             );
-            assert!(matches!(look(short, JobState::Exited), Look::Over("ended")));
+            assert!(matches!(look(short, JobState::Exited), Look::Ended));
         }
     }
 
-    fn standing(number: u64) -> Standing {
-        Standing {
-            number,
-            ..Standing::default()
+    /// What stands after these reports, all of it for long enough.
+    fn stands(reports: &[&str]) -> Standings {
+        let mut store = StatusStore::new();
+        for report in reports {
+            store.apply(report.as_bytes(), false, 0);
         }
+        store.standings().clone()
     }
 
     /// managed-jobs, Waiting For What Comes Next (Cursor of another job, The
@@ -259,13 +277,19 @@ mod tests {
     #[test]
     fn a_cursor_is_bound_to_its_job_and_its_generation() {
         let (job, other) = (JobId::new(), JobId::new());
-        let text = Cursor::encode(&job, "first", 4);
+        let (one, two) = (
+            ["state=done"],
+            ["state=done", "state=working", "state=done"],
+        );
+        let (one, two) = (stands(&one)[0].clone(), stands(&two)[0].clone());
+        let text = Cursor::after(None, &job, "first", Some(&one)).encode();
         let cursor = Cursor::parse(&text, &job).expect("own cursor");
-        assert!(cursor.knows("first", &standing(3)));
-        assert!(cursor.knows("first", &standing(4)));
-        assert!(!cursor.knows("first", &standing(5)));
+        assert!(cursor.knows("first", &one));
+        assert!(!cursor.knows("first", &two));
         // After a restart everything is new, also what has a smaller number.
-        assert!(!cursor.knows("second", &standing(1)));
+        assert!(!cursor.knows("second", &one));
+        let later = Cursor::after(Some(&cursor), &job, "second", None);
+        assert!(!later.knows("second", &one));
         let other = Cursor::parse(&text, &other).expect_err("another job");
         assert_eq!((other.status, other.code), (400, "invalid_cursor"));
         let wrong = URL_SAFE_NO_PAD.encode(br#"{"v":2}"#);
@@ -273,5 +297,83 @@ mod tests {
             let error = Cursor::parse(text, &job).expect_err("malformed");
             assert_eq!(error.code, "invalid_cursor", "{text}");
         }
+    }
+
+    /// managed-jobs, Waiting For What Comes Next: whoever goes on with the cursor
+    /// of each answer hears of everything once, in this order.
+    #[test]
+    fn everything_that_stands_is_told_once() {
+        let job = JobId::new();
+        let (alpha, beta) = (
+            "id=alpha:state=blocked:kind=permission",
+            "id=beta:state=blocked:kind=permission",
+        );
+        let told = |steps: &[&[&str]]| {
+            let (mut store, mut cursor, mut told) = (StatusStore::new(), None, Vec::new());
+            for reports in steps {
+                for report in *reports {
+                    store.apply(report.as_bytes(), false, 0);
+                }
+                let program = Some(("g".to_owned(), store.standings().clone()));
+                let later = Instant::now() + Duration::from_secs(60);
+                while let Look::Stands(new) =
+                    look(JobState::Running, program.as_ref(), cursor.as_ref(), later)
+                {
+                    let part = if new.part { "part" } else { "program" };
+                    told.push((part, new.record.state.as_str(), new.number));
+                    cursor = Some(Cursor::after(cursor.as_ref(), &job, "g", Some(&new)));
+                    assert!(told.len() < 9, "{told:?}");
+                }
+            }
+            told
+        };
+        // A question that comes and goes beside an older one is no news of it.
+        let steps: [&[&str]; 4] = [&[beta], &[alpha, "id=alpha:state=clear"], &[], &[beta]];
+        assert_eq!(told(&steps), [("part", "blocked", 1)]);
+        // Two that ask the same are two, whichever is answered first.
+        let steps: [&[&str]; 3] = [&[beta, alpha], &["id=beta:state=clear"], &["state=clear"]];
+        assert_eq!(
+            told(&steps),
+            [("part", "blocked", 1), ("part", "blocked", 2)]
+        );
+        // A result is neither hidden by a question that nobody answers nor told
+        // again after the answer.
+        let steps: [&[&str]; 4] = [
+            &["state=done", beta],
+            &["id=beta:state=clear"],
+            &[alpha],
+            &["state=working", "state=done"],
+        ];
+        let expected = [
+            ("part", "blocked", 2),
+            ("program", "done", 1),
+            ("part", "blocked", 3),
+            ("program", "done", 5),
+        ];
+        assert_eq!(told(&steps), expected);
+        // The program itself can ask as well, in its turn.
+        let steps: [&[&str]; 2] = [&[beta, "state=blocked", alpha], &["state=idle"]];
+        let expected = [
+            ("part", "blocked", 1),
+            ("program", "blocked", 2),
+            ("part", "blocked", 3),
+            ("program", "idle", 4),
+        ];
+        assert_eq!(told(&steps), expected);
+    }
+
+    /// managed-jobs, Waiting For What Comes Next (Out of time beside a question).
+    #[test]
+    fn a_wait_that_ran_out_of_time_knows_nothing_new() {
+        let job = JobId::new();
+        let program = Some(("g".to_owned(), stands(&["state=blocked"])));
+        let since = Instant::from_std(program.as_ref().expect("program").1[0].since);
+        let soon = since + Duration::from_millis(10);
+        let first = look(JobState::Running, program.as_ref(), None, soon);
+        assert!(matches!(first, Look::Goes(Some(_))));
+        let cursor = Cursor::after(None, &job, "g", None);
+        let later = since + Duration::from_secs(1);
+        let next = look(JobState::Running, program.as_ref(), Some(&cursor), later);
+        assert!(matches!(next, Look::Stands(_)));
     }
 }
