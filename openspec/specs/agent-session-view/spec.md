@@ -113,7 +113,7 @@ For local Linux, macOS and WSL terminals the desktop SHALL offer installed Claud
 
 #### Scenario: An installed agent is selected
 - **WHEN** a local terminal's new tab menu starts an advertised agent
-- **THEN** the CLI uses that tab's working directory and Chat and Terminal address the same PTY without sending a prompt
+- **THEN** the CLI starts where a new tab of that terminal does (see `workspace-model`, Split Session Inheritance) and Chat and Terminal address the same PTY without sending a prompt
 
 #### Scenario: Confirmation is dismissed
 - **WHEN** a bypass confirmation closes without approval

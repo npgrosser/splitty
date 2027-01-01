@@ -261,6 +261,7 @@ mod tests {
             command: None,
             restore_mode: None,
             cwd: None,
+            shell_cwd: None,
             shell: None,
             status,
             exit_code: None,

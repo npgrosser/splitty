@@ -136,6 +136,7 @@ pub(super) fn reduce_create_job(
                         restore_mode: None,
                         command: None,
                         cwd: None,
+                        shell_cwd: None,
                         shell: None,
                         status: SessionStatus::Starting,
                         exit_code: None,
@@ -176,6 +177,7 @@ pub(super) fn reduce_create_job(
     session.command = None;
     session.shell = None;
     session.cwd = Some(launch.cwd.clone());
+    session.shell_cwd = session.cwd.clone();
     screen.sessions.insert(session_id.clone(), session);
     let job = JobRecord {
         job_id: job_id.clone(),
@@ -375,6 +377,7 @@ mod tests {
         assert_eq!(session.job_id, Some(job.job_id.clone()));
         assert_eq!(session.restart_policy, RestartPolicy::Never);
         assert_eq!(session.cwd.as_deref(), Some("/project"));
+        assert_eq!(session.shell_cwd.as_deref(), Some("/project"));
         assert!(
             session.shell.is_none()
                 && session.shell_profile_id.is_none()

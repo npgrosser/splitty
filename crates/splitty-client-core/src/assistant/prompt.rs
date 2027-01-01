@@ -123,7 +123,7 @@ pub fn tools(has_web: bool) -> Value {
         ),
         act(
             "split",
-            "Open a new terminal beside a pane, or as another tab in front of it. It starts in the folder of that pane.",
+            "Open a new terminal beside a pane, or as another tab in front of it. It starts in the folder of the shell in that pane.",
             json!({
                 "pane": about("Id of the pane."),
                 "direction": {"type": "string", "enum": ["right", "down", "tab"]},

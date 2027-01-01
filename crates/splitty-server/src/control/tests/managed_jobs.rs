@@ -373,10 +373,10 @@ async fn a_job_tells_about_its_program_and_where_it_was_started_from() {
 
 /// mux-protocol, Folder Of A Terminal (The program of a job changes the folder,
 /// The worktree is deleted), workspace-model, Split Session Inheritance (Split
-/// beside an agent in a worktree) and terminal-sessions, Working Directory
-/// (Deleted worktree).
+/// beside a shell that moved, Split beside a job without a shell) and
+/// terminal-sessions, Working Directory (Deleted worktree).
 #[tokio::test]
-async fn a_split_beside_a_job_starts_where_its_program_is() {
+async fn a_split_beside_a_job_starts_where_its_shell_is_or_where_it_was_launched() {
     if !pty_available() {
         return;
     }
@@ -386,7 +386,13 @@ async fn a_split_beside_a_job_starts_where_its_program_is() {
     std::fs::create_dir_all(&tree).expect("folder");
     let state = job_state(&root);
     let app = super::super::build_control_router(state.service.clone());
-    let script = "read line; cd trees/fix; read line";
+    // At last it becomes a program, on Linux in a folder whose name is no text:
+    // what cannot be read there is not where a shell was before.
+    let odd = match cfg!(target_os = "linux") {
+        true => r#"cd "$OLDPWD" && d=$(printf '\377') && mkdir "$d" && cd "$d";"#,
+        false => "",
+    };
+    let script = &format!("read line; cd trees/fix; read line; {odd} exec cat");
     let (_, job) = call(&app, "POST", "/api/jobs", Some(&launch(&root, script))).await;
     let id = |name: &str| job[name].as_str().expect("id").to_owned();
     let backend = state.client_state.dispatcher.backend();
@@ -446,6 +452,12 @@ async fn a_split_beside_a_job_starts_where_its_program_is() {
     std::fs::remove_dir(&tree).expect("remove");
     assert_eq!(look().await, tree, "its path stays");
     assert!(split_starts_in(&root.join("trees")).await);
+
+    call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
+    assert!(wait_until(WAIT, || session.title().proc == "cat").await);
+    assert_eq!(session.title().cwd.is_empty(), !odd.is_empty());
+    assert_eq!(look().await, tree);
+    assert!(split_starts_in(&root).await, "the shell is gone");
     state.client_state.jobs.shutdown().await;
     backend.close_all();
 }

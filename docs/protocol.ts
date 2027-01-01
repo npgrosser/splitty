@@ -344,7 +344,11 @@ interface SessionState {
   agentRoot?: boolean;
   shellProfileId?: string;
   command?: string;
+  /** The folder of the program in the foreground. */
   cwd?: string;
+  /** Where a split or tab beside it starts: the folder of its shell, or without
+   * one the folder it was started in. Absent from an older server. */
+  shellCwd?: string;
   shell?: string;
   status: "starting" | "running" | "exited";
   exitCode?: number;
@@ -1304,6 +1308,7 @@ interface SplitPaneOp {
   resultingSizes?: number[];
   /** 0 inserts before the source slot; other values or omission insert after. */
   newPaneIndex?: number;
+  /** Defaults as for NewTabOp. */
   cwd?: string;
   /** Explicit profile, otherwise inherit the source pane's profile. */
   shellProfileId?: string;
@@ -1329,7 +1334,8 @@ interface NewTabOp {
   paneId: string;
   /** Client-set pane ID; the server generates one when omitted. */
   newPaneId?: string;
-  /** Defaults to the source pane's known directory, then its session's directory. */
+  /** Defaults to the source session's `shellCwd`, then the source pane's directory,
+   * then its session's. */
   cwd?: string;
   /** Explicit profile, otherwise inherit the source session's profile and legacy shell. */
   shellProfileId?: string;

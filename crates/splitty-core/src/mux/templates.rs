@@ -202,6 +202,7 @@ pub(super) fn apply_template(
                 command: command.clone(),
                 restore_mode: restore_mode.clone(),
                 cwd: cwd.clone(),
+                shell_cwd: cwd.clone(),
                 shell: None,
                 status: SessionStatus::Starting,
                 exit_code: None,

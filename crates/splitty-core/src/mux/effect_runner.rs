@@ -502,6 +502,7 @@ mod tests {
             cmdline: "editor file.rs".into(),
             cwd: "/project/src".into(),
             base_shell: false,
+            shell: None,
         });
         let runner = EffectRunner::new(backend.clone());
         let template = runner

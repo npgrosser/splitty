@@ -76,6 +76,8 @@ pub enum Op {
         /// The process whose own title that is, 0 for none.
         title_process: Option<u32>,
         cwd: String,
+        /// The folder of the shell in the terminal, if that is known.
+        shell_cwd: Option<String>,
         busy: bool,
         exited: bool,
         exit_code: Option<i32>,
@@ -202,9 +204,8 @@ pub enum ScreenOp {
         new_pane_id: Option<PaneId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resulting_sizes: Option<Vec<f64>>,
-        /// Working directory for the new pane's session. Clients send the
-        /// current directory of the pane being split so the new shell starts
-        /// where the old one is.
+        /// Working directory for the new pane's session, if one was chosen.
+        /// Missing means where the shell of the pane being split is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
         /// Explicit profile for a profile-menu launch. Missing means inherit

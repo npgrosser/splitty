@@ -41,6 +41,7 @@ pub fn reduce_workspace(
             session_id,
             display_title,
             cwd,
+            shell_cwd,
             busy,
             exited,
             exit_code,
@@ -65,6 +66,7 @@ pub fn reduce_workspace(
             };
             let changed = session.display_title.as_deref() != Some(&display_title)
                 || session.cwd.as_deref() != Some(&cwd)
+                || (shell_cwd.is_some() && session.shell_cwd != shell_cwd)
                 || session.busy != busy
                 || session.title_process != title_process
                 || (!managed && (session.status != status || session.exit_code != exit_code));
@@ -73,6 +75,9 @@ pub fn reduce_workspace(
             session.busy = busy && !exited;
             if !cwd.is_empty() {
                 session.cwd = Some(cwd.clone());
+            }
+            if shell_cwd.is_some() {
+                session.shell_cwd = shell_cwd;
             }
             if !managed {
                 session.status = status;
@@ -84,7 +89,6 @@ pub fn reduce_workspace(
                 .values_mut()
                 .filter(|p| p.session_id.as_ref() == Some(&session_id))
             {
-                // A split beside it starts where its program is now.
                 if !cwd.is_empty() {
                     pane.cwd = Some(cwd.clone());
                 }
@@ -218,6 +222,7 @@ pub fn reduce_workspace(
                     restore_mode: None,
                     command: None,
                     cwd: None,
+                    shell_cwd: None,
                     shell: None,
                     status: SessionStatus::Starting,
                     exit_code: None,
@@ -898,12 +903,16 @@ pub fn reduce_screen(
     Ok((new_state, effects))
 }
 
-/// The folder a pane is known to be in: its own, else its session's.
-fn folder_of(state: &ScreenState, pane_id: &PaneId) -> Option<String> {
+/// Where a terminal opened from a pane starts: in the folder of its shell, which
+/// a program that runs there does not change, else in the one the pane is in.
+fn start_folder(state: &ScreenState, pane_id: &PaneId) -> Option<String> {
     let pane = state.panes.get(pane_id)?;
     let session = pane.session_id.as_ref();
     let session = session.and_then(|session| state.sessions.get(session));
-    pane.cwd.clone().or_else(|| session?.cwd.clone())
+    session
+        .and_then(|session| session.shell_cwd.clone())
+        .or_else(|| pane.cwd.clone())
+        .or_else(|| session?.cwd.clone())
 }
 
 /// Register a terminal pane and its session, with the source pane's launch defaults.
@@ -923,7 +932,7 @@ fn create_terminal_pane(
         .and_then(|session_id| state.sessions.get(session_id));
     let inherited_profile_id = source_session.and_then(|session| session.shell_profile_id.clone());
     let inherited_shell = source_session.and_then(|session| session.shell.clone());
-    let inherited_cwd = folder_of(state, pane_id);
+    let inherited_cwd = start_folder(state, pane_id);
     let explicit_profile = shell_profile_id.is_some();
     let shell_profile_id = shell_profile_id.or(inherited_profile_id);
     let shell = if explicit_profile {
@@ -960,6 +969,7 @@ fn create_terminal_pane(
             restore_mode: None,
             command: None,
             cwd: cwd.clone(),
+            shell_cwd: cwd.clone(),
             shell: shell.clone(),
             status: SessionStatus::Starting,
             exit_code: None,
@@ -1205,11 +1215,11 @@ fn reduce_open_viewer(
             diff: Some(diff),
             ..
         } => (title.clone(), Some(diff.directory.clone())),
-        // A page has no folder. What is opened from it starts where the
-        // terminal is.
+        // A page has no folder. What is opened from it starts where it would
+        // beside the terminal.
         ViewerSource::Text { title, page, .. } => {
             let origin = origin_pane_id.as_ref().filter(|_| *page);
-            let folder = cwd.or_else(|| folder_of(&state, origin?));
+            let folder = cwd.or_else(|| start_folder(&state, origin?));
             (title.clone(), folder)
         }
     };
@@ -2193,7 +2203,8 @@ mod tests {
                 title_process: None,
                 session_id: session.clone(),
                 display_title: "fish: /work".into(),
-                cwd: "/work".into(),
+                cwd: "/work/tree".into(),
+                shell_cwd: Some("/work".into()),
                 busy: true,
                 exited: false,
                 exit_code: None,
@@ -2201,6 +2212,10 @@ mod tests {
             })
             .expect("metadata");
         let screen = store.get_screen(&"b".into()).expect("screen");
+        // The pane names the folder of the program, and a tab beside it starts
+        // in that of the shell.
+        let pane = &screen.panes[&PaneId::from("p")];
+        assert_eq!(pane.cwd.as_deref(), Some("/work/tree"));
         assert!(screen.sessions[&session].busy);
         assert_eq!(
             screen.panes[&PaneId::from("p")].title.as_deref(),
@@ -2226,6 +2241,7 @@ mod tests {
                 session_id: session.clone(),
                 display_title: "fish".into(),
                 cwd: String::new(),
+                shell_cwd: None,
                 busy: false,
                 exited: true,
                 exit_code: Some(0),
@@ -2246,6 +2262,7 @@ mod tests {
                 session_id: session,
                 display_title: String::new(),
                 cwd: String::new(),
+                shell_cwd: None,
                 busy: false,
                 exited: true,
                 exit_code: Some(0),
@@ -2273,6 +2290,7 @@ mod tests {
                 session_id: "s1".into(),
                 display_title: "compiler".into(),
                 cwd: "/work".into(),
+                shell_cwd: None,
                 busy: false,
                 exited: true,
                 exit_code: Some(23),
@@ -2284,7 +2302,8 @@ mod tests {
         let pane = &state.screens[&ScreenId::from("screen1")].panes[&PaneId::from("p1")];
         assert_eq!(pane.title.as_deref(), Some("Build"));
         // mux-protocol, Folder Of A Terminal: it follows the program, which can
-        // be gone by now.
+        // be gone by now. In a record without the folder of a shell, as from
+        // before that was kept, a split starts there as well.
         assert_eq!(pane.cwd.as_deref(), Some("/work"));
         let split = ScreenOp::SplitPane {
             pane_id: "p1".into(),
@@ -2334,6 +2353,7 @@ mod tests {
                 restore_mode: None,
                 command: None,
                 cwd: None,
+                shell_cwd: None,
                 shell: None,
                 status: SessionStatus::Running,
                 exit_code: None,
@@ -2400,6 +2420,7 @@ mod tests {
                 restore_mode: None,
                 command: None,
                 cwd: None,
+                shell_cwd: None,
                 shell: None,
                 status: SessionStatus::Running,
                 exit_code: None,
@@ -2421,6 +2442,7 @@ mod tests {
                 restore_mode: None,
                 command: None,
                 cwd: None,
+                shell_cwd: None,
                 shell: None,
                 status: SessionStatus::Running,
                 exit_code: None,
@@ -2842,6 +2864,50 @@ mod tests {
         ));
     }
 
+    /// workspace-model, Split Session Inheritance (Split beside an agent in a
+    /// worktree): also a tab, an agent in one and a page from that terminal.
+    #[test]
+    fn what_opens_beside_a_program_starts_in_the_folder_of_its_shell() {
+        let mut state = single_pane_screen();
+        let session = state.sessions.get_mut(&SessionId::from("s1")).unwrap();
+        session.cwd = Some("/work/tree".into());
+        session.shell_cwd = Some("/work".into());
+        state.panes.get_mut(&PaneId::from("p1")).unwrap().cwd = Some("/work/tree".into());
+        let (state, _) = reduce_screen(
+            state,
+            open_viewer(
+                serde_json::json!({"paneId": "p1", "newPaneId": "v1", "source": page(PAGE)}),
+            ),
+        )
+        .expect("page");
+        let page = &state.panes[&PaneId::from("v1")];
+        assert_eq!(page.cwd.as_deref(), Some("/work"));
+        for op in [
+            serde_json::json!({"type": "split_pane", "paneId": "p1", "axis": "vertical"}),
+            serde_json::json!({"type": "new_tab", "paneId": "p1"}),
+            serde_json::json!({"type": "new_tab", "paneId": "v1"}),
+            serde_json::json!({
+                "type": "new_agent_tab", "paneId": "p1", "sourceSessionId": "s1",
+                "newPaneId": "p2", "launch": {"cli": "claude", "expert": false},
+            }),
+        ] {
+            let op: ScreenOp = serde_json::from_value(op).expect("op");
+            let (next, effects) = reduce_screen(state.clone(), op).expect("applied");
+            let [Effect::SpawnSession {
+                session_id, cwd, ..
+            }] = effects.as_slice()
+            else {
+                panic!("one spawn: {effects:?}");
+            };
+            assert_eq!(cwd.as_deref(), Some("/work"));
+            // Its own shell is there from the start.
+            assert_eq!(
+                next.sessions[session_id].shell_cwd.as_deref(),
+                Some("/work")
+            );
+        }
+    }
+
     #[test]
     fn explicit_split_profile_overrides_inherited_legacy_shell() {
         let mut state = single_pane_screen();
@@ -2995,6 +3061,7 @@ mod tests {
             session_id: session.clone(),
             display_title: "sh".into(),
             cwd: "/work".into(),
+            shell_cwd: None,
             busy: false,
             exited: true,
             exit_code: Some(0),
@@ -3992,6 +4059,7 @@ mod tests {
                 restore_mode: None,
                 command: None,
                 cwd: None,
+                shell_cwd: None,
                 shell: None,
                 status: SessionStatus::Running,
                 exit_code: None,

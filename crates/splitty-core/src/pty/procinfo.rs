@@ -18,6 +18,71 @@ pub struct ProcessInfo {
     pub cwd: String,
 }
 
+/// How many processes lie at most between a program and the shell it came from.
+const ANCESTRY: usize = 32;
+
+/// The shell that the program `front` was started from: the innermost one at or
+/// above it in the terminal whose first process is `root`, else `root`, which
+/// may be one of a name that is not known. Nothing while `front` itself is gone.
+pub fn shell_of(front: u32, root: u32) -> Option<super::Shell> {
+    let mut pid = front;
+    let (mut name, mut parent) = name_and_parent(pid)?;
+    for _ in 0..ANCESTRY {
+        if super::shell_name(&name).is_some() || pid == root || parent <= 1 {
+            break;
+        }
+        let Some(next) = name_and_parent(parent) else {
+            break;
+        };
+        pid = parent;
+        (name, parent) = next;
+    }
+    if super::shell_name(&name).is_none() && pid != root {
+        pid = root;
+        name = name_and_parent(root)?.0;
+    }
+    Some(super::Shell {
+        folder: folder_of(pid),
+        known: super::shell_name(&name).is_some(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn name_and_parent(pid: u32) -> Option<(String, u32)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // A name can hold parentheses itself.
+    let (head, rest) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
+    Some((name.to_owned(), parent))
+}
+
+#[cfg(target_os = "linux")]
+fn folder_of(pid: u32) -> Option<String> {
+    folder(format!("/proc/{pid}/cwd").as_ref())
+}
+
+#[cfg(target_os = "macos")]
+fn name_and_parent(pid: u32) -> Option<(String, u32)> {
+    darwin_process(pid).map(|process| (process.comm, process.parent))
+}
+
+#[cfg(target_os = "macos")]
+fn folder_of(pid: u32) -> Option<String> {
+    darwin_cwd(pid)?.into_os_string().into_string().ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn name_and_parent(_pid: u32) -> Option<(String, u32)> {
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn folder_of(_pid: u32) -> Option<String> {
+    None
+}
+
 /// Checks whether a cmdline plausibly belongs to the process identified by comm.
 ///
 /// Compares against the basename of argv\[0\] (not the full cmdline string) to
@@ -125,7 +190,7 @@ pub fn process_info(pid: u32) -> Option<ProcessInfo> {
         _ => name.clone(),
     };
 
-    let cwd = folder(format!("/proc/{}/cwd", pid).as_ref()).unwrap_or_default();
+    let cwd = folder_of(pid).unwrap_or_default();
 
     Some(ProcessInfo { name, cmdline, cwd })
 }
@@ -198,6 +263,76 @@ mod tests {
             program.kill().expect("kill");
             program.wait().expect("wait");
         }
+    }
+
+    /// workspace-model, Split Session Inheritance: of the shells in
+    /// `outer` and `inner`, the program in `tree` was started from the latter.
+    #[cfg(unix)]
+    #[test]
+    fn the_innermost_shell_above_a_program_names_the_folder() {
+        use std::io::BufRead;
+        let home = tempfile::tempdir().expect("fixture");
+        let home = home.path().canonicalize().expect("path");
+        for name in ["outer", "inner", "tree"] {
+            std::fs::create_dir(home.join(name)).expect("folder");
+        }
+        let shell = |path: Option<&str>, known| {
+            let folder = path.map(|path| home.join(path).to_str().expect("path").to_owned());
+            Some(super::super::Shell { folder, known })
+        };
+        let inner = "cd ../inner; (cd ../tree; exec sleep 30) & echo $!; wait; \
+                     cd \"$(printf \"../\\\\377\")\" && echo $$; read line";
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = std::ffi::OsStr::from_bytes(b"\xff");
+            std::fs::create_dir(home.join(odd)).expect("folder");
+        }
+        let outer = format!("sh -c '{inner}'; true");
+        let mut root = std::process::Command::new("sh")
+            .args(["-c", &outer])
+            .current_dir(home.join("outer"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("program");
+        let mut lines = std::io::BufReader::new(root.stdout.take().expect("output")).lines();
+        let mut process = || -> u32 {
+            let line = lines.next().expect("line").expect("output");
+            line.parse().expect("process ID")
+        };
+        let program = process();
+        // It is a shell itself until it has become the program.
+        let named = || name_and_parent(program).is_some_and(|(name, _)| name == "sleep");
+        for _ in 0..500 {
+            if named() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(named());
+        assert_eq!(shell_of(program, root.id()), shell(Some("inner"), true));
+        assert_eq!(shell_of(root.id(), root.id()), shell(Some("outer"), true));
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(program.try_into().expect("process ID")),
+            nix::sys::signal::Signal::SIGKILL,
+        )
+        .expect("kill");
+        // The outer shell does not stand in for one whose folder has no text.
+        #[cfg(target_os = "linux")]
+        assert_eq!(shell_of(process(), root.id()), shell(None, true));
+        // The end of its input ends the inner shell, and that the outer one.
+        root.wait().expect("wait");
+        assert_eq!(shell_of(program, root.id()), None, "both are gone");
+
+        let mut alone = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(home.join("tree"))
+            .spawn()
+            .expect("program");
+        assert_eq!(shell_of(alone.id(), alone.id()), shell(Some("tree"), false));
+        alone.kill().expect("kill");
+        alone.wait().expect("wait");
     }
 
     #[test]

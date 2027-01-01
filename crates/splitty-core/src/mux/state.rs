@@ -609,6 +609,11 @@ pub struct SessionEntry {
     pub restore_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Where a terminal opened beside this one starts: the folder of the shell
+    /// in it, whatever a program does that runs there, or without a shell the
+    /// one it was started in. Not in records from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
     pub status: SessionStatus,

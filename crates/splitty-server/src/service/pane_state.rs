@@ -177,6 +177,14 @@ impl Observer {
                 // The program at the root of such a terminal is no shell, and
                 // that of a job rarely is: its titles are its own.
                 info.base_shell &= !entry.agent_root && (entry.job_id.is_none() || info.is_shell());
+                let job = entry.job_id.as_ref().map(|id| workspace.jobs.get(id));
+                let shell_cwd = info.shell.take().and_then(|shell| match job {
+                    _ if shell.known => shell.folder,
+                    // Without a shell, what is opened beside it starts where it
+                    // did. Where an agent's own tab did is on record already.
+                    Some(job) => job.map(|job| job.launch.cwd.clone()),
+                    None => shell.folder.filter(|_| !entry.agent_root),
+                });
                 let exited = *session.done().borrow();
                 let seen = self.see(entry, &session, exited);
                 let ran = seen.ran;
@@ -267,6 +275,7 @@ impl Observer {
                     && entry.display_title.as_deref() == Some(&display_title)
                     && entry.title_process == title_process
                     && (info.cwd.is_empty() || entry.cwd.as_deref() == Some(&info.cwd))
+                    && (shell_cwd.is_none() || entry.shell_cwd == shell_cwd)
                     && entry.busy == busy
                     && (managed || (entry.status == status && entry.exit_code == exit_code))
                 {
@@ -277,6 +286,7 @@ impl Observer {
                     display_title,
                     title_process,
                     cwd: info.cwd.clone(),
+                    shell_cwd,
                     busy,
                     exited,
                     exit_code,

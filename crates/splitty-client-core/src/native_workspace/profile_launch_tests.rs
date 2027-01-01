@@ -140,6 +140,7 @@ async fn captured_profile_launch_and_stale_choices_use_owned_service() {
             session_id: SessionId::from(first.session_id.as_str()),
             display_title: "base shell".into(),
             cwd: cwd.clone(),
+            shell_cwd: None,
             busy: false,
             exited: false,
             exit_code: None,
