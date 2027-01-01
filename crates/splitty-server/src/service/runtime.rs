@@ -254,7 +254,7 @@ fn assemble(
 
 impl Runtime {
     /// Service ownership ends here: every client's streams are closed, then
-    /// managed jobs and terminals shut down.
+    /// forwards, managed jobs and terminals shut down.
     pub async fn close(&self) -> std::io::Result<()> {
         for client in self
             .state
@@ -266,7 +266,8 @@ impl Runtime {
         {
             client.sender.close();
         }
-        let ((), result) = tokio::join!(
+        let ((), (), result) = tokio::join!(
+            self.state.hub.close(),
             self.state.client_state.jobs.shutdown(),
             self.pty.shutdown(false)
         );

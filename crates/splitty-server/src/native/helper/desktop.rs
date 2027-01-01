@@ -86,14 +86,14 @@ async fn accept(
     }
 }
 
-pub async fn worker() -> io::Result<()> {
+pub async fn worker(shutdown: impl std::future::Future<Output = ()>) -> io::Result<()> {
     let socket =
         std::os::unix::net::UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     endpoint::verify_peer(&socket)?;
     socket.set_nonblocking(true)?;
     let null = std::fs::File::open("/dev/null")?;
     nix::unistd::dup2(null.as_raw_fd(), 0)?;
-    lifetime::run(UnixStream::from_std(socket)?).await
+    lifetime::run(UnixStream::from_std(socket)?, shutdown).await
 }
 
 /// An ordinary start of the app. It takes over what another one has left, and

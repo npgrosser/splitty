@@ -168,7 +168,10 @@ fn describe(state: &State, started_at: &str) -> OpenDesktop {
     }
 }
 
-pub(super) async fn run(first: UnixStream) -> io::Result<()> {
+pub(super) async fn run(
+    first: UnixStream,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> io::Result<()> {
     let instance = service::new_instance();
     let dir = desktops().join(&instance);
     let bound = endpoint::bind(&dir.join(SOCKET)).await?;
@@ -185,7 +188,10 @@ pub(super) async fn run(first: UnixStream) -> io::Result<()> {
     if control.path().is_none() {
         return Err(invalid("cannot bind desktop control socket"));
     }
-    let result = serve(first, bound.listener, state, WAIT, RECHECK).await;
+    let result = tokio::select! {
+        result = serve(first, bound.listener, state, WAIT, RECHECK) => result,
+        () = shutdown => Ok(()),
+    };
     let cleanup = runtime.close().await;
     control.shutdown();
     bound.guard.release_ephemeral();
@@ -499,6 +505,8 @@ mod tests {
             let served = tokio::time::timeout(SOON, self.serving).await;
             served.expect("a service that ends").unwrap().unwrap();
             self.runtime.close().await.unwrap();
+            // The state is still held, as by a loop that has not noticed the end.
+            assert!(self.state.hub.forwards().is_empty());
         }
     }
 
@@ -546,10 +554,13 @@ mod tests {
         let (desktop, application) = Desktop::start(&["private"], HOUR).await;
         assert!(desktop.take_over().await.is_err(), "there is one already");
         desktop.open_host("vm1");
+        let hub = &desktop.state.hub;
+        let forward = hub.open_forward("vm1", 5173).await.unwrap();
         application.shutdown().await;
         let application = desktop.take_over_soon().await;
         assert_eq!(desktop.screens(), ["private"]);
         assert_eq!(desktop.lost_hosts(), ["vm1"]);
+        assert_eq!(hub.forwards(), [forward]);
         application.shutdown().await;
         // Nobody is there, and a program in a terminal does not notice.
         assert_eq!(desktop.open("another").await, 200);

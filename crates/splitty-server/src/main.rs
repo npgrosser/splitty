@@ -679,9 +679,10 @@ async fn async_main() {
             let result = match action {
                 DesktopAction::Open => desktop::open().await,
                 DesktopAction::Start => desktop::start().await,
-                DesktopAction::Worker => desktop::worker().await,
+                DesktopAction::Worker => desktop::worker(connect_shutdown()).await,
             };
-            if let Err(e) = result {
+            let cleanup = splitty_server::native::helper::settle_workers().await;
+            if let Err(e) = result.and(cleanup) {
                 eprintln!("desktop service: {e}");
                 std::process::exit(1);
             }
@@ -2020,11 +2021,11 @@ async fn daemon_shutdown_signal() {
     }
 }
 
-/// Ctrl+C, and SIGTERM on Unix: the ways a user ends `splitty connect`.
+/// Ctrl+C, and SIGTERM on Unix: the ways to end the service of a desktop app
+/// from outside.
 ///
 /// The handlers are installed when this is called, before the first `ssh`
-/// starts, so a signal during the connect is caught too and the `ssh` process
-/// is ended rather than left behind.
+/// starts, so that every one is ended rather than left behind.
 fn connect_shutdown() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     {

@@ -136,7 +136,8 @@ pub struct Forwards {
     shared: Arc<Shared>,
     // Tasks own Shared, not Forwards. Request cancellation does not release a
     // lane during cleanup; hub teardown cancels every task without an owner cycle.
-    operations: Mutex<Vec<JoinHandle<()>>>,
+    // None once closed, so that no other starts.
+    operations: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 
 impl Forwards {
@@ -176,29 +177,36 @@ impl Forwards {
                 }),
                 lanes: Mutex::new(HashMap::new()),
             }),
-            operations: Mutex::new(Vec::new()),
+            operations: Mutex::new(Some(Vec::new())),
         }
     }
 
-    /// Consume an explicitly owned manager. Cancel and observe pending setup,
-    /// then stop all live supervisors without changing saved preferences.
-    pub async fn close(self) {
-        let tasks = std::mem::take(&mut *lock(&self.operations));
-        for task in &tasks {
+    /// End every forward at once, also one that is being opened or rebuilt, and
+    /// open no other. Saved preferences stay as they are.
+    pub async fn close(&self) {
+        let opening = lock(&self.operations).take().unwrap_or_default();
+        for task in &opening {
             task.abort();
         }
-        for task in tasks {
+        for task in opening {
             let _ = task.await;
         }
-        let live: Vec<_> = lock(&self.shared.state)
-            .slots
-            .drain()
-            .filter_map(|(_, slot)| match slot {
-                Slot::Open(forward) => Some(forward),
-                Slot::Opening => None,
-            })
-            .collect();
-        futures::future::join_all(live.into_iter().map(Supervised::stop)).await;
+        let open = std::mem::take(&mut lock(&self.shared.state).slots);
+        for slot in open.into_values() {
+            if let Slot::Open(mut forward) = slot {
+                forward.task.abort();
+                // The end of the task has dropped its `ssh`, which kills it.
+                let _ = (&mut forward.task).await;
+            }
+        }
+    }
+
+    /// Run an operation that ends with the hub. Once closed it is dropped.
+    fn run(&self, operation: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Some(tasks) = &mut *lock(&self.operations) {
+            tasks.retain(|task| !task.is_finished());
+            tasks.push(tokio::spawn(operation));
+        }
     }
 
     pub async fn open(
@@ -421,18 +429,13 @@ impl Forwards {
         let ordered = self.shared.lane(&key).lock_owned().await;
         let shared = self.shared.clone();
         let (answer, response) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        self.run(async move {
             let _ordered = ordered;
             let changes = shared.changes.clone();
             let result = action(shared, key).await;
             changes.send();
             let _ = answer.send(result);
         });
-        {
-            let mut tasks = lock(&self.operations);
-            tasks.retain(|task| !task.is_finished());
-            tasks.push(task);
-        }
         response.await.map_err(|_| ForwardError::OperationEnded)?
     }
 
@@ -466,15 +469,13 @@ impl Forwards {
                 })
                 .collect()
         };
-        let mut tasks = lock(&self.operations);
-        tasks.retain(|task| !task.is_finished());
         for key in keys {
             let shared = self.shared.clone();
             let pending = Pending {
                 shared: shared.clone(),
                 key: key.clone(),
             };
-            tasks.push(tokio::spawn(async move {
+            self.run(async move {
                 let _pending = pending;
                 let lane = shared.lane(&key);
                 let _ordered = lane.lock().await;
@@ -491,7 +492,7 @@ impl Forwards {
                         .open_ordered(&target, &key, None, false, true, ForwardOptions::default())
                         .await;
                 }
-            }));
+            });
         }
     }
 }
@@ -520,7 +521,7 @@ impl Forwards {
             shared: shared.clone(),
             key: key.clone(),
         };
-        let task = tokio::spawn(async move {
+        self.run(async move {
             let _pending = pending;
             let lane = shared.lane(&key);
             let _ordered = lane.lock().await;
@@ -531,16 +532,13 @@ impl Forwards {
                 .open_ordered(&target, &key, None, false, false, ForwardOptions::default())
                 .await;
         });
-        let mut tasks = lock(&self.operations);
-        tasks.retain(|task| !task.is_finished());
-        tasks.push(task);
         true
     }
 }
 
 impl Drop for Forwards {
     fn drop(&mut self) {
-        for task in lock(&self.operations).drain(..) {
+        for task in lock(&self.operations).take().into_iter().flatten() {
             task.abort();
         }
     }
@@ -1064,16 +1062,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owned_manager_close_cancels_pending_setup_before_returning() {
+    async fn closing_ends_what_is_open_or_being_opened_and_opens_no_other() {
         let dir = tempfile::tempdir().unwrap();
         let host = ScriptedHost::new(dir.path());
         let gate = host.pause_forward(5173);
         let manager = Forwards::transient(Arc::new(host.clone()));
         let shared = manager.shared.clone();
+        manager.open("vm1", 5174, None, false).await.unwrap();
         let mut opening = Box::pin(manager.open("vm1", 5173, None, false));
         assert!(poll!(&mut opening).is_pending());
         gate.entered().await;
-        assert_eq!(lock(&shared.state).slots.len(), 1);
+        assert_eq!(lock(&shared.state).slots.len(), 2);
         drop(opening);
         tokio::time::timeout(Duration::from_secs(2), manager.close())
             .await
@@ -1083,6 +1082,16 @@ mod tests {
             "no opening task survives its command owner"
         );
         assert!(lock(&shared.state).preferences.list().forwards.is_empty());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while host.forward_listener_counts(5174) != (1, 0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("nothing listens at the port of the one that was open");
+        let late = manager.open("vm1", 5175, None, false).await;
+        assert!(matches!(late, Err(ForwardError::OperationEnded)));
+        assert_eq!(host.forward_listener_counts(5175), (0, 0));
     }
 
     /// A slow reap must not turn the former five-second deadline into a

@@ -352,6 +352,13 @@ impl Hub {
         }
     }
 
+    /// The service ends, and its forwards with it, whoever still holds the hub.
+    /// Their `ssh` would run on without the process and keep the local port; that
+    /// of a host stream or a shared port ends with its standard input.
+    pub async fn close(&self) {
+        self.forwards.close().await;
+    }
+
     /// Another application has its own limits. What the last one had open may
     /// still be coming to its end. If that one was lost, its hosts are for this
     /// one to open again.

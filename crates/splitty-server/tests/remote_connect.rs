@@ -465,8 +465,10 @@ server.serve_forever()
     fn client_command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
-            // A developer's own payload must not leak into the test.
+            // A developer's own payload and directory must not leak into the
+            // test.
             .env_remove("SPLITTY_REMOTE_PAYLOAD")
+            .env_remove("SPLITTY_CONFIG_DIR")
             .env("XDG_CONFIG_HOME", self.dir.path().join("client-config"))
             .env("PATH", self.path());
         command
@@ -689,7 +691,13 @@ fn lab() -> Option<Lab> {
 
 /// The `ssh` processes `parent` started that have not been reaped.
 fn ssh_children_of(parent: u32) -> Vec<i32> {
-    let parent = parent.to_string();
+    children_of(parent, "ssh")
+}
+
+/// The processes called `name` that `parent` started and that have not been
+/// reaped.
+fn children_of(parent: u32, name: &str) -> Vec<i32> {
+    let (parent, name) = (parent.to_string(), format!("({name})"));
     fs::read_dir("/proc")
         .expect("/proc")
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
@@ -697,7 +705,7 @@ fn ssh_children_of(parent: u32) -> Vec<i32> {
             fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
                 // pid (comm) state ppid …
                 let after = stat.rsplit_once(") ").map(|(_, rest)| rest).unwrap_or("");
-                stat.contains("(ssh)") && after.split_whitespace().nth(1) == Some(parent.as_str())
+                stat.contains(&name) && after.split_whitespace().nth(1) == Some(parent.as_str())
             })
         })
         .collect()
@@ -3159,6 +3167,37 @@ fn askpass_helpers(target: &str) -> Vec<i32> {
 }
 
 impl Lab {
+    /// What a desktop app starts as its backend, in a home of its own.
+    fn backend_of_an_app(&self, args: &[&str]) -> Command {
+        let home = self.dir.path().join("client-home");
+        let run = self.dir.path().join("client-run");
+        fs::create_dir_all(home.join(".ssh")).expect("client home");
+        fs::create_dir_all(&run).expect("client runtime directory");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let mut command = self.client(args);
+        command
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_RUNTIME_DIR", &run)
+            // As under `wsl.exe` from the desktop app: no askpass from outside,
+            // no display.
+            .env_remove("SPLITTY_ASKPASS_PROGRAM")
+            .env_remove("SSH_ASKPASS")
+            .env_remove("SSH_ASKPASS_REQUIRE")
+            .env_remove("DISPLAY")
+            .env_remove("SPLITTY_TOKEN")
+            .env_remove("SPLITTY_SERVER")
+            .env_remove("SPLITTY_SOCK")
+            .env_remove("SPLITTY_AGENT_SOCK")
+            .env_remove("SPLITTY_PANE_ID")
+            .env_remove("SPLITTY_SCREEN_ID")
+            .env_remove("SPLITTY_SESSION_ID")
+            // A separate, owned group lets teardown also end an in-flight
+            // ssh/ProxyCommand, even when an assertion unwinds the test.
+            .process_group(0);
+        command
+    }
+
     /// Add [`PROMPTED`] to the lab: a key with [`PASSPHRASE`] the host
     /// accepts, and a known-hosts file of its own that starts empty.
     fn add_prompted_host(&self) {
@@ -3195,6 +3234,46 @@ impl Lab {
     }
 }
 
+/// remote-screens, Port Forwards Through The Hub: a forward lives no longer than
+/// the service of the app, so the next one gets the local port again.
+///
+/// Why a smoke test: the service ends with `process::exit`, which drops nothing.
+/// Only its own process shows what that leaves behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_ssh_outlives_the_service_of_an_app() {
+    let Some(lab) = lab() else { return };
+    let port = free_local_port();
+    let forward = serde_json::json!({"target": HOST, "port": port, "local": port}).to_string();
+    for quits in [true, false] {
+        let command = lab.backend_of_an_app(&["desktop-handoff", "open"]);
+        let protocol = splitty_core::protocol::PROTOCOL_VERSION;
+        let owner = splitty_remote::owner::Owner::spawn(command.into(), protocol);
+        let owner = owner.await.unwrap();
+        let opened = owner_api(&owner, "POST", "/api/remote/forwards", Some(&forward)).await;
+        assert_eq!(opened.0, 200, "{}", opened.1);
+        // By who has started whom: other programs on this computer forward too.
+        let [service] = children_of(owner.id().unwrap(), "splitty")[..] else {
+            panic!("an app has one service");
+        };
+        let [ssh] = ssh_children_of(service.unsigned_abs())[..] else {
+            panic!("the forward has one ssh");
+        };
+        let running = || fs::read(format!("/proc/{ssh}/cmdline")).ok();
+        let before = running();
+        if quits {
+            owner.quit().await.unwrap();
+        } else {
+            kill(Pid::from_raw(service), Signal::SIGTERM).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running() == before && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Left alone if it does, it ends with the lab's host.
+        assert_ne!(running(), before, "its ssh runs on (quits: {quits})");
+    }
+}
+
 /// remote-hosts, SSH Questions Of The Local Service, as the Windows desktop
 /// app runs it: an app-owned `desktop-backend --owner` over inherited pipes,
 /// whose host connection's `ssh` runs the backend's own executable as its
@@ -3216,12 +3295,7 @@ fn an_owned_backend_asks_its_ssh_questions_over_the_owner_connection() {
     lab.add_prompted_host();
     let payload = lab.payload();
     let d = lab.dir.path();
-    let home = d.join("client-home");
-    let run = d.join("client-run");
-    fs::create_dir_all(home.join(".ssh")).expect("client home");
-    fs::create_dir_all(&run).expect("client runtime directory");
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("chmod");
-    let mut command = lab.client(&[
+    let mut command = lab.backend_of_an_app(&[
         "desktop-backend",
         "--transport",
         "native-v1",
@@ -3229,27 +3303,7 @@ fn an_owned_backend_asks_its_ssh_questions_over_the_owner_connection() {
         "embedded",
         "--owner",
     ]);
-    command
-        .env("SPLITTY_REMOTE_PAYLOAD", &payload)
-        .env("HOME", &home)
-        .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("XDG_RUNTIME_DIR", &run)
-        // As under `wsl.exe` from the desktop app: no askpass from outside,
-        // no display.
-        .env_remove("SPLITTY_ASKPASS_PROGRAM")
-        .env_remove("SSH_ASKPASS")
-        .env_remove("SSH_ASKPASS_REQUIRE")
-        .env_remove("DISPLAY")
-        .env_remove("SPLITTY_TOKEN")
-        .env_remove("SPLITTY_SERVER")
-        .env_remove("SPLITTY_SOCK")
-        .env_remove("SPLITTY_AGENT_SOCK")
-        .env_remove("SPLITTY_PANE_ID")
-        .env_remove("SPLITTY_SCREEN_ID")
-        .env_remove("SPLITTY_SESSION_ID")
-        // A separate, owned group lets teardown also end an in-flight
-        // ssh/ProxyCommand, even when an assertion unwinds the test.
-        .process_group(0);
+    command.env("SPLITTY_REMOTE_PAYLOAD", &payload);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
