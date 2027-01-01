@@ -89,6 +89,7 @@ when you want a specific process or agent session in Splitty:
 
 > Run this task in Splitty. First read `splitty agent guide`.
 
+[Agent instructions](agent-instructions.md) has lines for your `AGENTS.md` or `CLAUDE.md`.
 For repeated use, `splitty agent skill` prints a ready-to-save `SKILL.md`.
 It tells the agent to read the installed guide on demand, so a saved copy
 stays useful after an upgrade. To add it to a project without overwriting an

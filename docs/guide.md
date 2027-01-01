@@ -89,8 +89,9 @@ none yet.
 
 - **Let an agent use Splitty.** Name the task and ask it to read the installed
   guide, for example “Read `splitty agent guide` and start the dev server in
-  a Splitty tab.” For repeated use, `splitty agent skill` prints a small
-  [skill you can save in your project](cli.md#visible-background-jobs-for-agents).
+  a Splitty tab.” For every session, write it into your
+  [agent's instructions](agent-instructions.md), or save the small skill that
+  `splitty agent skill` prints.
 
 - **Viewer panes.** `splitty open PLAN.md` shows a file as a tab of the
   terminal, Markdown and HTML rendered, and follows its changes, so an agent

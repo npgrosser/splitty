@@ -47,6 +47,20 @@ On Nix, `nix run github:npgrosser/splitty` runs the packaged release.
 The [Android client](packaging/android/README.md) connects to Splitty hosts
 over SSH. It requires Android 9 or later on ARM64.
 
+## Tell your agent when to use Splitty
+
+Agents keep to their usual tools until you say otherwise. Write what you want
+into the `AGENTS.md` or `CLAUDE.md` of your project, for example:
+
+```markdown
+When you work on a web page, show it to me with `splitty open http://localhost:PORT`
+beside your terminal. For anything else, use your usual tools.
+`splitty agent guide` explains the commands.
+```
+
+[More examples](docs/agent-instructions.md), such as approving a plan before the
+work starts
+
 ## Documentation
 
 [Shortcuts](docs/keyboard.md) · [Agent sessions](docs/agent-sessions.md) · [Remote development](docs/remote.md) · [Files and editors](docs/files-and-editors.md) · [CLI reference](docs/cli.md) · [Known issues](docs/known-issues.md)
