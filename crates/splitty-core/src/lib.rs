@@ -7,6 +7,7 @@
 //! # Modules
 //!
 //! - [`ids`] -- Strongly-typed identifiers (pane, screen, session, node, client, floating).
+//! - [`assistant_skills`] -- What the user has written down for the assistant about their tools.
 //! - [`config`] -- User and server configuration (TOML on disk, camelCase JSON on the wire).
 //! - [`daemon`] -- Daemon lifecycle helpers: info file, PID checks, state persistence, session restore.
 //! - [`keeper`] -- Session keepers: the process that keeps a daemon session's PTY and program alive across daemon restarts, its protocol and the daemon's side of it.
@@ -16,6 +17,7 @@
 //! - [`template`] -- Saved layout templates (YAML-based CRUD).
 //! - [`theme`] -- Theme system: palette-based token derivation, bundled and custom themes.
 
+pub mod assistant_skills;
 pub mod config;
 pub mod daemon;
 pub mod ids;

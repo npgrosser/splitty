@@ -114,6 +114,8 @@ impl State {
                 }
                 Payload(json!({"instance":self.instance,"screens":desktop.retained()})).into_reply()
             }
+            Operation::AssistantSkillsGet => op::get_assistant_skills(self).await,
+            Operation::AssistantSkillsUpdate => op::update_assistant_skills(self, body!()).await,
             Operation::HomeGet => op::get_home_settings(self).await.into_reply(),
             Operation::HomeMetadata => op::get_home_metadata().into_reply(),
             Operation::HomeUpdate => op::patch_home_settings(self, body).await,

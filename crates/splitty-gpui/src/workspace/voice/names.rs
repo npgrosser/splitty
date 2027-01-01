@@ -35,12 +35,12 @@ fn machine(target: &str) -> &str {
 }
 
 /// A host as the user speaks of it.
-struct Known {
-    name: String,
+pub(super) struct Known {
+    pub(super) name: String,
     /// Where SSH goes.
-    target: String,
+    pub(super) target: String,
     /// Its place in this window, where it has one.
-    source: Option<(SourceId, SourceStatus)>,
+    pub(super) source: Option<(SourceId, SourceStatus)>,
 }
 
 impl Known {
@@ -54,7 +54,7 @@ impl Known {
 impl Workspace {
     /// The hosts of this window and then the others that the user knows, each
     /// with a name of its own.
-    fn voice_hosts(&self) -> Vec<Known> {
+    pub(super) fn voice_hosts(&self) -> Vec<Known> {
         let Some(model) = &self.model else {
             return Vec::new();
         };
@@ -89,7 +89,7 @@ impl Workspace {
 
     /// The Screens that ran on a host when it was last connected, as far as
     /// they have a name: id and name.
-    fn seen_screens(&self, target: &str) -> Vec<(String, String)> {
+    pub(super) fn seen_screens(&self, target: &str) -> Vec<(String, String)> {
         let saved = self.hosts.snapshot().into_iter();
         let mut hosts = saved.flat_map(|saved| &saved.directory().hosts);
         let host = hosts.find(|host| host.target == target);
@@ -102,7 +102,7 @@ impl Workspace {
     }
 
     /// The Screens that run on a connected host and are not open here.
-    fn closed_screens(&self, host: &Known) -> Vec<(ScreenKey, String)> {
+    pub(super) fn closed_screens(&self, host: &Known) -> Vec<(ScreenKey, String)> {
         let closed = self.unopened_host_screens(&host.target);
         let source = host.source.and_then(|(id, _)| self.model_for_source(id));
         let catalog = source.and_then(SourceWorkspace::live_catalog);

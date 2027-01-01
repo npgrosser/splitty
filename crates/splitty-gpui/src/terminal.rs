@@ -1,6 +1,8 @@
 //! Native terminal presentation. The service owns the PTY; Ghostty owns VT state.
 mod armed;
 mod connection;
+mod draft;
+mod follower;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod keyboard_tests;
 mod links;
@@ -10,6 +12,9 @@ mod snapshot;
 pub(crate) mod surface;
 pub use armed::ArmedModifiers;
 pub(crate) use connection::Refused;
+use draft::Draft;
+use follower::Follower;
+pub(crate) use follower::Progress;
 pub(crate) use links::LinkOrigin;
 use splitty_client_core::external_links::WebUrl;
 
@@ -987,6 +992,12 @@ pub struct Terminal {
     queue: Weak<RefCell<Vec<Held>>>,
     /// What is missing in the line of the program.
     gaps: Vec<Gap>,
+    draft: Draft,
+    /// Follows the command that was last typed here for the user.
+    follower: Option<Follower>,
+    /// The user has cleared what it shows, and with it the prompt. Its program
+    /// does not know that and has written nothing since.
+    is_cleared: bool,
     generation: u64,
     composition: String,
     pointer: PointerGestures,
@@ -1094,6 +1105,9 @@ impl Terminal {
             dictated: false,
             queue: Weak::new(),
             gaps: Vec::new(),
+            draft: Draft::default(),
+            follower: None,
+            is_cleared: false,
             generation: 0,
             composition: String::new(),
             pointer: PointerGestures::default(),
@@ -1365,6 +1379,12 @@ impl Terminal {
 
     pub fn feed(&mut self, bytes: &[u8], replay: bool, cx: &mut Context<Self>) {
         self.start_over(cx);
+        self.is_cleared = false;
+        // What comes once more is about earlier commands as well.
+        self.follower.take_if(|_| replay);
+        if let Some(follower) = &mut self.follower {
+            follower.feed(bytes);
+        }
         let answered = self.feed_replacement(bytes, replay, cx);
         if self.bytes == 0 {
             // Until then its pane says that it opens.
@@ -1479,6 +1499,7 @@ impl Terminal {
         self.scroll_route = None;
         self.held_frame_release = None;
         self.size_marker_hold = None;
+        (self.follower, self.is_cleared) = (None, false);
         let result = if let Some(engine) = self.engine.as_mut() {
             engine.reset()
         } else {
@@ -1690,6 +1711,10 @@ impl Terminal {
         if bytes.is_empty() {
             return false;
         }
+        let engine = self.engine.as_ref();
+        let is_fullscreen =
+            engine.is_some_and(|engine| engine.is_alternate_screen().unwrap_or(false));
+        self.draft.follow(&bytes, is_fullscreen);
         self.send(Command::Input {
             generation: self.generation,
             bytes,
@@ -1699,8 +1724,9 @@ impl Terminal {
     /// What the terminal answers its program by itself. Nobody uses it for that.
     fn reply(&mut self, bytes: Vec<u8>) {
         let asked = self.asked;
+        let draft = std::mem::take(&mut self.draft);
         self.send_bytes(bytes);
-        self.asked = asked;
+        (self.asked, self.draft) = (asked, draft);
     }
 
     fn output(&mut self, result: Result<Vec<u8>>) -> Option<Vec<u8>> {
@@ -1809,11 +1835,31 @@ impl Terminal {
     }
 
     fn scroll_to_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_to_end(cx);
+        self.focus_pty(window, cx);
+    }
+
+    /// Whether the view shows what a key meets now: it is not scrolled back,
+    /// and nothing newer waits until the user is done with a search or a
+    /// selection.
+    pub(crate) fn shows_newest(&self) -> bool {
+        self.replacement.is_none() && self.scrollback().is_none_or(|it| it.behind() == 0)
+    }
+
+    /// Show that, whatever the user is doing with what was there.
+    pub(crate) fn show_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stage) = self.replacement.take() {
+            self.cancel_pointer();
+            self.show_replacement(stage, window, cx);
+        }
+        self.scroll_to_end(cx);
+    }
+
+    fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         let result = self.engine.as_mut().map(Engine::scroll_bottom);
         self.operation(result);
         self.links.cancel();
         self.search_wake(cx);
-        self.focus_pty(window, cx);
         cx.notify();
     }
 
@@ -1976,6 +2022,9 @@ impl Terminal {
     /// The user has entered this here, or in a view that shows this terminal.
     fn entered(&mut self, entered: Entered, is_enter: bool, cx: &mut Context<Self>) {
         self.used = true;
+        if let Some(follower) = &mut self.follower {
+            follower.is_touched = true;
+        }
         if self.refuses_input(cx) {
             return;
         }
@@ -2061,6 +2110,11 @@ impl Terminal {
         self.dictated
     }
 
+    /// Words of a dictation are on their way to the program.
+    pub(crate) fn awaits_words(&self) -> bool {
+        self.queue.strong_count() > 0
+    }
+
     /// Text without control characters that was not typed, as one paste. False
     /// where it goes nowhere.
     pub(crate) fn take_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -2112,6 +2166,30 @@ impl Terminal {
         self.used = false;
     }
 
+    /// The user has begun a line here and not sent it.
+    pub(crate) fn has_draft(&self) -> bool {
+        !self.draft.is_empty() || self.awaits_words()
+    }
+
+    /// A command is about to be typed here. `progress` tells of it from now on.
+    pub(crate) fn follow_command(&mut self) {
+        self.follower = Some(Follower::new());
+    }
+
+    pub(crate) fn progress(&self) -> Progress {
+        let follower = self.follower.as_ref();
+        follower.map_or(Progress::Unknown, |follower| follower.progress)
+    }
+
+    /// Whether the user has typed something here since that command.
+    pub(crate) fn is_touched(&self) -> bool {
+        self.follower.as_ref().is_some_and(|it| it.is_touched)
+    }
+
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.is_cleared
+    }
+
     pub(crate) fn row_height(&self) -> Pixels {
         self.metrics.line_height
     }
@@ -2127,6 +2205,28 @@ impl Terminal {
             return None;
         }
         self.current_mut()?.active_text().ok()
+    }
+
+    /// Whether something is written in this part of the window, or nobody can
+    /// tell.
+    pub(crate) fn is_written_in(&mut self, part: Bounds<Pixels>) -> bool {
+        let Some(screen) = self.screen() else {
+            return true;
+        };
+        let (width, height) = (self.metrics.cell_width, self.metrics.line_height);
+        let corner = self.bounds.origin - point(px(0.), self.grid_offset());
+        screen.rows.iter().enumerate().any(|(n, row)| {
+            // Some of them take two cells.
+            let cells = |text: &str| -> usize {
+                let cells = text.chars().map(|c| if c.is_ascii() { 1 } else { 2 });
+                cells.sum()
+            };
+            let text = row.trim_start();
+            let blank = row.chars().count() - text.chars().count();
+            let from = corner + point(width * blank as f32, height * n as f32);
+            let written = Bounds::new(from, size(width * cells(text) as f32, height));
+            !text.is_empty() && written.intersects(&part)
+        })
     }
 
     /// Type a key as the program in the terminal expects it.
@@ -2196,7 +2296,9 @@ impl Terminal {
             }
             LocalAction::Find => self.open_search(window, cx),
             LocalAction::ClearBuffer => {
+                let follower = self.follower.take();
                 self.feed(b"\x1b[2J\x1b[3J\x1b[H", true, cx);
+                (self.follower, self.is_cleared) = (follower, true);
             }
             LocalAction::Scroll(step) => {
                 let page = i32::from(self.size.rows.saturating_sub(1).max(1));
@@ -4493,6 +4595,35 @@ mod presentation_tests {
         });
     }
 
+    /// Whoever searches does not see what is new. Where that decides what
+    /// happens next, it is shown to them all the same, and they go on searching
+    /// in it.
+    #[test]
+    fn a_replacement_behind_a_search_is_shown_on_demand() {
+        with_view(|window, view, _| {
+            let terminal = window.update(|_, cx| view.read(cx).terminal.clone());
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.feed(b"\x1b[2J\x1b[HDelete one?", false, cx);
+                    assert!(terminal.shows_newest());
+                    terminal.open_search(window, cx);
+                    terminal.begin_snapshot(80, 24, false, true);
+                    terminal.snapshot_chunk(b"Delete all?");
+                    terminal.finish_snapshot(window, cx);
+                });
+                window.draw(cx).clear(cx);
+                terminal.update(cx, |terminal, cx| {
+                    assert!(terminal.up_to_date() && !terminal.shows_newest());
+                    terminal.show_newest(window, cx);
+                    assert!(terminal.replacement.is_none() && terminal.shows_newest());
+                    assert!(terminal.search.as_ref().is_some_and(|search| search.open));
+                    let cursor = terminal.engine.as_mut().unwrap().cursor().unwrap();
+                    assert_eq!((cursor.col, cursor.row), (11, 0));
+                });
+            });
+        });
+    }
+
     /// The picture of a lost connection stays until the next one has sent the
     /// whole state. Nothing that is typed meanwhile goes anywhere.
     #[test]
@@ -4595,6 +4726,7 @@ mod presentation_tests {
                     // A chat reads the current state all the same.
                     assert!(terminal.up_to_date());
                     assert_eq!(terminal.screen().unwrap().rows[0], "new");
+                    assert!(!terminal.shows_newest());
                     terminal.engine.as_mut().unwrap().scroll(-5).unwrap();
                     terminal.redraw(cx);
                 });

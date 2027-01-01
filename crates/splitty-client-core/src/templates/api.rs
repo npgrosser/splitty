@@ -142,6 +142,7 @@ async fn inner(
                 )),
             }
         }
+        TemplateApiRequest::Skills(request) => skills(client, request, cancel).await,
         TemplateApiRequest::Delete { slug } => {
             let confirmed = mutation(
                 client,
@@ -160,6 +161,42 @@ async fn inner(
             })
         }
     }
+}
+async fn skills(
+    client: &mut Client,
+    request: SkillsRequest,
+    cancel: &Notify,
+) -> io::Result<TemplateApiOutcome> {
+    let update = match request {
+        SkillsRequest::Read => None,
+        SkillsRequest::Prepare => Some(json!({"action":"prepare"})),
+        SkillsRequest::Save { skill, replace } => {
+            Some(json!({"action":"save","skill":skill,"replace":replace}))
+        }
+    };
+    let (operation, args) = match update {
+        None => (Operation::AssistantSkillsGet, Map::new()),
+        Some(update) => (
+            Operation::AssistantSkillsUpdate,
+            args(json!({"body":update})),
+        ),
+    };
+    let reply = read(client, operation, args, cancel).await?;
+    if !(200..300).contains(&reply.status) {
+        let error = serde_json::from_slice::<Value>(reply.body.as_bytes()).ok();
+        let error = error.and_then(|body| body["error"].as_str().map(str::to_owned));
+        let error = error.filter(|error| error.len() <= 512);
+        return Err(io::Error::other(error.unwrap_or_else(
+            || match reply.status {
+                // It does not know the request.
+                400 => "The local service is older than this app and knows no skills".into(),
+                status => format!("The skills are not available (status {status})"),
+            },
+        )));
+    }
+    let skills = serde_json::from_slice::<Skills>(reply.body.as_bytes())
+        .map_err(|_| invalid("The service has given another answer"))?;
+    Ok(TemplateApiOutcome::Skills(Arc::new(skills)))
 }
 fn draft(
     client: &Client,

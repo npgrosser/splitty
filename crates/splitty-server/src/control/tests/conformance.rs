@@ -654,6 +654,9 @@ async fn framed_native_welcomes_before_replies_and_enforces_the_fixed_role_catal
                     json!({"screen":"original","keep":true,"revision":1,"session":"local-shell"})
                 }
                 Operation::SshAnswer => json!({"id":"f".repeat(64),"answer":"yes"}),
+                Operation::AssistantSkillsUpdate => {
+                    json!({"action":"save","skill":{"name":"mail","description":"d","text":"t"}})
+                }
                 Operation::HostForget => json!({"target":"vm1"}),
                 Operation::HostPreferencesUpdate => json!({"target":"vm1","alias":"Forbidden"}),
                 Operation::HostOrderUpdate => json!({"order":["vm2","vm1"]}),
@@ -2221,6 +2224,49 @@ async fn template_extraction_matches_native_and_http_and_control_cannot_apply_or
     }
     peer.shutdown().await;
     task.await.unwrap().unwrap();
+}
+
+/// The skills of the assistant lie beside the settings. Nobody else's are
+/// replaced by chance, and nothing is written outside their folder.
+#[tokio::test]
+async fn the_skills_of_the_assistant_are_listed_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(ADDR, dir.path());
+    let (read, write) = (
+        Operation::AssistantSkillsGet,
+        Operation::AssistantSkillsUpdate,
+    );
+    let folder = state.service.config_path.parent().unwrap();
+    let folder = folder.join("assistant").join("skills");
+    let (status, none) = native(&state, read, json!({})).await;
+    assert_eq!((status, &none["skills"]), (StatusCode::OK, &json!([])));
+    assert_eq!(none["folder"], folder.to_str().unwrap());
+    assert!(!folder.exists(), "reading creates nothing");
+    let update = async |body: Value| native(&state, write, json!({"body": body})).await;
+    let (status, _) = update(json!({"action": "prepare"})).await;
+    assert!(status == StatusCode::OK && folder.is_dir());
+    let save = |name: &str, text: &str, replace: bool| {
+        let skill = json!({"name": name, "description": "Mail", "text": text});
+        json!({"action": "save", "skill": skill, "replace": replace})
+    };
+    let (status, saved) = update(save("mail", "list", false)).await;
+    assert_eq!(
+        (status, &saved["skills"][0]["text"]),
+        (StatusCode::OK, &json!("list"))
+    );
+    let (status, refused) = update(save("mail", "other", false)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    for name in ["../mail", "", "a/b"] {
+        let (status, _) = update(save(name, "x", true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    let (status, saved) = update(save("mail", "other", true)).await;
+    assert_eq!(
+        (status, &saved["skills"][0]["text"]),
+        (StatusCode::OK, &json!("other"))
+    );
+    let (status, _) = update(json!({"action": "delete"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// templates, Saved Template Names (Same name from both windows, Confirmed

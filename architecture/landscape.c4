@@ -22,7 +22,7 @@ model {
 
   speech_service = system 'Speech service' {
     #external
-    description 'OpenAI\'s realtime API, with the key and at the expense of the user. It writes down dictation.'
+    description 'OpenAI\'s realtime API, with the key and at the expense of the user. It writes down dictation and is the model behind the assistant.'
   }
 
   splitty = system 'Splitty' {
@@ -67,7 +67,7 @@ model {
 
     voice = container 'splitty-voice' {
       technology 'Rust library, crates/splitty-voice'
-      description 'Speech for the native app: the microphone, a dictation and the connection to the service. Knows nothing of screens, panes or the server, and connects only for a recording of the user or to check a key.'
+      description 'Speech for the native app: the microphone, a dictation and the conversation behind the assistant. Knows nothing of screens, panes or the server, and connects only while the user speaks or asks.'
     }
 
     mobile = container 'splitty-mobile' {
@@ -101,11 +101,12 @@ model {
   splitty.server -> splitty.agent 'runs WSL and SSH host adapters, names agents for the CLI'
   user -> splitty.gpui 'works in screens, panes and terminals'
   splitty.gpui -> splitty.client_core 'uses the native client and embedded service'
-  splitty.gpui -> splitty.voice 'records and dictates'
-  splitty.voice.voice_service -> speech_service 'sends sound and hints, and takes text' {
+  splitty.gpui -> splitty.voice 'records, dictates and talks to the assistant'
+  splitty.voice.voice_service -> speech_service 'sends sound, hints and requests, and takes text and calls' {
     technology 'WebSocket over TLS'
   }
   splitty.voice.voice_settings -> splitty.config_files 'reads and writes voice.json'
+  splitty.voice.voice_costs -> splitty.config_files 'reads and writes voice-costs.json'
   user -> splitty.mobile 'works on hosts from a tablet or phone'
   splitty.mobile -> splitty.gpui 'embeds the desktop workspace and its terminal view'
   splitty.mobile -> splitty.client_core 'starts the embedded service without local terminals'
@@ -131,6 +132,7 @@ model {
   splitty.mcp -> splitty.server.control 'uses the control API'
   splitty.core.config -> splitty.config_files 'reads and writes'
   splitty.core.template -> splitty.config_files 'reads and writes templates'
+  splitty.core.assistant_skills -> splitty.config_files 'reads and writes the skills of the assistant'
   splitty.core.daemon -> splitty.daemon_files 'writes daemon.json and state.json'
   splitty.remote.hosts -> splitty.config_files 'records recent hosts'
 }

@@ -169,6 +169,10 @@ receives those keys.
 
 | Command | Identifier | Linux, Windows | macOS |
 |---|---|---|---|
+| Assistant | `voice.assistant` | `Alt+S` | `⌥⌘S` |
+| Assistant: Auto | `voice.ask-when-risky` | none | none |
+| Assistant: Review Messages | `voice.review-messages` | none | none |
+| Assistant: Ask Every Time | `voice.ask-every-time` | none | none |
 | Dictate | `voice.dictate` | `Alt+Shift+S` | `⇧⌘S` |
 
 ### View

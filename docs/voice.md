@@ -45,6 +45,23 @@ off, the names of screens, hosts and sessions.
 [Networking](networking.md#the-speech-service) and
 [Security](../SECURITY.md#desktop-app) have the details.
 
+## What it costs
+
+Your OpenAI account pays for what you use. *Track costs* in Settings → Voice adds
+that up, for today, this month and in all: dictation, and apart from that what
+the [assistant](assistant.md) uses to listen, for its tasks, for the checks of a
+second model and for its web searches. It is off until you turn it on.
+
+OpenAI reports how much was used and no price, so this is an estimate. Splitty
+has the prices in it, each with the day from which it holds, and the page says of
+which day they are. Once a later version knows a new price, the days since then
+are right as well. Your OpenAI dashboard has the exact amount. What is used while
+the switch is off, or in an answer that was broken off, is missing here.
+
+It is kept in `voice-costs.json` beside your settings: for each day and purpose
+the model, the number of requests, tokens, seconds and searches. Nothing that was
+said, no names and no times are in it. *Reset costs* deletes it.
+
 ## If it does not hear you
 
 - Windows and macOS have a switch for each app that may use the microphone, in
@@ -53,3 +70,6 @@ off, the names of screens, hosts and sessions.
   something.
 - A Bluetooth headset switches to telephone quality while its microphone is
   open. Choose another microphone if you hear music meanwhile.
+
+[The assistant](assistant.md) is experimental. It carries out what you ask for,
+and is off until you turn it on.

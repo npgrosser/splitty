@@ -307,17 +307,24 @@ fn narrow_settings_keeps_navigation_close_and_scrolled_controls_accessible() {
             );
         }
         let position = window.debug_bounds("settings-content").unwrap().center();
-        window.simulate_event(ScrollEvent {
-            position,
-            delta: ScrollDelta::Lines(point(0., -12.)),
-            touch_phase: TouchPhase::Moved,
-            ..Default::default()
-        });
-        window.update(|window, cx| window.draw(cx).clear(cx));
-        let crashed = window
-            .debug_bounds("settings-control-notifications.processCrashed")
-            .unwrap();
-        assert!(crashed.top() >= content.top() && crashed.bottom() <= content.bottom());
+        let mut is_in_view = false;
+        for _ in 0..40 {
+            let crashed = window
+                .debug_bounds("settings-control-notifications.processCrashed")
+                .unwrap();
+            is_in_view = crashed.top() >= content.top() && crashed.bottom() <= content.bottom();
+            if is_in_view {
+                break;
+            }
+            window.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -1.)),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(is_in_view);
         click(
             window,
             "settings-control-notifications.processCrashed",

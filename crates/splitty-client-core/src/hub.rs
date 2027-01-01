@@ -54,11 +54,18 @@ impl HostDirectorySnapshot {
     #[cfg(any(test, feature = "ui-test-support"))]
     #[doc(hidden)]
     pub fn ui_test_own_daemon_fixture(connection_id: Uuid, screens: &[&str]) -> Self {
+        Self::ui_test_seen_fixture(connection_id, OWN_MACHINE, screens)
+    }
+
+    /// A host with the Screens that ran there when it was last connected.
+    #[cfg(any(test, feature = "ui-test-support"))]
+    #[doc(hidden)]
+    pub fn ui_test_seen_fixture(connection_id: Uuid, target: &str, screens: &[&str]) -> Self {
         use splitty_core::native_api::directory::{DirectoryHost, DirectoryScreen};
-        let mut own = DirectoryHost::new(OWN_MACHINE);
+        let mut host = DirectoryHost::new(target);
         let named = |id: &&str| DirectoryScreen::new(*id, Some((*id).into()), 1);
-        own.screens = screens.iter().map(named).collect();
-        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![own])).unwrap()
+        host.screens = screens.iter().map(named).collect();
+        Self::ui_test_of(connection_id, 1, Directory::new(Vec::new(), vec![host])).unwrap()
     }
 
     #[cfg(any(test, feature = "ui-test-support"))]

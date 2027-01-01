@@ -3106,6 +3106,29 @@ export interface ResolvedNativeTheme {
   layout: Record<string, never>;
 }
 
+/** What the user has written down for the assistant about their tools, as
+ * folders with a SKILL.md below `assistant/skills` in the configuration folder.
+ * Only the local service answers, and only to windows on this computer. Both
+ * operations answer with all skills. A folder that is no skill is a problem.
+ * `save` answers 409 when one of this name exists and `replace` is not set. */
+export interface AssistantSkills {
+  folder: string;
+  skills: AssistantSkill[];
+  problems: { folder: string; reason: string }[];
+}
+export interface AssistantSkill {
+  /** The name of its folder, at most 64 bytes. */
+  name: string;
+  /** When to use it, at most 1 KiB. */
+  description: string;
+  /** At most 16 KiB. */
+  text: string;
+}
+export type AssistantSkillsUpdate =
+  /** Create the folder with an example where there is none. */
+  | { action: "prepare" }
+  | { action: "save"; skill: AssistantSkill; replace?: boolean };
+
 export type NativeCall =
   | { operation: "home.get"; args?: { } }
   | { operation: "home.metadata"; args?: { } }
@@ -3140,6 +3163,8 @@ export type NativeCall =
   | { operation: "job.input"; args: { id: string; body: unknown; } }
   | { operation: "job.stop"; args: { id: string; } }
   | { operation: "job.forget"; args: { id: string; } }
+  | { operation: "assistantSkills.get"; args?: { } }
+  | { operation: "assistantSkills.update"; args: { body: AssistantSkillsUpdate; } }
   | { operation: "host.forget"; args: { body: unknown; } }
   | { operation: "hostPreferences.update"; args: { body: unknown; } }
   | { operation: "hostOrder.update"; args: { body: unknown; } }

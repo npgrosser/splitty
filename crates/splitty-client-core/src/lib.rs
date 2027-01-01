@@ -4,6 +4,7 @@
 
 pub mod annotations;
 pub mod appearance;
+pub mod assistant;
 pub mod connection;
 pub mod document;
 #[cfg(not(target_os = "windows"))]

@@ -83,7 +83,7 @@ enum Text {
 struct Homeless;
 
 /// The text as one paste for a terminal: nothing in it can act as a key.
-fn for_terminal(text: &str) -> String {
+pub(super) fn for_terminal(text: &str) -> String {
     let text = text.replace("\r\n", " ");
     let plain = text.chars().filter_map(|c| match c {
         '\r' | '\n' | '\t' => Some(' '),
@@ -702,6 +702,7 @@ impl Workspace {
         }
         // A button has it, for example. It goes back to where the user works,
         // unless a dialog needs it.
+        self.assistant_returns_keyboard(window, cx);
         self.focus_current(window, cx);
         self.surface_target(window, cx).unwrap_or(Err(WHERE))
     }
@@ -729,6 +730,8 @@ impl Workspace {
                 return;
             }
         };
+        // These words are not for it, also where its own field takes them.
+        self.assistant_stands_aside(cx);
         match crate::voice::Voice::key(cx) {
             Some(key) => self.record_dictation(target, key, window, cx),
             None => {
@@ -741,7 +744,7 @@ impl Workspace {
                         // they can be done, or in another window.
                         let is_up = by_key && !this.voice.dictate.is_on();
                         if !std::mem::take(&mut this.voice.is_awaited) || is_up {
-                            return;
+                            return this.assistant_is_back(window, cx);
                         }
                         let Some(key) = key else {
                             this.voice.dictate.stop();
@@ -778,7 +781,7 @@ impl Workspace {
             false => Vec::new(),
         };
         let hints = Hints::new(&Voice::languages(cx), names);
-        let service = Voice::service(cx);
+        let service = Voice::service(splitty_voice::costs::Item::Dictation, cx);
         let (recording, mut events) = Dictation::start(service, key, settings.microphone, hints);
         let id = self.voice.dictated;
         self.voice.dictated += 1;
@@ -842,6 +845,7 @@ impl Workspace {
             return;
         }
         cx.notify();
+        let is_recorded = matches!(event, Event::Over(_));
         match event {
             Event::Level(_) => {}
             Event::Another => self.voice_notice(super::ANOTHER, cx),
@@ -875,6 +879,9 @@ impl Workspace {
             }
         }
         self.write_dictations(window, cx);
+        if is_recorded {
+            self.assistant_is_back(window, cx);
+        }
     }
 
     /// What was there before the words is there again, and what was entered
@@ -1119,6 +1126,7 @@ impl Workspace {
         self.voice.dictations.retain(|it| it.id != id);
         // What was spoken after it waits no longer.
         self.write_dictations(window, cx);
+        self.assistant_is_back(window, cx);
         cx.notify();
     }
 
@@ -1142,6 +1150,7 @@ impl Workspace {
             let _ = dictating.target.write("", Text::Before, window, cx);
         }
         self.write_dictations(window, cx);
+        self.assistant_is_back(window, cx);
         cx.notify();
     }
 

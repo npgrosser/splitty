@@ -373,13 +373,21 @@ and `access-control` the guarantees.
 
 ## Voice
 
-Dictation (`crates/splitty-voice`, `workspace/voice`).
-[Architecture](architecture.md#voice) explains the design, [Voice](voice.md) is the
-guide, and the change `dictation` holds what was measured and decided.
+Dictation and the assistant (`crates/splitty-voice`, `workspace/voice`,
+`client-core::assistant`). [Architecture](architecture.md#voice) explains the design,
+[Voice](voice.md) is the guide, and the changes `dictation` and `assistant` hold what
+was measured and decided.
 
 - Tests need neither a microphone nor the service. The feature `test-util` of
   `splitty-voice` replaces both (`testing.rs`, a quiet hum or a WAV file as the
   microphone), and `workspace/voice/tests.rs` plays whole requests against it.
+- The instructions, the tools and the choice of the model are only as good as the
+  sentences they were tried with. Try [these](assistant-sentences.md) against the real
+  service before they change.
+- What a terminal is like after a command (`workspace/voice/look.rs`) is read from its
+  prompt and from the server, which tells up to a second later that a program runs.
+  New kinds of prompts belong into its tests. Whether the command has failed is known
+  for bash and zsh with the integration of Splitty, and guessed from words elsewhere.
 - Open: real microphones on macOS and on Linux with Wayland.
 
 ## Architecture boundaries and recent regression lessons

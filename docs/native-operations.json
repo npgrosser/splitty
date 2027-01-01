@@ -470,6 +470,30 @@
       "errors": "plain"
     },
     {
+      "operation": "assistantSkills.get",
+      "method": "GET",
+      "path": "/api/assistant/skills",
+      "scope": "localHub",
+      "arguments": [],
+      "maxBodyBytes": 1048576,
+      "cancellation": "read",
+      "deadlineMs": 30000,
+      "errors": "plain"
+    },
+    {
+      "operation": "assistantSkills.update",
+      "method": "PUT",
+      "path": "/api/assistant/skills",
+      "scope": "localHub",
+      "arguments": [
+        "body"
+      ],
+      "maxBodyBytes": 1048576,
+      "cancellation": "mutation",
+      "deadlineMs": 30000,
+      "errors": "plain"
+    },
+    {
       "operation": "remote.directory.get",
       "method": "GET",
       "path": "/api/remote/directory",

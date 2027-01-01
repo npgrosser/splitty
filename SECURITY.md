@@ -152,12 +152,55 @@ part of that interface. Web pages and trusted HTML files use separate engines.
   (on Windows only), and relies on the engine, which the system updates.
 - **Speech** goes to OpenAI, with a key that is in the credential store of the
   computer and never in a file, a log or the environment of a pane. The
-  microphone opens for a recording that the user starts, and closes with it, at
-  the latest after five minutes or when another window comes to the front. No
-  program, agent, page or host can start one. The text goes into a field, or into
-  a terminal as one paste without control characters, and nothing is sent or run
-  by itself. What remains: whoever dictates into a terminal that asks for a
-  password sends that to the service, since the terminal does not tell.
+  microphone opens for a recording that the user starts, and for as long as
+  the assistant listens in their window. A detector of speech on the computer
+  leaves out the silence. Everything that is said meanwhile goes to the
+  service, also what was meant for somebody else. It closes while another
+  window is in front and during a dictation. The assistant can close it, but
+  only the user opens it (`crates/splitty-voice/src/ear.rs`). No program,
+  agent, page or host can start a recording or address the assistant.
+- **The assistant is experimental and off** until the user turns it on in the
+  settings, which say what it can do and what can go wrong.
+- **The assistant acts through a fixed list.**
+  `crates/splitty-client-core/src/assistant/` decides without a model which
+  actions exist, what has to be in view first and what counts as a yes. Its
+  gate (`gate.rs`) sorts every command, key and message. What only shows
+  something begins. What is known to do harm waits for the user, also behind
+  another program or in quotes: it deletes, publishes, deploys, needs
+  administrator rights, interrupts an agent or takes its safeguards. A second
+  model judges the rest, such as all that runs the code of a project. It gets
+  the user's own words, the action and its place, each apart from the others,
+  but nothing that the first one has read. What keys write is looked at like a
+  command, and a shell at its prompt gets none of it. A key such as Enter means
+  what the terminal shows: that text goes along only where the user has allowed
+  reading for all times, and otherwise they decide. The key is judged when it is
+  next. A judgement and a yes hold only while the terminal shows the same, and
+  a yes only for what the user had before them by then. Where that keeps
+  changing the question says so, and that the key goes to whatever is there.
+  Only an action that was asked for and can be undone begins then, and without
+  an answer the user decides. What remains: a judgement can be wrong, so can a
+  command whose harm no rule knows, text in a terminal can mislead the one
+  about a key, a user can agree to something they have not read, and what they
+  allowed it to read is at the service. That can be a picture of the window or
+  a pane, which shows all that is in view there, also a draft. The window's own
+  renderer draws it
+  (`crates/splitty-gpui/src/workspace/screenshot.rs`), so it holds nothing of
+  other programs. What it looks up on the web is a question of its own to the
+  service, which reads the pages. The question is judged like a command, since it
+  could carry something away. The answer is data: what follows from it passes the
+  same gate, where the judge does not see it and knows only the user's words. A
+  page can still mislead the assistant about a version or a command that looks
+  harmless. A setting turns the search off. A skill is a file with which the user
+  tells the assistant how a tool of theirs is used. Only the configuration folder
+  counts, never a project or a host, and links in it are not followed. The service
+  gives skills to windows on this computer, and not to the control socket, grants
+  or relays. What a skill leads to passes the same gate. The assistant writes one
+  only after the user has had its whole text in view, and a command that names the
+  folder and does more than read waits for them. A program with
+  the rights of the user can write one as well, as it can change any other file of
+  theirs. What a tool shows, such as a mail, can mislead the assistant like any
+  text in a terminal. *Ask every time* in the settings leaves every decision to
+  the user.
 - **Links in terminals** open only as bounded absolute `http(s)` URLs, and only
   on a click; every other scheme is dropped
   (`crates/splitty-client-core/src/external_links.rs`, with unit tests).

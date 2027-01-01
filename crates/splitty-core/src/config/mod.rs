@@ -160,6 +160,38 @@ pub fn themes_dir() -> PathBuf {
     config_dir().join("themes")
 }
 
+/// So often and with such pauses a file is tried to get for oneself.
+const LOCK_TRIES: u32 = 10;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Nobody who asks for it as well changes the file at `path` meanwhile, in this
+/// process or another one of the user. Windows call this, so it waits for a
+/// moment only. The folder has to be a private one.
+pub fn with_lock<T>(
+    path: &std::path::Path,
+    change: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    if let Some(directory) = path.parent() {
+        ensure_private_dir(directory)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options.open(path.with_extension("lock"))?;
+    let mut tries = 0;
+    while let Err(error) = lock.try_lock() {
+        tries += 1;
+        if tries > LOCK_TRIES {
+            return Err(error.into());
+        }
+        std::thread::sleep(LOCK_PAUSE);
+    }
+    let changed = change();
+    drop(lock);
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

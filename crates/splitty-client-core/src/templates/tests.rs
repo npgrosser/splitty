@@ -12,6 +12,23 @@ pub(crate) fn draft(owner: Uuid) -> Arc<TemplateDraft> {
     Arc::new(TemplateDraft::new(owner, Uuid::new_v4(), value, budget).unwrap())
 }
 #[test]
+fn commands_make_a_layout_without_a_saved_template() {
+    let make = |commands: &[&str]| {
+        let commands: Vec<_> = commands.iter().map(|c| (*c).to_owned()).collect();
+        TemplateDraft::side_by_side(Uuid::new_v4(), "Monitoring", "~/tmp", &commands)
+    };
+    let both = make(&["htop", "nvtop"]).unwrap();
+    let template = both.template();
+    assert_eq!(both.name(), "Monitoring");
+    assert_eq!(template.panes["terminal-1"].command, "htop");
+    assert_eq!(template.panes["terminal-2"].command, "nvtop");
+    assert_eq!(template.layout.split.as_deref(), Some("horizontal"));
+    assert_eq!(template.layout.children.len(), 2);
+    let shell = make(&[""]).unwrap();
+    assert!(shell.template().layout.slot.is_some());
+    assert!(make(&[]).is_err(), "a Screen has a terminal");
+}
+#[test]
 fn templates_are_bounded_applicable_owned_and_copies_are_charged() {
     let owner = Uuid::new_v4();
     let draft = draft(owner);

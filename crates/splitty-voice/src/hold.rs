@@ -97,6 +97,10 @@ impl Hold {
         self.state != State::Off
     }
 
+    pub fn is_held(&self) -> bool {
+        matches!(self.state, State::Down(_))
+    }
+
     /// Whether the letter without its modifier is the rest of this press.
     pub fn swallows_letter(&self, repeats: Option<bool>) -> bool {
         self.letter_down && repeats.unwrap_or(true)
@@ -116,6 +120,7 @@ mod tests {
         let mut hold = Hold::default();
         assert_eq!(hold.press(at(0), Some(false)), Press::Starts);
         assert_eq!(hold.press(at(280), Some(true)), Press::Repeats);
+        assert!(hold.is_held());
         assert_eq!(hold.release(at(1800), true), Release::Ends);
         assert!(!hold.is_on());
         assert_eq!(hold.release(at(1810), false), Release::Nothing);
@@ -127,7 +132,7 @@ mod tests {
         hold.press(at(0), None);
         assert_eq!(hold.release(at(120), true), Release::Tapped);
         assert_eq!(hold.release(at(130), false), Release::Nothing);
-        assert!(hold.is_on());
+        assert!(hold.is_on() && !hold.is_held());
         assert_eq!(hold.press(at(4000), None), Press::Ends);
         // X11 sends a key that stays down as further presses.
         assert_eq!(hold.press(at(4050), None), Press::Repeats);

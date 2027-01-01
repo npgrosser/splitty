@@ -539,6 +539,7 @@ pub(crate) fn reserve_command_keys(cx: &mut App) {
     let taken: BTreeSet<String> = Command::all()
         .into_iter()
         .filter(|command| command.category() != Category::Terminal || *command == Command::Find)
+        .filter(|command| !crate::keys::is_off(*command, cx))
         .flat_map(|command| keymap.bindings(command))
         .flat_map(keystrokes)
         .chain(if cx.platform_info().is_mac() {

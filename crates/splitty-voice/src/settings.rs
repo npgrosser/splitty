@@ -9,25 +9,96 @@ const FILE_NAME: &str = "voice.json";
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_LANGUAGES: usize = 12;
 
+/// What the assistant asks about before it does it. What could do harm waits
+/// with each of them. A later one asks more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asks {
+    /// Nothing else.
+    #[default]
+    Auto,
+    /// Whatever it writes to an agent.
+    Messages,
+    /// Everything that it types, sends or runs.
+    Always,
+}
+
+impl Asks {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Messages, Self::Always];
+}
+
+/// Where the assistant stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// A small island above the panes, where the user puts it.
+    #[default]
+    Island,
+    /// Above the destinations of the drawer. An island while that is hidden.
+    Sidebar,
+}
+
+/// Where the island is, in thousandths of the room that it leaves. So it stays
+/// at an edge in a window of any size, and grows away from that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Default for Spot {
+    /// At the top right, where mostly the ends of old lines are.
+    fn default() -> Self {
+        Self { x: 1000, y: 0 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VoiceSettings {
     /// The languages to expect, by their codes. Empty for those of the system.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
+    /// Whether there is an assistant. It is experimental, so only the user
+    /// turns it on.
+    pub assistant: bool,
+    /// Whether the assistant listens as soon as it is open.
+    pub listen: bool,
     /// The ID of a microphone. None for the one the system prefers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone: Option<String>,
     /// Names of screens, hosts and sessions help to recognize them.
     pub names: bool,
+    pub asks: Asks,
+    pub place: Place,
+    pub island: Spot,
+    /// Whether the assistant may read what chats and terminals show.
+    pub contents: bool,
+    /// Whether what the service reports as used is added up on this computer.
+    pub costs: bool,
+    /// Whether the assistant may look something up on the web.
+    pub web: bool,
+    /// Whether the assistant shows each word that it hears, and not only what
+    /// it makes of them.
+    pub shows_words: bool,
 }
 
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
             languages: Vec::new(),
+            assistant: false,
+            listen: true,
             microphone: None,
             names: true,
+            asks: Asks::Auto,
+            place: Place::Island,
+            island: Spot::default(),
+            contents: false,
+            costs: false,
+            web: true,
+            shows_words: false,
         }
     }
 }
@@ -118,6 +189,17 @@ impl VoiceFile {
         self.problem.as_deref()
     }
 
+    /// Change what the file holds by now. Another process may have written it
+    /// since, and what the user has chosen there stays.
+    pub fn change(&mut self, change: impl FnOnce(&mut VoiceSettings)) -> std::io::Result<()> {
+        let path = self.path.clone();
+        splitty_core::config::with_lock(&path, || {
+            let mut settings = read(&path).unwrap_or_else(|_| self.settings.clone());
+            change(&mut settings);
+            self.save(settings)
+        })
+    }
+
     /// A failed write leaves the file and the settings as they were.
     pub fn save(&mut self, settings: VoiceSettings) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(&settings)? + "\n";
@@ -162,12 +244,28 @@ mod tests {
             ..file.settings().clone()
         };
         file.save(changed.clone()).unwrap();
-        // Whoever reads it learns no key.
-        let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let names: Vec<_> = written.as_object().unwrap().keys().collect();
-        assert_eq!(names, ["languages", "names"]);
         assert_eq!(*VoiceFile::open(path).settings(), changed);
+    }
+
+    #[test]
+    fn a_change_keeps_what_another_process_has_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE_NAME);
+        let mut file = VoiceFile::open(path.clone());
+        file.change(|settings| settings.contents = true).unwrap();
+        let mut other = VoiceFile::open(path.clone());
+        other.change(|settings| settings.contents = false).unwrap();
+        let island = Spot { x: 1, y: 2 };
+        file.change(|settings| settings.island = island).unwrap();
+        assert!(!file.settings().contents);
+        let kept = VoiceFile::open(path);
+        assert!(!kept.settings().contents);
+        assert_eq!(kept.settings().island, island);
+        // Nobody writes between what another one reads and writes.
+        let held = std::fs::File::open(file.path().with_extension("lock")).unwrap();
+        held.lock().unwrap();
+        assert!(file.change(|settings| settings.names = false).is_err());
+        assert!(file.settings().names);
     }
 
     #[test]

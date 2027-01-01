@@ -121,6 +121,17 @@ model {
       metadata { module 'splitty_client_core::templates' }
     }
 
+    client_assistant = component 'client_assistant' {
+      description 'What the assistant knows and may do, without a model or a window: its instructions, the workspace and the known hosts as text with short references that the app resolves, the fixed set of actions and which of them have to be in view, the gate that lets them begin, has them judged or leaves them to the user, the goals that are still open, and what counts as a spoken yes, no or stop.'
+      metadata { module 'splitty_client_core::assistant' }
+    }
+
+    client_assistant -> client_workspace 'Name Screens, panes and the side of a split'
+    client_assistant -> keymap 'Offer the commands of the application'
+    client_assistant -> client_settings 'Name the settings that a request may change'
+    client_assistant -> external_links 'Open only validated web addresses'
+    client_assistant -> splitty.core.assistant_skills 'Skill data and its limits'
+
     client_shell_profiles = component 'client_shell_profiles' {
       description 'Charged service-owned profile snapshots and bounded native presentation admission; no command resolution.'
       metadata { module 'splitty_client_core::shell_profiles' }
@@ -186,6 +197,7 @@ model {
     client_templates -> local_service 'Reuse charged API response decoding'
     client_templates -> appearance 'Use isolated real-service fixtures for library tests'
     client_templates -> splitty.core.template 'Reuse template data, storage contract and command filtering'
+    client_templates -> splitty.core.assistant_skills 'Skills of the assistant on the same way'
     client_templates -> splitty.core.mux 'Reject drafts that cannot produce the supported canonical layout'
     client_templates -> splitty.core.ids 'Supply bounded validation-only pane identities'
     client_templates -> splitty.server.native 'Perform library API jobs on the stream of a test service in tests'

@@ -645,6 +645,14 @@ impl WindowWorkspace {
         Ok(keys)
     }
 
+    /// The source's service makes Screens of templates.
+    #[doc(hidden)]
+    pub fn ui_test_templates(&mut self, id: SourceId) {
+        if let Some(mut source) = self.source_mut(id) {
+            source.set_templates_supported(true);
+        }
+    }
+
     /// The source's service takes remarks and writes reviews.
     #[doc(hidden)]
     pub fn ui_test_reviews(&mut self, id: SourceId) {

@@ -21,7 +21,7 @@ into operating-system processes.
 | `client-core.c4` | The UI-free native client of the native app, its local workspace model and its dependencies on the service crates |
 | `agent.c4` | Local agent watches, delivery and the private WSL adapter |
 | `gpui.c4` | The native desktop app (GPUI): window, workspace, terminal engine and startup |
-| `voice.c4` | Speech for the native app: microphone, dictation and the connection to the service |
+| `voice.c4` | Speech for the native app: microphone, dictation, assistant and the connection to the service |
 | `server.c4` | The components of `splitty-server` (the `splitty` binary) and their relationships, also into the core |
 | `remote.c4` | The components of `splitty-remote` (SSH, install, handshake, bridge, tunnel, known hosts) and their relationships |
 | `mobile.c4` | The Android app: window, own SSH client, connector of the hub and private files |

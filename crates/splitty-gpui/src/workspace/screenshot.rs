@@ -1,5 +1,5 @@
-//! Screenshots: what this window draws, as a picture for the clipboard or a
-//! file. Its own renderer draws the next frame once more for that.
+//! Screenshots: what this window draws, as a picture for the clipboard, a file
+//! or the assistant. Its own renderer draws the next frame once more for that.
 //! Nothing of other programs can be in it, and the system is not asked.
 use super::picture::{take_in, Take, Taken, Turn};
 use super::*;
@@ -139,7 +139,15 @@ fn take_frame(waiting: Waiting, behind: u32, _: &Window) {
 }
 
 impl Workspace {
-    /// The next frame as PNG: this pane, or the whole window.
+    /// Whether a frame for a picture is about to be drawn. That ends as well
+    /// where nobody waits for the picture any more.
+    pub(super) fn takes_screenshot(&self) -> bool {
+        let mut wanted = self.wanted_frames.iter();
+        wanted.any(|wanted| wanted.strong_count() > 0)
+    }
+
+    /// The next frame as PNG: this pane, or the whole window. What the
+    /// assistant shows of itself is not in it.
     pub(super) fn screenshot(
         &mut self,
         of: Option<PaneKey>,
@@ -156,12 +164,14 @@ impl Workspace {
         self.wanted_frames.retain(is_awaited);
         self.wanted_frames.push(Rc::downgrade(&wanted));
         let late = cx.background_executor().timer(DRAWS);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let shot = tokio::select! {
                 shot = shot => shot.ok(),
                 () = late => None,
             };
             drop(wanted);
+            // The assistant shows itself again.
+            let _ = this.update(cx, |_, cx| cx.notify());
             let shot = shot.ok_or(NOT_DRAWN)??;
             let place = shot.place.ok_or(NOT_SHOWN)?;
             let png = cx.background_spawn(async move { shot.frame.cut(place, shot.behind) });
@@ -172,8 +182,9 @@ impl Workspace {
     /// Painted when all else has its place in a frame that a screenshot waits
     /// for, so what is cut out of it later is where it was in that very frame.
     pub(super) fn render_screenshot(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let mut wanted = self.wanted_frames.iter();
-        wanted.find(|wanted| wanted.strong_count() > 0)?;
+        if !self.takes_screenshot() {
+            return None;
+        }
         let this = cx.entity();
         let paint = move |_, (), window: &mut Window, cx: &mut App| {
             let its = this.read(cx);

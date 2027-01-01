@@ -1,0 +1,196 @@
+# Assistant
+
+An AI assistant inside the desktop app. Say or type what you want, and it works
+in Splitty until that is done.
+
+> **Experimental. Use it at your own risk.** It can misunderstand you, run a
+> wrong command, or take a harmful step for a harmless one and not ask. It is
+> off until you turn it on.
+
+Turn it on under Settings → Assistant. It needs the same key for OpenAI as
+[dictation](voice.md), and your account there pays.
+
+## What it can do
+
+- open, split, move, rename and close screens and terminals
+- run commands and press keys in terminals, also on your hosts
+- write to your agents, such as Codex and Claude Code, also with a screenshot
+- save a screen as a template, and open templates
+- show files, web pages and the changes in a project
+- connect to your hosts and disconnect
+- change how Splitty looks
+- run every other command of the [command palette](keyboard.md#default-keys), such as
+  Maximize Window or [Copy Screenshot of Pane](guide.md#screenshots)
+- read chats and terminals and look at them, once you allow it
+
+Only you can quit Splitty, update it, change shortcuts, and add or remove hosts.
+
+## Talk to it
+
+Press **Alt+S** (macOS: **⌥⌘S**) and say or type what you want:
+
+- "Open api and ask Codex why this takes so long."
+- "Start Codex in three screens, all in tmp."
+- "New screen Monitoring with htop and nvtop."
+- "Once the tests in api are through, tell Codex to commit."
+- "Which sessions wait for me?"
+- "Save this as Monitoring."
+- "Show me every screen for two seconds."
+- "Send Codex a screenshot of the dev server and ask what is wrong there."
+- "Remind me of the build in ten minutes."
+- "That's all, thanks." This closes it.
+
+It opens as a small island above your terminals and stays until you close it.
+While it listens, just go on talking: it notices when something is complete and begins, and you can add,
+correct or ask for the next thing while it works. Say "stop" and everything
+stops at once, also what it has just asked you. As soon as you speak, the
+keyboard goes back to where you were. What you type into the panel, **Enter**
+or **Tab** sends. While you type, the keyboard stays in the panel, also when
+another screen comes up.
+
+**Where it is.** The island is a small pill at the top right. Drag it where you
+like; close to an edge it goes there, and it is in the same place the next time. It
+opens for an answer, for a question and when you click it, and gets small again by
+itself. While you type in a terminal it is hardly there and clicks go through it.
+Only a question stays as it is until you answer. If it is about a key and the island
+lies on the text, it moves to a free corner until you have answered. If you want nothing above your
+terminals, choose *Sidebar* under *Place* in the settings: it is in the pinned
+drawer then, above Agents, and an island only while that is hidden. Either way the
+row *Assistant* in the drawer opens it.
+
+**What it tells you** is a message. In the sidebar it has what it answers above it. It goes by
+itself once you had time to read it, which depends on its length. It stays for as
+long as the pointer is on the panel, and a question stays until you answer. The button with the
+corners opens all of them in a wider panel, where you can also clear them. They
+last until you quit Splitty or turn the assistant off, also when you close the
+panel, and are never written to a file.
+
+**Its goals** stand below that, one row each. They tell what it has made of
+your words. It looks at what became of every command and goes on until the goal
+is reached, or tells why it cannot be. It says nothing about things that you
+see yourself. *Show what it hears* in the settings also shows each word that it
+has recognized.
+
+**Open and close.** Alt+S opens it. When it listens, Alt+S closes it again.
+While it still works, Alt+S first closes only the microphone. Hold Alt+S to
+talk while it does not listen. You can also open it with *Assistant* in
+the drawer. Closing the panel ends everything it was doing.
+
+**Only type,** where others would hear you: click the microphone at the
+bottom of the panel, or say "stop listening". The microphone stays closed then, also the
+next time you open the panel, until you click it again. Holding Alt+S
+still lets you talk. In the settings this is *Listen when it opens*. The panel
+stays open for what you type next. **Esc** closes it, and it goes by itself once
+it is done and you go on elsewhere, such as with a click into a terminal.
+
+## What it asks you
+
+**What waits for you.** It begins without asking with everything that you can
+undo. It asks before it deletes something for good, replaces a template,
+publishes, deploys, needs administrator rights, interrupts an agent, or gives
+one a permission, and before anything that you have not asked for. Fixed rules
+know what only shows something and what plainly does harm. A second model that
+sees only your own words and the action decides on everything between, such as
+a build or a web page. That model can be wrong. Agree with a click, with a
+"yes", spoken or typed, or with **Tab** while the panel has the keyboard.
+**Esc** says no. Whatever else you say or type goes to the assistant. While a
+question of its own is in the panel as well, so does a "yes": a key or a click
+answers the question of the application then, and the panel says so. To change a
+message first, click into it or press **↓**.
+
+**How much it asks** is up to you, in the settings under *Before it acts* or with
+the command palette:
+
+| | Messages to your agents | Commands, keys, web pages, copied text |
+| --- | --- | --- |
+| *Auto* | asks where it could do harm | asks where it could do harm |
+| *Review messages* | shows you each one first | asks where it could do harm |
+| *Ask every time* | shows you each one first | asks every time |
+
+*Review messages* includes the answer to a question of an agent, other keys that
+tell it something, and a task in the command that starts it. What plainly does
+harm waits for you with each of them. You can tell the assistant to ask more, such
+as "show me every message first". Only you can let it ask less.
+
+**What comes after it.** If you ask for a push and then a message about it, the
+message waits for your answer and for the end of the push. After a no, or if the
+command cannot run or fails, it is not sent. The same holds for a second command
+in a terminal: it runs once the first one is over, unless that has failed. The
+assistant then decides anew. What you ask for meanwhile only to see something or
+to stop a program, such as with Ctrl+C, happens at once. It also hears of it when
+something that it has started fails later, such as a server, for as long as the
+panel is open and you have typed nothing there.
+
+**Reading.** To see why a command failed or what an agent says, it has to read
+that. It asks each time until you choose *Always allow*. Until then it also asks
+before it answers a dialog in a terminal, since it cannot see what that says, and
+before it sends a picture to one of your agents. You see the picture first.
+For what text does not tell, such as a chart, it can look at a picture of the
+window or a pane. Splitty draws that picture itself, so nothing of your other
+programs is in it.
+
+**Looking something up.** What it knows by itself can be old. So before it
+installs something, or where a version or an error is what matters, it looks that
+up on the web. This takes ten to twenty seconds, and other requests go on
+meanwhile. Below the answer are the pages that it was found on: a click opens one
+in your browser. OpenAI searches, for about 3 cents each time. What a page says
+never lets a command run that would ask you otherwise. *Search the web* in the
+settings turns it off.
+
+**Your own tools.** The assistant knows common programs, but not that you read your
+mail with one of them, or how. Tell it once: "Remember that you get my mail with
+himalaya." It looks up how the tool works and shows you what it is going to note. You
+can change that before you agree. From then on "any new mail?" is enough.
+
+Such a note is a skill: a folder with a file `SKILL.md`, as coding agents have them.
+
+```markdown
+---
+name: mail
+description: Read my mail. When I ask for new messages or what somebody has written.
+---
+New messages: `himalaya envelope list`
+Read one: `himalaya message read <id>`
+Never send or delete anything unless I have said so.
+```
+
+They are in `~/.config/splitty/assistant/skills/mail/` and so on, in WSL if you use
+Splitty on Windows. *Open skills folder* in the settings shows that folder beside a
+terminal and puts an example in it the first time. Below *Skills* you also see which
+ones it has found and what is wrong with the others. To put one aside, give its folder
+a name that begins with `_`.
+
+A skill tells the assistant how something is done, and permits nothing: it still asks
+before it does what could do harm. Only this folder counts, never one in a project or
+on a host, and no links: copy a skill instead. Write no password into it, since a skill goes to OpenAI when it is used.
+
+**Where it acts.** Before it types or closes something, the window goes there,
+and *Back to …* takes you back. While you type, it waits. It never
+types behind a line that you have begun.
+
+**Hosts.** It knows your hosts and the screens that ran there. For a host that
+is not connected it connects first, in the panel where SSH can ask you for a
+password.
+
+## What leaves your computer
+
+| | Goes to OpenAI |
+| --- | --- |
+| Your words | what you say while it listens, without the silence between, or what you type |
+| Its knowledge | names of screens and hosts, titles, folders, states of agents and programs, templates and their commands, how Splitty looks |
+| Reading | what a chat or terminal shows, after you have allowed it |
+| Skills | the name and the description of each one, and all of one when it is used |
+| Looking | a picture with all that is in view there, also what you have not sent yet, after you have allowed reading |
+| Searching | its question, such as "Node.js LTS on Ubuntu 26.04", and OpenAI asks the web with it |
+
+While it listens, it also hears a talk with somebody else and ignores it, but
+that goes to OpenAI as well. It hears nothing while you
+[dictate](voice.md) or while another window is in front, and goes on listening
+afterwards. It stops after ten minutes in which nobody has spoken to it. Alt+S
+lets it listen again then.
+
+## If it does not hear you
+
+The advice for [dictation](voice.md#if-it-does-not-hear-you) holds here too. In
+a loud room it may not notice that you have finished. Type instead, or hold the
+key while you speak.

@@ -1,8 +1,9 @@
-//! The one way out of the composer. Enter takes its words and pictures into a
-//! message that waits, and nothing can join that any more. It is for the
-//! conversation that its user saw, in the process that showed it. The terminal
-//! and the host decide when it goes. What speaks against it in the meantime
-//! counts for good and brings it back.
+//! The one way out of the chat. Enter takes the words and pictures of the
+//! composer into a message that waits, and nothing can join that any more. It is
+//! for the conversation that its user saw, in the process that showed it. The
+//! terminal and the host decide when it goes. What speaks against it in the
+//! meantime counts for good and brings it back. A message that the user has
+//! confirmed elsewhere in the window goes the same way.
 use super::*;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::time::SystemTime;
@@ -11,7 +12,7 @@ use worker::{Age, Identity};
 
 /// Nobody expects a message to go out this long after Enter.
 const LIMIT: Duration = Duration::from_secs(60);
-const RECHECK: Duration = Duration::from_millis(50);
+pub(super) const RECHECK: Duration = Duration::from_millis(50);
 const CHANGED: &str = "Not sent. The conversation in the terminal has changed.";
 /// That goes on so where the message is in the composer.
 const AGAIN: &str = "Check it and press Enter again.";
@@ -148,6 +149,27 @@ impl Panel {
     }
 }
 
+/// Somebody elsewhere in the window who waits for what becomes of a message.
+pub(super) struct Told {
+    /// Hears once whether it got through, or why not.
+    pub answer: tokio::sync::oneshot::Sender<Result<(), SharedString>>,
+    /// Set once it is being typed. Until then it can still be withdrawn, and
+    /// does not begin while it has to wait.
+    pub begun: Rc<Cell<bool>>,
+    pub waits: voice::Waits,
+}
+
+/// Where a message was written.
+pub(super) enum Written {
+    /// In the composer, to which it returns if it does not get through.
+    Here,
+    /// By a button, for the CLI itself.
+    Command,
+    /// In another part of the window, which keeps the words itself. These
+    /// pictures go with them.
+    Elsewhere(Told, Vec<media::Photo>),
+}
+
 /// What a message knows while it waits. Its entry names the conversation.
 #[derive(Default)]
 pub(super) struct Ticket {
@@ -171,6 +193,8 @@ pub(super) struct Ticket {
     command: bool,
     /// It came from the composer.
     written: bool,
+    /// Who else wants to know what becomes of it.
+    told: Option<Told>,
     /// Nobody can tell whether it has arrived.
     pub doubtful: bool,
     /// What it has left in the terminal over connections that have ended.
@@ -205,6 +229,25 @@ fn age_beside(process: Option<&Identity>, next: &Frame) -> Option<Age> {
 }
 
 impl Pending {
+    pub(super) fn tell(&mut self, result: Result<(), SharedString>) {
+        if let Some(told) = self.ticket.told.take() {
+            let _ = told.answer.send(result);
+        }
+    }
+
+    /// Whoever has sent it from elsewhere wants it no longer. What is being
+    /// typed goes on to its end.
+    fn is_withdrawn(&self) -> bool {
+        let told = self.ticket.told.as_ref();
+        told.is_some_and(|told| told.answer.is_closed() && !told.begun.get())
+    }
+
+    /// Whoever has sent it from elsewhere may yet change it.
+    fn is_held(&self, cx: &App) -> bool {
+        let told = self.ticket.told.as_ref();
+        told.is_some_and(|told| !told.begun.get() && (told.waits)(cx))
+    }
+
     /// Not on its way into the terminal, or not any more.
     pub(super) fn is_here(&self) -> bool {
         self.sent.is_none() && !self.ticket.under_way
@@ -304,7 +347,7 @@ impl Panel {
         let text = typing::clean(&self.draft.read(cx).value());
         self.draft.update(cx, |s, cx| s.set_value("", window, cx));
         self.carried = None;
-        self.deliver(place, text, true, window, cx);
+        self.deliver(place, text, Written::Here, window, cx);
     }
 
     /// Type a command as if the user had entered it in the terminal.
@@ -312,28 +355,34 @@ impl Panel {
         let free = self.stage() == Stage::Chat && !self.busy();
         if let Some(place) = self.draft_for.clone().filter(|_| free) {
             self.settings.open = false;
-            self.deliver(place, command, false, window, cx);
+            self.deliver(place, command, Written::Command, window, cx);
         }
     }
 
-    /// `place` is what the composer belongs to. Only what was `written` in it
-    /// returns there if it does not get through.
-    fn deliver(
+    /// `place` is what the composer belongs to.
+    pub(super) fn deliver(
         &mut self,
         place: Address,
         text: String,
-        written: bool,
+        origin: Written,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.end_inspection(cx);
         let cli = self.cli().unwrap_or_default().to_owned();
         let id = Uuid::new_v4().to_string();
-        let mut photos = Vec::new();
-        if written {
-            photos = self.media.submitted(&place, &id);
-        }
-        let to_store = !photos.is_empty() && !self.is_live();
+        let written = matches!(origin, Written::Here);
+        let command = matches!(origin, Written::Command) || self.is_command(&text);
+        let (told, photos) = match origin {
+            Written::Elsewhere(told, photos) => {
+                self.media.goes(&place, &id, &photos);
+                (Some(told), photos)
+            }
+            Written::Here => (None, self.media.submitted(&place, &id)),
+            Written::Command => (None, Vec::new()),
+        };
+        // The window that sends it is busy with that now.
+        let to_store = !photos.is_empty() && (!self.is_live() || told.is_some());
         let travels = !photos.is_empty() && !to_store;
         let ticket = Ticket {
             process: match place.id() {
@@ -343,8 +392,9 @@ impl Panel {
             unclear: !self.checks() && self.unclear(),
             since: (!travels).then(|| clocks(cx)),
             to_store,
-            command: !written || self.is_command(&text),
+            command,
             written,
+            told,
             doubtful: written && self.doubtful.remove(&place),
             ..Ticket::default()
         };
@@ -456,6 +506,11 @@ impl Panel {
         let Some(at) = self.pending.iter().position(|p| p.entry.id == id) else {
             return Break(());
         };
+        if self.pending[at].is_withdrawn() && !self.pending[at].is_in_doubt() {
+            self.pending.remove(at);
+            cx.notify();
+            return Break(());
+        }
         let first = self.pending[..at].iter().all(|p| p.sent.is_some());
         if !first || self.sending || self.settings.applying {
             return Continue(None);
@@ -492,13 +547,19 @@ impl Panel {
     /// the history will show as `text`.
     fn may_type(&mut self, id: &str, text: Option<&str>, cx: &mut Context<Self>) -> bool {
         let at = self.pending.iter().position(|p| p.entry.id == id);
-        let goes = |at: &usize| self.verdict(&self.pending[*at], cx) == Verdict::Go;
+        let goes = |at: &usize| {
+            let p = &self.pending[*at];
+            !p.is_withdrawn() && self.verdict(p, cx) == Verdict::Go
+        };
         let Some(at) = at.filter(goes) else {
             return false;
         };
         if let Some(text) = text {
             let p = &mut self.pending[at];
             p.ticket.under_way = true;
+            if let Some(told) = &p.ticket.told {
+                told.begun.set(true);
+            }
             p.earlier = self.frame.entries.iter().map(|e| e.id.clone()).collect();
             p.text = Some(text.to_owned());
         }
@@ -522,6 +583,7 @@ impl Panel {
         } else {
             match self.shows(p) {
                 Verdict::Go if self.is_silent(cx) || self.live.opening.is_some() => Verdict::Wait,
+                Verdict::Go if p.is_held(cx) => Verdict::Wait,
                 verdict => verdict,
             }
         }
@@ -629,13 +691,17 @@ impl Panel {
                 let ticket = &mut self.pending[at].ticket;
                 ticket.left = ticket.left.max(left);
                 ticket.under_way = false;
+                if let Some(told) = &ticket.told {
+                    told.begun.set(ticket.left != Left::Nothing);
+                }
                 return false;
             }
             Ok(()) if self.pending[at].ticket.command => {
-                self.pending.remove(at);
+                self.pending.remove(at).tell(Ok(()));
             }
             Ok(()) => {
                 let sent = Instant::now();
+                self.pending[at].tell(Ok(()));
                 self.pending[at].sent = Some(sent);
                 self.expire(id.to_owned(), sent, cx);
                 // The history can have had it for longer than the chat knows.
@@ -700,6 +766,9 @@ impl Panel {
     ) {
         let mut elsewhere = false;
         let mut back = self.pending.split_off(at);
+        for p in &mut back {
+            p.tell(Err(why.clone().unwrap_or_else(|| LEFT.into())));
+        }
         back.reverse();
         // The composer is for those of the conversation on display first.
         back.sort_by_key(|p| self.draft_for.as_ref() != Some(p.own()));
@@ -886,6 +955,13 @@ impl Panel {
             let draft = self.join(&older, &self.draft.read(cx).value());
             self.set_draft(draft, window, cx);
         }
+    }
+
+    /// The connection ends when the first message has left this behind.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(super) fn loses(&mut self, left: Left, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.pending[0].entry.id.clone();
+        self.typed(&id, Err(Refusal::Lost(left)), window, cx);
     }
 
     /// The machine slept for this long.

@@ -478,6 +478,9 @@ fn works_off_screens(command: KeyCommand) -> bool {
             | KeyCommand::RestoreWindow
             | KeyCommand::CopyWindowScreenshot
             | KeyCommand::SaveWindowScreenshot
+            | KeyCommand::AskWhenRisky
+            | KeyCommand::ReviewMessages
+            | KeyCommand::AskEveryTime
             | KeyCommand::Quit
     )
 }
@@ -2043,6 +2046,7 @@ impl Workspace {
                 this.user_acted();
                 crate::windows::Windows::activated(this.window_id, cx);
                 this.refresh_own_daemon(cx);
+                this.voice_window_entered(window, cx);
             }
             this.refresh_notification_watch(cx);
             if !window.is_window_active() && this.cancel_screen_drag() {
@@ -3563,9 +3567,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let unsaved = self.unsaved_with([&plan], cx);
-        if !plan.needs_confirmation() {
+        let is_agreed = self.has_agreed_to(&plan);
+        if is_agreed || !plan.needs_confirmation() {
             let Some(unsaved) = unsaved else {
-                self.submit_close(plan, false, cx);
+                self.submit_close(plan, is_agreed, cx);
                 return;
             };
             let (title, answers) = unsaved.question();
@@ -4644,6 +4649,7 @@ impl Workspace {
         self.reconcile_host_drag(&window_model, window, cx);
         self.reconcile_scratchpads(&window_model, window, cx);
         self.model = Some(window_model);
+        self.assistant_notices(cx);
         self.reconcile_html_trust();
         if ends {
             self.service_ended(window, cx);
@@ -4826,6 +4832,9 @@ impl Workspace {
         }
     }
     fn focus_current(&self, window: &mut Window, cx: &mut App) {
+        if self.assistant_keeps_keyboard(window, cx) {
+            return;
+        }
         if self.destination == Destination::Settings {
             self.settings.update(cx, |view, cx| view.focus(window, cx));
             return;
@@ -5425,6 +5434,10 @@ impl Workspace {
             KeyCommand::CopyWorkingDirectory => self.copy_working_directory(cx),
             KeyCommand::OpenSelectionInViewer => self.open_selection_in_viewer(cx),
             KeyCommand::ReviewChanges => self.review_focused_changes(cx),
+            KeyCommand::Assistant => self.toggle_assistant(window, cx),
+            KeyCommand::AskWhenRisky | KeyCommand::ReviewMessages | KeyCommand::AskEveryTime => {
+                self.set_asks(command, cx)
+            }
             KeyCommand::Dictate => self.toggle_dictation(window, cx),
             KeyCommand::ToggleDrawer => self.toggle_drawer_overlay(cx),
             KeyCommand::FocusDrawer => self.focus_drawer(window, cx),
@@ -7762,7 +7775,8 @@ impl Workspace {
                     }
                     _ => {}
                 }
-                slot.children(self.render_arrange_mark(focused && interactive))
+                slot.children(selected.and_then(|pane| self.render_assistant_frame(pane, cx)))
+                    .children(self.render_arrange_mark(focused && interactive))
                     .into_any_element()
             }
             LayoutNode::Split {
@@ -8727,7 +8741,7 @@ impl Render for Workspace {
             .children(self.render_tab_context_menu(window, cx))
             .children(self.render_drawer_popover(window, cx))
             .children(self.render_palette(cx))
-            .children(self.render_dictation(window, cx))
+            .children(self.render_voice(window, cx))
             .children(self.render_screenshot(cx))
             .into_any_element()
     }

@@ -106,7 +106,7 @@ fn modal_key(key: &str, input_focused: bool, request_pending: bool) -> ModalKey 
     }
 }
 
-fn names_with_commands(draft: &TemplateDraft) -> Vec<String> {
+pub(super) fn names_with_commands(draft: &TemplateDraft) -> Vec<String> {
     let mut names: Vec<_> = draft
         .template()
         .panes
@@ -260,6 +260,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(result) = self.assistant_takes_template(result) else {
+            return;
+        };
         let Some(dialog) = self.template_dialog.as_mut() else {
             return;
         };
@@ -336,6 +339,7 @@ impl Workspace {
                 dialog.catalog = None;
                 self.focus.focus(window, cx);
                 self.template_api(TemplateApiRequest::List, cx);
+                self.read_library(cx);
             }
             TemplateApiOutcome::Deleted { slug } => {
                 if !matches!(
@@ -351,6 +355,7 @@ impl Workspace {
                 dialog.catalog = None;
                 self.focus.focus(window, cx);
                 self.template_api(TemplateApiRequest::List, cx);
+                self.read_library(cx);
             }
             TemplateApiOutcome::OverwriteRequired { slug } => {
                 if let Some(Pending::Library(request @ TemplateApiRequest::Save { .. })) = request {
@@ -364,6 +369,8 @@ impl Workspace {
             TemplateApiOutcome::Rejected { reason } | TemplateApiOutcome::Uncertain { reason } => {
                 dialog.error = Some(reason);
             }
+            // The dialog does not ask for them.
+            TemplateApiOutcome::Skills(_) => {}
         }
         cx.notify();
     }
@@ -775,7 +782,11 @@ impl Workspace {
                 launch_errors,
                 profile_fallbacks,
             } => {
-                let mut notices = vec!["Template applied".to_owned()];
+                let mut notices = Vec::new();
+                // The user sees a Screen that was asked for in words.
+                if !self.voice.has_asked_for(result.request_id) {
+                    notices.push("Template applied".to_owned());
+                }
                 if !launch_errors.is_empty() {
                     notices.push(format!(
                         "Launch errors: {}",

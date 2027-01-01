@@ -18,12 +18,28 @@ model {
       description 'One recording: sound from its first moment on, cut at pauses where it is long, provisional words, the final text, and another attempt with the kept sound after a failure. Names of the workspace go along as bounded hints.'
       metadata { module 'splitty_voice::dictation' }
     }
+    voice_ear = component 'voice_ear' {
+      description 'The open ear of a conversation. It finds on this computer where somebody speaks and hands that over in pieces, each until a pause.'
+      metadata { module 'splitty_voice::ear' }
+    }
+    voice_scribe = component 'voice_scribe' {
+      description 'Writes down the pieces of a conversation in their order over one connection, with words while they are spoken. It keeps the sound of a piece until its text is there.'
+      metadata { module 'splitty_voice::scribe' }
+    }
+    voice_mind = component 'voice_mind' {
+      description 'The model behind the assistant on one connection: it can be told something at any time, goes on after each result until nothing is left to do, and judges on lanes of their own what it wants to do. What a call does and whether it may is up to the application.'
+      metadata { module 'splitty_voice::mind' }
+    }
     voice_service = component 'voice_service' {
       description 'The connection to the speech service over a verified certificate, the user\'s key, which no error text repeats, and the check of a key.'
       metadata { module 'splitty_voice::service' }
     }
+    voice_costs = component 'voice_costs' {
+      description 'What the service reports as used, added up by day and purpose in a file of its own, and an estimate of the cost from prices with the day from which they hold. Nothing that was said or written.'
+      metadata { module 'splitty_voice::costs' }
+    }
     voice_settings = component 'voice_settings' {
-      description 'voice.json on the computer the app runs on: languages, microphone, and whether names go along as hints. Never the key.'
+      description 'voice.json on the computer the app runs on: languages, microphone, whether to listen, what may be sent, when to ask, and where the assistant stands. Never the key.'
       metadata { module 'splitty_voice::settings' }
     }
     voice_worker = component 'voice_worker' {
@@ -36,14 +52,30 @@ model {
     }
 
     voice_capture -> voice_pcm 'Convert what a device gives'
+    voice_ear -> voice_capture 'Listen while a conversation needs it'
+    voice_ear -> voice_pcm 'Bring the sound to the rate of the network'
+    voice_ear -> voice_dictation 'Measure the level'
     voice_dictation -> voice_capture 'Record from the first moment on and learn how a recording ends'
     voice_dictation -> voice_pcm 'Measure lengths and the level'
     voice_dictation -> voice_service 'Open a transcription and report its failures'
     voice_dictation -> voice_worker 'Run beside the application'
     voice_dictation -> voice_testing 'Play the service in tests'
+    voice_scribe -> voice_capture 'Take the sound of a piece'
+    voice_scribe -> voice_dictation 'Send sound and hints in the same form'
+    voice_scribe -> voice_pcm 'Measure the length of a piece'
+    voice_scribe -> voice_service 'Open a transcription and report its failures'
+    voice_scribe -> voice_worker 'Run beside the application'
+    voice_scribe -> voice_testing 'Play the service in tests'
+    voice_mind -> voice_service 'Open a conversation and report its failures'
+    voice_mind -> voice_worker 'Run beside the application'
+    voice_mind -> voice_testing 'Play the service in tests'
+    voice_service -> voice_costs 'Read from each event what was used'
+    voice_service -> voice_dictation 'Name the model that writes down speech'
+    voice_mind -> voice_costs 'Say that it is a search'
     voice_service -> voice_worker 'Check a key beside the application'
     voice_service -> voice_testing 'Play the service in tests'
     voice_testing -> voice_service 'Name the local service and its key'
+    voice_costs -> splitty.core.config 'Write the file privately'
     voice_settings -> splitty.core.config 'Find the configuration directory and write the file privately'
   }
 }

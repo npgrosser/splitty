@@ -51,6 +51,46 @@ impl Session {
         event
     }
 
+    /// The next response that the model shall give. The first look at the
+    /// instructions is over at once.
+    pub async fn asked(&mut self) -> Value {
+        loop {
+            let event = self.expect("response.create").await;
+            if event["generate"] != false {
+                return event;
+            }
+            self.send(completed("first", 0)).await;
+        }
+    }
+
+    /// Somebody has to judge an action, and this is the verdict. The answer is
+    /// what they were asked.
+    pub async fn judged(&mut self, verdict: &Value) -> String {
+        let question = self.asked().await;
+        self.judge(&question, verdict).await
+    }
+
+    /// The same for a question that was asked before.
+    pub async fn judge(&mut self, question: &Value, verdict: &Value) -> String {
+        let lane = &question["stream_id"];
+        assert_ne!(lane, "mind", "{question}");
+        let text = verdict.to_string();
+        let kind = "response.output_text.done";
+        self.send(json!({"type": kind, "stream_id": lane, "text": text}))
+            .await;
+        self.send(json!({"type": "response.completed", "stream_id": lane}))
+            .await;
+        question["input"][0]["content"].as_str().unwrap().to_owned()
+    }
+
+    /// The model gives this response.
+    pub async fn respond(&mut self, id: &str, items: impl IntoIterator<Item = Value>) {
+        for item in items {
+            self.send(item).await;
+        }
+        self.send(completed(id, 1000)).await;
+    }
+
     /// Take the settings of the session, which are the answer.
     pub async fn greet(&mut self) -> Value {
         self.send(json!({"type": "session.created"})).await;
@@ -152,6 +192,50 @@ pub fn transcript(text: &str) -> Value {
         "type": "conversation.item.input_audio_transcription.completed",
         "item_id": ITEM, "transcript": text,
     })
+}
+
+/// The model wants this.
+pub fn call(id: &str, name: &str, arguments: &Value) -> Value {
+    json!({"type": "response.output_item.done", "item": {
+        "type": "function_call", "call_id": id, "name": name,
+        "arguments": arguments.to_string(),
+    }})
+}
+
+/// The model writes this.
+pub fn said(text: &str) -> Value {
+    json!({"type": "response.output_item.done", "item": {
+        "type": "message", "content": [{"type": "output_text", "text": text}],
+    }})
+}
+
+/// The model is through with its response, for which it has read so much.
+pub fn completed(id: &str, tokens: u64) -> Value {
+    json!({"type": "response.completed", "response": {
+        "id": id, "usage": {"input_tokens": tokens},
+    }})
+}
+
+/// The response ends before the model has said all.
+pub fn incomplete() -> Value {
+    json!({"type": "response.incomplete", "response": {
+        "id": "cut-off", "incomplete_details": {"reason": "max_output_tokens"},
+    }})
+}
+
+/// The parts of a request: `who: what` for words, and the output of a call.
+pub fn told(request: &Value) -> Vec<String> {
+    let parts = request["input"].as_array().unwrap().iter();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    parts
+        .map(|part| match part["type"].as_str() {
+            Some("function_call_output") => {
+                format!("{}: {}", text(&part["call_id"]), text(&part["output"]))
+            }
+            Some(_) => format!("call {}", text(&part["name"])),
+            None => format!("{}: {}", text(&part["role"]), text(&part["content"])),
+        })
+        .collect()
 }
 
 /// A service that follows `script` on a thread of its own, for tests that

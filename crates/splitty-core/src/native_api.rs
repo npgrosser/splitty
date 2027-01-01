@@ -238,6 +238,8 @@ operations! {
     JobForget, "job.forget", "POST", "/api/jobs/{id}/forget", Backend, ["id"], MAX_JOB_BODY, Mutation, Ordinary, Job;
     DesktopHandoffGet, "desktopHandoff.get", "GET", "/api/desktop/handoff", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
     DesktopHandoffUpdate, "desktopHandoff.update", "PUT", "/api/desktop/handoff", LocalHub, ["body"], MAX_API_BODY, Mutation, Ordinary, Plain;
+    AssistantSkillsGet, "assistantSkills.get", "GET", "/api/assistant/skills", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
+    AssistantSkillsUpdate, "assistantSkills.update", "PUT", "/api/assistant/skills", LocalHub, ["body"], MAX_API_BODY, Mutation, Ordinary, Plain;
     HostDirectory, "remote.directory.get", "GET", "/api/remote/directory", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
     SshPrompts, "ssh.prompts.get", "GET", "/api/remote/ssh-prompts", LocalHub, [], MAX_API_BODY, Read, Ordinary, Plain;
     SshAnswer, "ssh.prompts.answer", "POST", "/api/remote/ssh-prompts", LocalHub, ["body"], MAX_API_BODY, Mutation, Ordinary, Plain;

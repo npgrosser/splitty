@@ -956,6 +956,7 @@ pub fn run() -> anyhow::Result<()> {
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
+        voice::Voice::init(cx);
         // After an end by the system `run` does not come back.
         cx.on_app_quit(move |_| {
             quitting.end();
@@ -981,7 +982,6 @@ pub fn run() -> anyhow::Result<()> {
             remembers,
         });
         terminal::init(cx);
-        voice::Voice::init(cx);
         gpui_kit::component::theme::Theme::change(
             gpui_kit::component::theme::ThemeMode::Dark,
             None,
@@ -1135,7 +1135,7 @@ mod help_tests {
         assert!(linux.contains("  Screens: New Screen Ctrl+Shift+Space; "));
         assert!(linux.contains("Switch to Screen 1–9 Alt+1–9, Alt+Shift+1–9;"));
         assert!(linux.contains("New Tab Alt+T"));
-        assert!(linux.contains("  Voice: Dictate Alt+Shift+S"));
+        assert!(linux.contains("  Voice: Assistant Alt+S; Dictate Alt+Shift+S"));
         assert!(linux.contains("Copy Ctrl+Shift+C, Super+C"));
         assert!(
             !linux.contains("Connect to Host"),

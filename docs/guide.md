@@ -62,6 +62,10 @@ second, independent application with screens of its own.
 **Alt+Shift+S** (macOS: **⇧⌘S**) writes down what you say, in chats, text
 fields and terminals. That needs a key for OpenAI. See [Voice](voice.md).
 
+[The assistant](assistant.md) is experimental. It does what you say or type: go
+to a screen, write to agents, start programs, connect a host. It is off until
+you turn it on under Settings → Assistant.
+
 ## Templates
 
 **Templates** (Mod+P) opens the library of saved layouts. Saving the current

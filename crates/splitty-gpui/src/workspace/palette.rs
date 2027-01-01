@@ -158,7 +158,9 @@ impl Workspace {
         });
         let mut commands = palette_entries(&crate::keys::keymap(cx));
         commands.retain(|entry| match entry.command {
-            PaletteCommand::Run(command) => screenshot::lacks(command).is_none(),
+            PaletteCommand::Run(command) => {
+                !crate::keys::is_off(command, cx) && screenshot::lacks(command).is_none()
+            }
             PaletteCommand::OpenPage(_) => true,
         });
         if crate::device::remote_only(cx) {

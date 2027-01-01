@@ -385,6 +385,16 @@ impl Workspace {
         popover.input = Some(input);
     }
 
+    /// Put words into the field of the panel, for the user to check.
+    pub(super) fn fill_popover(&self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let popover = self.drawer_popover.as_ref();
+        if let Some(input) = popover.and_then(|popover| popover.input.clone()) {
+            input.update(cx, |input, cx| {
+                input.set_value(words.to_owned(), window, cx);
+            });
+        }
+    }
+
     /// Whether a panel is open that has a field for the keyboard.
     pub(super) fn popover_has_field(&self) -> bool {
         let popover = self.drawer_popover.as_ref();

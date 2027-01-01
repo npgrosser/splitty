@@ -58,6 +58,8 @@ impl Terminal {
         let rejoins = self.is_away();
         let initial = initial && !rejoins;
         let skipped = skipped || rejoins || self.replacement.is_some();
+        // The end of a command can be in what was left out.
+        self.follower.take_if(|_| skipped);
         self.snapshot = match self.stage(Size { cols, rows }, initial, skipped) {
             Ok(stage) => Some(stage),
             Err(error) => {
@@ -86,6 +88,7 @@ impl Terminal {
 
     pub(crate) fn finish_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(stage) = self.snapshot.take() {
+            self.is_cleared = false;
             self.link = connection::Link::Live;
             self.replacement = Some(stage);
             self.settle_replacement(window, cx);
@@ -139,7 +142,7 @@ impl Terminal {
     /// live output through the exact same stream boundary. Where that is not
     /// so, it waits until the user is done.
     pub(super) fn settle_replacement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut stage) = self.replacement.take() else {
+        let Some(stage) = self.replacement.take() else {
             return;
         };
         if !stage.initial
@@ -156,6 +159,15 @@ impl Terminal {
             }
             return;
         }
+        self.show_replacement(stage, window, cx);
+    }
+
+    pub(super) fn show_replacement(
+        &mut self,
+        mut stage: Box<Staged>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(error) = stage.engine.apply_colors(self.colors) {
             self.status = format!("Terminal snapshot colors: {error:#}");
             if !stage.initial {

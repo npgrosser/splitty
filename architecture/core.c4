@@ -54,6 +54,13 @@ model {
       }
     }
 
+    assistant_skills = component 'assistant_skills' {
+      description 'The skills of the assistant: folders with a SKILL.md that the user keeps beside the settings. Read with the reasons why a folder is none, create the folder with an example, write one.'
+      metadata {
+        module 'splitty_core::assistant_skills'
+      }
+    }
+
     // The mux: pure model, and the effect runner at its edge
 
     mux = component 'mux' {
@@ -109,6 +116,7 @@ model {
     config -> shell_profiles 'ShellSettings, detection and reconciliation'
     shell_profiles -> config 'Load saved profiles in configuration compatibility tests'
     template -> config 'config_dir, ensure_private_dir'
+    assistant_skills -> config 'ensure_private_dir, write_private_file'
     theme -> config 'The default theme, which an unknown or unreadable theme falls back to'
     mux -> template 'Template model and validation for pure apply and extraction'
     mux -> ids 'PaneId, ScreenId, SessionId, …'

@@ -29,6 +29,7 @@ use helper::Helper;
 pub(super) use helper::{follow_service, service_ended};
 use link::{Gap, Link};
 use live::{Live, Stage};
+pub(super) use media::reduced;
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use menu::fixture_process;
 pub(super) use menu::Agents;
@@ -36,6 +37,7 @@ pub(crate) use moved::Moved;
 use splitty_client_core::agent as worker;
 use splitty_client_core::shell_profiles::AgentLaunch;
 use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
+pub(super) use voice::{Addressee, Letter, STARTING};
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(super) use worker::Request as TestRequest;
 use worker::{waiting, Frame, Request, Shown, Todo};
@@ -658,7 +660,7 @@ fn settle(
     entries: &[Entry],
 ) -> Vec<(String, String)> {
     let mut recorded = Vec::new();
-    pending.retain(|p| {
+    pending.retain_mut(|p| {
         let sent = timestamp(p.entry.at.as_deref());
         // Nobody can type a tab into the line.
         let exact = |text: &str| typing::clean(text).trim().replace('\t', "    ");
@@ -680,6 +682,7 @@ fn settle(
         let Some(entry) = found else { return true };
         used.insert(entry.id.clone());
         recorded.push((p.entry.id.clone(), entry.id.clone()));
+        p.tell(Ok(()));
         false
     });
     recorded

@@ -1,4 +1,6 @@
 //! Immutable saved-template data and identified local library operations.
+pub use splitty_core::assistant_skills::{Skill, Skills};
+use splitty_core::template::{LayoutNode, SlotPanes};
 pub use splitty_core::template::{Pane as TemplatePane, Summary as TemplateSummary, Template};
 use splitty_transport::budget::{Charged, ConnectionBudget, Lease};
 use std::{io, sync::Arc};
@@ -30,6 +32,54 @@ impl TemplateDraft {
         self.budget
             .reserve(self.copy_bytes, false)
             .map_err(io::Error::other)
+    }
+    /// A layout that comes from no saved template: these commands side by side,
+    /// each in a terminal of its own, which keeps a shell where it is empty.
+    /// They start in `folder`, or at home where that is empty.
+    pub fn side_by_side(
+        connection_id: Uuid,
+        name: &str,
+        folder: &str,
+        commands: &[String],
+    ) -> io::Result<Self> {
+        let names: Vec<_> = (1..=commands.len())
+            .map(|n| format!("terminal-{n}"))
+            .collect();
+        let pane = |command: &String| TemplatePane {
+            pane_type: String::new(),
+            command: command.clone(),
+            dir: folder.to_owned(),
+            restore_mode: String::new(),
+            shell_profile: String::new(),
+        };
+        let leaf = |name: &String| LayoutNode {
+            slot: Some(SlotPanes(vec![name.clone()])),
+            ..LayoutNode::default()
+        };
+        let layout = match names.as_slice() {
+            [name] => leaf(name),
+            names => LayoutNode {
+                split: Some("horizontal".into()),
+                children: names.iter().map(leaf).collect(),
+                ..LayoutNode::default()
+            },
+        };
+        let template = Template {
+            name: name.to_owned(),
+            panes: names
+                .iter()
+                .cloned()
+                .zip(commands.iter().map(pane))
+                .collect(),
+            layout,
+            floating: Vec::new(),
+        };
+        let budget = ConnectionBudget::default();
+        let size = serialized_size(&template)?;
+        let value = budget
+            .charge(size, false, || template)
+            .map_err(io::Error::other)?;
+        Self::new(connection_id, Uuid::new_v4(), value, budget)
     }
     pub(crate) fn new(
         connection_id: Uuid,
@@ -71,8 +121,27 @@ impl TemplateCatalogSnapshot {
     pub fn entries(&self) -> &[TemplateSummary] {
         &self.entries
     }
+
+    /// A library with these templates, by the names of their files and their
+    /// own ones.
+    #[cfg(any(test, feature = "ui-test-support"))]
+    #[doc(hidden)]
+    pub fn ui_test_fixture(connection_id: Uuid, saved: &[(&str, &str)]) -> Self {
+        let entries = saved.iter().map(|(slug, name)| TemplateSummary {
+            slug: (*slug).into(),
+            display_name: (*name).into(),
+        });
+        let entries = entries.collect();
+        let budget = ConnectionBudget::default();
+        Self {
+            connection_id,
+            request_id: Uuid::new_v4(),
+            entries: budget.charge(0, false, || entries).unwrap(),
+        }
+    }
 }
-/// A request to the local service's template library. Extraction is asked on
+/// A request to what the local service keeps for its user: the template library
+/// and the skills of the assistant. Extraction is asked on
 /// the Screen's own connection instead (`CommandKind::ExtractTemplate`;
 /// `mux-protocol`, Template Extraction Over Session Connections).
 #[derive(Clone, Debug)]
@@ -93,6 +162,19 @@ pub enum TemplateApiRequest {
     Delete {
         slug: String,
     },
+    /// The skills of the assistant; the answer is [`TemplateApiOutcome::Skills`].
+    Skills(SkillsRequest),
+}
+#[derive(Clone, Debug)]
+pub enum SkillsRequest {
+    Read,
+    /// Create their folder with an example where there is none.
+    Prepare,
+    /// One of this name is replaced only with `replace`.
+    Save {
+        skill: Skill,
+        replace: bool,
+    },
 }
 #[derive(Debug)]
 pub struct TemplateApiResult {
@@ -109,6 +191,7 @@ pub enum TemplateApiOutcome {
     OverwriteRequired { slug: String },
     Rejected { reason: String },
     Uncertain { reason: String },
+    Skills(Arc<Skills>),
 }
 impl TemplateApiResult {
     pub(crate) fn rejected(
@@ -177,7 +260,8 @@ pub(crate) fn validate(template: &Template) -> io::Result<()> {
 impl TemplateApiRequest {
     pub(crate) fn validate(&self, owner: Uuid) -> io::Result<()> {
         match self {
-            Self::List => {}
+            // The service checks a skill before it writes it.
+            Self::List | Self::Skills(_) => {}
             Self::Load { slug: value } | Self::Delete { slug: value } => slug(value)?,
             Self::Save {
                 draft,

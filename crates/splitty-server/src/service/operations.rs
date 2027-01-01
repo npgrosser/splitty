@@ -591,6 +591,50 @@ pub(crate) async fn save_template(state: &ServiceState, slug: String, body: Valu
     }
 }
 
+/// The folder with the skills of the assistant. It lies beside the settings.
+fn assistant_skills(state: &ServiceState) -> std::path::PathBuf {
+    let config_dir = state.config_path.parent().unwrap_or(&state.config_path);
+    splitty_core::assistant_skills::folder(config_dir)
+}
+
+pub(crate) async fn get_assistant_skills(state: &ServiceState) -> Reply {
+    let skills = splitty_core::assistant_skills::read(&assistant_skills(state));
+    Payload(json!(skills)).into_reply()
+}
+
+/// Only what the user has asked for in a window.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub(crate) enum AssistantSkillsUpdate {
+    /// Create the folder with an example where there is none.
+    Prepare,
+    Save {
+        skill: splitty_core::assistant_skills::Skill,
+        #[serde(default)]
+        replace: bool,
+    },
+}
+
+pub(crate) async fn update_assistant_skills(
+    state: &ServiceState,
+    update: AssistantSkillsUpdate,
+) -> Reply {
+    use splitty_core::assistant_skills::{self as skills, SaveError};
+    let folder = assistant_skills(state);
+    let done = match update {
+        AssistantSkillsUpdate::Prepare => skills::prepare(&folder).map_err(SaveError::from),
+        AssistantSkillsUpdate::Save { skill, replace } => skills::save(&folder, &skill, replace),
+    };
+    let status = match &done {
+        Ok(()) => return get_assistant_skills(state).await,
+        Err(SaveError::Invalid(_)) => StatusCode::BAD_REQUEST,
+        Err(SaveError::Exists) => StatusCode::CONFLICT,
+        Err(SaveError::Io(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let error = done.err().map(|error| error.to_string());
+    (status, Payload(json!({"error": error}))).into_reply()
+}
+
 /// A save by name (`templates`, Saved Template Names): the server derives the
 /// file name and checks and saves in one step.
 #[derive(Deserialize)]

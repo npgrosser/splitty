@@ -1,7 +1,8 @@
 //! The speech service: its address, the user's key, one connection, and what
 //! can go wrong with it. Whatever the service says is shown and logged only
 //! without the key.
-use crate::worker;
+use crate::costs::{Item, Usage};
+use crate::{dictation, worker};
 use futures_util::{SinkExt, StreamExt};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::Value;
@@ -11,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_rustls::rustls::{self, pki_types::ServerName, ClientConfig};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -34,13 +35,30 @@ const MAX_REASON: usize = 200;
 pub struct Service {
     address: String,
     tls: Option<Arc<ClientConfig>>,
+    /// Who hears what is used, and what for.
+    meter: Option<(Item, UnboundedSender<Usage>)>,
 }
 
 impl Service {
+    /// The same one, which tells how much of it is used for this.
+    pub fn metered(self, item: Item, meter: UnboundedSender<Usage>) -> Self {
+        let meter = Some((item, meter));
+        Self { meter, ..self }
+    }
+
+    /// The same one and the same meter, for something else.
+    pub(crate) fn used_for(mut self, item: Item) -> Self {
+        if let Some((its, _)) = &mut self.meter {
+            *its = item;
+        }
+        self
+    }
+
     pub fn openai() -> Self {
         Self {
             address: "wss://api.openai.com/v1".into(),
             tls: None,
+            meter: None,
         }
     }
 
@@ -50,6 +68,7 @@ impl Service {
         Self {
             address: format!("ws://127.0.0.1:{port}/v1"),
             tls: None,
+            meter: None,
         }
     }
 }
@@ -162,6 +181,7 @@ pub(crate) struct Connection {
     sender: mpsc::UnboundedSender<Message>,
     events: futures_util::stream::SplitStream<WebSocketStream<Box<dyn Wire>>>,
     key: Key,
+    meter: Option<(Item, UnboundedSender<Usage>)>,
     _queue: Queue,
 }
 
@@ -233,6 +253,7 @@ impl Connection {
             sender,
             events,
             key: key.clone(),
+            meter: service.meter.clone(),
             _queue: Queue(queue),
         })
     }
@@ -253,6 +274,11 @@ impl Connection {
                 continue;
             };
             if let Ok(event) = serde_json::from_str::<Value>(&text) {
+                if let Some((item, meter)) = &self.meter {
+                    if let Some(usage) = Usage::of(&event, *item, dictation::MODEL) {
+                        let _ = meter.send(usage);
+                    }
+                }
                 return Ok(event);
             }
         }

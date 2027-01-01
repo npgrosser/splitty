@@ -1,11 +1,18 @@
 //! Speech as all windows share it: its settings, the user's key for the
-//! service, and which window has the microphone. The key is in the credential
-//! store of the system and nowhere else.
+//! service, which window has the microphone, and the ear that is open for a
+//! conversation. The key is in the credential store of the system and nowhere
+//! else.
 use crate::workspace::Workspace;
 use gpui_kit::base::input::InputState;
-use gpui_kit::{App, AsyncApp, Entity, Focusable as _, Global, WeakEntity, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Entity, Focusable as _, Global, Subscription, Task, WeakEntity,
+    Window,
+};
+use splitty_voice::costs::{CostFile, Item, Usage};
+use splitty_voice::ear::{Ear, Event};
 use splitty_voice::service::{Key, Service};
-use splitty_voice::settings::{VoiceFile, VoiceSettings};
+use splitty_voice::settings::{Asks, Place, VoiceFile, VoiceSettings};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 /// Under this address the credential store keeps the key. The store is shared
 /// with other applications of the same toolkit, so it is not that of the
@@ -58,18 +65,49 @@ impl Fields {
     }
 }
 
+/// The microphone of a conversation with one window.
+struct Open {
+    _ear: Ear,
+    /// The one that was chosen.
+    microphone: Option<String>,
+    /// There is sound.
+    hears: bool,
+    _events: Task<()>,
+    /// Ends it with the window, which says nothing when it goes.
+    _closes: Subscription,
+}
+
+type Speaker = (AnyWindowHandle, WeakEntity<Workspace>);
+
+/// The date of the user, such as `2027-01-31`.
+pub(crate) fn today() -> String {
+    let now = time::OffsetDateTime::now_local();
+    let now = now.unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    now.date().to_string()
+}
+
 pub(crate) struct Voice {
     file: VoiceFile,
     key: Stored,
     service: Service,
     /// The window whose recording is the last one that began.
     recorder: Option<WeakEntity<Workspace>>,
+    open: Option<Open>,
+    /// The window that the user speaks with.
+    speaker: Option<Speaker>,
+    costs: CostFile,
+    /// Every connection tells this what it uses.
+    meter: Option<(UnboundedSender<Usage>, Task<()>)>,
 }
 impl Global for Voice {}
 
 impl Voice {
+    /// The settings are read before the first window shows what depends on
+    /// them.
     pub(crate) fn init(cx: &mut App) {
         Fields::watch(cx);
+        Self::get(cx);
+        Self::free_keys(cx);
     }
 
     /// The text field of one line that has the keyboard in this window.
@@ -80,11 +118,16 @@ impl Voice {
     }
 
     fn open() -> Self {
+        let file = VoiceFile::open(VoiceFile::default_path());
         Self {
-            file: VoiceFile::open(VoiceFile::default_path()),
+            costs: CostFile::beside(file.path()),
+            meter: None,
+            file,
             key: Stored::Unknown,
             service: Service::openai(),
             recorder: None,
+            open: None,
+            speaker: None,
         }
     }
 
@@ -93,6 +136,24 @@ impl Voice {
             cx.set_global(Self::open());
         }
         cx.global_mut::<Self>()
+    }
+
+    /// The key of the assistant works only while the user has turned it on.
+    fn free_keys(cx: &mut App) {
+        crate::keys::set_assistant(Self::has_assistant(cx), cx);
+        crate::web_view::reserve_command_keys(cx);
+    }
+
+    /// Whether the user has turned the assistant on.
+    pub(crate) fn has_assistant(cx: &App) -> bool {
+        let voice = cx.try_global::<Self>();
+        voice.is_some_and(|voice| voice.file.settings().assistant)
+    }
+
+    /// What the assistant asks about before it does it.
+    pub(crate) fn asks(cx: &App) -> Asks {
+        let voice = cx.try_global::<Self>();
+        voice.map_or(Asks::Auto, |voice| voice.file.settings().asks)
     }
 
     pub(crate) fn settings(cx: &mut App) -> VoiceSettings {
@@ -104,15 +165,150 @@ impl Voice {
         Self::get(cx).file.problem().map(str::to_owned)
     }
 
+    /// Where the assistant stands.
+    pub(crate) fn place(cx: &App) -> Place {
+        let voice = cx.try_global::<Self>();
+        voice.map_or_else(Place::default, |voice| voice.file.settings().place)
+    }
+
     /// Every window shows the change.
-    pub(crate) fn save(settings: VoiceSettings, cx: &mut App) -> std::io::Result<()> {
-        Self::get(cx).file.save(settings)?;
+    pub(crate) fn change(
+        change: impl FnOnce(&mut VoiceSettings),
+        cx: &mut App,
+    ) -> std::io::Result<()> {
+        Self::get(cx).file.change(change)?;
+        Self::free_keys(cx);
+        Self::listen(cx);
         cx.refresh_windows();
         Ok(())
     }
 
-    pub(crate) fn service(cx: &mut App) -> Service {
-        Self::get(cx).service.clone()
+    /// Whether the microphone of a conversation gives sound.
+    pub(crate) fn hears(cx: &mut App) -> bool {
+        Self::get(cx).open.as_ref().is_some_and(|open| open.hears)
+    }
+
+    /// The same, and none while the microphone is closed.
+    #[cfg(all(test, feature = "ui-test-support"))]
+    pub(crate) fn hearing(cx: &mut App) -> Option<bool> {
+        Self::get(cx).open.as_ref().map(|open| open.hears)
+    }
+
+    /// Open or close the microphone, as the conversation wants.
+    fn listen(cx: &mut App) {
+        let voice = Self::get(cx);
+        let microphone = voice.file.settings().microphone.clone();
+        let Some(speaker) = voice.speaker.as_ref().map(|(window, _)| window.window_id()) else {
+            voice.open = None;
+            return;
+        };
+        let open = voice.open.as_ref();
+        if open.is_some_and(|open| open.microphone == microphone) {
+            return;
+        }
+        let (ear, mut events) = Ear::start(microphone.clone());
+        let _events = cx.spawn(async move |cx| {
+            while let Some(event) = events.next().await {
+                cx.update(|cx| Self::hear(event, cx));
+            }
+        });
+        let _closes = cx.on_window_closed(move |cx, closed| {
+            if closed == speaker {
+                Self::get(cx).speaker = None;
+                Self::listen(cx);
+            }
+        });
+        Self::get(cx).open = Some(Open {
+            _ear: ear,
+            microphone,
+            hears: false,
+            _events,
+            _closes,
+        });
+    }
+
+    /// Everything that is said is for this window from now on. The answer is
+    /// the window that it was for before, and whether there is sound already.
+    pub(crate) fn converse(
+        window: AnyWindowHandle,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut App,
+    ) -> (Option<WeakEntity<Workspace>>, bool) {
+        let voice = Self::get(cx);
+        let before = voice.speaker.replace((window, workspace.clone()));
+        let before = before.map(|(_, before)| before);
+        let other = before.filter(|before| *before != workspace);
+        if other.is_some() {
+            // What it has heard so far was said to that one.
+            voice.open = None;
+        }
+        Self::listen(cx);
+        (other, Self::hears(cx))
+    }
+
+    /// The conversation with this window is over.
+    pub(crate) fn rest(workspace: &WeakEntity<Workspace>, cx: &mut App) {
+        let voice = Self::get(cx);
+        let is_speaker = |speaker: &mut Speaker| speaker.1 == *workspace;
+        if voice.speaker.take_if(is_speaker).is_some() {
+            Self::listen(cx);
+        }
+    }
+
+    fn hear(event: Event, cx: &mut App) {
+        let voice = Self::get(cx);
+        let speaker = voice.speaker.clone();
+        match &event {
+            Event::Listens => {
+                if let Some(open) = &mut voice.open {
+                    open.hears = true;
+                }
+                cx.refresh_windows();
+            }
+            Event::Ended(_) => {
+                // Whoever speaks sees it and tries again themselves.
+                (voice.open, voice.speaker) = (None, None);
+                cx.refresh_windows();
+            }
+            _ => {}
+        }
+        let Some((window, workspace)) = speaker else {
+            return;
+        };
+        let _ = window.update(cx, |_, _, cx| {
+            workspace.update(cx, |workspace, cx| workspace.assistant_hears(event, cx))
+        });
+    }
+
+    /// The service for this. What it uses is added up, if the user wants that.
+    pub(crate) fn service(item: Item, cx: &mut App) -> Service {
+        if Self::get(cx).meter.is_none() {
+            let (meter, mut used) = unbounded_channel();
+            let counts = cx.spawn(async move |cx| {
+                while let Some(usage) = used.recv().await {
+                    cx.update(|cx| Self::uses(&usage, cx));
+                }
+            });
+            Self::get(cx).meter = Some((meter, counts));
+        }
+        let voice = Self::get(cx);
+        let service = voice.service.clone();
+        match &voice.meter {
+            Some((meter, _)) => service.metered(item, meter.clone()),
+            None => service,
+        }
+    }
+
+    fn uses(usage: &Usage, cx: &mut App) {
+        let voice = Self::get(cx);
+        if voice.file.settings().costs {
+            voice.costs.add(&today(), usage);
+            cx.refresh_windows();
+        }
+    }
+
+    pub(crate) fn costs(cx: &mut App) -> &mut CostFile {
+        &mut Self::get(cx).costs
     }
 
     /// The languages to expect, by their codes.
@@ -198,12 +394,17 @@ impl Voice {
     /// Speech goes to this service, with settings in this file.
     #[cfg(all(test, feature = "ui-test-support"))]
     pub(crate) fn fixture(service: Service, key: Stored, file: VoiceFile, cx: &mut App) {
-        Self::init(cx);
+        Fields::watch(cx);
         cx.set_global(Self {
+            costs: CostFile::beside(file.path()),
+            meter: None,
             file,
             key,
             service,
             recorder: None,
+            open: None,
+            speaker: None,
         });
+        Self::free_keys(cx);
     }
 }

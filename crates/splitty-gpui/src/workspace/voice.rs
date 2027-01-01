@@ -1,13 +1,24 @@
-//! Speech in a window: dictation into whatever takes text. It begins with a
-//! key that can be held or tapped, and nothing listens before.
+//! Speech in a window: dictation into whatever takes text, and the assistant.
+//! Both begin with a key that can be held or tapped, and nothing listens
+//! before.
+mod acts;
+mod assistant_page;
 mod dictation;
+mod key;
+mod layout;
+mod library;
+mod look;
+mod mode;
 mod names;
 mod page;
+mod panel;
 mod place;
+mod scene;
 #[cfg(all(test, feature = "ui-test-support"))]
 mod tests;
 
 use super::*;
+pub(super) use assistant_page::AssistantPage;
 pub(super) use dictation::Dictated;
 use dictation::{Dictating, Phase};
 pub(super) use page::VoicePage;
@@ -44,14 +55,61 @@ pub(super) struct State {
     ended_by: Option<(Pressed, Duration)>,
     /// A message goes in this very step. No words are written before that.
     is_sending: bool,
+    talk: Hold,
+    mode: Option<mode::Mode>,
+    /// What of it is in view.
+    shows: panel::Shows,
+    /// The mode was open when its key went down.
+    was_open: bool,
+    /// What the assistant and the user have said, also after the mode ended.
+    conversation: Option<mode::Talk>,
     pressed: Option<Pressed>,
     /// When the first key was pressed, for the times of all others.
     since: Option<std::time::Instant>,
     /// What the user has to know, and when it goes.
     notice: Option<(SharedString, Task<()>)>,
+    /// The Screen that the assistant has asked for and that is not there yet.
+    applies: Option<Uuid>,
+    /// What comes once the window is ready for it.
+    next: VecDeque<acts::Next>,
+    /// What the last action brings about, and the end of the wait for it.
+    expected: Option<(acts::Expected, Task<()>)>,
+    /// Actions under way. Nothing else comes before their end, and nothing of
+    /// them goes on once they are dropped.
+    sends: Vec<acts::Sending>,
+    /// The close among them.
+    closes: Option<acts::Closes>,
+    /// Those that follow what terminals show after a command, by their numbers.
+    looks: Vec<look::Looking>,
+    /// What is being looked up on the web, by the numbers of the questions.
+    searches: Vec<(u64, acts::Report)>,
+    /// The last number of any of them.
+    counted: usize,
+    /// What the model waits for.
+    watches: Vec<look::Waits>,
+    /// Commands that may still fail, although the model takes them for good.
+    doubts: Vec<look::Doubt>,
+    _watching: Option<Task<()>>,
+    /// Goals that go on after a while, by their numbers.
+    pauses: Vec<acts::Pause>,
+    paused: usize,
+    library: library::Library,
+    /// When the user last pressed a key somewhere else than in the mode.
+    typed: Option<std::time::Instant>,
+    /// Looks again at what waits for the user, or for an agent.
+    _again: Option<Task<()>>,
+    back: Option<acts::Back>,
+    marks: Vec<acts::Mark>,
     /// The system looks for the key of the service, and a recording waits.
     is_awaited: bool,
     _finding: Option<Task<()>>,
+}
+
+impl State {
+    /// Whether this Screen is one that the assistant has asked for.
+    pub(super) fn has_asked_for(&mut self, request: Uuid) -> bool {
+        self.applies.take_if(|asked| *asked == request).is_some()
+    }
 }
 
 /// What the system says of a key that is down already. X11 does not tell a
@@ -116,29 +174,39 @@ impl Workspace {
         let command = self.key_command(&event.keystroke, window, cx);
         let command = command.filter(|_| !types);
         let repeats = repeats(event);
-        if command == Some(KeyCommand::Dictate) {
+        if matches!(command, Some(KeyCommand::Assistant | KeyCommand::Dictate)) {
             cx.stop_propagation();
             self.voice.pressed = Some(Pressed {
                 key: event.keystroke.key.to_lowercase(),
                 modifiers: event.keystroke.modifiers,
             });
             let now = self.voice_time(cx);
-            match self.voice.dictate.press(now, repeats) {
-                Press::Repeats => {}
-                Press::Starts if !self.is_dictating() => self.begin_dictation(window, cx),
-                Press::Starts | Press::Ends => self.finish_dictation(cx),
+            if command == Some(KeyCommand::Dictate) {
+                match self.voice.dictate.press(now, repeats) {
+                    Press::Repeats => {}
+                    Press::Starts if !self.is_dictating() => self.begin_dictation(window, cx),
+                    Press::Starts | Press::Ends => self.finish_dictation(cx),
+                }
+            } else {
+                match self.voice.talk.press(now, repeats) {
+                    Press::Repeats => {}
+                    Press::Starts => self.press_assistant(window, cx),
+                    Press::Ends => self.release_assistant(window, cx),
+                }
             }
             return true;
         }
         // The modifier of a held key is up first, and the letter types itself.
         let is_rest = self.voice.pressed.as_ref().is_some_and(|pressed| {
+            let holds = [&self.voice.dictate, &self.voice.talk];
             pressed.key == event.keystroke.key.to_lowercase()
-                && self.voice.dictate.swallows_letter(repeats)
+                && holds.iter().any(|hold| hold.swallows_letter(repeats))
         });
         if is_rest {
             cx.stop_propagation();
+            return true;
         }
-        is_rest
+        self.assistant_key(event, window, cx)
     }
 
     /// The same key before anything else has it. A field acts on Enter itself,
@@ -154,7 +222,7 @@ impl Workspace {
         let command = self.key_command(key, window, cx).filter(|_| !types);
         let is_down = |pressed: &Pressed| pressed.key == key.key.to_lowercase();
         // The keys of speech themselves are no words.
-        let is_own = command == Some(KeyCommand::Dictate)
+        let is_own = matches!(command, Some(KeyCommand::Assistant | KeyCommand::Dictate))
             || self.voice.pressed.as_ref().is_some_and(is_down);
         self.voice.took = !is_own && self.dictation_key(key, command, window, cx);
         if self.voice.took {
@@ -166,15 +234,16 @@ impl Workspace {
     pub(super) fn voice_key_up(
         &mut self,
         event: &KeyUpEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.to_lowercase();
         let ended_by = &mut self.voice.ended_by;
         ended_by.take_if(|(last, _)| last.key == key);
+        self.assistant_key_is_up(&key);
         let pressed = &mut self.voice.pressed;
         if pressed.take_if(|pressed| pressed.key == key).is_some() {
-            self.voice_released(true, cx);
+            self.voice_released(true, window, cx);
         }
     }
 
@@ -182,7 +251,7 @@ impl Workspace {
     pub(super) fn voice_modifiers(
         &mut self,
         event: &ModifiersChangedEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let now = event.modifiers;
@@ -196,14 +265,22 @@ impl Workspace {
         let ended_by = &mut self.voice.ended_by;
         ended_by.take_if(|(last, _)| is_released(last));
         if self.voice.pressed.as_ref().is_some_and(is_released) {
-            self.voice_released(false, cx);
+            self.voice_released(false, window, cx);
         }
     }
 
-    fn voice_released(&mut self, letter: bool, cx: &mut Context<Self>) {
+    fn voice_released(&mut self, letter: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.voice_time(cx);
         if self.voice.dictate.release(now, letter) == Release::Ends {
             self.finish_dictation(cx);
+        }
+        match self.voice.talk.release(now, letter) {
+            Release::Nothing => {}
+            Release::Ends => self.release_assistant(window, cx),
+            Release::Tapped => {
+                self.voice.talk.stop();
+                self.tap_assistant(window, cx);
+            }
         }
     }
 
@@ -211,9 +288,20 @@ impl Workspace {
     /// nobody expects a microphone behind another window.
     pub(super) fn voice_window_left(&mut self, cx: &mut Context<Self>) {
         self.voice.dictate.end();
+        self.voice.talk.end();
         self.voice.pressed = None;
         self.voice.ended_by = None;
+        for key in ["tab", "enter"] {
+            self.assistant_key_is_up(key);
+        }
         self.stop_recording(cx);
+        self.drop_island(cx);
+        self.assistant_stands_aside(cx);
+    }
+
+    /// The user is in this window again.
+    pub(super) fn voice_window_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_is_back(window, cx);
     }
 
     /// Another window takes the microphone.
@@ -223,8 +311,9 @@ impl Workspace {
         }
     }
 
-    /// Show the page with the settings of speech.
+    /// Show the page with the settings of dictation.
     fn show_voice_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_assistant(window, cx);
         self.show_settings(window, cx);
         if self.destination == Destination::Settings {
             self.settings
@@ -232,12 +321,63 @@ impl Workspace {
         }
     }
 
-    /// The recording of a dictation above the window, or what has become of it.
-    pub(super) fn render_dictation(
+    /// Show the page with the settings of the assistant.
+    fn show_assistant_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_assistant(window, cx);
+        self.show_settings(window, cx);
+        if self.destination == Destination::Settings {
+            self.settings
+                .update(cx, |view, cx| view.show_assistant(window, cx));
+        }
+    }
+
+    /// What speech shows above the window.
+    pub(super) fn render_voice(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
+        let has_assistant = self.voice.mode.is_some()
+            || self.voice.conversation.is_some()
+            || !self.voice.shows.before.told().is_empty();
+        if has_assistant && !crate::voice::Voice::has_assistant(cx) {
+            cx.defer_in(window, Self::forget_assistant);
+        }
+        self.hint_assistant(window, cx);
+        if !self.voice.next.is_empty() && !self.is_occupied(cx) {
+            cx.defer_in(window, Self::assistant_goes_on);
+        }
+        self.note_messages(window, cx);
+        let is_covered = self.assistant_is_covered(cx);
+        if self.voice.shows.is_covered.replace(is_covered) && !is_covered {
+            cx.defer_in(window, |this, _, cx| this.assistant_is_uncovered(cx));
+        }
+        if self.all_messages_cover(window, cx) {
+            cx.defer_in(window, |this, _, cx| {
+                this.hides_all_messages(cx);
+            });
+        }
+        if self.sends_unread(cx) {
+            cx.defer_in(window, Self::assistant_shows_unread);
+        }
+        if self.voice.back.is_some() {
+            cx.defer_in(window, |this, _, cx| this.forget_way_back(cx));
+        }
+        let mode = self.render_assistant(window, cx);
+        if self.takes_screenshot() {
+            // Nobody sees it then. It stays for the key that is pressed just now.
+            let unseen = |part| div().absolute().inset_0().opacity(0.).child(part);
+            return mode
+                .into_iter()
+                .map(|part| unseen(part).into_any_element())
+                .collect();
+        }
+        let dictation = self.render_dictation(window, cx);
+        mode.into_iter().chain(dictation).collect()
+    }
+
+    /// The recording of a dictation, or what has become of it.
+    fn render_dictation(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dictating = self.voice.shown_dictation()?;
         if self.is_in_composer(dictating, cx) {
             return None;

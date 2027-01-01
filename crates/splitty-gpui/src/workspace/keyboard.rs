@@ -286,7 +286,12 @@ impl KeyboardPage {
             );
         }
 
-        let groups = keyboard_groups(&keymap, &query);
+        let mut groups = keyboard_groups(&keymap, &query);
+        // What the user has not turned on is no command yet.
+        for (_, commands) in &mut groups {
+            commands.retain(|command| !crate::keys::is_off(*command, cx));
+        }
+        groups.retain(|(_, commands)| !commands.is_empty());
         if groups.is_empty() {
             page = page.child(
                 div()
@@ -672,7 +677,13 @@ impl Workspace {
             self.key_overrides.clone_from(&applied.0);
         }
         let (notices, saved) = match changed_overrides(&self.key_overrides, &keymap, &change) {
-            Ok((next, notices)) => (notices, Some(self.apply_key_overrides(next, cx))),
+            Ok((next, mut notices)) => {
+                // The page does not show what is off, so it loses nothing.
+                notices.retain(|notice| {
+                    !matches!(notice, Notice::Taken { from, .. } if crate::keys::is_off(*from, cx))
+                });
+                (notices, Some(self.apply_key_overrides(next, cx)))
+            }
             Err(refusal) => (vec![refusal], None),
         };
         self.settings.update(cx, |view, cx| {

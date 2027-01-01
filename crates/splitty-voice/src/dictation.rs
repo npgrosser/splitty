@@ -15,13 +15,13 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep_until, Instant};
 
 /// The model that writes along while the user speaks.
-const MODEL: &str = "gpt-live-transcribe";
+pub(crate) const MODEL: &str = "gpt-live-transcribe";
 /// A forgotten recording ends by itself.
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 /// How long the service may say nothing once the recording is over.
 const SILENT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 10_000 });
 /// The service refuses less than this.
-const SHORTEST: usize = pcm::samples(100);
+pub(crate) const SHORTEST: usize = pcm::samples(100);
 /// In a long piece the service can stop writing and not tell, and the rest of
 /// the words is lost. So a recording ends a piece of this length at a pause of
 /// so many milliseconds. The first one is mostly the end of a sentence.
@@ -53,7 +53,7 @@ impl Hints {
         hints
     }
 
-    fn transcription(&self) -> Value {
+    pub(crate) fn transcription(&self) -> Value {
         let mut options = json!({"model": MODEL});
         if !self.languages.is_empty() {
             options["languages"] = json!(self.languages);
@@ -176,14 +176,14 @@ impl Dictation {
 
 /// Reports the level of a microphone, but not for every piece of sound.
 #[derive(Default)]
-struct Meter {
+pub(crate) struct Meter {
     loudest: f32,
     told: Option<Instant>,
 }
 
 impl Meter {
     /// Whether that is the first sound, and the level where it is time for it.
-    fn hear(&mut self, sound: &[i16]) -> (bool, Option<f32>) {
+    pub fn hear(&mut self, sound: &[i16]) -> (bool, Option<f32>) {
         let first = self.told.is_none();
         self.loudest = self.loudest.max(pcm::level(sound));
         let now = Instant::now();
@@ -195,7 +195,7 @@ impl Meter {
     }
 }
 
-fn append(sound: &[i16]) -> Value {
+pub(crate) fn append(sound: &[i16]) -> Value {
     let bytes: Vec<u8> = sound.iter().flat_map(|s| s.to_le_bytes()).collect();
     let audio = base64::engine::general_purpose::STANDARD.encode(bytes);
     json!({"type": "input_audio_buffer.append", "audio": audio})
@@ -209,7 +209,7 @@ fn is_piece(samples: usize, silence: usize) -> bool {
 }
 
 /// The next message of what is not sent yet. The last one may be short.
-fn piece(kept: &[i16], sent: usize, is_open: bool) -> Option<&[i16]> {
+pub(crate) fn piece(kept: &[i16], sent: usize, is_open: bool) -> Option<&[i16]> {
     let rest = &kept[sent..];
     let enough = if is_open { PIECE } else { 1 };
     (rest.len() >= enough).then(|| &rest[..rest.len().min(HEAP)])

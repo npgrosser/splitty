@@ -1,7 +1,8 @@
 //! The Voice page of the settings: the key of the service, what is sent to it,
 //! and how speech is heard.
+use super::key::KeyField;
 use super::*;
-use crate::voice::{Stored, Voice};
+use crate::voice::Voice;
 use gpui_kit::component::{
     form::{Field, Form},
     input::Input,
@@ -10,47 +11,33 @@ use gpui_kit::component::{
     IndexPath,
 };
 use splitty_voice::capture::{microphones, Microphone};
-use splitty_voice::service::{self, Key};
+use splitty_voice::costs::{Cost, Item};
 use splitty_voice::settings::VoiceSettings;
 
 const SYSTEM: &str = "System default";
+const DASHBOARD: &str = "https://platform.openai.com/usage";
 
 type Choice = Entity<SelectState<SearchableVec<String>>>;
 
-/// What the page says about the key at hand.
-enum Checked {
-    Nothing,
-    Checking,
-    Good,
-    Bad(String),
-}
-
 pub(in crate::workspace) struct VoicePage {
     focus: FocusHandle,
-    key: Entity<InputState>,
+    key: Entity<KeyField>,
     languages: Entity<InputState>,
     microphone: Choice,
     microphones: Vec<Microphone>,
-    checked: Checked,
     /// Why the last change was not taken.
     problem: Option<String>,
-    is_open: bool,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl VoicePage {
     pub(in crate::workspace) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…"));
+        let key = cx.new(|cx| KeyField::new(window, cx));
         let languages = cx.new(|cx| InputState::new(window, cx));
         let microphone = cx
             .new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx));
         let entered = |event: &InputEvent| matches!(event, InputEvent::PressEnter { .. });
         let subscriptions = [
-            cx.subscribe_in(&key, window, move |this, _, event, window, cx| {
-                if entered(event) {
-                    this.keep_key(window, cx);
-                }
-            }),
             cx.subscribe_in(&languages, window, move |this, _, event, _, cx| {
                 if entered(event) || matches!(event, InputEvent::Blur) {
                     this.keep_languages(cx);
@@ -75,9 +62,7 @@ impl VoicePage {
             languages,
             microphone,
             microphones: Vec::new(),
-            checked: Checked::Nothing,
             problem: None,
-            is_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -85,8 +70,8 @@ impl VoicePage {
     /// The page comes into view. Only now the system is asked for its
     /// microphones and for the key.
     pub(in crate::workspace) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_open = true;
         self.problem = None;
+        Voice::costs(cx).read_again();
         self.show_languages(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             Voice::find_key(cx).await;
@@ -105,7 +90,7 @@ impl VoicePage {
     }
 
     pub(in crate::workspace) fn focus_key(&self, window: &mut Window, cx: &mut App) {
-        self.key.update(cx, |input, cx| input.focus(window, cx));
+        self.key.update(cx, |key, cx| key.focus(window, cx));
     }
 
     /// The chosen languages, or behind them those that count without any.
@@ -138,12 +123,7 @@ impl VoicePage {
     }
 
     fn change(&mut self, change: impl FnOnce(&mut VoiceSettings), cx: &mut Context<Self>) {
-        let mut settings = Voice::settings(cx);
-        change(&mut settings);
-        if settings == Voice::settings(cx) {
-            return;
-        }
-        self.problem = Voice::save(settings, cx)
+        self.problem = Voice::change(change, cx)
             .err()
             .map(|error| format!("The change was not saved: {error}"));
         cx.notify();
@@ -159,132 +139,149 @@ impl VoicePage {
         }
         cx.notify();
     }
+}
 
-    /// The service is asked first. A key that it refuses is not kept, and one
-    /// that nobody could check is.
-    fn keep_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.checked, Checked::Checking) {
-            return;
+/// What it was used for, in the words of the page. All but the first belong to
+/// the assistant.
+fn purpose(item: Item) -> &'static str {
+    match item {
+        Item::Dictation => "Dictation",
+        Item::Listening => "Listening",
+        Item::Tasks => "Tasks",
+        Item::Checks => "Safety checks",
+        Item::Search => "Web searches",
+    }
+}
+
+/// An amount of dollars. The sign behind it says that there is more.
+fn amount(cost: Cost) -> String {
+    let more = if cost.is_more { " + ?" } else { "" };
+    match cost.dollars {
+        0. if cost.is_more => "?".into(),
+        0. => "–".into(),
+        dollars if dollars < 0.01 => format!("<$0.01{more}"),
+        dollars => format!("${dollars:.2}{more}"),
+    }
+}
+
+impl VoicePage {
+    /// What speech and the assistant have cost: today, this month and in all.
+    fn render_costs(&self, is_on: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let muted = cx.theme().muted_foreground;
+        let today = crate::voice::today();
+        let file = Voice::costs(cx);
+        if let Some(problem) = file.problem().filter(|_| is_on) {
+            let problem = problem.to_owned();
+            let row = div().text_sm().text_color(cx.theme().danger).child(problem);
+            return Some(row.child(self.render_reset(cx)));
         }
-        let Some(key) = Key::new(&self.key.read(cx).value()) else {
-            self.checked = Checked::Bad("This does not look like a key.".into());
-            return cx.notify();
-        };
-        self.checked = Checked::Checking;
-        cx.notify();
-        let checking = service::check(Voice::service(cx), key.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let result = checking.await;
-            let is_refused = matches!(result, Err(service::Failure::Key));
-            if !is_refused {
-                Voice::keep_key(key, cx).await;
+        if file.is_empty() {
+            let note = "Nothing was used since you have turned it on.";
+            return is_on.then(|| div().text_sm().text_color(muted).child(note));
+        }
+        let unwritten = file.unwritten().map(str::to_owned);
+        let times = [&today[..], &today[..7], ""];
+        let of = |item| times.map(|date| file.cost(item, date));
+        let rows = Item::ALL.map(|item| (purpose(item), of(item)));
+        let mut sums = [Cost::default(); 3];
+        for (_, costs) in &rows {
+            for (sum, cost) in sums.iter_mut().zip(costs) {
+                sum.dollars += cost.dollars;
+                sum.is_more |= cost.is_more;
             }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.checked = match result {
-                    Ok(()) => Checked::Good,
-                    Err(failure) => Checked::Bad(failure.to_string()),
-                };
-                if !is_refused {
-                    this.key
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn remove_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let removed = Voice::remove_key(cx).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.checked = removed.map_or_else(Checked::Bad, |()| Checked::Nothing);
-                this.focus_key(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn render_key(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let stored = Voice::stored(cx);
-        let has_key = matches!(stored, Stored::Kept(_) | Stored::Unkept(_));
-        // The field gives way to what is stored, and the keyboard stays here.
-        if has_key && self.key.read(cx).focus_handle(cx).is_focused(window) {
-            self.focus.focus(window, cx);
         }
-        let is_checking = matches!(self.checked, Checked::Checking);
-        let row = div().flex().items_center().gap_2().w_full();
-        let row = match has_key {
-            true => row
-                .child(div().flex_1().text_sm().child(match &stored {
-                    Stored::Unkept(_) => "The key works until Splitty quits.",
-                    _ => "A key is stored.",
-                }))
-                .child(
-                    Button::new("voice-key-remove")
-                        .debug_selector(|| "voice-key-remove".into())
-                        .label("Remove")
-                        .small()
-                        .outline()
-                        .on_click(cx.listener(|this, _, window, cx| this.remove_key(window, cx))),
-                ),
-            false => row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.key).aria_label("OpenAI API key")),
-                )
-                .child(
-                    Button::new("voice-key-save")
-                        .debug_selector(|| "voice-key-save".into())
-                        .label(if is_checking { "Checking…" } else { "Save" })
-                        .small()
-                        .primary()
-                        .disabled(is_checking)
-                        .on_click(cx.listener(|this, _, window, cx| this.keep_key(window, cx))),
-                ),
+        let is_used = |costs: &[Cost; 3]| costs[2] != Cost::default();
+        let line = |name: &'static str, cells: [String; 3]| {
+            let cells = cells.map(|cell| div().w(px(58.)).flex_none().text_right().child(cell));
+            let name = div().flex_1().min_w_0().truncate().child(name);
+            div().flex().gap_2().child(name).children(cells)
         };
-        let is_bad = matches!(self.checked, Checked::Bad(_));
-        let (note, color) = match (&self.checked, stored) {
-            (Checked::Bad(problem), _) => (problem.clone(), cx.theme().danger),
-            (_, Stored::Unkept(_)) => (
-                "This system has no keyring to keep it in.".into(),
-                cx.theme().warning,
-            ),
-            (Checked::Good, _) => ("OpenAI accepts the key.".into(), cx.theme().success),
-            _ => (
-                "Create one at platform.openai.com. It stays in the credential store of this \
-                 computer."
-                    .into(),
-                cx.theme().muted_foreground,
-            ),
+        let head = ["Today", "Month", "All"].map(str::to_owned);
+        let [dictation, assistant @ ..] = rows;
+        let dictation = Some(dictation).filter(|(_, costs)| is_used(costs));
+        let assistant: Vec<_> = assistant
+            .into_iter()
+            .filter(|(_, costs)| is_used(costs))
+            .collect();
+        let more = match sums[2].is_more {
+            true => " No price is known for “?”.",
+            false => "",
         };
-        div().flex().flex_col().gap_1().w_full().child(row).child(
-            div()
-                .when(is_bad, |note| {
-                    note.debug_selector(|| "voice-key-bad".into())
-                })
-                .text_sm()
-                .text_color(color)
-                .child(note),
-        )
+        let note = format!(
+            "An estimate from usage and OpenAI's prices of {}.{more} Your OpenAI dashboard has \
+             the exact amount.",
+            splitty_voice::costs::PRICES_OF
+        );
+        let table = div()
+            .debug_selector(|| "voice-costs-table".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_sm()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Estimated cost"),
+            )
+            .child(line("", head).text_color(muted))
+            .children(dictation.map(|(name, costs)| line(name, costs.map(amount))))
+            .when(!assistant.is_empty(), |table| {
+                let rows = assistant.into_iter();
+                table
+                    .child(div().pt_1().text_color(muted).child("Assistant"))
+                    .children(rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2()))
+            })
+            .child(
+                line("Total", sums.map(amount))
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(note),
+            )
+            .child(
+                div().flex().child(
+                    Button::new("voice-costs-dashboard")
+                        .label("OpenAI dashboard")
+                        .link()
+                        .xsmall()
+                        .on_click(|_, _, cx| cx.open_url(DASHBOARD)),
+                ),
+            )
+            .children(unwritten.map(|why| div().text_color(cx.theme().danger).child(why)))
+            .child(self.render_reset(cx));
+        Some(table)
+    }
+
+    fn render_reset(&self, cx: &mut Context<Self>) -> Div {
+        let reset = Button::new("voice-costs-reset")
+            .debug_selector(|| "voice-costs-reset".into())
+            .label("Reset costs")
+            .outline()
+            .xsmall()
+            .on_click(cx.listener(|this, _, _, cx| {
+                let cleared = Voice::costs(cx).clear();
+                let problem = cleared.err();
+                this.problem = problem.map(|error| format!("The costs were not reset: {error}"));
+                cx.notify();
+            }));
+        div().flex().pt_1().child(reset)
     }
 }
 
 impl Render for VoicePage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = Voice::settings(cx);
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-        let key = crate::keys::label(KeyCommand::Dictate, cx);
-        let key = key.unwrap_or_else(|| "no key".into());
+        let muted = cx.theme().muted_foreground;
         let form = Form::new()
-            .child(
-                Field::new()
-                    .label("OpenAI API key")
-                    .child(self.render_key(window, cx)),
-            )
+            .child(Field::new().label("OpenAI API key").child(self.key.clone()))
             .child(
                 Field::new()
                     .label("Languages")
@@ -314,7 +311,23 @@ impl Render for VoicePage {
                                 })),
                         ),
                     ),
+            )
+            .child(
+                Field::new()
+                    .label("Track costs")
+                    .description("It adds up what OpenAI reports as used, on this computer only: how much on which day, and what for. No words, names or times.")
+                    .child(
+                        div().debug_selector(|| "voice-costs".into()).child(
+                            Switch::new("voice-costs")
+                                .checked(settings.costs)
+                                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    this.change(|settings| settings.costs = on, cx);
+                                })),
+                        ),
+                    ),
             );
+        let costs = self.render_costs(settings.costs, cx);
         let problem = self.problem.clone().or_else(|| Voice::problem(cx));
         div()
             .debug_selector(|| "voice-page".into())
@@ -322,35 +335,41 @@ impl Render for VoicePage {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(96.))
-                            .px_2()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .text_center()
-                            .child(key),
-                    )
-                    .child(div().min_w_0().text_color(muted).child(
-                        "Dictation, in chats, text fields and terminals. Tap the key to begin \
-                         and to end, or hold it while you speak.",
-                    )),
-            )
+            .child(use_of(
+                KeyCommand::Dictate,
+                "Dictation, in chats, text fields and terminals. Tap the key to begin and to \
+                 end, or hold it while you speak.",
+                cx,
+            ))
             .when_some(problem, |page, problem| {
                 page.child(div().text_sm().text_color(cx.theme().danger).child(problem))
             })
             .child(form)
+            .children(costs)
             .child(div().text_sm().text_color(muted).child(
                 "What you say goes to OpenAI while Splitty shows that it listens, and your \
                  account there pays for it.",
             ))
     }
+}
+
+/// A key of the window and what it is for.
+pub(super) fn use_of(command: KeyCommand, what: &'static str, cx: &App) -> Div {
+    let key = crate::keys::label(command, cx);
+    let key = key.unwrap_or_else(|| "no key".into());
+    let key = div()
+        .flex_none()
+        .min_w(px(96.))
+        .px_2()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_center()
+        .child(key);
+    let what = div()
+        .min_w_0()
+        .text_color(cx.theme().muted_foreground)
+        .child(what);
+    let row = div().flex().items_center().gap_3().text_sm();
+    row.child(key).child(what)
 }

@@ -134,10 +134,17 @@ parents' modes; the final endpoint directory remains `0700`, its socket `0600`.
 
 ## The speech service
 
-[Dictation](voice.md) uses a service on the internet. The app itself opens a
-WebSocket over TLS to `api.openai.com`, never the local backend or a host. The
-key comes from the credential store of the computer and goes nowhere else. Each
-recording and the check of a new key have one connection, which ends with them.
+[Dictation](voice.md) and the [assistant](assistant.md) use a service on the internet. The app
+itself opens WebSockets over TLS to `api.openai.com`, never the local backend
+or a host. The key comes from the credential store of the computer and goes
+nowhere else.
+
+- A dictation and the check of a new key have one connection each, which ends
+  with them.
+- The assistant has one to its model from the moment it is opened until five
+  minutes after it was closed, so that the user can go on where they were. While
+  it listens, a second one writes down what is said. That one gets sound only
+  while somebody speaks.
 
 ## Deliberate development-port forwarding
 

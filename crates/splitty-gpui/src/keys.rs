@@ -63,7 +63,30 @@ pub(crate) fn command(
     layout: &str,
     cx: &App,
 ) -> Option<Command> {
-    lookup(&keymap(cx), chord(keystroke, raw_shift, layout)?)
+    let command = lookup(&keymap(cx), chord(keystroke, raw_shift, layout)?);
+    command.filter(|command| !is_off(*command, cx))
+}
+
+/// The assistant is turned on, and with it the commands that are about it.
+struct Assistant(bool);
+impl Global for Assistant {}
+
+pub(crate) fn set_assistant(is_on: bool, cx: &mut App) {
+    cx.set_global(Assistant(is_on));
+}
+
+/// Whether a command is about something that the user has not turned on. Its
+/// key is for whatever has the keyboard then.
+pub(crate) fn is_off(command: Command, cx: &App) -> bool {
+    let assistant = cx.try_global::<Assistant>();
+    let is_about_it = matches!(
+        command,
+        Command::Assistant
+            | Command::AskWhenRisky
+            | Command::ReviewMessages
+            | Command::AskEveryTime
+    );
+    is_about_it && !assistant.is_some_and(|it| it.0)
 }
 
 /// The command of `chord`. A symbol typed with Shift, such as `+`, names its

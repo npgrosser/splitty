@@ -12,6 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     Disableable, Icon, Sizable,
 };
+use splitty_client_core::assistant::Target;
 use splitty_client_core::notifications::Severity;
 use splitty_client_core::ports::ForwardState;
 use splitty_client_core::workspace::ScreenState;
@@ -3027,6 +3028,22 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) -> Button {
+        let icon = Icon::new(icon).size(chrome_rems(NAV_ICON));
+        self.drawer_nav_row(id, icon, label, shortcut, active, window, cx)
+    }
+
+    /// The same with a sign of its own in place of the icon.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn drawer_nav_row(
+        &self,
+        id: impl Into<ElementId>,
+        sign: impl IntoElement,
+        label: &'static str,
+        shortcut: Option<SharedString>,
+        active: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Button {
         drawer_control_on(
             id,
             rgb(if active {
@@ -3079,7 +3096,7 @@ impl Workspace {
                         .flex()
                         .justify_center()
                         .opacity(if active { 1. } else { NAV_ICON_OPACITY })
-                        .child(Icon::new(icon).size(chrome_rems(NAV_ICON))),
+                        .child(sign),
                 )
                 .child(label)
                 .when_some(shortcut, |row, shortcut| {
@@ -3380,8 +3397,11 @@ impl Workspace {
                 } else {
                     on_card(self.appearance.secondary)
                 };
+                let is_folded = self.drawer_collapsed.contains(&key);
+                let mark = self.render_assistant_row(&Target::Screen(key.clone()), is_folded, cx);
                 let mut row = div()
                     .id(SharedString::from(format!("drawer-screen-{key}")))
+                    .children(mark)
                     .when(cfg!(all(test, feature = "ui-test-support")), |row| {
                         let key = key.clone();
                         row.debug_selector(move || {
@@ -4141,8 +4161,15 @@ impl Workspace {
                                 }
                                 .into_any_element()
                             };
+                            let place = window_model
+                                .source(key.source_id())
+                                .map(|source| Target::Pane(source.pane_key(pane_id)));
+                            let mark = place
+                                .and_then(|place| self.render_assistant_row(&place, false, cx));
                             let pane_row =
                                 div().id(SharedString::from(format!("drawer-pane-hover-{key}-{pane_id}")))
+                                .relative()
+                                .children(mark)
                                 .on_hover(move |hovered, _, cx| {
                                     let _ = hover_weak.update(cx, |this, cx| {
                                         if this.lifecycle_token() != owner {
@@ -4435,6 +4462,7 @@ impl Workspace {
                             .text_color(muted)
                             .child("SCREENS"),
                     )
+                    .child(div().flex_1())
                     .child(
                         // One pin icon in both states, as the web Drawer has
                         // it: pinned shows in the secondary text color.
@@ -4479,6 +4507,7 @@ impl Workspace {
             )
             .child(self.render_drawer_list(list, notices, window, cx))
             .child(div().flex_1().min_h(chrome_rems(SPACER_MIN_HEIGHT)))
+            .children(self.render_assistant_home(window, cx))
             .child(
                 div()
                     .flex_none()
@@ -4489,6 +4518,8 @@ impl Workspace {
                     .px(chrome_rems(NAV_PADDING[1]))
                     .pb(chrome_rems(NAV_PADDING[2]))
                     .edged_subtle(&self.appearance, Relief::Etched, Sides::TOP)
+                    .when(self.assistant_needs_drawer(window, cx), |nav| nav.hidden())
+                    .children(self.assistant_navigation(window, cx))
                     .when(self.tab_prefs.agents, |nav| {
                         nav.child(self.agents_navigation(window, cx))
                     })

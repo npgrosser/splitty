@@ -105,6 +105,13 @@ pub enum Command {
     OpenSelectionInViewer,
     /// What Git knows as changed in the folder of the focused pane.
     ReviewChanges,
+    /// The field that takes a request in writing, or a spoken one while its
+    /// key is held.
+    Assistant,
+    /// How much the assistant asks about before it does it.
+    AskWhenRisky,
+    ReviewMessages,
+    AskEveryTime,
     /// Write what is spoken where the keyboard is.
     Dictate,
     ToggleDrawer,
@@ -201,7 +208,13 @@ impl Command {
         ]);
         // The app for Android has no speech.
         if !cfg!(target_os = "android") {
-            all.push(Dictate);
+            all.extend([
+                Assistant,
+                AskWhenRisky,
+                ReviewMessages,
+                AskEveryTime,
+                Dictate,
+            ]);
         }
         all.extend([
             ToggleDrawer,
@@ -295,6 +308,10 @@ impl Command {
             CopyWorkingDirectory => "terminal.copy-directory",
             OpenSelectionInViewer => "terminal.open-viewer",
             ReviewChanges => "terminal.review-changes",
+            Assistant => "voice.assistant",
+            AskWhenRisky => "voice.ask-when-risky",
+            ReviewMessages => "voice.review-messages",
+            AskEveryTime => "voice.ask-every-time",
             Dictate => "voice.dictate",
             ToggleDrawer => "drawer.toggle",
             FocusDrawer => "drawer.focus",
@@ -392,6 +409,10 @@ impl Command {
             CopyWorkingDirectory => "Copy Working Directory",
             OpenSelectionInViewer => "Open Selection in Viewer",
             ReviewChanges => "Review Changes",
+            Assistant => "Assistant",
+            AskWhenRisky => "Assistant: Auto",
+            ReviewMessages => "Assistant: Review Messages",
+            AskEveryTime => "Assistant: Ask Every Time",
             Dictate => "Dictate",
             ToggleDrawer => "Toggle Drawer",
             FocusDrawer => "Focus Drawer",
@@ -452,7 +473,7 @@ impl Command {
             | CopyWorkingDirectory
             | OpenSelectionInViewer
             | ReviewChanges => Category::Terminal,
-            Dictate => Category::Voice,
+            Assistant | AskWhenRisky | ReviewMessages | AskEveryTime | Dictate => Category::Voice,
             ToggleDrawer | FocusDrawer | Agents | Hosts | Templates | SaveTemplate | Settings
             | CommandPalette | KeyboardShortcuts | ConnectHost => Category::View,
             ZoomIn | ZoomOut | ZoomReset | ToggleFullScreen | MaximizeWindow | MinimizeWindow
@@ -500,6 +521,9 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         | CopyWorkingDirectory
         | OpenSelectionInViewer
         | ReviewChanges
+        | AskWhenRisky
+        | ReviewMessages
+        | AskEveryTime
         | SaveTemplate
         | ConnectHost
         | MaximizeWindow
@@ -544,6 +568,7 @@ fn default_texts(platform: Platform, command: Command) -> Vec<String> {
         ScrollPageDown => fixed(&["shift+pagedown"]),
         ScrollTop => fixed(&["shift+home"]),
         ScrollBottom => fixed(&["shift+end"]),
+        Assistant => either(&["alt+s"], &["cmd+alt+s"]),
         Dictate => with("shift+s"),
         ToggleDrawer => with("shift+b"),
         FocusDrawer => with("e"),

@@ -21,7 +21,7 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 use super::keyboard::KeyboardPage;
-use super::voice::VoicePage;
+use super::voice::{AssistantPage, VoicePage};
 use super::Workspace;
 
 const APPEARANCE: &[SettingsField] = &[
@@ -129,6 +129,7 @@ enum Section {
     /// file, not a setting of the service.
     Keyboard,
     Voice,
+    Assistant,
     /// Windows only, and only while several WSL distributions are installed.
     Wsl,
     /// Read-only: what this build and its local backend are.
@@ -136,7 +137,7 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Appearance,
         Self::Terminal,
         Self::Workspace,
@@ -145,6 +146,7 @@ impl Section {
         Self::Notifications,
         Self::Keyboard,
         Self::Voice,
+        Self::Assistant,
     ];
 
     fn id(self) -> &'static str {
@@ -157,6 +159,7 @@ impl Section {
             Self::Notifications => "notifications",
             Self::Keyboard => "keyboard",
             Self::Voice => "voice",
+            Self::Assistant => "assistant",
             Self::Wsl => "wsl",
             Self::About => "about",
         }
@@ -172,6 +175,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Keyboard => "Keyboard",
             Self::Voice => "Voice",
+            Self::Assistant => "Assistant",
             Self::Wsl => "WSL",
             Self::About => "About",
         }
@@ -185,7 +189,7 @@ impl Section {
             Self::Agents => AGENTS,
             Self::Remote => REMOTE,
             Self::Notifications => NOTIFICATIONS,
-            Self::Keyboard | Self::Voice | Self::Wsl | Self::About => &[],
+            Self::Keyboard | Self::Voice | Self::Assistant | Self::Wsl | Self::About => &[],
         }
     }
 
@@ -205,6 +209,7 @@ impl Section {
             Self::Notifications => "Activity from other terminals",
             Self::Keyboard => "The keys of the window's commands",
             Self::Voice => "Dictation",
+            Self::Assistant => "An AI that works for you (experimental)",
             Self::Wsl => "The distribution local terminals run in",
             Self::About => "This build and the local backend it uses",
         }
@@ -351,6 +356,7 @@ pub(super) struct SettingsView {
     backend_version: Option<String>,
     pub(super) keyboard: KeyboardPage,
     voice: Entity<VoicePage>,
+    assistant: Entity<AssistantPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -418,7 +424,7 @@ impl SettingsView {
         if wsl.chosen.is_some() {
             Self::list_wsl_distributions(cx);
         }
-        let (keyboard, search_changes) = KeyboardPage::new(workspace, window, cx);
+        let (keyboard, search_changes) = KeyboardPage::new(workspace.clone(), window, cx);
         subscriptions.push(search_changes);
         Self {
             themes,
@@ -439,6 +445,7 @@ impl SettingsView {
             backend_version: None,
             keyboard,
             voice: cx.new(|cx| VoicePage::new(window, cx)),
+            assistant: cx.new(|cx| AssistantPage::new(workspace, window, cx)),
             _subscriptions: subscriptions,
         }
     }
@@ -993,6 +1000,18 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Show the Assistant section, ready for a key.
+    pub(super) fn show_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyboard.cancel_recording();
+        self.section = Section::Assistant;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.assistant.update(cx, |page, cx| {
+            page.open(cx);
+            page.focus_key(window, cx);
+        });
+        cx.notify();
+    }
+
     fn restore_select(&self, field: SettingsField, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.snapshot else {
             return;
@@ -1290,6 +1309,56 @@ impl SettingsView {
             edit,
         });
         cx.notify();
+    }
+
+    /// The value of a setting, as its control names it.
+    pub(super) fn named(&self, field: SettingsField) -> Option<String> {
+        self.value(field).map(|value| display_value(field, &value))
+    }
+
+    /// Change a setting to the value of this name. The error tells which ones
+    /// there are.
+    pub(super) fn set_by_name(
+        &mut self,
+        field: SettingsField,
+        wanted: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let plain = |text: &str| -> String {
+            let letters = text.chars().filter(|c| !c.is_whitespace() && *c != '%');
+            letters.flat_map(char::to_lowercase).collect()
+        };
+        let choices = match is_switch(field) {
+            true => [true, false]
+                .map(SettingsValue::Bool)
+                .map(|value| (display_value(field, &value), value))
+                .into(),
+            false => self.options(field),
+        };
+        let is_it = |(name, value): &&(String, SettingsValue)| {
+            let id = match value {
+                SettingsValue::Text(id) => id.clone(),
+                SettingsValue::Number(number) => number.to_string(),
+                SettingsValue::Bool(is_on) => is_on.to_string(),
+                SettingsValue::List(_) => String::new(),
+            };
+            [name, &id].iter().any(|it| plain(it) == plain(wanted))
+        };
+        let Some((_, value)) = choices.iter().find(is_it) else {
+            if choices.is_empty() {
+                return Err("It cannot be changed now".into());
+            }
+            let names: Vec<_> = choices.iter().map(|(name, _)| name.as_str()).collect();
+            return Err(format!("Possible are: {}", names.join(", ")));
+        };
+        if self.value(field).as_ref() == Some(value) {
+            return Ok(());
+        }
+        if !self.enabled(field) {
+            return Err("It cannot be changed now".into());
+        }
+        self.request(field, value.clone(), cx);
+        Ok(())
     }
 
     fn enabled(&self, field: SettingsField) -> bool {
@@ -1649,7 +1718,10 @@ impl Render for SettingsView {
         let remote = !crate::device::remote_only(cx);
         let sections = Section::ALL
             .into_iter()
-            .filter(|section| remote || !matches!(section, Section::Remote | Section::Voice))
+            .filter(|section| {
+                let needs_desktop = [Section::Remote, Section::Voice, Section::Assistant];
+                remote || !needs_desktop.contains(section)
+            })
             .chain(self.wsl.offered().then_some(Section::Wsl))
             .chain([Section::About]);
         for section in sections {
@@ -1669,8 +1741,14 @@ impl Render for SettingsView {
                             this.section = section;
                             this.keyboard.cancel_recording();
                             this.scroll.set_offset(point(px(0.), px(0.)));
-                            if section == Section::Voice {
-                                this.voice.update(cx, |page, cx| page.open(window, cx));
+                            match section {
+                                Section::Voice => {
+                                    this.voice.update(cx, |page, cx| page.open(window, cx))
+                                }
+                                Section::Assistant => {
+                                    this.assistant.update(cx, |page, cx| page.open(cx))
+                                }
+                                _ => {}
                             }
                             cx.notify();
                         }
@@ -1815,6 +1893,9 @@ impl Render for SettingsView {
                             })
                             .when(self.section == Section::Voice, |view| {
                                 view.child(self.voice.clone())
+                            })
+                            .when(self.section == Section::Assistant, |view| {
+                                view.child(self.assistant.clone())
                             })
                             .when(self.section == Section::About, |view| {
                                 view.child(self.render_about(cx))
@@ -2663,6 +2744,59 @@ mod tests {
             assert!(view.read(cx).enabled(field));
             assert!(view.read(cx).status(field).unwrap().contains("Reply lost"));
         });
+    }
+
+    /// Whoever says what they want knows the names on this page.
+    #[test]
+    fn a_setting_is_changed_by_the_name_of_its_value() {
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let (view, window) = cx.add_window_view(|window, cx| {
+            SettingsView::new(
+                Rc::new(ThemeCatalog::load(None)),
+                Vec::new(),
+                gpui_kit::WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        let owner = Uuid::new_v4();
+        let set = |window: &mut gpui_kit::VisualTestContext, field, wanted: &str| {
+            window.update(|_, cx| view.update(cx, |view, cx| view.set_by_name(field, wanted, cx)))
+        };
+        let early = set(window, SettingsField::ThemeMode, "Fixed");
+        assert_eq!(early, Err("It cannot be changed now".into()));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.set_owner(owner, window, cx));
+        });
+        show(
+            &view,
+            window,
+            settings_snapshot(owner, 1, Availability::Full),
+        );
+        let error = set(window, SettingsField::WindowBackdrop, "glass").unwrap_err();
+        assert!(error.contains("Opaque, "), "{error}");
+        for (field, wanted, value) in [
+            (
+                SettingsField::WindowBackdrop,
+                "OPAQUE",
+                SettingsValue::Text("opaque".into()),
+            ),
+            (
+                SettingsField::BackgroundOpacity,
+                "50 %",
+                SettingsValue::Number(50.),
+            ),
+        ] {
+            assert_eq!(set(window, field, wanted), Ok(()));
+            window.update(|_, cx| {
+                let write = view.read(cx).writes.get(&field);
+                assert!(
+                    matches!(write, Some(WriteState::Pending { value: now, .. }) if *now == value),
+                    "{field:?}"
+                );
+            });
+        }
     }
 
     #[test]

@@ -53,7 +53,7 @@ model {
     }
 
     gpui_voice = component 'gpui_voice' {
-      description 'Speech as all windows share it: its settings, the key of the service in the credential store of the system, the languages of the user, and the window that has the microphone.'
+      description 'Speech as all windows share it: its settings, the key of the service in the credential store of the system, the languages of the user, and the one ear for all windows, with the window that it is in a conversation with.'
       metadata { module 'splitty_gpui::voice' }
     }
 
@@ -90,6 +90,7 @@ model {
     gpui_main -> splitty.client_core.embedded 'Run as the embedded service\'s askpass helper before ordinary startup'
     gpui_askpass -> splitty.client_core.native_workspace 'The SSH questions the workspace publishes'
     gpui_workspace -> gpui_askpass 'Show the local service\'s SSH questions and send their answers'
+    gpui_main -> gpui_voice 'Read the settings of speech before the first window opens'
     gpui_main -> gpui_windows 'Serve the application\'s windows from the worker\'s one stream and open further windows'
     gpui_windows -> gpui_workspace 'Hand each window its updates in order, read its title and show a Screen it holds'
     gpui_workspace -> gpui_windows 'Open, close and count windows, name the others as targets of a Screen, and park or take the terminal views of a Screen that changes windows'
@@ -154,17 +155,26 @@ model {
     gpui_workspace -> gpui_web_view 'Find in live pages, serve isolated players with bounded recording ranges, run verified trusted HTML documents in their viewer panes, behind the rendered view until they have painted, show the web pages of page panes, hand them new versions, addresses, the theme and the zoom, and reserve the keys of each new keymap'
     gpui_workspace -> splitty.client_core.client_pages 'Load a host\'s page through its forward and show the address at the host'
     gpui_main -> gpui_voice 'Read the settings of speech before the first window opens'
-    gpui_voice -> gpui_workspace 'Remember the window that records'
+    gpui_voice -> gpui_workspace 'Remember the window that is in a conversation, and hand it what the ear hears'
+    gpui_voice -> gpui_keys 'Leave the shortcut of the assistant alone while that is off'
+    gpui_voice -> gpui_web_view 'Tell the engine which keys belong to the window after that'
+    gpui_voice -> splitty.voice.voice_ear 'Listen while a window is in a conversation'
     gpui_voice -> splitty.voice.voice_service 'Keep the key and name the service'
+    gpui_voice -> splitty.voice.voice_costs 'Add up what is used, if the user wants that'
     gpui_voice -> splitty.voice.voice_settings 'Hold the settings for all windows'
     gpui_workspace -> gpui_voice 'Read and change the settings and the key, and take the microphone'
     gpui_workspace -> splitty.voice.voice_hold 'Tell a tapped key of speech from a held one'
+    gpui_workspace -> splitty.voice.voice_ear 'Take the pieces of what is said'
+    gpui_workspace -> splitty.voice.voice_scribe 'Have the pieces written down'
     gpui_workspace -> splitty.voice.voice_dictation 'Write what is said into the focused field or terminal'
+    gpui_workspace -> splitty.voice.voice_mind 'Tell it what the user says and what the window is like, carry out what it wants or put that before the user, and report what became of it'
     gpui_workspace -> splitty.voice.voice_capture 'List the microphones and explain a missing one'
+    gpui_workspace -> splitty.voice.voice_costs 'Show the costs and say what a connection is for'
     gpui_workspace -> splitty.voice.voice_service 'Check a key and tell a failure about it from others'
     gpui_workspace -> splitty.voice.voice_settings 'Show and change the settings'
     gpui_workspace -> splitty.voice.voice_testing 'Play the service in view tests'
     gpui_workspace -> splitty.voice.voice_pcm 'Tell how long a recording is in view tests'
+    gpui_workspace -> splitty.client_core.client_assistant 'Describe the workspace, read the actions of the model and decide which ones wait for the user and which have to be in view'
     gpui_web_view -> gpui_keys 'Read the effective keymap'
     gpui_web_view -> splitty.client_core.client_pages 'Decide where a page may go'
     gpui_web_view -> splitty.client_core.external_links 'Hold the validated address of a page'

@@ -100,6 +100,23 @@ pub(super) fn full(bytes: &[u8]) -> Option<Arc<gpui_kit::RenderImage>> {
     Some(textured(reader.decode().ok()?.to_rgba8()))
 }
 
+/// A screenshot in small, for a question about it. No larger than this: what
+/// draws it would leave out lines of a much larger one.
+pub(in crate::workspace) fn reduced(
+    png: &[u8],
+    (width, height): (u32, u32),
+) -> Option<Arc<gpui_kit::RenderImage>> {
+    let image = image::load_from_memory_with_format(png, ImageFormat::Png).ok()?;
+    let small = image.thumbnail(image.width().min(width), image.height().min(height));
+    Some(textured(small.to_rgba8()))
+}
+
+/// A picture that is no draft: a message has it from the beginning.
+pub(super) fn photo(png: Vec<u8>) -> Result<Photo, &'static str> {
+    let (bytes, extension) = (png, "png");
+    decode(PastedFile::Image { bytes, extension }, MAX_BYTES)
+}
+
 fn decode(file: PastedFile, available: usize) -> Result<Photo, &'static str> {
     let (mut bytes, clipboard) = match file {
         PastedFile::Image { bytes, extension } => (bytes, Some(extension)),
@@ -371,6 +388,12 @@ impl Media {
     /// The pictures of the draft go with the message `id`.
     pub fn submitted(&mut self, address: &Address, id: &str) -> Vec<Photo> {
         let photos = self.drafts.remove(address).unwrap_or_default();
+        self.goes(address, id, &photos);
+        photos
+    }
+
+    /// These pictures go with the message `id`.
+    pub fn goes(&mut self, address: &Address, id: &str, photos: &[Photo]) {
         if !photos.is_empty() {
             // Retain thumbnails only. A path seen in message text is never
             // permission to load another file.
@@ -390,7 +413,6 @@ impl Media {
                 previews: photos.iter().map(|p| p.preview.clone()).collect(),
             });
         }
-        photos
     }
 
     /// The pictures of the message `id` have these paths on its host.
@@ -652,12 +674,7 @@ impl Panel {
         photos: &[Photo],
         cx: &mut Context<Self>,
     ) -> impl std::future::Future<Output = Result<Vec<String>, SharedString>> + 'static {
-        let files = photos.iter().map(|photo| PastedFile::Image {
-            extension: photo.extension,
-            bytes: photo.bytes.clone(),
-        });
-        let files = files.collect::<Vec<_>>();
-        let count = files.len();
+        let (files, count) = (files(photos), photos.len());
         let (reply, result) = tokio::sync::oneshot::channel();
         let route = self.route.clone();
         if let Some(owner) = self.owner.upgrade().filter(|_| count > 0) {
@@ -670,23 +687,36 @@ impl Panel {
                 )
             });
         }
-        async move {
-            if count == 0 {
-                return Ok(Vec::new());
-            }
-            let paths = match result.await {
-                Ok(Err(detail)) => return Err(format!("Images not sent. {detail}").into()),
-                Ok(Ok(paths)) => paths,
-                Err(_) => Vec::new(),
-            };
-            let usable =
-                |path: &String| path.starts_with('/') && !path.chars().any(char::is_control);
-            if paths.len() != count || !paths.iter().all(usable) {
-                return Err("Images could not be stored. Message not sent.".into());
-            }
-            Ok(paths)
-        }
+        stored(count, result)
     }
+}
+
+pub(super) fn files(photos: &[Photo]) -> Vec<PastedFile> {
+    let files = photos.iter().map(|photo| PastedFile::Image {
+        extension: photo.extension,
+        bytes: photo.bytes.clone(),
+    });
+    files.collect()
+}
+
+/// The paths of so many pictures on the agent's host.
+pub(super) async fn stored(
+    count: usize,
+    result: tokio::sync::oneshot::Receiver<Result<Vec<String>, String>>,
+) -> Result<Vec<String>, SharedString> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let paths = match result.await {
+        Ok(Err(detail)) => return Err(format!("Images not sent. {detail}").into()),
+        Ok(Ok(paths)) => paths,
+        Err(_) => Vec::new(),
+    };
+    let usable = |path: &String| path.starts_with('/') && !path.chars().any(char::is_control);
+    if paths.len() != count || !paths.iter().all(usable) {
+        return Err("Images could not be stored. Message not sent.".into());
+    }
+    Ok(paths)
 }
 
 #[cfg(test)]

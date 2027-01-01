@@ -154,12 +154,20 @@ fn the_keyboard_page_lists_every_command_and_its_search_filters_by_title_and_key
             assert!(workspace.destination == Destination::Settings);
             assert_eq!(workspace.settings.read(cx).section, Section::Keyboard);
         });
-        for command in Command::all() {
-            assert!(
-                shown(window, &format!("keyboard-row-{}", command.id())),
-                "{} is listed",
-                command.id()
-            );
+        for has_assistant in [false, true] {
+            window.update(|window, cx| {
+                crate::keys::set_assistant(has_assistant, cx);
+                window.refresh();
+            });
+            draw(window);
+            for command in Command::all() {
+                // One that the user has not turned on is not there.
+                let is_its =
+                    command == Command::Assistant || command.title().starts_with("Assistant:");
+                let is_listed = has_assistant || !is_its;
+                let row = format!("keyboard-row-{}", command.id());
+                assert_eq!(shown(window, &row), is_listed, "{row}");
+            }
         }
         // Several default keys are all shown; an unbound command shows none.
         let zoom = format!("keyboard-key-{}-1", Command::ZoomIn.id());
@@ -282,6 +290,15 @@ fn while_recording_a_key_runs_no_command_and_a_held_chord_names_who_lost_it() {
             notices(window, &view, Command::NewTab),
             [Notice::Typing { key: "A".into() }]
         );
+
+        // The page does not show what is off, so nobody misses its key.
+        let assistant = keymap(window).bindings(Command::Assistant)[0].clone();
+        click(window, "keyboard-record-tab.new");
+        window.simulate_keystrokes(&keys(&assistant));
+        draw(window);
+        assert_eq!(keymap(window).lookup(&assistant), Some(Command::NewTab));
+        let is_taken = |notice: &Notice| matches!(notice, Notice::Taken { .. });
+        assert!(!notices(window, &view, Command::NewTab).iter().any(is_taken));
     });
 }
 

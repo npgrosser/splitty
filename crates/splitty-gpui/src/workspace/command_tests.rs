@@ -59,7 +59,7 @@ pub(super) fn model(
     model
 }
 
-fn tabs(panes: &[&str], active: &str) -> serde_json::Value {
+pub(super) fn tabs(panes: &[&str], active: &str) -> serde_json::Value {
     serde_json::json!({"type":"slot","id":"slot","paneIds":panes,"activePaneId":active})
 }
 
@@ -319,8 +319,12 @@ fn a_screenshot_has_the_window_or_the_focused_pane() {
         let mut copies = |command| {
             update(window, &view, |workspace, window, cx| {
                 workspace.run_command(command, window, cx);
+                assert!(workspace.takes_screenshot(), "the assistant is not in it");
             });
             pass(window, 100);
+            update(window, &view, |workspace, _, _| {
+                assert!(!workspace.takes_screenshot())
+            });
             assert!(window.debug_bounds("file-notice").is_some());
             copied(window)
         };

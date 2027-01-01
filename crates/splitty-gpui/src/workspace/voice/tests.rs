@@ -1,5 +1,7 @@
 //! Dictation in a window, against a service of the test and a microphone that
 //! hears nobody.
+mod assistant;
+
 use super::{Dictated, Phase};
 use crate::terminal;
 use crate::voice::{Stored, Voice};
@@ -1621,4 +1623,42 @@ fn a_key_is_checked_before_it_is_kept() {
         assert!(window.update(|_, cx| Voice::key(cx)).is_none());
     });
     script.join().unwrap();
+}
+
+/// Only what the service reports is added up, and only for whoever wants that.
+#[test]
+fn costs_are_added_up_once_the_user_turns_that_on() {
+    for costs in [false, true] {
+        let (service, script) = serve(|fake| async move {
+            let mut session = fake.accept().await;
+            session.greet().await;
+            session.recording().await;
+            let mut text = transcript("Mach weiter.");
+            text["usage"] = json!({"type": "duration", "seconds": 120});
+            session.send(text).await;
+            session.rest().await;
+        });
+        with_view(|window, view| {
+            let _receiver = setup(window, &view, attached_model());
+            let settings = VoiceSettings {
+                costs,
+                ..VoiceSettings::default()
+            };
+            let directory = speech(window, &service, Some(key()), settings);
+            tap(window, "alt-shift-s");
+            pass(window, 400);
+            tap(window, "alt-shift-s");
+            is_over(window, &view);
+            pass(window, 100);
+            let cost = window.update(|_, cx| {
+                let today = crate::voice::today();
+                Voice::costs(cx).cost(splitty_voice::costs::Item::Dictation, &today)
+            });
+            let expected = if costs { 0.034 } else { 0. };
+            assert!((cost.dollars - expected).abs() < 1e-9, "{cost:?}");
+            let file = directory.path().join("voice-costs.json");
+            assert_eq!(file.exists(), costs);
+        });
+        script.join().unwrap();
+    }
 }
