@@ -1482,13 +1482,15 @@ fn a_second_dictation_waits_for_the_text_of_the_first() {
 fn another_microphone_than_the_chosen_one_is_named() {
     with_view(|window, view| {
         let _receiver = setup(window, &view, attached_model());
-        let nobody = Service::local(9);
+        // It answers nothing: a refusal would be told in place of the microphone.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = Service::local(listener.local_addr().unwrap().port());
         for (microphone, is_told) in [("hum", false), ("headset", true)] {
             let settings = VoiceSettings {
                 microphone: Some(microphone.into()),
                 ..VoiceSettings::default()
             };
-            let _directory = speech(window, &nobody, Some(key()), settings);
+            let _directory = speech(window, &silent, Some(key()), settings);
             tap(window, "alt-shift-s");
             until(window, "the microphone", |window| {
                 (phase(window, &view) == Some(Phase::Listens)).then_some(())
