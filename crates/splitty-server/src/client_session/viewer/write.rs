@@ -115,8 +115,10 @@ fn save(named: &Path, text: &[u8], version: &str) -> Result<String, Code> {
             return Ok(version);
         }
     }
+    let mut old = Vec::new();
+    file.read_to_end(&mut old).map_err(|_| Code::Unreadable)?;
     unchanged(named, &path, version)?;
-    write_over(&mut file, text)
+    write_over(&mut file, text, &old)
 }
 
 /// `named` still leads to `path`, and the file there is the one at `version`.
@@ -276,12 +278,13 @@ fn replace(
             return Ok(None);
         }
     }
-    if file.set_permissions(before.permissions()).is_err() {
-        return Ok(None);
-    }
     file.write_all(text)
         .and_then(|()| file.sync_all())
         .map_err(|error| code_of(&error))?;
+    // Until it is complete nobody else opens it, also where they may later.
+    if file.set_permissions(before.permissions()).is_err() {
+        return Ok(None);
+    }
     unchanged(named, path, &file_version(before))?;
     // A single file that is mounted cannot be replaced.
     if !unfinished.is_there() || fs::rename(&beside, path).is_err() {
@@ -294,11 +297,7 @@ fn replace(
 
 /// Write into the file itself. What needs new room comes first, so that a full
 /// disk leaves the old text as it was.
-fn write_over(file: &mut File, text: &[u8]) -> Result<String, Code> {
-    let mut old = Vec::new();
-    file.seek(SeekFrom::Start(0))
-        .and_then(|_| file.read_to_end(&mut old))
-        .map_err(|_| Code::Unreadable)?;
+fn write_over(file: &mut File, text: &[u8], old: &[u8]) -> Result<String, Code> {
     let both = old.len().min(text.len());
     let mut write = || -> io::Result<()> {
         file.seek(SeekFrom::Start(both as u64))?;
@@ -312,7 +311,7 @@ fn write_over(file: &mut File, text: &[u8]) -> Result<String, Code> {
     if let Err(error) = write() {
         let back = file
             .seek(SeekFrom::Start(0))
-            .and_then(|_| file.write_all(&old))
+            .and_then(|_| file.write_all(old))
             .and_then(|()| file.set_len(old.len() as u64));
         if let Err(error) = back {
             tracing::error!(%error, "a file could not be restored after a failed save");
@@ -572,7 +571,7 @@ mod tests {
         fs::write(&path, "the old text").unwrap();
         // Reading works and writing does not.
         let mut file = File::open(&path).unwrap();
-        assert!(write_over(&mut file, b"new").is_err());
+        assert!(write_over(&mut file, b"new", b"the old text").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "the old text");
     }
 }

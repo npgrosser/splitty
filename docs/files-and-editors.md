@@ -95,7 +95,7 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 
 - If something else changes the file meanwhile, such as an agent, your text stays as it is and the pane says so. **Discard mine** takes the file as it is now, **Save mine over it** replaces it. A save never replaces a version that you were not told of.
 - Closing the pane, its Screen or Splitty asks first: **Save** writes the files and then closes, and everything stays open if one cannot be written. If a command closes the pane, or its Screen goes to another window, your text is back as soon as you open the file again. It is only in memory, so it ends with Splitty.
-- The file keeps its line ends, its permissions and its place behind a link. Files that are not UTF-8 are only shown.
+- The file keeps its line ends, its permissions and its place behind a link. Files that are not UTF-8 or have a line of more than 20,000 bytes are only shown.
 - The host needs a current Splitty. Without it there is no **Edit**.
 
 **Find.** Press `Ctrl+F` (`⌘F` on macOS). Static documents show matches in their source, including Markdown links. Use `Enter` and `Shift+Enter` to move between matches and `Esc` to return. Running HTML and web pages use the system engine's own find service where available.

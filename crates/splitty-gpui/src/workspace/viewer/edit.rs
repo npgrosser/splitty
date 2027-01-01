@@ -56,8 +56,8 @@ struct Edit {
     before: Vec<String>,
     /// The file has become another one, at this version.
     newer: Option<String>,
-    /// And again after the user was told.
-    is_newer_again: bool,
+    /// So often it has, since the text was made from it.
+    news: usize,
     saving: Option<Saving>,
     /// This was sent, and no answer has come.
     unsure: Option<(SharedString, Instant)>,
@@ -126,6 +126,9 @@ struct Draft {
     version: String,
     saved: SharedString,
     text: SharedString,
+    /// This was sent, and no answer had come.
+    sent: Option<SharedString>,
+    is_given_up: bool,
 }
 
 /// Those of all windows.
@@ -195,7 +198,7 @@ impl Edit {
         self.version = version.to_owned();
         self.saved = file.text.clone().into();
         (self.form, self.is_mixed) = (file.form, file.is_mixed);
-        (self.newer, self.trouble, self.is_newer_again) = (None, None, false);
+        (self.newer, self.trouble, self.news) = (None, None, 0);
         self.before.clear();
     }
 }
@@ -282,6 +285,8 @@ impl Workspace {
         let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
             return false;
         };
+        let now = cx.background_executor().now();
+        let sent = draft.as_ref().and_then(|draft| draft.sent.clone());
         let file = Editable::of(bytes);
         let is_mixed = file.as_ref().is_ok_and(|file| file.is_mixed);
         let (form, version, saved, text) = match (draft, file) {
@@ -326,23 +331,24 @@ impl Workspace {
                     _ => {}
                 },
             );
-        let edit = Edit {
+        let mut edit = Edit {
             place,
             field,
             form,
             is_mixed,
             version,
-            is_changed: text != saved,
+            is_changed: false,
             saved,
             is_given_up: false,
             before: Vec::new(),
             newer: None,
-            is_newer_again: false,
+            news: 0,
             saving: None,
-            unsure: None,
+            unsure: sent.map(|sent| (sent, now)),
             trouble: None,
             _events: events,
         };
+        edit.compares(&text);
         self.edits.panes.insert(key.clone(), edit);
         if self.viewer_bar.as_ref().is_some_and(|bar| bar.key == *key) {
             self.clear_field(cx);
@@ -490,7 +496,8 @@ impl Workspace {
             Ok(version) => {
                 let replaced = std::mem::replace(&mut edit.version, version.clone());
                 edit.before = edit.newer.take().into_iter().chain([replaced]).collect();
-                edit.is_newer_again = false;
+                // It says what has become of an earlier one as well.
+                (edit.news, edit.unsure) = (0, None);
                 edit.saved = saving.text;
                 edit.compares(&edit.field.read(cx).value());
                 (edit.trouble, edit.is_mixed) = (None, false);
@@ -521,9 +528,12 @@ impl Workspace {
         let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
             return;
         };
-        let Ok(file) = Editable::of(bytes) else {
-            edit.trouble = Some(Trouble::new("The file is no text any more."));
-            return cx.notify();
+        let file = match Editable::of(bytes) {
+            Ok(file) => file,
+            Err(reason) => {
+                self.status = format!("{}. Your text stays here.", reason.reason());
+                return cx.notify();
+            }
         };
         let cursor = edit.field.read(cx).cursor_position();
         edit.field.update(cx, |field, cx| {
@@ -567,17 +577,19 @@ impl Workspace {
             if entry.reading || entry.last_read.is_none_or(|at| at < *since) {
                 return;
             }
-            let file = Editable::of(bytes).ok().filter(|file| file.text == **sent);
-            edit.trouble = (file.is_none() && *version == edit.version)
+            let was_written = **bytes == *edit.form.write(sent).as_bytes();
+            edit.trouble = (!was_written && *version == edit.version)
                 .then(|| Trouble::new("Not saved: the connection was lost. Save it again."));
-            edit.unsure = None;
-            cx.notify();
-            if let Some(file) = &file {
-                edit.follows(file, version);
+            if was_written {
+                (edit.version, edit.saved) = (version.clone(), sent.clone());
+                (edit.newer, edit.news, edit.is_mixed) = (None, 0, false);
+                edit.before.clear();
             }
+            edit.unsure = None;
             // They may have gone on writing since.
             edit.compares(&edit.field.read(cx).value());
-            if file.is_some() {
+            cx.notify();
+            if was_written {
                 return;
             }
         }
@@ -596,7 +608,7 @@ impl Workspace {
             }
             Ok(_) if !edit.is_changed => return self.take_file(key, window, cx),
             _ => {
-                edit.is_newer_again = edit.newer.is_some();
+                edit.news += 1;
                 edit.newer = Some(version.clone());
                 edit.trouble = None;
             }
@@ -706,12 +718,15 @@ impl Workspace {
         if !edit.is_changed || edit.is_given_up {
             return;
         }
+        let sent = edit.saving.map(|saving| saving.text);
         let draft = Draft {
             place: edit.place.clone(),
             form: edit.form,
             version: edit.version,
             saved: edit.saved,
             text: edit.field.read(cx).value(),
+            sent: sent.or(edit.unsure.map(|(text, _)| text)),
+            is_given_up: false,
         };
         cx.default_global::<Drafts>().0.push(draft);
         self.edits.parked.push((edit.place, now));
@@ -752,10 +767,29 @@ impl Workspace {
         plans: impl IntoIterator<Item = &'a ClosePlan>,
         cx: &Context<Self>,
     ) -> Option<Unsaved> {
+        self.unsaved_in(plans, false, cx)
+    }
+
+    /// What of it they have written since they agreed to lose the rest.
+    pub(in crate::workspace) fn edits_since(
+        &self,
+        plan: &ClosePlan,
+        cx: &Context<Self>,
+    ) -> Option<Unsaved> {
+        self.unsaved_in([plan], true, cx)
+    }
+
+    fn unsaved_in<'a>(
+        &self,
+        plans: impl IntoIterator<Item = &'a ClosePlan>,
+        is_new: bool,
+        cx: &Context<Self>,
+    ) -> Option<Unsaved> {
         let (mut names, mut saves, mut has_draft) = (Vec::new(), Vec::new(), false);
         let mut adds = |this: &Self, view: WeakEntity<Self>, key: PaneKey| {
             let edit = this.edits.panes.get(&key);
-            if let Some(edit) = edit.filter(|edit| edit.is_changed) {
+            let counts = |edit: &&Edit| edit.is_changed && !(is_new && edit.is_given_up);
+            if let Some(edit) = edit.filter(counts) {
                 names.push(file_name(&edit.place));
                 saves.push((view, key));
             }
@@ -778,7 +812,11 @@ impl Workspace {
             has_draft = true;
         }
         let drafts = cx.try_global::<Drafts>().filter(|_| has_draft);
-        let drafts = drafts.map(|drafts| drafts.0.iter().map(|it| file_name(&it.place)));
+        let drafts = drafts.map(|drafts| {
+            let drafts = drafts.0.iter();
+            let drafts = drafts.filter(|draft| !(is_new && draft.is_given_up));
+            drafts.map(|draft| file_name(&draft.place))
+        });
         let drafts = drafts.into_iter().flatten().collect::<Vec<_>>();
         if !drafts.is_empty() {
             // Only a pane can save.
@@ -799,12 +837,34 @@ impl Workspace {
         })
     }
 
-    /// The user has agreed that these close with what is not saved.
-    pub(in crate::workspace) fn give_up_edits(&mut self, plan: &ClosePlan) {
-        for key in self.edits_in(plan) {
+    /// The user has agreed that what closes now takes along what is not saved.
+    /// What they write after that is not meant.
+    pub(in crate::workspace) fn give_up_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &self.pending_close else {
+            return;
+        };
+        let plans = std::iter::once(&pending.plan).chain(&pending.queued);
+        let keys: Vec<_> = plans.flat_map(|plan| self.edits_in(plan)).collect();
+        let is_whole = pending.plan.target == CloseTarget::Window;
+        for key in keys {
             if let Some(edit) = self.edits.panes.get_mut(&key) {
                 edit.is_given_up = true;
             }
+        }
+        if !is_whole {
+            return;
+        }
+        for view in crate::windows::Windows::views(cx) {
+            if view.entity_id() != cx.entity_id() {
+                view.update(cx, |view, _| {
+                    let edits = view.edits.panes.values_mut();
+                    edits.for_each(|edit| edit.is_given_up = true);
+                });
+            }
+        }
+        if cx.has_global::<Drafts>() {
+            let drafts = cx.global_mut::<Drafts>().0.iter_mut();
+            drafts.for_each(|draft| draft.is_given_up = true);
         }
     }
 
@@ -1063,28 +1123,26 @@ impl Unsaved {
     }
 }
 
-/// Save these, and wait until it is known what has become of each.
+/// Save these one after the other, and wait until it is known what has become
+/// of each.
 pub(in crate::workspace) async fn save_all(saves: &[SaveAt], cx: &mut AsyncWindowContext) {
-    // What was already on its way can hold less than the text has now.
-    for is_first in [true, false] {
-        for (view, key) in saves {
+    for (view, key) in saves {
+        // What was already on its way can hold less than the text has now.
+        for is_first in [true, false] {
             let _ = view.update(cx, |view, cx| {
                 let edit = view.edits.panes.get(key);
                 if is_first || edit.is_some_and(|edit| edit.trouble.is_none()) {
                     view.send_edit(key, false, false, cx);
                 }
             });
-        }
-        loop {
-            let now = cx.background_executor().now();
-            let waits = |(view, key): &SaveAt| {
+            loop {
+                let now = cx.background_executor().now();
                 let waits = view.read_with(cx, |view, _| view.awaits_save(key, now));
-                waits.unwrap_or(false)
-            };
-            if !saves.iter().any(waits) {
-                break;
+                if !waits.unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(SAVE_LOOK).await;
             }
-            cx.background_executor().timer(SAVE_LOOK).await;
         }
     }
 }

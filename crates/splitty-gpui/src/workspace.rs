@@ -3309,6 +3309,7 @@ impl Workspace {
                                     this.detach_remote_screen(screen, cx);
                                 }
                                 this.submit_close_queued(plan, true, pending.queued, cx);
+                                this.give_up_edits(cx);
                             }
                             Ok(None) => {}
                             Err(error) => this.status = error,
@@ -3753,7 +3754,10 @@ impl Workspace {
                 let decision = pending.resolve_prompt(this.close_model(&pending.plan), confirmed);
                 let queued = pending.queued;
                 match decision {
-                    Ok(Some(plan)) => this.submit_close_queued(plan, true, queued, cx),
+                    Ok(Some(plan)) => {
+                        this.submit_close_queued(plan, true, queued, cx);
+                        this.give_up_edits(cx);
+                    }
                     Ok(None) if left > 0 => this.status = tabs_stayed_open(left),
                     Ok(None) => {}
                     Err(error) => this.status = error,
@@ -3763,6 +3767,19 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The application ends, unless they have gone on writing since they
+    /// agreed to that.
+    fn end_as_agreed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.pending_close.take();
+        let has_new = pending.is_some_and(|it| self.edits_since(&it.plan, cx).is_some());
+        let ends = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.end_application(cx);
+        };
+        if !has_new || !self.asks_before_end(ends, window, cx) {
+            self.end_application(cx);
+        }
     }
 
     /// Whether something of this close is not saved after all. It stays open
@@ -3988,6 +4005,11 @@ impl Workspace {
             }
             _ => Err("The Screen changed".to_owned()),
         };
+        // They have gone on writing since they agreed.
+        let check = check.and_then(|()| match self.edits_since(&plan, cx) {
+            Some(unsaved) => Err(unsaved.says.trim_end_matches('.').to_owned()),
+            None => Ok(()),
+        });
         match check {
             Ok(()) => self.submit_close_queued(plan, confirmed, queued, cx),
             Err(error) => {
@@ -4042,11 +4064,6 @@ impl Workspace {
     ) {
         match admit_close(&self.commands, plan, confirmed) {
             Ok(mut pending) => {
-                if confirmed {
-                    for plan in std::iter::once(&pending.plan).chain(&queued) {
-                        self.give_up_edits(plan);
-                    }
-                }
                 pending.queued = queued;
                 if pending.plan.target == CloseTarget::Window {
                     self.cancel_remote_create_follow();
@@ -5780,7 +5797,7 @@ impl Workspace {
                     if self.pending_close.as_ref().is_some_and(|pending| {
                         pending.matches_window_approval(&update, self.close_model(&pending.plan))
                     }) {
-                        self.end_application(cx);
+                        self.end_as_agreed(window, cx);
                     }
                 }
                 Update::Attached { source, session } => {
@@ -5938,8 +5955,7 @@ impl Workspace {
             if quits && (clean || has_ended || self.worker_finished.load(Ordering::Acquire)) {
                 // Nobody is left to approve it, also where the service has
                 // never answered.
-                self.pending_close = None;
-                self.end_application(cx);
+                self.end_as_agreed(window, cx);
             } else if clean && (self.pending_close.take_if(|close| !close.prompting)).is_some() {
                 self.status = "Local service ended after close cleanup".into();
                 self.focus_current(window, cx);

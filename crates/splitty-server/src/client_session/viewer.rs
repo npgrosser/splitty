@@ -55,6 +55,8 @@ const MAX_IN_FLIGHT: usize = 4;
 /// Comparisons with the last commit, counted apart: Git can take seconds, and
 /// a document must not wait for it. A folder and its open file fit.
 const MAX_COMPARISONS: usize = 2;
+/// Writes of one connection, which run one after the other; `busy` beyond.
+const MAX_WRITES: usize = 8;
 /// The longest `requestId` a read may carry.
 const MAX_REQUEST_ID: usize = 128;
 
@@ -283,6 +285,8 @@ pub(super) struct Reads {
     comparing: Arc<Semaphore>,
     /// Counted apart as well: a save does not wait for reads.
     writing: Arc<Semaphore>,
+    /// Those that are written or wait for it.
+    writes: Arc<Semaphore>,
 }
 
 impl Reads {
@@ -293,6 +297,7 @@ impl Reads {
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             comparing: Arc::new(Semaphore::new(MAX_COMPARISONS)),
             writing: Arc::new(Semaphore::new(1)),
+            writes: Arc::new(Semaphore::new(MAX_WRITES)),
         }
     }
 
@@ -423,15 +428,16 @@ impl Reads {
                 return send(&self.sender, &request_id, Answer::Failed(Code::Invalid))
             }
         };
-        let Ok(permit) = self.writing.clone().try_acquire_owned() else {
+        let Ok(permit) = self.writes.clone().try_acquire_owned() else {
             let busy = Answer::Failed(Code::Busy);
             return send(&self.sender, &request.request_id, busy);
         };
         let source = self
             .store
             .viewer_source(&PaneId::from(request.pane_id.clone()));
-        let sender = self.sender.clone();
+        let (sender, writing) = (self.sender.clone(), self.writing.clone());
         tokio::spawn(async move {
+            let _turn = writing.acquire_owned().await;
             let request_id = request.request_id.clone();
             let answer = match source {
                 None => Answer::Failed(Code::UnknownPane),

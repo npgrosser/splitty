@@ -152,11 +152,11 @@ impl Workspace {
                 },
             ));
             let choices = vec![take, over("Save mine over it", cx)];
-            let says = match edit.is_newer_again {
-                true => "The file has changed again.",
-                false => "The file has changed since you began.",
+            let says = match edit.news {
+                0 | 1 => "The file has changed since you began.".to_owned(),
+                news => format!("The file has changed {news} times since you began."),
             };
-            (says.to_owned(), choices)
+            (says, choices)
         } else if let Some(trouble) = &edit.trouble {
             let again = trouble.is_gone.then(|| over("Save it again", cx));
             (trouble.says.clone(), again.into_iter().collect())

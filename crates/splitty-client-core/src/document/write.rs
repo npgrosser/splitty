@@ -101,13 +101,20 @@ pub enum NotEditable {
     TooLarge,
     /// It is not UTF-8, or has bytes that no text has.
     NotText,
+    /// Such as data in a single line. A field lays out a line as a whole, each
+    /// time that it changes.
+    LongLine,
 }
+
+/// The longest line that is edited, in bytes.
+const LINE_LIMIT: usize = 20_000;
 
 impl NotEditable {
     pub fn reason(self) -> &'static str {
         match self {
             Self::TooLarge => "Files above 1 MiB are not edited here",
             Self::NotText => "Only UTF-8 text is edited here",
+            Self::LongLine => "Files with very long lines are not edited here",
         }
     }
 }
@@ -132,6 +139,9 @@ impl Editable {
         // A lone one is no line end to anybody but very old files.
         if plain.contains('\r') {
             return Err(NotEditable::NotText);
+        }
+        if plain.split('\n').any(|line| line.len() > LINE_LIMIT) {
+            return Err(NotEditable::LongLine);
         }
         Ok(Self {
             form,
@@ -175,7 +185,10 @@ mod tests {
         for bytes in [&b"\xff\xfea"[..], b"a\0b", b"a\xe4", b"old\rmac\r"] {
             assert_eq!(Editable::of(bytes), Err(NotEditable::NotText));
         }
-        let most = vec![b'a'; VIEWER_WRITE_LIMIT];
+        let mut most = vec![b'a'; VIEWER_WRITE_LIMIT];
+        assert_eq!(Editable::of(&most), Err(NotEditable::LongLine));
+        most.chunks_mut(LINE_LIMIT + 1)
+            .for_each(|line| *line.last_mut().unwrap() = b'\n');
         assert!(Editable::of(&most).is_ok());
         let more = vec![b'a'; VIEWER_WRITE_LIMIT + 1];
         assert_eq!(Editable::of(&more), Err(NotEditable::TooLarge));

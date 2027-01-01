@@ -2890,8 +2890,9 @@ export type ViewerClientMessage = {
 };
 /** viewer-write-v1. What the user has saved for the file of a pane that names
  * one file, or a new file in the folder of one. At most 1 MiB of UTF-8. The
- * file keeps its permissions, and a link stays one. One write runs per
- * connection, beside the reads. A lost connection does not undo it. */
+ * file keeps its permissions, and a link stays one. The writes of a connection
+ * run one after the other, beside the reads: at most 8 at once, `busy` beyond.
+ * A lost connection does not undo one. */
 export type ViewerWriteMessage = {
   type: "viewer.write";
   requestId: string;

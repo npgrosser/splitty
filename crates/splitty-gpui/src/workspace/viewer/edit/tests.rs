@@ -349,12 +349,10 @@ fn the_text_of_the_user_and_a_new_version_of_the_file_never_mix() {
         desk.saves();
         assert_eq!((desk.writes, desk.file()), (2, "five"));
         assert!(desk.sees("viewer-save-over"));
-        desk.update(|view, _, _| {
-            assert!(!view.edits.panes.values().next().unwrap().is_newer_again)
-        });
+        desk.update(|view, _, _| assert_eq!(view.edits.panes.values().next().unwrap().news, 1));
         desk.changes(b"5");
         desk.goes_on();
-        desk.update(|view, _, _| assert!(view.edits.panes.values().next().unwrap().is_newer_again));
+        desk.update(|view, _, _| assert_eq!(view.edits.panes.values().next().unwrap().news, 2));
         desk.changes(b"six");
         desk.clicks("viewer-save-over");
         assert_eq!(desk.file(), "six");
@@ -568,6 +566,66 @@ fn an_undo_during_a_save_is_not_saved() {
         assert_eq!((desk.writes, desk.file()), (2, "one"));
         assert!(!desk.sees("viewer-edit-state-Not saved"));
     });
+}
+
+#[test]
+fn a_save_under_way_is_known_to_the_next_pane() {
+    with_file(PATH, b"one", true, |desk| {
+        desk.clicks("viewer-edit");
+        desk.types("1");
+        desk.is_silent = true;
+        desk.saves();
+        desk.presses("backspace");
+        desk.shows(4, &[]);
+        desk.is_silent = false;
+        desk.shows(5, &[("p2", PATH)]);
+        desk.goes_on();
+        assert_eq!(desk.file(), "1one");
+        assert_eq!(desk.text().unwrap(), "one");
+        assert!(desk.sees("viewer-edit-state-Not saved"));
+        desk.saves();
+        assert_eq!(desk.file(), "one");
+    });
+}
+
+/// What they have agreed to lose is what was there when they agreed.
+#[test]
+fn text_from_after_the_answer_is_asked_about_again() {
+    for (more, is_asked) in [("", false), ("2", true)] {
+        with_file(PATH, b"one", true, |desk| {
+            desk.clicks("viewer-edit");
+            desk.types("1");
+            desk.update(|view, window, cx| {
+                for over in [
+                    &view.stopping,
+                    &view.cleanup_complete,
+                    &view.worker_finished,
+                ] {
+                    over.store(false, Ordering::Release);
+                }
+                view.request_close(CloseTarget::Window, window, cx)
+            });
+            desk.goes_on();
+            desk.window.simulate_prompt_answer("Don’t save");
+            desk.goes_on();
+            assert_eq!(desk.closes, 1);
+            desk.types(more);
+            let (_sender, mut none) = mpsc::channel::<Update>(1);
+            desk.update(|view, window, cx| {
+                let plan = &view.pending_close.as_ref().unwrap().plan;
+                let approved = Update::WindowCloseApproved {
+                    request_id: plan.request_id,
+                    source: plan.source_token(),
+                };
+                view.poll(Some(approved), &mut none, window, cx);
+            });
+            let has_ended = desk.update(|view, _, _| view.stopping.load(Ordering::Acquire));
+            assert_eq!(
+                (desk.window.has_pending_prompt(), has_ended),
+                (is_asked, !is_asked)
+            );
+        });
+    }
 }
 
 /// The question is open when the service ends.
