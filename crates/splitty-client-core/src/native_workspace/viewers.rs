@@ -204,6 +204,16 @@ pub struct ViewerUpdate {
     pub content: ViewerContent,
 }
 
+/// What has become of a [`ViewerWrite`](crate::document::ViewerWrite).
+#[derive(Clone, Debug)]
+pub struct ViewerWritten {
+    pub source: SourceToken,
+    pub pane: String,
+    pub id: uuid::Uuid,
+    /// The version of the file now, or the service's code and words.
+    pub result: Result<String, crate::document::WriteFailed>,
+}
+
 #[derive(Default)]
 pub(super) struct Viewers {
     /// Reads under way: pane, picture, read.
@@ -412,7 +422,7 @@ impl Viewers {
                 error: text("error"),
             }),
         };
-        out.push(Update::ViewerWritten(crate::document::ViewerWritten {
+        out.push(Update::ViewerWritten(ViewerWritten {
             source,
             pane,
             id,

@@ -69,7 +69,7 @@ use std::{
 use tokio::sync::mpsc;
 pub use viewers::{
     AnnotationOp, ChangesData, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent,
-    ViewerReviewed, ViewerUpdate,
+    ViewerReviewed, ViewerUpdate, ViewerWritten,
 };
 
 /// One immutable intent captured on its assigned source connection.
@@ -628,7 +628,7 @@ pub enum Update {
     Viewer(ViewerUpdate),
     /// The answer to a `WriteViewer`. None comes where the connection ends
     /// before it: then nobody knows whether the file was written.
-    ViewerWritten(crate::document::ViewerWritten),
+    ViewerWritten(ViewerWritten),
     /// The answer to an `AnswerReview`.
     ReviewAnswered(ReviewAnswered),
     /// The answer to an `AnchorViewer`.
@@ -824,7 +824,7 @@ fn rejected_command(source: Option<SourceToken>, command: &CommandKind, reason: 
             owner, request_id, ..
         } => Update::TemplateApi(TemplateApiResult::rejected(*owner, *request_id, reason)),
         CommandKind::WriteViewer(write) if source.is_some() => {
-            Update::ViewerWritten(crate::document::ViewerWritten {
+            Update::ViewerWritten(ViewerWritten {
                 source: source.expect("captured owner"),
                 pane: write.pane.clone(),
                 id: write.id,

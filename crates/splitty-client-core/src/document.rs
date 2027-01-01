@@ -11,8 +11,7 @@ use splitty_transport::budget::{ConnectionBudget, Lease};
 use std::io;
 use uuid::Uuid;
 pub use write::{
-    Editable, NotEditable, TextForm, ViewerWrite, ViewerWritten, WriteFailed, WritePlace,
-    VIEWER_WRITE_LIMIT,
+    Editable, NotEditable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
 };
 
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;

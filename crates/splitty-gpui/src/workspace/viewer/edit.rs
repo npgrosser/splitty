@@ -14,9 +14,9 @@ mod view;
 use super::*;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Search, TabSize};
 use splitty_client_core::document::{
-    Browse, Editable, TextForm, ViewerWrite, ViewerWritten, WriteFailed, WritePlace,
-    VIEWER_WRITE_LIMIT,
+    Browse, Editable, TextForm, ViewerWrite, WriteFailed, WritePlace, VIEWER_WRITE_LIMIT,
 };
+use splitty_client_core::native_workspace::ViewerWritten;
 
 /// So long a file that is to be edited may take until a pane shows it.
 const OPENS: Duration = Duration::from_secs(15);

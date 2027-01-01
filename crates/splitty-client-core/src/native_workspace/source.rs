@@ -516,7 +516,7 @@ impl SourceRuntime {
                     ))
                 };
                 if let Err(error) = result {
-                    out.push(Update::ViewerWritten(crate::document::ViewerWritten {
+                    out.push(Update::ViewerWritten(ViewerWritten {
                         source: self.owner,
                         pane: write.pane.clone(),
                         id: write.id,

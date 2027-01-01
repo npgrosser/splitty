@@ -1,7 +1,6 @@
 //! What a window saves for a viewer pane (`viewer.write`), and how the text of
 //! a file becomes one that a field can edit and goes back as it was.
 use super::Browse;
-use crate::workspace::SourceToken;
 pub use splitty_core::mux::VIEWER_WRITE_LIMIT;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -34,16 +33,6 @@ impl std::fmt::Debug for ViewerWrite {
             .field("place", &self.place)
             .finish()
     }
-}
-
-/// What has become of a [`ViewerWrite`].
-#[derive(Clone, Debug)]
-pub struct ViewerWritten {
-    pub source: SourceToken,
-    pub pane: String,
-    pub id: Uuid,
-    /// The version of the file now, or the service's code and words.
-    pub result: Result<String, WriteFailed>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -467,7 +467,7 @@ mod tests {
     /// Only the window that sent a save knows what it has sent.
     #[test]
     fn the_answer_to_a_save_goes_to_the_window_that_saved() {
-        use crate::document::{ViewerWrite, ViewerWritten, WritePlace};
+        use crate::document::{ViewerWrite, WritePlace};
         let (sender, _receiver) = mpsc::channel(8);
         let updates = Outbox::new(sender);
         updates.set_windows(vec![WindowId::FIRST, SECOND], SECOND);
