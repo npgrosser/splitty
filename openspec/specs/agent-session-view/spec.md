@@ -24,7 +24,7 @@ Switching views SHALL retain the existing terminal, its live output, its input r
 
 ### Requirement: Associate by evidence
 
-The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly. Ordinary new Linux and macOS terminals SHALL receive a fresh OSC7577_TOKEN at spawn. The token grants no server or delivery permission and advertised commands SHALL NOT be executed.
+The server MAY include a positive shellPid in attached. The desktop SHALL require a unique live foreground process ancestry match for automatic association. A separate worker requires native evidence tying its current session to that foreground client. A directory, title or shared service PID SHALL NOT suffice. Without proof the user must choose the destination explicitly. New Linux and macOS terminals, those of managed jobs included, SHALL receive a fresh OSC7577_TOKEN at spawn. The token grants no server or delivery permission and advertised commands SHALL NOT be executed.
 
 #### Scenario: No frontend identity
 - **WHEN** a thread has no verifiable terminal client or an older service omits shellPid
@@ -45,6 +45,10 @@ The server MAY include a positive shellPid in attached. The desktop SHALL requir
 #### Scenario: Resume in place
 - **WHEN** a foreground Codex client supplies a verified OSC 7577 resume notification for another live root thread
 - **THEN** Chat and the overview follow the new conversation and a queued request to the old target is rejected
+
+#### Scenario: Codex in a managed job
+- **WHEN** a managed job runs Codex, which reports its thread with the token of its terminal
+- **THEN** the terminal is linked to that thread as an ordinary one is
 
 #### Scenario: Lost evidence
 - **WHEN** a foreground client clears its resume identity or multiple conversations share a directory without unique process evidence

@@ -257,7 +257,7 @@ A client SHALL send `save_image` only for the user's own paste or drop into a pa
 - **THEN** only `vm1` receives `save_image`, and the path is pasted only into that pane
 
 ### Requirement: Restricted Local Agent Sockets
-Each agent grant SHALL have a distinct Unix socket in the private runtime directory, with the owner socket's directory, mode and peer-user protections. The server SHALL derive the grant from the listener, never from a request-supplied owner ID, pane ID, label or working directory. A grant socket SHALL serve only job creation, listing, inspection, logs, input, stop and forget; all other paths SHALL return 404.
+Each agent grant SHALL have a distinct Unix socket in the private runtime directory, with the owner socket's directory, mode and peer-user protections. The server SHALL derive the grant from the listener, never from a request-supplied owner ID, pane ID, label or working directory. A grant socket SHALL serve only job creation, listing, inspection, waiting, logs, input, stop and forget; all other paths SHALL return 404.
 
 #### Scenario: Attempt to access an existing user terminal
 - **WHEN** an agent socket receives a mux-state query, raw session-send request, WebSocket upgrade or grant-administration request
@@ -268,10 +268,10 @@ Each agent grant SHALL have a distinct Unix socket in the private runtime direct
 - **THEN** the same filesystem protection and platform peer checks as the owner socket deny the connection
 
 ### Requirement: Own Jobs Only
-Every job operation on an agent socket SHALL check that the grant is live and currently owns the job. Lists SHALL contain only owned jobs; unknown and unowned IDs SHALL both return 404. The check SHALL cover output, metadata, input, stop, forget and replayed launch results. Supplying an owner or creator field in an agent launch SHALL be rejected rather than trusted.
+Every job operation on an agent socket SHALL check that the grant is live and currently owns the job. Lists SHALL contain only owned jobs; unknown and unowned IDs SHALL both return 404. The check SHALL cover output, metadata, waits, input, stop, forget and replayed launch results, and for a wait also its answer. Supplying an owner, creator or starter field in an agent launch SHALL be rejected rather than trusted.
 
 #### Scenario: Agent guesses another job's identifiers
-- **WHEN** agent A requests metadata, logs, input, stop or forget for agent B's or the user's job
+- **WHEN** agent A requests metadata, a wait, logs, input, stop or forget for agent B's or the user's job
 - **THEN** each request returns 404 with no job data or effects
 
 #### Scenario: Forged owner
@@ -290,11 +290,15 @@ A grant SHALL carry an optional administrator-selected screen/pane anchor for ta
 - **THEN** tab/split creation fails without changing another terminal and creating a new screen remains available
 
 ### Requirement: Revocation Applies To In-Flight Work
-Revocation and ownership transfer SHALL be ordered with job actions. Before acknowledging either, the server SHALL prevent further actions and delivery of newly authorized output under the old grant, wake waiting reads, and reject queued operations that have not been authorized to execute. Already accepted process starts SHALL finish with truthful state and remain under trusted administration, not be duplicated or abandoned.
+Revocation and ownership transfer SHALL be ordered with job actions. Before acknowledging either, the server SHALL prevent further actions and delivery of newly authorized output under the old grant, wake waiting reads and waits for a job, and reject queued operations that have not been authorized to execute. Already accepted process starts SHALL finish with truthful state and remain under trusted administration, not be duplicated or abandoned.
 
 #### Scenario: Revoke during long poll and queued input
 - **WHEN** trusted administration revokes a grant while it has a waiting log read and input waiting to execute
 - **THEN** the waiting read ends without new output, the input is refused, and existing jobs keep running
+
+#### Scenario: Revoke during a wait for a job
+- **WHEN** trusted administration revokes a grant or reclaims a job while that grant waits for the job
+- **THEN** the wait ends with 404 and no job data, and the job keeps running
 
 ### Requirement: Agent Socket Authority Is Local
 Grant administration SHALL be available only on the owner control socket. Grant sockets and IDs SHALL survive agent-client exits but expire when their server process ends; stale sockets SHALL never be rebound to another grant. Documentation SHALL identify the unrestricted same-user owner socket and daemon-executed jobs as outside this scoped API boundary, and SHALL not claim OS or sudo isolation.
