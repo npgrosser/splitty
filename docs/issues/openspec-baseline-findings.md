@@ -967,15 +967,8 @@ that area touches them.
   On 2026-12-20 during `polish-agent-conversations`, the reverse test again
   reported a missing executable. Five isolated retries, all 152 tests in
   sequence and the subsequent four-thread workspace run of this crate passed.
-  Seen once more on 2026-12-25. The cause of the reverse test, read in the code: `Share::spawn`
-  (`tunnel/exposure/registry.rs`) looks up the process that it has just started, and one that has ended
-  by then counts as not found. So a shared port whose `ssh` fails at once can say that `ssh` could not be
-  started, without the reason that `ssh` gave. Read its output in that case as well.
-  Seen again on 2026-12-29 during `smooth-agent-chat`, including two of three isolated checks.
-  Exercise a child that exits between spawn and identity publication and verify that the reservation
-  still lasts until an observed exit.
-  On 2027-01-01 it failed in about every fifth run of `splitty-remote --lib tunnel::` with four threads, which
-  reproduces it. It is a defect of the product and not only of the test: the window then names no reason either.
+  The cause of the reverse test was a defect of the product, fixed on 2027-01-01: an `ssh` that had ended
+  before its process was looked up counted as not started, without the reason that it gave.
 - Seen on 2026-11-14 in CI on `main` for the v0.4.3 version commit, in the Rust tests job, one in each of two
   attempts; neither is investigated:
   `native_workspace::ssh_prompts::tests::a_question_of_the_local_service_reaches_the_window_and_its_answer_the_helper`

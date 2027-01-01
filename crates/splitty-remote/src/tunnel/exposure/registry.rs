@@ -473,11 +473,23 @@ impl Share {
     /// Persist the ambiguous generation before OS spawn. An exit hook knows
     /// only its own generation; dropping the hook without observing exit does
     /// not clear the reservation.
+    ///
+    /// A worker that has already ended is returned like a running one: its
+    /// status and output say why, which is for the caller to report.
     pub async fn spawn(
         &self,
         command: &mut tokio::process::Command,
         admission: &Admission,
     ) -> io::Result<Worker> {
+        let (worker, generation) = self.start(command, admission).await?;
+        self.publish(worker, &generation).await
+    }
+    /// Start the worker under a persisted generation without an identity.
+    async fn start(
+        &self,
+        command: &mut tokio::process::Command,
+        admission: &Admission,
+    ) -> io::Result<(Worker, String)> {
         let generation = nonce();
         let id = &self.claim.id;
         let registry = &self.claim.registry;
@@ -517,12 +529,25 @@ impl Share {
             } // spawn syscall proved no child
         };
         worker.on_exit(clear);
+        Ok((worker, generation))
+    }
+    /// Record which process the started generation is.
+    async fn publish(&self, mut worker: Worker, generation: &str) -> io::Result<Worker> {
+        let id = &self.claim.id;
+        let registry = &self.claim.registry;
         let worker_pid = worker.id();
         #[cfg(all(test, target_os = "linux"))]
         crash::pause("beforePublication", worker_pid);
+        let identity = worker_pid
+            .ok_or_else(|| denied("worker has no identity"))
+            .and_then(platform::identity);
+        // A process that has ended has no identity to record. Only its observed
+        // exit, which also clears the generation, tells that from a failed lookup.
+        if identity.is_err() && matches!(worker.try_wait(), Ok(Some(_))) {
+            return Ok(worker);
+        }
         let publish = async {
-            let identity =
-                platform::identity(worker_pid.ok_or_else(|| denied("worker has no identity"))?)?;
+            let identity = identity?;
             if identity.uid != registry.scope.uid {
                 return Err(denied("forwarding worker user mismatch"));
             }
@@ -657,7 +682,9 @@ mod tests {
             .unwrap();
         registry.record_gateway(port, older.id()).unwrap();
         assert_eq!(reserve().err().unwrap().kind(), io::ErrorKind::AddrInUse);
-        let other = self::port();
+        let other = std::iter::repeat_with(self::port)
+            .find(|other| *other != port)
+            .unwrap();
         drop(
             registry
                 .transaction(|records| registry.add(records, other, Purpose::Share))
@@ -709,6 +736,49 @@ mod tests {
             "closing the coordinator intent is not worker exit"
         );
         worker.kill().await.unwrap();
+        registry.record_gateway(port, std::process::id()).unwrap();
+    }
+
+    /// An `ssh` that fails at once can end before its identity is looked up.
+    #[tokio::test]
+    async fn a_worker_that_ended_before_its_publication_keeps_its_status_and_output() {
+        use tokio::io::AsyncReadExt;
+        let (_dir, registry) = fixture();
+        let port = port();
+        let share = share(&registry, port);
+        let admission = Admission::default();
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", "echo refused >&2; exit 7"])
+            .stderr(std::process::Stdio::piped());
+        let (worker, generation) = share.start(&mut command, &admission).await.unwrap();
+        let pid = worker.id().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while platform::identity(pid).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "worker never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let generations = || {
+            registry
+                .transaction(|records| Ok(records.entries[0].workers.len()))
+                .unwrap()
+        };
+        assert_eq!(generations(), 1, "an unobserved exit releases nothing");
+        assert_eq!(admission.counts().workers, 1);
+
+        let mut worker = share.publish(worker, &generation).await.unwrap();
+        assert_eq!(worker.wait().await.unwrap().code(), Some(7));
+        let mut output = String::new();
+        let mut stderr = worker.stderr().unwrap();
+        stderr.read_to_string(&mut output).await.unwrap();
+        assert_eq!(output, "refused\n");
+        assert_eq!(generations(), 0);
+        assert_eq!(admission.counts().workers, 0);
+        assert!(
+            registry.record_gateway(port, std::process::id()).is_err(),
+            "the intent outlives the ended worker"
+        );
+        drop(share);
         registry.record_gateway(port, std::process::id()).unwrap();
     }
 

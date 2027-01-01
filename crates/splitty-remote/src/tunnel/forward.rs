@@ -586,10 +586,20 @@ mod tests {
         let busy = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let port = busy.local_addr().expect("addr").port();
         assert!(reserve_exact(port).is_err());
-        let Some(busy6) = ipv6_listener(0) else {
+        if ipv6_listener(0).is_none() {
             return;
-        };
-        let port = busy6.local_addr().expect("addr").port();
+        }
+        // Another program can use the port of an IPv6 listener on IPv4.
+        let (port, busy6) = (0..100)
+            .find_map(|_| {
+                let free4 = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+                let port = free4.local_addr().expect("addr").port();
+                let busy6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).ok()?;
+                drop(free4);
+                soon(|| TcpListener::bind(("127.0.0.1", port))).ok()?;
+                Some((port, busy6))
+            })
+            .expect("a port free in both families");
         assert!(reserve_exact(port).is_err());
         drop(busy6);
         let held = soon(|| reserve_exact(port)).expect("exact after release");
