@@ -237,23 +237,32 @@ async fn connect(ssh: &Ssh, host: &str, command: &mut Commands) -> Result<Vec<St
     Ok(prepared.server.words())
 }
 
-/// Whether this answers the command, with the status that belongs to it. Other
-/// JSON says as little about what happened as none.
+/// Whether this answers the command: its form, what it is about and the status
+/// that belongs to it. Other JSON says as little about what happened as none.
 fn answers(command: &Commands, value: &Value, status: i32) -> bool {
-    let job = value["jobId"].is_string() && value["state"].is_string();
-    let found = match command {
-        Commands::Jobs { .. } => value["jobs"].is_array(),
-        Commands::Run { request_id, .. } => job && value["requestId"] == json!(request_id),
-        Commands::Inspect { id, .. } | Commands::Stop { id, .. } => job && value["jobId"] == **id,
-        Commands::Wait { id, .. } => {
-            let outcome = value["outcome"].is_string() && wait::status(value) == status;
-            return job && value["jobId"] == **id && outcome;
+    let text = |field: &str| value[field].is_string();
+    let job = text("jobId") && text("state");
+    let (form, asked) = match command {
+        Commands::Jobs { .. } => (value["jobs"].is_array(), None),
+        Commands::Run { request_id, .. } => {
+            let same = |id: &String| value["requestId"] == **id;
+            (job && request_id.as_ref().is_some_and(same), None)
         }
-        Commands::Logs { .. } => value["data"].is_string(),
-        Commands::Input { .. } | Commands::Forget { .. } => value["ok"] == true,
-        Commands::Agent { .. } => false,
+        Commands::Inspect { id, .. } | Commands::Stop { id, .. } => (job, Some(id)),
+        Commands::Wait { id, .. } => (job && text("outcome"), Some(id)),
+        Commands::Logs { id, .. } => (text("data") && text("state"), Some(id)),
+        // The answer to an input names no job.
+        Commands::Input { id, .. } => (value["ok"] == true, Some(id)),
+        Commands::Forget { id, .. } => (value["ok"] == true && text("jobId"), Some(id)),
+        Commands::Agent { .. } => (false, None),
     };
-    found && status == 0
+    // Whatever names a job has to name the one that was asked for.
+    let about = asked.is_none_or(|id| value["jobId"].is_null() || value["jobId"] == **id);
+    let expected = match command {
+        Commands::Wait { .. } => wait::status(value),
+        _ => 0,
+    };
+    form && about && status == expected
 }
 
 /// Read the answer of a command. 255 is the status of `ssh` itself.

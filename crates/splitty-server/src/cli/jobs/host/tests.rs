@@ -254,7 +254,7 @@ async fn answers_keep_their_status_their_text_and_their_errors() {
     let machine = Machine::new(
         r#"case $1 in
 wait) echo "{$job,\"outcome\":\"blocked\",\"error\":null}"; exit 3;;
-logs) printf '%s\n' '{"data":"two\nlines","nextCursor":"c"}';;
+logs) printf '%s\n' '{"data":"two\nlines","nextCursor":"c","state":"running"}';;
 input) cat > typed; echo '{"ok":true}';;
 stop) echo '{"code":"not_found","error":"job or grant not found"}'; exit 1;;
 esac"#,
@@ -399,8 +399,11 @@ fn only_the_answer_of_the_command_is_a_success() {
     };
     let forms = [
         ("list", json!({"jobs":[]}).to_string()),
-        ("text", json!({"data":"x"}).to_string()),
+        ("text", json!({"data":"x","state":"running"}).to_string()),
+        ("only text", json!({"data":"x"}).to_string()),
         ("receipt", json!({"ok":true,"jobId":"j1"}).to_string()),
+        ("other receipt", json!({"ok":true,"jobId":"j2"}).to_string()),
+        ("only ok", json!({"ok":true}).to_string()),
         ("job", job("j1", None)),
         ("done", job("j1", Some("done"))),
         ("blocked", job("j1", Some("blocked"))),
@@ -440,7 +443,8 @@ fn only_the_answer_of_the_command_is_a_success() {
             let right = match args[0] {
                 "jobs" => (form, status) == ("list", 0),
                 "logs" => (form, status) == ("text", 0),
-                "input" | "forget" => (form, status) == ("receipt", 0),
+                "forget" => (form, status) == ("receipt", 0),
+                "input" => status == 0 && ["receipt", "only ok"].contains(&form),
                 "wait" => [("done", 0), ("blocked", 3), ("later", 4)].contains(&(form, status)),
                 _ => status == 0 && ["job", "done", "blocked", "later"].contains(&form),
             };
@@ -472,7 +476,7 @@ fn only_the_answer_of_the_command_is_a_success() {
 async fn a_host_writes_nothing_that_a_terminal_acts_on() {
     let odd = r"\u001b]0;title\u0007one\r\n\ttwo\u009b31m";
     let machine = Machine::new(&format!(
-        "case $1 in\nlogs) printf '%s\\n' '{{\"data\":\"{odd}\"}}';;\n\
+        "case $1 in\nlogs) printf '%s\\n' '{{\"data\":\"{odd}\",\"state\":\"running\"}}';;\n\
          *) printf '%s\\n' '{{\"code\":\"{odd}\",\"error\":\"{odd}\",\"requestId\":\"{odd}\"}}'; exit 1;;\nesac"
     ));
     let acts = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
