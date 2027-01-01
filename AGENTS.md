@@ -32,6 +32,7 @@ A test task names its level and extends an existing test where one fits. A new s
   - Do not widen the scope by hand. CI checks everything after each push, and `scripts/check.py --full` does so locally: run it before a release, and while CI on `main` is red.
   - where `packaging/linux/native` is touched: `packaging/linux/native/build.sh --executable target/release/splitty-gpui --cli target/release/splitty --out <dir>` after release builds of `splitty-gpui` and `splitty-server` (needs `dpkg-deb` and `rpmbuild`; CI also packs the macOS disk image)
 - Heavy runs of all checkouts on one machine share two slots. Start long builds and test runs with `scripts/check.py run <command>`, which waits for a slot and sets up the toolchain and the native libraries. Do not start a second heavy run beside your own.
+- Leave incremental builds on (no `CARGO_INCREMENTAL=0`) in a folder you keep working in: without them a rebuild of the desktop app's tests after one change took 105 s instead of 30 s. Remove the `target/` of a worktree with the worktree.
 - A test that fails under load and is listed under [flaky tests](docs/issues/openspec-baseline-findings.md#flaky-tests) is repeated alone, not with the whole suite.
 
 ## Changes and merges

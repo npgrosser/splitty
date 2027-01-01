@@ -32,6 +32,15 @@ async-trait = "0.1"
 rand = "0.8"
 hex = "0.4"
 
+# Backtraces keep the file and line of this workspace's code. Everything a debugger
+# could show beyond that more than doubled a build folder and made the build slower.
+# For a debugger: CARGO_PROFILE_DEV_DEBUG=full cargo build
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [patch.crates-io]
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }

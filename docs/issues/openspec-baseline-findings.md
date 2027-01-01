@@ -941,6 +941,10 @@ that area touches them.
   `pending_failed_…` takes about two seconds or the whole five that it has for the output of what it typed right after
   the attachment. The two of the full run and this one then passed 120 times without the rest of the suite. Not
   investigated. To see it, run the suite twice at the same time with six threads each.
+  On 2027-01-01, in a full run at a load of 30 to 40, `host_layout_refresh_leaves_a_pane_of_unchanged_size_alone`,
+  `host_metadata_refresh_keeps_the_size_report_of_a_shown_pane` and
+  `folder_tabs_and_terminal_stay_in_the_same_group_and_service` ran out of time too; five runs of the three without the
+  rest of the suite passed.
 - Seen on 2026-11-20 in local full runs under load, one test per run, in `splitty-remote`:
   `tunnel::reverse::tests::failed_setup_preserves_ssh_diagnostics_after_cleanup` (the error lost its SSH
   classification) and `tunnel::forward::tests::exact_ports_refuse_both_loopback_families`. Two of three
