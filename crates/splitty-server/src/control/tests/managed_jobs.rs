@@ -386,7 +386,13 @@ async fn a_split_beside_a_job_starts_where_its_shell_is_or_where_it_was_launched
     std::fs::create_dir_all(&tree).expect("folder");
     let state = job_state(&root);
     let app = super::super::build_control_router(state.service.clone());
-    let script = "read line; cd trees/fix; read line; exec cat";
+    // At last it becomes a program, on Linux in a folder whose name is no text:
+    // what cannot be read there is not where a shell was before.
+    let odd = match cfg!(target_os = "linux") {
+        true => r#"cd "$OLDPWD" && d=$(printf '\377') && mkdir "$d" && cd "$d";"#,
+        false => "",
+    };
+    let script = &format!("read line; cd trees/fix; read line; {odd} exec cat");
     let (_, job) = call(&app, "POST", "/api/jobs", Some(&launch(&root, script))).await;
     let id = |name: &str| job[name].as_str().expect("id").to_owned();
     let backend = state.client_state.dispatcher.backend();
@@ -449,6 +455,7 @@ async fn a_split_beside_a_job_starts_where_its_shell_is_or_where_it_was_launched
 
     call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
     assert!(wait_until(WAIT, || session.title().proc == "cat").await);
+    assert_eq!(session.title().cwd.is_empty(), !odd.is_empty());
     assert_eq!(look().await, tree);
     assert!(split_starts_in(&root).await, "the shell is gone");
     state.client_state.jobs.shutdown().await;

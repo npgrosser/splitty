@@ -179,11 +179,11 @@ impl Observer {
                 info.base_shell &= !entry.agent_root && (entry.job_id.is_none() || info.is_shell());
                 let job = entry.job_id.as_ref().map(|id| workspace.jobs.get(id));
                 let shell_cwd = info.shell.take().and_then(|shell| match job {
-                    _ if shell.known => Some(shell.path),
+                    _ if shell.known => shell.folder,
                     // Without a shell, what is opened beside it starts where it
                     // did. Where an agent's own tab did is on record already.
                     Some(job) => job.map(|job| job.launch.cwd.clone()),
-                    None => (!entry.agent_root).then_some(shell.path),
+                    None => shell.folder.filter(|_| !entry.agent_root),
                 });
                 let exited = *session.done().borrow();
                 let seen = self.see(entry, &session, exited);

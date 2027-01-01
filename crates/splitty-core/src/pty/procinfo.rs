@@ -21,31 +21,29 @@ pub struct ProcessInfo {
 /// How many processes lie at most between a program and the shell it came from.
 const ANCESTRY: usize = 32;
 
-/// Where the shell stands that the program `front` was started from: the
-/// innermost one at or above it in the terminal whose first process is `root`.
-/// Without any shell it is the folder of `root`, which may be one of a name
-/// that is not known. Nothing is known while `front` itself is gone or the
-/// folder of that shell cannot be read, as when another user runs it.
-pub fn shell_folder(front: u32, root: u32) -> Option<super::ShellFolder> {
+/// The shell that the program `front` was started from: the innermost one at or
+/// above it in the terminal whose first process is `root`, else `root`, which
+/// may be one of a name that is not known. Nothing while `front` itself is gone.
+pub fn shell_of(front: u32, root: u32) -> Option<super::Shell> {
     let mut pid = front;
     let (mut name, mut parent) = name_and_parent(pid)?;
     for _ in 0..ANCESTRY {
-        if super::shell_name(&name).is_some() {
-            let path = folder_of(pid)?;
-            return Some(super::ShellFolder { path, known: true });
-        }
-        if pid == root || parent <= 1 {
+        if super::shell_name(&name).is_some() || pid == root || parent <= 1 {
             break;
         }
-        pid = parent;
-        let Some(next) = name_and_parent(pid) else {
+        let Some(next) = name_and_parent(parent) else {
             break;
         };
+        pid = parent;
         (name, parent) = next;
     }
-    Some(super::ShellFolder {
-        path: folder_of(root)?,
-        known: super::shell_name(&name_and_parent(root)?.0).is_some(),
+    if super::shell_name(&name).is_none() && pid != root {
+        pid = root;
+        name = name_and_parent(root)?.0;
+    }
+    Some(super::Shell {
+        folder: folder_of(pid),
+        known: super::shell_name(&name).is_some(),
     })
 }
 
@@ -278,9 +276,9 @@ mod tests {
         for name in ["outer", "inner", "tree"] {
             std::fs::create_dir(home.join(name)).expect("folder");
         }
-        let shell = |path: &str, known| {
-            let path = home.join(path).to_str().expect("path").to_owned();
-            Some(super::super::ShellFolder { path, known })
+        let shell = |path: Option<&str>, known| {
+            let folder = path.map(|path| home.join(path).to_str().expect("path").to_owned());
+            Some(super::super::Shell { folder, known })
         };
         let inner = "cd ../inner; (cd ../tree; exec sleep 30) & echo $!; wait; \
                      cd \"$(printf \"../\\\\377\")\" && echo $$; read line";
@@ -313,8 +311,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(named());
-        assert_eq!(shell_folder(program, root.id()), shell("inner", true));
-        assert_eq!(shell_folder(root.id(), root.id()), shell("outer", true));
+        assert_eq!(shell_of(program, root.id()), shell(Some("inner"), true));
+        assert_eq!(shell_of(root.id(), root.id()), shell(Some("outer"), true));
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(program.try_into().expect("process ID")),
             nix::sys::signal::Signal::SIGKILL,
@@ -322,17 +320,17 @@ mod tests {
         .expect("kill");
         // The outer shell does not stand in for one whose folder has no text.
         #[cfg(target_os = "linux")]
-        assert_eq!(shell_folder(process(), root.id()), None);
+        assert_eq!(shell_of(process(), root.id()), shell(None, true));
         // The end of its input ends the inner shell, and that the outer one.
         root.wait().expect("wait");
-        assert_eq!(shell_folder(program, root.id()), None, "both are gone");
+        assert_eq!(shell_of(program, root.id()), None, "both are gone");
 
         let mut alone = std::process::Command::new("sleep")
             .arg("30")
             .current_dir(home.join("tree"))
             .spawn()
             .expect("program");
-        assert_eq!(shell_folder(alone.id(), alone.id()), shell("tree", false));
+        assert_eq!(shell_of(alone.id(), alone.id()), shell(Some("tree"), false));
         alone.kill().expect("kill");
         alone.wait().expect("wait");
     }

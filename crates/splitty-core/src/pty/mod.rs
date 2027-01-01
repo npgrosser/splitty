@@ -70,13 +70,14 @@ pub struct TitleInfo {
     pub cmdline: String,
     pub base_shell: bool,
     /// The shell the program was started from, or the one in the foreground.
-    pub shell: Option<ShellFolder>,
+    pub shell: Option<Shell>,
 }
 
-/// Where a shell of a terminal stands.
+/// A shell of a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShellFolder {
-    pub path: String,
+pub struct Shell {
+    /// Nothing where it cannot be read, as when another user runs the shell.
+    pub folder: Option<String>,
     /// Whether its name is that of a shell. Otherwise it is the first process
     /// of the terminal, which is a shell unless it was started as a program.
     pub known: bool,
