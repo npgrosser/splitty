@@ -3,7 +3,8 @@
 //! can be told something at any time, also while it works. What a call does,
 //! and whether it may, is up to the application.
 use crate::costs::Item;
-use crate::service::{Connection, Failure, Key, Service};
+use crate::plan::Payer;
+use crate::service::{Connection, Failure, Service};
 use crate::worker;
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use serde_json::{json, Value};
@@ -11,7 +12,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
@@ -209,21 +210,26 @@ impl Events {
 }
 
 impl Mind {
-    pub fn start(service: Service, key: Key, setup: Setup) -> (Self, Events) {
+    pub fn start(service: Service, payer: impl Into<Payer>, setup: Setup) -> (Self, Events) {
         let (orders, inbox) = unbounded_channel();
         let (outbox, events) = unbounded_channel();
+        let payer = payer.into();
+        let mut talk = Talk::new(setup);
+        talk.has_lanes = !payer.is_plan();
         let thinking = Thinking {
             service,
-            key,
+            payer,
             events: outbox,
             line: Line::Closed,
-            talk: Talk::new(setup),
+            talk,
             questions: Vec::new(),
             verdicts: HashMap::new(),
             late: HashSet::new(),
             searches: JoinSet::new(),
             looks: HashMap::new(),
             places: Arc::new(Semaphore::new(MOST_SEARCHES)),
+            judges: Judges::default(),
+            apart: JoinSet::new(),
         };
         worker::spawn(thinking.run(inbox));
         let told = Cell::default();
@@ -390,6 +396,9 @@ struct Talk {
     is_long: bool,
     /// The application knows that the model has nothing to do.
     rests: bool,
+    /// Several things can go on at once on the same connection. A plan has
+    /// nothing of that.
+    has_lanes: bool,
 }
 
 impl Talk {
@@ -415,6 +424,7 @@ impl Talk {
             steps: 0,
             is_long: false,
             rests: true,
+            has_lanes: true,
         }
     }
 
@@ -518,7 +528,6 @@ impl Talk {
         };
         let mut request = json!({
             "type": "response.create",
-            "stream_id": LANE,
             "model": MODEL,
             "store": false,
             "service_tier": self.setup.tier(),
@@ -530,6 +539,9 @@ impl Talk {
         });
         if let Some(previous) = &self.previous {
             request["previous_response_id"] = json!(previous);
+        }
+        if self.has_lanes {
+            request["stream_id"] = json!(LANE);
         }
         self.response = Some(Response {
             sent,
@@ -699,7 +711,7 @@ struct Verdict {
 
 struct Thinking {
     service: Service,
-    key: Key,
+    payer: Payer,
     events: UnboundedSender<Event>,
     line: Line,
     talk: Talk,
@@ -714,6 +726,57 @@ struct Thinking {
     searches: JoinSet<()>,
     looks: HashMap<u64, AbortHandle>,
     places: Arc<Semaphore>,
+    judges: Judges,
+    apart: JoinSet<()>,
+}
+
+/// Connections for verdicts alone, where the service knows no lanes, and those
+/// that are free.
+#[derive(Clone, Default)]
+struct Judges(Arc<Mutex<Vec<Connection>>>);
+
+impl Judges {
+    fn take(&self) -> Option<Connection> {
+        self.0.lock().ok()?.pop()
+    }
+
+    fn give(&self, connection: Connection) {
+        if let Ok(mut free) = self.0.lock() {
+            free.push(connection);
+        }
+    }
+
+    async fn judge(&self, service: &Service, payer: &Payer, request: &Value) -> Option<Value> {
+        // One that was free for long may have ended meanwhile.
+        while let Some(mut free) = self.take() {
+            if let Ok(answer) = judged_on(&mut free, request).await {
+                self.give(free);
+                return answer;
+            }
+        }
+        let mut connection = payer.connect(service).await.ok()?;
+        let answer = judged_on(&mut connection, request).await.ok()?;
+        self.give(connection);
+        answer
+    }
+}
+
+/// The error says that the connection has ended.
+async fn judged_on(connection: &mut Connection, request: &Value) -> Result<Option<Value>, Failure> {
+    connection.send(request);
+    let mut text = String::new();
+    loop {
+        let event = connection.next().await?;
+        match event["type"].as_str() {
+            Some("response.output_text.done") => {
+                text = event["text"].as_str().unwrap_or_default().to_owned();
+            }
+            Some("response.completed") => return Ok(serde_json::from_str(&text).ok()),
+            Some("response.failed" | "response.incomplete") => return Ok(None),
+            Some("error") => return Err(Failure::Unreachable),
+            _ => {}
+        }
+    }
 }
 
 impl Thinking {
@@ -723,10 +786,21 @@ impl Thinking {
 
     fn open(&mut self) {
         if matches!(self.line, Line::Closed) {
-            let (service, key) = (self.service.clone(), self.key.clone());
-            self.line = Line::Opening(Box::pin(async move {
-                Connection::open(&service, "responses", &key).await
-            }));
+            let (service, payer) = (self.service.clone(), self.payer.clone());
+            if payer.is_plan() {
+                // The first verdict shall not wait for a connection.
+                let (judges, payer) = (self.judges.clone(), payer.clone());
+                let service = service.clone().used_for(Item::Checks);
+                self.apart.spawn(async move {
+                    if judges.0.lock().is_ok_and(|free| !free.is_empty()) {
+                        return;
+                    }
+                    if let Ok(judge) = payer.connect(&service).await {
+                        judges.give(judge);
+                    }
+                });
+            }
+            self.line = Line::Opening(Box::pin(async move { payer.connect(&service).await }));
         }
     }
 
@@ -774,8 +848,27 @@ impl Thinking {
         }
     }
 
+    /// The same where each verdict needs a connection of its own.
+    fn judge_apart(&mut self) {
+        for (number, question) in self.questions.drain(..) {
+            let service = self.service.clone().used_for(Item::Checks);
+            let (payer, judges) = (self.payer.clone(), self.judges.clone());
+            let request = judging(None, &question, self.talk.setup.tier());
+            let events = self.events.clone();
+            while self.apart.try_join_next().is_some() {}
+            self.apart.spawn(async move {
+                let judging = judges.judge(&service, &payer, &request);
+                let verdict = tokio::time::timeout(VERDICT, judging).await;
+                let _ = events.send(Event::Verdict(number, verdict.ok().flatten()));
+            });
+        }
+    }
+
     /// Whatever can go out now.
     fn send(&mut self) {
+        if self.payer.is_plan() {
+            self.judge_apart();
+        }
         let Line::Open(connection) = &self.line else {
             return;
         };
@@ -787,7 +880,7 @@ impl Thinking {
                 let _ = self.events.send(Event::Verdict(number, None));
                 continue;
             };
-            connection.send(&judging(&lane, &question, self.talk.setup.tier()));
+            connection.send(&judging(Some(&lane), &question, self.talk.setup.tier()));
             let verdict = Verdict {
                 number,
                 text: String::new(),
@@ -854,11 +947,11 @@ impl Thinking {
         while self.searches.try_join_next().is_some() {}
         self.looks.retain(|_, search| !search.is_finished());
         let service = self.service.clone().used_for(Item::Search);
-        let key = self.key.clone();
+        let payer = self.payer.clone();
         let (events, places) = (self.events.clone(), self.places.clone());
         let search = self.searches.spawn(async move {
             let _place = places.acquire().await;
-            let looking = look_up(&service, &key, &search);
+            let looking = look_up(&service, &payer, &search);
             let found = tokio::time::timeout(SEARCH, looking).await;
             let _ = events.send(Event::Found(number, found.ok().flatten()));
         });
@@ -954,7 +1047,8 @@ impl Thinking {
                 };
                 let failure = connection.failure(error);
                 // It ends every connection after an hour.
-                if error["code"] == "websocket_connection_limit_reached" {
+                let is_over = |code| error["code"] == code;
+                if is_over("websocket_connection_limit_reached") || is_over("token_expired") {
                     self.line = Line::Closed;
                 }
                 self.lost(failure, false);
@@ -1035,10 +1129,9 @@ impl Thinking {
     }
 }
 
-fn judging(lane: &str, question: &Question, tier: &str) -> Value {
-    json!({
+fn judging(lane: Option<&str>, question: &Question, tier: &str) -> Value {
+    let mut request = json!({
         "type": "response.create",
-        "stream_id": lane,
         "model": MODEL,
         "store": false,
         "service_tier": tier,
@@ -1048,12 +1141,22 @@ fn judging(lane: &str, question: &Question, tier: &str) -> Value {
             "type": "json_schema", "name": "verdict", "strict": true, "schema": question.form,
         }},
         "input": [{"role": "user", "content": question.text}],
-    })
+    });
+    if let Some(lane) = lane {
+        request["stream_id"] = json!(lane);
+    }
+    request
 }
 
-async fn look_up(service: &Service, key: &Key, search: &Search) -> Option<Found> {
-    let mut connection = Connection::open(service, "responses", key).await.ok()?;
-    connection.send(&searching(search));
+async fn look_up(service: &Service, payer: &Payer, search: &Search) -> Option<Found> {
+    let mut connection = payer.connect(service).await.ok()?;
+    let mut request = searching(search);
+    if let Some(request) = request.as_object_mut().filter(|_| payer.is_plan()) {
+        // It refuses a request with a limit.
+        request.remove("max_tool_calls");
+        request.remove("max_output_tokens");
+    }
+    connection.send(&request);
     loop {
         let event = connection.next().await.ok()?;
         match event["type"].as_str() {

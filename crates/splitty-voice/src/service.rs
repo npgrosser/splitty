@@ -1,7 +1,7 @@
 //! The speech service: its address, the user's key, one connection, and what
 //! can go wrong with it. Whatever the service says is shown and logged only
 //! without the key.
-use crate::costs::{Item, Usage};
+use crate::costs::{self, Item, Usage};
 use crate::{dictation, worker};
 use futures_util::{SinkExt, StreamExt};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -37,9 +37,19 @@ pub struct Service {
     tls: Option<Arc<ClientConfig>>,
     /// Who hears what is used, and what for.
     meter: Option<(Item, UnboundedSender<Usage>)>,
+    /// The plan of the user pays for it, and not their account.
+    is_on_a_plan: bool,
 }
 
 impl Service {
+    pub(crate) fn on_a_plan(self) -> Self {
+        let is_on_a_plan = true;
+        Self {
+            is_on_a_plan,
+            ..self
+        }
+    }
+
     /// The same one, which tells how much of it is used for this.
     pub fn metered(self, item: Item, meter: UnboundedSender<Usage>) -> Self {
         let meter = Some((item, meter));
@@ -59,6 +69,7 @@ impl Service {
             address: "wss://api.openai.com/v1".into(),
             tls: None,
             meter: None,
+            is_on_a_plan: false,
         }
     }
 
@@ -69,6 +80,7 @@ impl Service {
             address: format!("ws://127.0.0.1:{port}/v1"),
             tls: None,
             meter: None,
+            is_on_a_plan: false,
         }
     }
 }
@@ -83,6 +95,13 @@ impl Key {
         let text = text.trim();
         let is_key = (16..=512).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic());
         is_key.then(|| Self(text.into()))
+    }
+
+    /// What a plan gives for an hour. It is used like a key and never kept.
+    pub(crate) fn token(text: &str) -> Option<Self> {
+        let is_token =
+            (16..=16 * 1024).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic());
+        is_token.then(|| Self(text.into()))
     }
 
     /// For the credential store.
@@ -120,6 +139,12 @@ impl fmt::Debug for Key {
 pub enum Failure {
     #[error("OpenAI does not accept the key.")]
     Key,
+    #[error("You are signed out of ChatGPT. Sign in again in the settings.")]
+    SignedOut,
+    #[error("Your ChatGPT plan has no usage left for Splitty right now.")]
+    PlanUsedUp,
+    #[error("Your ChatGPT plan cannot be used here.")]
+    NoPlan,
     #[error("The OpenAI account has no credit left.")]
     Credit,
     #[error("OpenAI takes no more requests from this account right now.")]
@@ -135,11 +160,17 @@ pub enum Failure {
 impl Failure {
     /// Only another key or an account with credit helps.
     pub fn is_about_the_key(&self) -> bool {
-        matches!(self, Self::Key | Self::Credit)
+        matches!(
+            self,
+            Self::Key | Self::Credit | Self::SignedOut | Self::PlanUsedUp | Self::NoPlan
+        )
     }
 
     fn from_status(status: u16, body: &str, key: &Key) -> Self {
         let error = serde_json::from_str::<Value>(body).unwrap_or_default();
+        if let Some(failure) = Self::of_a_plan(&error["error"]) {
+            return failure;
+        }
         match status {
             401 => Self::Key,
             429 if body.contains("insufficient_quota") => Self::Credit,
@@ -152,8 +183,27 @@ impl Failure {
         }
     }
 
+    /// What only a plan can say.
+    fn of_a_plan(error: &Value) -> Option<Self> {
+        Some(match error["code"].as_str()? {
+            "subscription_sharing_usage_limit_exceeded" => Self::PlanUsedUp,
+            "subscription_sharing_invalid_user" => Self::Key,
+            "subscription_sharing_user_not_eligible"
+            | "subscription_sharing_route_not_supported"
+            | "chatpass_v2_scope_not_authorized"
+            | "chatpass_v2_invalid_authorization_context" => Self::NoPlan,
+            "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
+                Self::Unreachable
+            }
+            _ => return None,
+        })
+    }
+
     /// What an `error` event or a response that failed says.
     fn from_error(error: &Value, key: &Key) -> Self {
+        if let Some(failure) = Self::of_a_plan(error) {
+            return failure;
+        }
         let code = error["code"].as_str().unwrap_or_default();
         match code {
             "invalid_api_key" => Self::Key,
@@ -182,6 +232,7 @@ pub(crate) struct Connection {
     events: futures_util::stream::SplitStream<WebSocketStream<Box<dyn Wire>>>,
     key: Key,
     meter: Option<(Item, UnboundedSender<Usage>)>,
+    is_on_a_plan: bool,
     _queue: Queue,
 }
 
@@ -254,6 +305,7 @@ impl Connection {
             events,
             key: key.clone(),
             meter: service.meter.clone(),
+            is_on_a_plan: service.is_on_a_plan,
             _queue: Queue(queue),
         })
     }
@@ -275,7 +327,10 @@ impl Connection {
             };
             if let Ok(event) = serde_json::from_str::<Value>(&text) {
                 if let Some((item, meter)) = &self.meter {
-                    if let Some(usage) = Usage::of(&event, *item, dictation::MODEL) {
+                    if let Some(mut usage) = Usage::of(&event, *item, dictation::MODEL) {
+                        if self.is_on_a_plan {
+                            usage.tier = costs::PLAN.into();
+                        }
                         let _ = meter.send(usage);
                     }
                 }
@@ -323,7 +378,7 @@ async fn open_once(service: &Service, key: &Key) -> Result<(), Failure> {
 
 /// One address after the other. A network without IPv6 must not cost more
 /// than the wait for one of them.
-async fn reach(host: &str, port: u16) -> Result<TcpStream, Failure> {
+pub(crate) async fn reach(host: &str, port: u16) -> Result<TcpStream, Failure> {
     let addresses = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| Failure::Unreachable)?;
@@ -340,7 +395,7 @@ async fn reach(host: &str, port: u16) -> Result<TcpStream, Failure> {
 
 /// The system decides which certificates count. One configuration for all
 /// connections, so that a later one can resume the session of an earlier.
-fn tls() -> Result<Arc<ClientConfig>, Failure> {
+pub(crate) fn tls() -> Result<Arc<ClientConfig>, Failure> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());

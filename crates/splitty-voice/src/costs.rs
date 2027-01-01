@@ -138,6 +138,9 @@ struct Price {
 /// The day on which the prices were last compared with those of the service.
 pub const PRICES_OF: &str = "2027-01-01";
 
+/// The tier of what the plan of the user pays for.
+pub(crate) const PLAN: &str = "plan";
+
 const FREE: Price = Price {
     model: "",
     tiers: &[],
@@ -153,7 +156,13 @@ const FREE: Price = Price {
 
 /// A new price is a new line with its day, below the one it replaces. That also
 /// puts days right that were counted before it was known here.
-const PRICES: [Price; 3] = [
+const PRICES: [Price; 4] = [
+    Price {
+        model: "gpt-6.1-terra",
+        tiers: &[PLAN],
+        search: 0.,
+        ..FREE
+    },
     Price {
         model: "gpt-6.1-terra",
         tiers: &["fast", "priority"],

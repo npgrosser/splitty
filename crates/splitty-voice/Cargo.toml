@@ -23,6 +23,11 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-platform-verifier = "0.7"
+# Signing in with ChatGPT: a few requests, and the signature of the answer.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+ring = "0.17"
 
 # The protocol of PulseAudio, which PipeWire and WSLg speak as well; it needs no system library.
 [target.'cfg(target_os = "linux")'.dependencies]

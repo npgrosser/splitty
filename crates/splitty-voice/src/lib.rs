@@ -8,10 +8,12 @@ pub mod ear;
 pub mod hold;
 pub mod mind;
 pub mod pcm;
+pub mod plan;
 pub mod scribe;
 pub mod service;
 pub mod settings;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
+mod web;
 mod worker;

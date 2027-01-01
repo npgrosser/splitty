@@ -103,6 +103,7 @@ async fn nothing_is_sent_to_a_service_without_a_trusted_certificate() {
         ),
         tls: None,
         meter: None,
+        is_on_a_plan: false,
     };
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();

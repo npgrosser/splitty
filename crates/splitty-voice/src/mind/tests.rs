@@ -1,4 +1,5 @@
 use super::*;
+use crate::plan::Plan;
 use crate::testing::{call, completed, incomplete, key, said, told, Fake, Session};
 
 fn setup() -> Setup {
@@ -394,7 +395,7 @@ fn only_the_fast_one_costs_more() {
             text: "push".into(),
             form: json!({"type": "object"}),
         };
-        let checks = judging("verdict-1", &question, setup.tier());
+        let checks = judging(Some("verdict-1"), &question, setup.tier());
         let works = Talk::new(setup).request(Vec::new());
         for request in [&checks, &works] {
             assert_eq!(request["service_tier"], tier);
@@ -630,4 +631,93 @@ async fn a_search_waits_for_nobody_either() {
     // The model goes on meanwhile.
     session.respond("r1", [said("Gleich.")]).await;
     assert_eq!(next(&mut events).await, Some(Event::Said("Gleich.".into())));
+}
+
+/// A plan refuses lanes, so that a verdict has a connection of its own. It is
+/// there before the first question and stays for the next one.
+#[tokio::test]
+async fn a_plan_pays_without_lanes_and_limits() {
+    const TOKEN: &str = "eyJ-a-token-for-an-hour";
+    let fake = Fake::start().await;
+    let (usage, mut used) = unbounded_channel();
+    let service = fake.service.clone().metered(Item::Tasks, usage);
+    let (mind, mut events) = Mind::start(service, Payer::Plan(Plan::ready(TOKEN)), setup());
+    let (mut first, mut second) = (fake.accept().await, fake.accept().await);
+    for session in [&first, &second] {
+        assert_eq!(session.authorization, format!("Bearer {TOKEN}"));
+        assert_eq!(session.place, "responses");
+    }
+    // Either can be the one that was opened sooner.
+    let look = tokio::select! {
+        look = first.next() => look,
+        look = second.next() => {
+            std::mem::swap(&mut first, &mut second);
+            look
+        }
+    };
+    let (mut works, mut judge) = (first, second);
+    let look = look.unwrap();
+    assert_eq!(look["generate"], false);
+    works.send(completed("first", 0)).await;
+    mind.say(Vec::new(), "Schieb das hoch".into(), Vec::new());
+    let request = works.asked().await;
+    for number in [1, 2] {
+        mind.judge(
+            number,
+            Question {
+                rules: "Judge.".into(),
+                text: format!("push {number}"),
+                form: json!({"type": "object"}),
+            },
+        );
+        let question = judge.next().await.unwrap();
+        assert_eq!(question["input"][0]["content"], format!("push {number}"));
+        for request in [&look, &request, &question] {
+            assert_eq!(request["stream_id"], Value::Null, "{request}");
+        }
+        let verdict = json!({"effect": "outside"});
+        let text = json!({"type": "response.output_text.done", "text": verdict.to_string()});
+        judge.send(text).await;
+        let mut done = completed("v", 900);
+        done["response"]["model"] = json!(MODEL);
+        done["response"]["usage"]["output_tokens"] = json!(20);
+        judge.send(done).await;
+        let answer = loop {
+            match events.next().await.unwrap() {
+                Event::Answered(_) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(answer, Event::Verdict(number, Some(verdict)));
+    }
+    let usage = loop {
+        let usage = used.recv().await.unwrap();
+        if usage.item == Item::Checks {
+            break usage;
+        }
+    };
+    assert_eq!(usage.tier, "plan", "it costs the user nothing more");
+
+    let search = Search {
+        rules: "Search.".into(),
+        text: "Node.js".into(),
+    };
+    mind.search(1, search);
+    let mut web = fake.accept().await;
+    let request = web.next().await.unwrap();
+    assert_eq!(request["tools"][0]["type"], "web_search");
+    assert!(request.get("max_output_tokens").is_none() && request.get("max_tool_calls").is_none());
+
+    // Nobody goes on at the expense of the user's key, or asks again.
+    let code = "subscription_sharing_usage_limit_exceeded";
+    works
+        .send(json!({"type": "response.failed", "response": {"error": {"code": code}}}))
+        .await;
+    let failed = loop {
+        if let Event::Failed(failure) = events.next().await.unwrap() {
+            break failure;
+        }
+    };
+    assert_eq!(failed, Failure::PlanUsedUp);
+    assert!(failed.is_about_the_key());
 }
