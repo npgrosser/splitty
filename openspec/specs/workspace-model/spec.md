@@ -192,7 +192,7 @@ On `new_tab` the server SHALL require that `paneId` exists in a slot of the scre
 - **AND** all other groups and their sizes remain unchanged
 
 ### Requirement: Split Session Inheritance
-The session of a pane created by `split_pane` or `new_tab` SHALL start in the op's `cwd` if given, else in the source pane's known working directory, else in the source session's working directory. It SHALL use the op's shell profile if given, else the source session's shell profile, else, for a source pane without a session such as a viewer pane, the default shell profile. The source session's legacy shell value SHALL be inherited only when the op names no shell profile. On a server advertising serverDerivedPaneState, clients SHALL send cwd and shell profile only when explicitly selected; new tabs and splits use the same server inheritance.
+The session of a pane created by `split_pane` or `new_tab` SHALL start in the op's `cwd` if given, else in the source pane's known working directory (see `mux-protocol`, Folder Of A Terminal), which for a managed job is that of its program and not that of its launch, else in the source session's working directory. It SHALL use the op's shell profile if given, else the source session's shell profile, else, for a source pane without a session such as a viewer pane, the default shell profile. The source session's legacy shell value SHALL be inherited only when the op names no shell profile. On a server advertising serverDerivedPaneState, clients SHALL send cwd and shell profile only when explicitly selected; new tabs and splits use the same server inheritance.
 
 #### Scenario: Inherit profile and directory
 - **WHEN** a pane whose session uses profile `zsh` in `/work` is split without `cwd` or profile
@@ -205,6 +205,10 @@ The session of a pane created by `split_pane` or `new_tab` SHALL start in the op
 #### Scenario: Split of a viewer pane
 - **WHEN** a viewer pane of `/home/me/app/PLAN.md` is split without `cwd` or profile
 - **THEN** the new terminal's session starts in `/home/me/app` with the default shell profile
+
+#### Scenario: Split beside an agent in a worktree
+- **WHEN** the pane of a managed job started in `/w/app`, whose agent has moved to `/w/app/.claude/worktrees/fix`, is split without `cwd`
+- **THEN** the new terminal's session starts in `/w/app/.claude/worktrees/fix`
 
 ### Requirement: Closing a Pane
 On `close_pane` the server SHALL require that the pane exists in the root layout or in a floating entry, SHALL end the pane's session when it has one, and SHALL remove the pane from the model. If the pane's slot holds other panes, only the pane SHALL be removed from the stack. Otherwise the slot SHALL be removed from its parent split, whose sizes become `resultingSizes` or equal fractions, and a split left with a single child SHALL be replaced by that child. Closing the last pane of a floating entry SHALL remove the floating entry. Closing the last pane of the root layout while a floating entry still holds a pane SHALL leave the screen with an empty root slot. Closing the last pane of a screen, counting terminal, viewer and job panes in the root layout and in floating entries, SHALL remove the screen with the same op, as `close_screen` removes it: it leaves the screen order, and the first screen of the remaining order becomes active when it was the active one. This holds for the last screen of the workspace as well, which then has no screens.

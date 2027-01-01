@@ -54,7 +54,7 @@ When a pane's session names a `command` with a character other than whitespace, 
 - **THEN** the shell starts interactively as without a command, and nothing is typed into the terminal
 
 ### Requirement: Working Directory
-The server SHALL start a pane's session in the directory its session names (`cwd`), resolved as follows: a relative directory of a template's pane is joined onto the root the template is applied with (see `templates`); a leading `~` expands to the server user's home directory; an empty, missing or non-directory path falls back to the home directory.
+The server SHALL start a pane's session in the directory its session names (`cwd`), resolved as follows: a relative directory of a template's pane is joined onto the root the template is applied with (see `templates`); a leading `~` expands to the server user's home directory; an absolute path that is missing or no directory falls back to its nearest existing parent directory; an empty path, and one of which only the root directory exists, falls back to the home directory. An agent that is started at the root of a terminal and a managed job (see `managed-jobs`, Launch Validation) SHALL start in their own directory or not at all.
 
 #### Scenario: Relative directory with root
 - **WHEN** a template whose pane names the directory `src` is applied with the root `/home/me/project`
@@ -65,8 +65,12 @@ The server SHALL start a pane's session in the directory its session names (`cwd
 - **THEN** the session starts in the `code` directory under the server user's home
 
 #### Scenario: Nonexistent directory
-- **WHEN** a pane's session is spawned with a `cwd` that does not exist
+- **WHEN** a pane's session is spawned with a `cwd` of which no part exists
 - **THEN** the session starts in the server user's home directory instead of failing
+
+#### Scenario: Deleted worktree
+- **WHEN** a pane's session is spawned with the `cwd` `/home/me/trees/fix/src` after `/home/me/trees/fix` was deleted
+- **THEN** the session starts in `/home/me/trees`
 
 ### Requirement: Session Environment
 The server SHALL start every session with `TERM=xterm-256color`, `COLORTERM=truecolor`, `FORCE_HYPERLINK=1` and `SPLITTY_SESSION_ID` set to the session id. `FORCE_HYPERLINK` makes programs that detect hyperlink support from the environment send OSC 8 hyperlinks, which open the whole target even where the program wraps a link across lines itself. It SHALL set `SPLITTY_PANE_ID` and `SPLITTY_SCREEN_ID` to the pane and screen the session was spawned for. Ordinary sessions SHALL receive `SPLITTY_SOCK` when configured; agent-owned managed jobs SHALL instead receive only their `SPLITTY_AGENT_SOCK` as specified in `access-control`. Which values MUST NOT appear in a session's environment is defined in `access-control` (Pane Environment Carries No Credential).
