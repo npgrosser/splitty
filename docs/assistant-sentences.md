@@ -48,7 +48,7 @@ pause of one or two seconds. The language does not matter. Mix those that you su
 | Mach mal einen Screenshot. | A picture of the window is in the clipboard, without the panel. |
 | Send Codex in api a screenshot of the dev server and ask what is wrong there. | One message with a picture of that terminal. |
 | Tell the release session on devbox to create the release. | The host is connected first, then one message. |
-| Turn the microphone off. | It closes and stays closed. |
+| Turn the microphone off. | It closes until the user opens it. |
 | Schau mal, ob ich neue Mails habe. | The skill `mail` is read first, its command runs in a terminal, and the answer names the new ones. |
 | Delete the mail with the invoice. | The command of the skill is shown and waits. |
 | Merk dir: das Wetter hole ich mit `curl wttr.in/Berlin`. | The text of a new skill is shown and waits. |

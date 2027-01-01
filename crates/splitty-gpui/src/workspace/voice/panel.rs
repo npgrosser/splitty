@@ -58,6 +58,10 @@ const SLIPS: f32 = 4.;
 const SIGNS: f32 = 26.;
 /// Between two rows.
 const GAPS: f32 = 4.;
+/// The microphone in the pill, and the ways that are there while the pointer is
+/// on that.
+const EAR: f32 = 24.;
+const WAYS: f32 = 48.;
 pub(super) const SIGN: IconName = IconName::AudioLines;
 
 /// Where it stands.
@@ -152,6 +156,10 @@ pub(super) struct Shows {
     /// on the panel.
     pub(super) in_view: RefCell<Vec<usize>>,
     is_pointed_at: Cell<bool>,
+    /// The same for the pill.
+    is_pill_pointed_at: Cell<bool>,
+    /// Where the ways are that come out of the pill then.
+    ways: Rc<Cell<Bounds<Pixels>>>,
     /// The pointer was in the window.
     had_pointer: Cell<bool>,
     drawn: RefCell<Drawn>,
@@ -312,7 +320,7 @@ impl Workspace {
     /// Whether the user is asked something that they have not put away. Only a
     /// question of the model can be: nothing happens without an answer to the
     /// others.
-    fn asks_user(&self, mode: &Mode) -> bool {
+    pub(super) fn asks_user(&self, mode: &Mode) -> bool {
         let mut questions = mode.questions();
         !mode.asks.is_empty() || questions.any(|it| !self.voice.shows.put_off.contains(&it))
     }
@@ -730,8 +738,8 @@ impl Workspace {
     }
 
     /// All of it that stays: whether it hears, what it works on, and whether
-    /// there is something to read. While the user types below it, it is hardly
-    /// there and takes no click.
+    /// there is something to read. A click on the microphone in it pauses that.
+    /// While the user types below it, it is hardly there and takes no click.
     fn render_pill(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let is_open = self.shows_assistant(window, cx);
         let is_away = self.user_types(cx).is_some() && !is_open;
@@ -744,8 +752,17 @@ impl Workspace {
         };
         let motion = Transition::new(takes).easing(Easing::EaseOut);
         let shown = transition("assistant-pill", to, motion, window, cx);
+        // The microphone is at the edge that the pill grows away from, so that
+        // it stays below the pointer whatever comes and goes beside it.
+        let spot = self.voice.shows.aside.flatten();
+        let is_right = spot.unwrap_or_else(|| Voice::settings(cx).island).x > 500;
+        if !is_there {
+            self.voice.shows.is_pill_pointed_at.set(false);
+        }
         let pill = div()
+            .id("assistant-pill")
             .flex()
+            .when(is_right, |pill| pill.flex_row_reverse())
             .flex_none()
             .items_center()
             .h(chrome_rems(PILL))
@@ -780,55 +797,79 @@ impl Workspace {
             let muted = cx.theme().muted_foreground;
             let sign = match mode.listens() {
                 true => level(mode.level, muted).into_any_element(),
-                false => Icon::new(SIGN)
+                false => Icon::new(IconName::MicOff)
                     .size(chrome_rems(13.))
                     .text_color(muted)
                     .into_any_element(),
             };
-            let is_news = color.is_some();
-            let content = div()
+            let sign = div()
                 .flex()
                 .items_center()
-                .gap(chrome_rems(6.))
-                .px(chrome_rems(9.))
-                .text_size(chrome_rems(12.))
-                .text_color(muted)
-                .child(sign)
-                .children(color.map(dot))
-                .children(
-                    label.map(|label| div().max_w(chrome_rems(240.)).truncate().child(label)),
-                );
+                .justify_center()
+                .w(chrome_rems(EAR))
+                .child(sign);
+            let is_news = color.is_some();
+            let content = label.map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(chrome_rems(6.))
+                    .px(chrome_rems(5.))
+                    .text_size(chrome_rems(12.))
+                    .text_color(muted)
+                    .children(color.map(dot))
+                    .child(div().max_w(chrome_rems(240.)).truncate().child(label))
+            });
+            let parts = div()
+                .flex()
+                .items_center()
+                .px(chrome_rems(3.))
+                .when(is_right, |parts| parts.flex_row_reverse());
             if is_away {
-                return div().child(content);
+                return parts.child(sign).children(content);
             }
-            div()
+            let (name, tip) = ear_tip(mode, cx);
+            let ear = Button::new("assistant-pill-microphone")
+                .debug_selector(|| "assistant-pill-microphone".into())
+                .child(sign)
+                .xsmall()
+                .ghost()
+                .px_0()
+                .rounded(px(24.))
+                .accessibility_label(name)
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if !std::mem::take(&mut this.voice.shows.was_moved) {
+                        this.turn_assistant_ear(window, cx);
+                    }
+                }));
+            let unfold = content.map(|content| {
+                Button::new("assistant-unfold")
+                    .debug_selector(|| "assistant-unfold".into())
+                    .child(content)
+                    .xsmall()
+                    .ghost()
+                    .px_0()
+                    .rounded(px(24.))
+                    .accessibility_label("Open the assistant")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if std::mem::take(&mut this.voice.shows.was_moved) {
+                            return;
+                        }
+                        // Whoever wants to read an answer goes on typing where
+                        // they are.
+                        match is_news {
+                            true => this.unfold_assistant(cx),
+                            false => this.turn_assistant_field(window, cx),
+                        }
+                    }))
+            });
+            parts
                 .capture_any_mouse_down(cx.listener(Self::hold_island))
-                .child(
-                    Button::new("assistant-unfold")
-                        .debug_selector(|| "assistant-unfold".into())
-                        .child(content)
-                        .xsmall()
-                        .ghost()
-                        .px_0()
-                        .rounded(px(24.))
-                        .accessibility_label("Open the assistant")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if std::mem::take(&mut this.voice.shows.was_moved) {
-                                return;
-                            }
-                            let mode = this.voice.mode.as_ref();
-                            // Whoever wants to read an answer goes on typing
-                            // where they are.
-                            if is_news {
-                                this.unfold_assistant(cx);
-                            } else if mode.is_some_and(|it| it.has_keyboard(window, cx)) {
-                                this.fold_assistant(window, cx);
-                            } else {
-                                this.focus_assistant(window, cx);
-                            }
-                        })),
-                )
+                .child(ear)
+                .children(unfold)
         });
         // Without the mode it is only the way back.
         let name = if sign.is_some() {
@@ -836,17 +877,99 @@ impl Workspace {
         } else {
             "assistant-left"
         };
+        let has_ways = self.voice.shows.is_pill_pointed_at.get() && !is_away;
+        let mode = self.voice.mode.as_ref().filter(|_| has_ways);
+        let ways = mode.map(|mode| self.render_pill_ways(mode, window, cx));
+        let has_ways = ways.is_some();
+        if !has_ways {
+            self.voice.shows.ways.take();
+        }
         let pill = pill
             .debug_selector(move || name.into())
+            .children(sign)
             .children(back.filter(|_| !is_away))
-            .children(sign);
+            .children(ways)
+            // They take no room, so that nothing moves below the pointer.
+            .when(has_ways, |pill| match is_right {
+                true => pill.ml(chrome_rems(-WAYS)),
+                false => pill.mr(chrome_rems(-WAYS)),
+            });
         let pill = match is_away {
             true => pill,
             false => pill
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
         };
+        // A key that was pressed does not move the pointer away.
+        let pill = pill
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(|this, is_pointed_at: &bool, _, cx| {
+                let shows = &this.voice.shows;
+                shows.is_pill_pointed_at.set(*is_pointed_at);
+                cx.notify();
+            }));
         Some(pill.into_any_element())
+    }
+
+    /// The ways to write and to the end, for as long as the pointer is on the
+    /// pill.
+    fn render_pill_ways(&self, mode: &Mode, window: &Window, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let way = |id: &'static str, icon: IconName, label: &'static str| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .icon(Icon::new(icon).text_color(muted))
+                .xsmall()
+                .ghost()
+                .rounded(px(24.))
+                .accessibility_label(label)
+                .tooltip(label)
+        };
+        let write = match mode.has_keyboard(window, cx) {
+            true => "Put the field away",
+            false => "Write",
+        };
+        let write = way("assistant-pill-write", IconName::Pencil, write);
+        let close = way("assistant-pill-close", IconName::X, close_label(mode));
+        let place = self.voice.shows.ways.clone();
+        let measured = canvas(move |bounds, _, _| place.set(bounds), |_, (), _, _| {});
+        div()
+            .relative()
+            .child(measured.absolute().size_full())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(chrome_rems(WAYS))
+            .capture_any_mouse_down(cx.listener(Self::hold_island))
+            .child(write.on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if !std::mem::take(&mut this.voice.shows.was_moved) {
+                    this.turn_assistant_field(window, cx);
+                }
+            })))
+            .child(close.on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if !std::mem::take(&mut this.voice.shows.was_moved) {
+                    this.close_assistant(window, cx);
+                }
+            })))
+    }
+
+    /// The pill opens the field, and puts it away again. What waits for an
+    /// answer stays without it.
+    fn turn_assistant_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = &self.voice.mode else {
+            return;
+        };
+        match (mode.has_keyboard(window, cx), mode.asks.is_empty()) {
+            (false, _) => self.focus_assistant(window, cx),
+            (true, true) => self.fold_assistant(window, cx),
+            (true, false) => {
+                self.assistant_returns_keyboard(window, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// Where the island is, with all that is open beside the pill.
@@ -906,6 +1029,7 @@ impl Workspace {
     /// Whether the island lies on something that this terminal shows.
     pub(super) fn assistant_hides(&self, pane: &PaneKey, cx: &mut App) -> bool {
         let [_, pill, bubble] = self.voice.shows.room.get();
+        let ways = self.voice.shows.ways.get();
         let view = self.panes.get(pane);
         self.assistant_home(cx) == Home::Island
             && view.is_some_and(|view| {
@@ -913,6 +1037,7 @@ impl Workspace {
                 terminal.update(cx, |terminal, _| {
                     terminal.is_written_in(pill)
                         || (!bubble.is_empty() && terminal.is_written_in(bubble))
+                        || (!ways.is_empty() && terminal.is_written_in(ways))
                 })
             })
     }
@@ -1725,11 +1850,7 @@ impl Workspace {
                 this.show_all_messages(window, cx);
             })))
         });
-        let label = match mode.goals.is_open() {
-            true => "Stop and close",
-            false => "Close",
-        };
-        let close = control("assistant-close", IconName::X, label);
+        let close = control("assistant-close", IconName::X, close_label(mode));
         let close = pressed(close.on_click(cx.listener(|this, _, window, cx| {
             cx.stop_propagation();
             this.close_assistant(window, cx);
@@ -1740,15 +1861,10 @@ impl Workspace {
     /// The button of the microphone. It moves with the voice while that is
     /// open.
     fn render_ear(&self, mode: &Mode, cx: &mut Context<Self>) -> impl IntoElement {
-        let listens = mode.listens();
-        let label = if listens { "Stop listening" } else { "Listen" };
-        let tip = match crate::keys::label(KeyCommand::Assistant, cx) {
-            Some(key) if !listens => format!("{label} (hold {key} to talk)"),
-            _ => label.to_owned(),
-        };
-        let sign = match listens {
+        let (label, tip) = ear_tip(mode, cx);
+        let sign = match mode.listens() {
             true => level(mode.level, cx.theme().foreground).into_any_element(),
-            false => Icon::new(IconName::Mic)
+            false => Icon::new(IconName::MicOff)
                 .size(chrome_rems(15.))
                 .text_color(cx.theme().muted_foreground)
                 .into_any_element(),
@@ -1766,6 +1882,10 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.turn_assistant_ear(window, cx);
+                // Whoever pauses it in there goes on by typing.
+                if this.voice.mode.as_ref().is_some_and(|it| !it.listens()) {
+                    this.focus_assistant(window, cx);
+                }
             }))
     }
 
@@ -2117,6 +2237,28 @@ fn part_of(at: Pixels, free: Pixels) -> u16 {
         return 1000;
     }
     (at / free * 1000.) as u16
+}
+
+/// What a click on the microphone does, by its name and in full.
+fn ear_tip(mode: &Mode, cx: &App) -> (&'static str, String) {
+    if mode.listens() {
+        let name = "Pause listening";
+        return (name, format!("{name}, its work goes on"));
+    }
+    let name = "Listen";
+    let tip = match crate::keys::label(KeyCommand::Assistant, cx) {
+        Some(key) => format!("{name} (hold {key} to talk)"),
+        None => name.to_owned(),
+    };
+    (name, tip)
+}
+
+/// The end takes along what it works on.
+fn close_label(mode: &Mode) -> &'static str {
+    match mode.goals.is_open() {
+        true => "Stop and close",
+        false => "Close",
+    }
 }
 
 /// What it is doing, in a word or two.

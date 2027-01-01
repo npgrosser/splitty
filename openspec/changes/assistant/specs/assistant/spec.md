@@ -18,18 +18,18 @@ The assistant SHALL be off until the user turns it on in the settings. That plac
 - **THEN** it ends there and does nothing more
 
 ### Requirement: A Mode That The User Ends
-The assistant SHALL open with the key of `voice.assistant`, or with its row in the drawer. It SHALL stay open while it listens, works, has the keyboard or has something for the user to read or decide. The user SHALL be able to end it with the same key, with a click, with Escape in its panel, and by saying that they need it no longer. Its end SHALL stop all of its work, and nothing that was still to be done SHALL happen afterwards.
+The assistant SHALL open with the key of `voice.assistant`, or with its row in the drawer. It SHALL stay open while it listens, works, has the keyboard or has something for the user to read or decide. The user SHALL be able to end it with a click, with Escape in its panel, and by saying that they need it no longer. Its end SHALL stop all of its work, and nothing that was still to be done SHALL happen afterwards.
 
 #### Scenario: Closed while it works
 - **WHEN** the user closes the panel while the assistant still has two of three screens to open
 - **THEN** the two screens are not opened
 
 #### Scenario: Nothing is left
-- **WHEN** a request is carried out, the microphone is closed, it has said nothing since it was opened and the user goes on in a terminal
+- **WHEN** a request is carried out, the assistant does not listen by itself, it has said nothing since it was opened and the user goes on in a terminal
 - **THEN** the panel is gone after a moment
 
 ### Requirement: It Stays Out Of The Way
-The assistant SHALL stand as an island above the panes, or in the pinned drawer, as the user chooses, and as an island while that drawer is hidden. It SHALL NOT change the size of a terminal. The island SHALL be a small pill that tells whether it hears, whether it works and whether there is an answer, and that stays where it is whatever opens beside it. What the assistant says or asks SHALL open beside the pill by itself, and so SHALL a list of what it works on, and nothing else with it. That list SHALL go once all of it is done, once the user types on in a terminal with it in view, and where they put it away, and SHALL be back with the next goal. It SHALL NOT be there beside a question. The user SHALL be able to turn it off, and the pill SHALL tell how many goals are open wherever they are not listed. The field and the controls SHALL be there only while the user is in there. The user SHALL be able to move the island, and it SHALL be in the same place the next time and in a window of another size. While the user types in a terminal, it SHALL get small, let the terminal be read and take no click. Something that waits for an answer of the user SHALL be in view until they have given it, also while they type. Only a question of the model, without which nothing happens, can be put away before that, and the pill SHALL tell of it then.
+The assistant SHALL stand as an island above the panes, or in the pinned drawer, as the user chooses, and as an island while that drawer is hidden. It SHALL NOT change the size of a terminal. The island SHALL be a small pill that tells whether it hears, whether it works and whether there is an answer, and that stays where it is whatever opens beside it. What the assistant says or asks SHALL open beside the pill by itself, and so SHALL a list of what it works on, and nothing else with it. That list SHALL go once all of it is done, once the user types on in a terminal with it in view, and where they put it away, and SHALL be back with the next goal. It SHALL NOT be there beside a question. The user SHALL be able to turn it off, and the pill SHALL tell how many goals are open wherever they are not listed. A click on the sign of the microphone in the pill SHALL pause it and open it again, and that sign SHALL stay where it is meanwhile. The field and the controls of the panel SHALL be there only while the user is in there, and the ways to write and to the end at the pill only while they point at it. The user SHALL be able to move the island, and it SHALL be in the same place the next time and in a window of another size. While the user types in a terminal, it SHALL get small, let the terminal be read and take no click. Something that waits for an answer of the user SHALL be in view until they have given it, also while they type. Only a question of the model, without which nothing happens, can be put away before that, and the pill SHALL tell of it then.
 
 #### Scenario: The user types on
 - **WHEN** an answer is in the island and the user types in a terminal
@@ -44,7 +44,7 @@ The assistant SHALL stand as an island above the panes, or in the pinned drawer,
 - **THEN** its text is beside the pill, without a field and without controls, and the keyboard stays where it is
 
 #### Scenario: The user wants to write
-- **WHEN** the user has read the last answer and clicks the pill to write
+- **WHEN** the user has read the last answer and chooses to write at the pill
 - **THEN** the field is there, and no answer from before
 
 #### Scenario: The user moves it
@@ -81,7 +81,7 @@ Listening and questions SHALL NOT take the keyboard from a terminal, a chat or a
 - **THEN** every character is in the panel and none is in the terminal of that Screen
 
 ### Requirement: The Microphone Closes By Itself
-The microphone of the assistant SHALL close when another window comes to the front or the user begins to dictate, and SHALL open again when the user is back or the recording is over. It SHALL close when nothing was meant for the assistant for ten minutes, and the panel SHALL say so. The next tap of its key SHALL open it again then.
+The microphone of the assistant SHALL close when another window comes to the front or the user begins to dictate, and SHALL open again when the user is back or the recording is over. It SHALL close when nothing was meant for the assistant for ten minutes, and the panel SHALL say so. The next tap of its key SHALL open it again then, where the assistant listens as soon as it is open.
 
 #### Scenario: Another application
 - **WHEN** the user switches to a browser while the assistant listens
@@ -91,11 +91,15 @@ The microphone of the assistant SHALL close when another window comes to the fro
 - **WHEN** the user dictates into a chat while the assistant listens
 - **THEN** the words are in the chat only, and the assistant listens again once the recording is over
 
-### Requirement: A Closed Microphone Stays Closed
-The user SHALL be able to close the microphone of the assistant with a click in its panel and by telling it, and go on by typing. It SHALL NOT open along with the panel from then on, until the user opens it there or in the settings. The assistant SHALL NOT be able to open it.
+### Requirement: A Pause Ends Only The Listening
+The user SHALL be able to pause the microphone of the assistant with a click on its sign, with a tap of its key and by telling it. What the assistant works on SHALL go on, and the assistant SHALL stay until the user lets it listen again or closes it. A pause SHALL NOT change whether the microphone opens along with the assistant the next time. Where the user has turned that off in the settings, a tap of the key SHALL NOT open the microphone of an assistant that is open. The assistant SHALL NOT be able to open it.
+
+#### Scenario: A pause while it works
+- **WHEN** the assistant works on something and the user clicks the microphone in the pill
+- **THEN** nothing that is said leaves the computer, the work goes on, and the next click lets it listen again
 
 #### Scenario: In an office
-- **WHEN** the user closes the microphone in the panel, ends the application and opens the panel the next day
+- **WHEN** the user turns listening off in the settings, ends the application and opens the panel the next day
 - **THEN** the panel waits for typed words and no microphone opens
 
 ### Requirement: Goals Are Followed To Their End

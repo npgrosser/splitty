@@ -70,9 +70,10 @@ answer or a question opens beside it with nothing but its text, and so does what
 works on, a line for each. A question comes without that list. The list goes when it is done, when you type on in a
 terminal, or with the × that is there while you point at it; the pill says how many
 are running then, and the next one brings the list back. If you never want the list,
-turn *List its tasks* off in the settings. Click the pill to
-write: then the field is there, with the microphone, all messages and the end beside
-it, and it goes when you click somewhere else. While you type in a terminal the island
+turn *List its tasks* off in the settings. Point at the pill, and a pencil and an ×
+come out beside it. The pencil is for writing: then the field is there, with the
+microphone, all messages and the end beside it, and it goes when you click somewhere
+else. The × stops everything and closes the assistant. While you type in a terminal the island
 is hardly there and clicks go through it.
 Only a question stays until you answer. If it is about a key and the island
 lies on the text, it moves to a free corner until you have answered. If you want nothing above your
@@ -95,17 +96,22 @@ is reached, or tells why it cannot be. It says nothing about things that you
 see yourself. *Show what it hears* in the settings also shows each word that it
 has recognized.
 
-**Open and close.** Alt+S opens it. When it listens, Alt+S closes it again.
-While it still works, Alt+S first closes only the microphone. Hold Alt+S to
-talk while it does not listen. You can also open it with *Assistant* in
-the drawer. Closing the panel ends everything it was doing.
+**Pause it.** The pill shows bars that move while it listens, and a microphone that is
+crossed out while it does not. Click that, press Alt+S, or say "stop listening",
+and it hears nothing more but goes on with its work. The next click or Alt+S lets it
+listen again. Until then it stays where it is, also with nothing to do. Hold Alt+S to
+say something during a pause. If it asks you something, Alt+S also brings the keyboard
+to the question.
 
-**Only type,** where others would hear you: click the microphone at the
-bottom of the panel, or say "stop listening". The microphone stays closed then, also the
-next time you open the panel, until you click it again. Holding Alt+S
-still lets you talk. In the settings this is *Listen when it opens*. The panel
-stays open for what you type next. **Esc** closes it, and it goes by itself once
-it is done and you go on elsewhere, such as with a click into a terminal.
+**Open and close.** Alt+S opens it, and so does *Assistant* in the drawer. To close it,
+use the × of the pill or the panel, press **Esc** in the field, or say that this is
+all. Closing it ends everything it was doing. To end only that, say or type "stop".
+
+**Only type,** where others would hear you: turn *Listen when it opens* off in the
+settings. Alt+S opens the field then and closes it again, and the microphone opens only
+while you hold Alt+S, or with a click on it until the next one. Without such a click
+the assistant also goes by itself once it
+is done and you go on elsewhere, such as with a click into a terminal.
 
 ## What it asks you
 

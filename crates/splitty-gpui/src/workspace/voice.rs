@@ -62,6 +62,9 @@ pub(super) struct State {
     shows: panel::Shows,
     /// The mode was open when its key went down.
     was_open: bool,
+    /// Whether it was listening by then. What has closed the microphone since
+    /// does not turn a pause into its opposite.
+    did_listen: bool,
     /// What the assistant and the user have said, also after the mode ended.
     conversation: Option<mode::Talk>,
     pressed: Option<Pressed>,

@@ -306,7 +306,7 @@ impl AssistantPage {
             .child(
                 Field::new()
                     .label("Listen when it opens")
-                    .description("Otherwise it opens for typing, and listens only while you hold its key. The microphone in its panel turns this on and off as well. The page Voice has the languages and the microphone.")
+                    .description("Otherwise it opens for typing, and listens only while you hold its key. A click on its microphone only pauses it for now. The page Voice has the languages and the microphone.")
                     .child(switch("assistant-listen", settings.listen, true, |settings, on| {
                         settings.listen = on
                     })),

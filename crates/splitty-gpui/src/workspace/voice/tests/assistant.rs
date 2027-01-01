@@ -2123,7 +2123,7 @@ fn what_it_hears_is_shown_on_request() {
             pass(window, 0);
             let now = window.debug_bounds("assistant-pill").unwrap();
             assert_eq!(now.size.width > small.size.width, shows_words);
-            tap(window, OPENS);
+            update(window, &view, |w, window, cx| w.close_assistant(window, cx));
         });
         script.join().unwrap();
     }
@@ -2171,9 +2171,10 @@ fn a_conversation_goes_on_until_the_user_ends_it() {
             pass(window, 6000);
             assert!(is_open(window));
         }
-        // The microphone closes first where there is something to write to.
+        // Its key only pauses it.
         tap(window, OPENS);
-        assert!(!is_open(window));
+        assert!(is_open(window));
+        assert_eq!(window.update(|_, cx| Voice::hearing(cx)), None);
     });
     script.join().unwrap();
 }
@@ -4366,7 +4367,8 @@ fn the_microphone_follows_the_settings_and_the_window() {
         opens(window);
         tap(window, OPENS);
         assert_eq!(hearing(window), None);
-        assert!(!is_open(window));
+        assert!(is_open(window));
+        update(window, &view, |w, window, cx| w.close_assistant(window, cx));
 
         shows_page(window, &view);
         let switches = |window: &mut VisualTestContext, name: &'static str| {
@@ -4473,19 +4475,25 @@ fn it_hears_nothing_of_a_dictation() {
         assert_eq!(hearing(window), None);
         window.update(|window, _| window.activate_window());
         opens(window);
-        // Its key closes it from there as well.
+        // Its key takes the microphone back, and the next tap pauses that.
         dictates(window);
         tap(window, OPENS);
-        assert!(!is_open(window));
+        opens(window);
+        tap(window, OPENS);
+        assert!(is_open(window));
+        // A dictation does not end the pause.
+        dictates(window);
         click(window, "agent-dictate");
         pass(window, 1000);
         assert_eq!(hearing(window), None);
     });
 }
 
-/// Whoever has closed the microphone may sit among others, and types.
+/// A pause is for now, whoever asks for it. Whether the microphone opens along
+/// with the panel is a setting, and for those who only type nothing of its key
+/// opens it.
 #[test]
-fn a_microphone_that_was_closed_stays_closed() {
+fn a_pause_lasts_until_the_user_ends_it() {
     let (service, script) = serve(|fake| async move {
         let mut mind = fake.accept().await;
         mind.asked().await;
@@ -4506,10 +4514,6 @@ fn a_microphone_that_was_closed_stays_closed() {
         click(window, "assistant-microphone");
         assert!(!listens(window) && has_keyboard(window, &view));
         tap(window, OPENS);
-        assert!(!is_open(window));
-        tap(window, OPENS);
-        assert!(is_open(window) && !listens(window), "also the next time");
-        click(window, "assistant-microphone");
         assert!(listens(window));
         // It can be told as well.
         window.simulate_input("hör nicht mehr zu");
@@ -4517,9 +4521,39 @@ fn a_microphone_that_was_closed_stays_closed() {
         until(window, "the silence", |window| {
             (!listens(window)).then_some(())
         });
-        closes(window, &view);
+        // It waits for them, with nothing left to do.
+        update(window, &view, |w, window, cx| {
+            w.assistant_returns_keyboard(window, cx)
+        });
+        for _ in 0..20 {
+            pass(window, 1000);
+        }
+        assert!(is_open(window) && !listens(window));
+        update(window, &view, |w, window, cx| w.close_assistant(window, cx));
+        tap(window, OPENS);
+        assert!(listens(window), "the setting is as it was");
+        update(window, &view, |w, window, cx| w.close_assistant(window, cx));
+
+        let change = |settings: &mut VoiceSettings| settings.listen = false;
+        window.update(|_, cx| Voice::change(change, cx)).unwrap();
         tap(window, OPENS);
         assert!(is_open(window) && !listens(window));
+        click(window, "assistant-microphone");
+        assert!(listens(window));
+        // Nobody has used it for long, and the key does not open it again.
+        for _ in 0..11 {
+            pass(window, 60_000);
+        }
+        assert!(!listens(window));
+        tap(window, OPENS);
+        assert!(!listens(window));
+        update(window, &view, |w, window, cx| w.close_assistant(window, cx));
+        tap(window, OPENS);
+        click(window, "assistant-microphone");
+        click(window, "assistant-microphone");
+        assert!(!listens(window));
+        tap(window, OPENS);
+        assert!(!is_open(window));
     });
     script.join().unwrap();
 }
@@ -4678,6 +4712,8 @@ fn an_island_is_small_and_gives_way() {
             window.simulate_mouse_up(to, MouseButton::Left, none);
             assert!(!is_in_view(window, "assistant"), "that was no click");
         }
+        // Without what is there for the pointer.
+        window.simulate_mouse_move(point(px(300.), px(200.)), None, Default::default());
         let after = pill(window);
         assert!(after.left() < px(10.) && size.height - after.bottom() < px(10.));
         // The button goes up where nobody tells the window.
@@ -4711,8 +4747,156 @@ fn an_island_is_small_and_gives_way() {
         assert!(is_in_view(window, "assistant-says"));
         click(window, "assistant-fold");
         assert!(!is_in_view(window, "assistant") && is_open(window));
+    });
+    script.join().unwrap();
+}
+
+/// The pointer comes to the pill, and the user clicks this there.
+fn clicks_in_pill(window: &mut VisualTestContext, way: &'static str) {
+    let pill = window.debug_bounds("assistant-pill").unwrap().center();
+    window.simulate_mouse_move(pill, None, Default::default());
+    pass(window, 0);
+    click(window, way);
+    window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+    pass(window, 0);
+}
+
+/// The microphone in the pill is its own switch. It stays below the pointer, and
+/// what the assistant works on goes on.
+#[test]
+fn a_click_in_the_pill_pauses_only_the_microphone() {
+    let (service, script) = serve(|fake| async move {
+        let (mut mind, mut ear) = both(&fake).await;
+        ear.greet().await;
+        mind.asked().await;
+        let pause = call("c1", "pause", &json!({"goal": "Build", "seconds": 600}));
+        mind.respond("r1", [pause]).await;
+        mind.rest().await;
+    });
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, two_screens());
+        let settings = VoiceSettings {
+            listen: true,
+            tasks: false,
+            ..on_an_island()
+        };
+        let _directory = speech(window, &service, Some(key()), settings);
+        window.update(|window, _| window.activate_window());
+        let listens = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                w.voice.mode.as_ref().unwrap().listens()
+            })
+        };
+        let works = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, _| {
+                let mode = w.voice.mode.as_ref().unwrap();
+                mode.goals.is_open() && w.voice.pauses.len() == 1
+            })
+        };
+        const EAR: &str = "assistant-pill-microphone";
+        const WAYS: [&str; 2] = ["assistant-pill-write", "assistant-pill-close"];
+        let has_ways = |window: &mut VisualTestContext| WAYS.map(|way| is_in_view(window, way));
+        asks_for(window, "achte auf den Build");
+        until(window, "the goal", |window| works(window).then_some(()));
+        update(window, &view, |w, window, cx| {
+            w.assistant_returns_keyboard(window, cx)
+        });
+        pass(window, 400);
+        // At either edge.
+        for x in [1000, 0] {
+            let change = |settings: &mut VoiceSettings| settings.island.x = x;
+            window.update(|_, cx| Voice::change(change, cx)).unwrap();
+            window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+            pass(window, 0);
+            pass(window, 0);
+            assert!(listens(window));
+            let ear = window.debug_bounds(EAR).unwrap();
+            assert_eq!(has_ways(window), [false; 2]);
+            window.simulate_mouse_move(ear.center(), None, Default::default());
+            pass(window, 0);
+            assert_eq!(has_ways(window), [true; 2]);
+            for is_on in [false, true] {
+                assert_eq!(window.debug_bounds(EAR).unwrap(), ear);
+                window.simulate_click(ear.center(), Default::default());
+                pass(window, 0);
+                assert_eq!(listens(window), is_on);
+                assert!(works(window) && !has_keyboard(window, &view));
+            }
+            let size = window.update(|window, _| window.viewport_size());
+            for way in WAYS {
+                let way = window.debug_bounds(way).unwrap();
+                assert!(way.left() > px(0.) && way.right() < size.width, "{way:?}");
+                assert!(way.intersect(&ear).is_empty(), "{way:?}");
+            }
+        }
+        // What these lie on is hidden as well, for as long as they are there.
+        let hides = |window: &mut VisualTestContext| {
+            update(window, &view, |w, _, cx| {
+                let pane = w.panes.keys().next().unwrap().clone();
+                w.assistant_hides(&pane, cx)
+            })
+        };
+        let terminal = update(window, &view, |w, _, _| w.focused_terminal().unwrap());
+        let [near, far] = WAYS.map(|way| window.debug_bounds(way).unwrap());
+        let mut cells = (1..5).flat_map(|row| (1..30).map(move |column| (row, column)));
+        let is_below = cells.any(|(row, column)| {
+            let text = format!("\x1b[2J\x1b[{row};{column}Hx");
+            window.update(|_, cx| {
+                terminal.update(cx, |t, cx| {
+                    t.feed(text.as_bytes(), false, cx);
+                    t.is_written_in(far) && !t.is_written_in(near)
+                })
+            })
+        });
+        assert!(is_below && hides(window));
+        // Its key does the same, and takes nothing away below the pointer.
         tap(window, OPENS);
+        assert!(!listens(window) && works(window) && !has_keyboard(window, &view));
+        assert_eq!(has_ways(window), [true; 2]);
+        window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        pass(window, 0);
+        assert!(!hides(window));
+        // Something else has closed the microphone while the key was down.
+        tap(window, OPENS);
+        assert!(listens(window));
+        down(window, OPENS, false);
+        pass(window, 90);
+        update(window, &view, |w, window, cx| {
+            w.turn_assistant_ear(window, cx)
+        });
+        up(window, OPENS);
+        pass(window, 0);
+        assert!(!listens(window) && works(window));
+        // Held it is heard during a pause, whatever they click meanwhile.
+        down(window, OPENS, false);
+        pass(window, 220);
+        assert!(listens(window));
+        pass(window, 400);
+        up(window, OPENS);
+        pass(window, 0);
+        assert!(!listens(window) && works(window));
+        down(window, OPENS, false);
+        pass(window, 400);
+        clicks_in_pill(window, "assistant-pill-write");
+        assert!(listens(window));
+        up(window, OPENS);
+        pass(window, 0);
+        assert!(!listens(window) && has_keyboard(window, &view));
+        clicks_in_pill(window, "assistant-pill-write");
+        assert!(!has_keyboard(window, &view));
+        window.simulate_input("ls");
+        assert_eq!(inputs(&sent(&mut receiver)).concat(), b"ls");
+        pass(window, 3000);
+        assert!(window.update(|_, cx| Voice::settings(cx)).listen);
+
+        clicks_in_pill(window, "assistant-pill-write");
+        assert!(has_keyboard(window, &view) && !listens(window));
+        clicks_in_pill(window, "assistant-pill-write");
+        assert!(!has_keyboard(window, &view) && works(window));
+        clicks_in_pill(window, "assistant-pill-close");
+        pass(window, 400);
         assert!(!is_open(window));
+        update(window, &view, |w, _, _| assert!(w.voice.pauses.is_empty()));
     });
     script.join().unwrap();
 }
@@ -4794,18 +4978,18 @@ fn an_answer_comes_alone_and_goes_by_itself() {
         assert!(!is_in_view(window, "assistant"));
         assert_eq!(right(pill(window)), right(before));
 
-        click(window, "assistant-unfold");
+        clicks_in_pill(window, "assistant-pill-write");
         pass(window, 400);
         assert!(has_keyboard(window, &view));
         assert!(is_in_view(window, "assistant-field") && !is_in_view(window, "assistant-says"));
         // The pill closes it again.
-        click(window, "assistant-unfold");
+        clicks_in_pill(window, "assistant-pill-write");
         pass(window, 400);
         assert!(!has_keyboard(window, &view) && !is_in_view(window, "assistant"));
 
         // Nothing goes that the pointer is on, and that is over with what it
         // was on.
-        click(window, "assistant-unfold");
+        clicks_in_pill(window, "assistant-pill-write");
         goes_on(window, "welcher Branch?");
         works_on(window);
         is_answered(window);
@@ -4818,7 +5002,7 @@ fn an_answer_comes_alone_and_goes_by_itself() {
         click(window, "assistant-fold");
         pass(window, 400);
         assert!(!is_in_view(window, "assistant"));
-        click(window, "assistant-unfold");
+        clicks_in_pill(window, "assistant-pill-write");
         goes_on(window, "welcher Host?");
         works_on(window);
         window.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
@@ -4947,13 +5131,19 @@ fn an_island_lists_what_it_works_on() {
         goes_on(window, "und auf Lint");
         works_on(window, 3);
         assert!(lists(window, 3));
-        click(window, "assistant-unfold");
+        clicks_in_pill(window, "assistant-pill-write");
         goes_on(window, "kopier den Branch");
         works_on(window, 4);
         // A question comes alone.
         is_asked(window, &view);
         pass(window, 400);
         assert!(lists(window, 0) && pill(window) > without_number);
+        // The field comes and goes, and the question stays.
+        for writes in [true, false] {
+            clicks_in_pill(window, "assistant-pill-write");
+            assert_eq!(has_keyboard(window, &view), writes);
+            assert!(is_in_view(window, "assistant-confirm"));
+        }
         click(window, "assistant-confirm");
         works_on(window, 4);
         assert!(lists(window, 4));

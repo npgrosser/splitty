@@ -201,6 +201,8 @@ pub(super) struct Mode {
     pub(super) is_held: bool,
     /// It listens again once the user is back in this window, or has dictated.
     pauses: bool,
+    /// The user has paused it. It stays, and goes on with its work.
+    is_muted: bool,
     pub(super) level: f32,
     /// Somebody speaks now, and the begins of the pieces without a text.
     speaks: bool,
@@ -227,8 +229,6 @@ pub(super) struct Mode {
     /// had begun to speak by then is for the wording before.
     edited: Option<Instant>,
     pub(super) trouble: Option<Trouble>,
-    /// It has closed the microphone, since nobody spoke to it.
-    is_asleep: bool,
     /// The model has something to do, or the window does it.
     is_owed: bool,
     /// The model waits until it is told something.
@@ -526,6 +526,7 @@ impl Workspace {
             ear: Ear::Off,
             is_held: false,
             pauses: false,
+            is_muted: false,
             level: 0.,
             speaks: false,
             pieces: VecDeque::new(),
@@ -542,7 +543,6 @@ impl Workspace {
             drawn: Cell::new(None),
             edited: None,
             trouble: None,
-            is_asleep: false,
             is_owed: false,
             rests: true,
             heed: Heed::Takes,
@@ -582,6 +582,11 @@ impl Workspace {
     pub(super) fn focus_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.assistant_is_there(cx);
         if let Some(mode) = &self.voice.mode {
+            // There is no field while they hold the key to talk, and nobody
+            // would notice that the key goes up.
+            if mode.is_held {
+                return mode.focus.clone().focus(window, cx);
+            }
             let input = mode.input.clone();
             input.update(cx, |input, cx| input.focus(window, cx));
         }
@@ -638,6 +643,7 @@ impl Workspace {
     /// Its key has gone down.
     pub(super) fn press_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.was_open = self.voice.mode.is_some();
+        self.voice.did_listen = self.voice.mode.as_ref().is_some_and(Mode::listens);
         // Whoever holds it to talk goes on where they are.
         if !self.voice.was_open && !self.open_assistant(false, window, cx) {
             return;
@@ -656,8 +662,9 @@ impl Workspace {
         }
     }
 
-    /// Its key was down for a moment only. What is open ends one step at a
-    /// time: first the microphone, then the mode.
+    /// Its key was down for a moment only. Where it listens by itself, that
+    /// pauses it and lets it go on. For those who only type, what is open ends
+    /// one step at a time: first the microphone, then the mode.
     pub(super) fn tap_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.voice.was_open;
         let Some(mode) = &mut self.voice.mode else {
@@ -668,14 +675,23 @@ impl Workspace {
         let listens = (mode.listens() && !is_held) || mode.pauses;
         let has_more = mode.goals.is_open() || !mode.asks.is_empty();
         let has_keyboard = mode.has_keyboard(window, cx);
-        let is_asleep = mode.is_asleep;
         if !was_open {
             self.assistant_takes_keyboard(window, cx);
         }
-        if !was_open || is_asleep {
-            match Voice::settings(cx).listen || is_asleep {
+        if !was_open {
+            match Voice::settings(cx).listen {
                 true => self.assistant_listens(false, window, cx),
                 false => self.assistant_goes_quiet(cx),
+            }
+        } else if Voice::settings(cx).listen {
+            match self.voice.did_listen {
+                true => self.mute_assistant(cx),
+                false => self.assistant_listens(false, window, cx),
+            }
+            // The keys that answer a question need the keyboard there.
+            let mode = self.voice.mode.as_ref();
+            if mode.is_some_and(|mode| self.asks_user(mode)) {
+                self.focus_assistant(window, cx);
             }
         } else if (listens && !has_more) || (!listens && has_keyboard) {
             self.close_assistant(window, cx);
@@ -800,7 +816,7 @@ impl Workspace {
                     return this.begin_scribe(window, cx);
                 }
                 this.assistant_goes_quiet(cx);
-                this.assistant_opens_listening(false, cx);
+                this.assistant_opens_for_typing(cx);
                 this.assistant_fails(NO_EAR.into(), false, cx);
                 if let Some(mode) = &mut this.voice.mode {
                     mode.unheard.clear();
@@ -872,7 +888,8 @@ impl Workspace {
             (mode.is_held, mode.pauses, mode.level) = (is_held, false, 0.);
             (mode.meant, mode._forgotten) = (now, Some(forgotten));
             mode.trouble.take_if(|trouble| !trouble.is_about_the_key);
-            mode.is_asleep = false;
+            // Whoever holds the key has not ended the pause.
+            mode.is_muted &= is_held;
         }
         cx.notify();
     }
@@ -890,9 +907,6 @@ impl Workspace {
         if is_forgotten {
             self.assistant_goes_quiet(cx);
             self.assistant_fails(SILENCE.into(), false, cx);
-            if let Some(mode) = &mut self.voice.mode {
-                mode.is_asleep = true;
-            }
         }
         !is_forgotten
     }
@@ -912,27 +926,34 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The user opens or closes the microphone with the sign in the panel, and
-    /// types there without it. It stays that way: whoever has closed it may
-    /// not be alone the next time either.
+    /// The user wants to be heard no more for now. What it works on goes on,
+    /// and it stays until they let it listen again or close it. Where it did not
+    /// listen there is nothing to pause.
+    fn mute_assistant(&mut self, cx: &mut Context<Self>) {
+        let mode = self.voice.mode.as_ref();
+        let listened = mode.is_some_and(|mode| mode.listens() || mode.pauses);
+        self.assistant_goes_quiet(cx);
+        if let Some(mode) = &mut self.voice.mode {
+            mode.is_muted |= listened;
+        }
+        cx.notify();
+    }
+
+    /// The user pauses the microphone or opens it again, with its sign or with
+    /// the key. The setting stays as it is.
     pub(super) fn turn_assistant_ear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listens = self.voice.mode.as_ref().is_some_and(Mode::listens);
         match listens {
-            true => {
-                self.assistant_goes_quiet(cx);
-                self.focus_assistant(window, cx);
-            }
+            true => self.mute_assistant(cx),
             false => self.assistant_listens(false, window, cx),
         }
-        self.assistant_opens_listening(!listens, cx);
     }
 
-    /// Whether its microphone opens along with it from now on.
-    fn assistant_opens_listening(&mut self, listens: bool, cx: &mut Context<Self>) {
-        if Voice::settings(cx).listen != listens {
-            if let Err(error) = Voice::change(|settings| settings.listen = listens, cx) {
-                let what = if listens { "on" } else { "off" };
-                self.voice_notice(format!("“Listen: {what}” was not saved: {error}"), cx);
+    /// Its microphone does not open along with it from now on.
+    fn assistant_opens_for_typing(&mut self, cx: &mut Context<Self>) {
+        if Voice::settings(cx).listen {
+            if let Err(error) = Voice::change(|settings| settings.listen = false, cx) {
+                self.voice_notice(format!("“Listen: off” was not saved: {error}"), cx);
             }
         }
     }
@@ -1179,7 +1200,7 @@ impl Workspace {
         let Some(mode) = &mut self.voice.mode else {
             return;
         };
-        (mode.trouble, mode.is_asleep) = (None, false);
+        mode.trouble = None;
         (mode.was_used, mode.heed) = (true, Heed::Takes);
         let mut rest = text;
         // Nobody has said yes to a question that was not there yet.
@@ -1386,8 +1407,7 @@ impl Workspace {
                 return self.close_assistant(window, cx);
             }
             Ok(Wish::Mute) => {
-                self.assistant_goes_quiet(cx);
-                self.assistant_opens_listening(false, cx);
+                self.mute_assistant(cx);
                 (MUTED.into(), Then::Rests)
             }
             Ok(Wish::Act {
@@ -2019,7 +2039,8 @@ impl Workspace {
         is_busy || !voice.next.is_empty() || !voice.sends.is_empty()
     }
 
-    /// Nothing in it is for the user any more, and it does not listen.
+    /// Nothing in it is for the user any more, and it neither listens nor was
+    /// paused.
     fn assistant_is_done(&self, turn: usize, window: &Window, cx: &App) -> bool {
         let waits = !self.voice.watches.is_empty() || !self.voice.pauses.is_empty();
         let is_at_work = self.assistant_is_at_work() || waits;
@@ -2029,7 +2050,8 @@ impl Workspace {
             // What it has said is there for as long as the user wants.
             let says = mode.goals.last_told() > mode.told_before;
             let is_over = !mode.goals.is_open() && mode.asks.is_empty() && !mode.is_owed;
-            let is_quiet = !mode.listens() && !mode.pauses && !mode.is_spoken_to();
+            let is_quiet = !mode.listens() && !mode.pauses && !mode.is_muted;
+            let is_quiet = is_quiet && !mode.is_spoken_to();
             // Whoever types there goes on with that, and their next words must
             // not run in a terminal.
             let is_free = !mode.has_keyboard(window, cx) && mode.is_empty(cx);
