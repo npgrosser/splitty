@@ -954,6 +954,10 @@ that area touches them.
   (`stty_settled`). In six local runs of the crate's suite one failed in another test,
   `native_workspace::hub_tests::pending_failed_hub_read_does_not_block_settings_or_terminal_output`, which the
   entry on the native workspace tests below already lists as still seen; not investigated.
+- **Fixed (2027-01-01): `a_login_on_the_computer_uses_the_screens_of_the_open_app`**
+  (`crates/splitty-server/tests/desktop_service.rs`) failed in 28 of 200 runs of its own. It expected a clean end
+  of a bridge whose device leaves while there is still output, as in the next entry, and now accepts both ends; 200
+  runs passed.
 - **Fixed (2026-11-21): the bridge's real SSH test expected a clean end of a bridge it cut off.** Seen in CI on
   `main`, twice in a row, and in 5 of 25 repeats in the SSH lab (9 of 30 at an earlier commit):
   `the_bridge_carries_native_frames_through_real_ssh` (`crates/splitty-server/tests/remote_connect.rs`) found the
