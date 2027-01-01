@@ -21,9 +21,9 @@ use tokio::{
 pub(super) const TIME: Duration = Duration::from_secs(15);
 /// How long a CLI may take to end by itself, and again after a signal.
 const END: Duration = Duration::from_secs(1);
-/// How much of its output, and of its errors, is looked at. An answer has a
-/// few kilobytes.
-const OUTPUT: u64 = 256 * 1024;
+/// How much of its output, and of its errors, is looked at. Limits have a few
+/// kilobytes, the commands of many plugins some hundred.
+const OUTPUT: u64 = 1024 * 1024;
 /// How many limits are looked at, and windows of each. A plan has a few.
 const MOST: usize = 16;
 const WEEK: u32 = 7 * 24 * 60;
@@ -49,6 +49,9 @@ pub(super) struct Question<'a> {
     pub(super) program: &'a Path,
     pub(super) args: &'a [&'a str],
     pub(super) env: Vec<(&'a str, OsString)>,
+    /// A CLI may keep a record per directory. What does not depend on one asks
+    /// in `/`.
+    pub(super) directory: &'a Path,
     /// Its input, open until the answer is there. Without one the CLI ends by
     /// itself, and its error output is read too.
     pub(super) input: Option<&'a str>,
@@ -73,8 +76,7 @@ impl Question<'_> {
         let mut child = command
             .args(self.args)
             .envs(self.env)
-            // Always the same one: a CLI may keep a record per directory.
-            .current_dir("/")
+            .current_dir(self.directory)
             .stdin(input)
             .stdout(Stdio::piped())
             .stderr(errors)

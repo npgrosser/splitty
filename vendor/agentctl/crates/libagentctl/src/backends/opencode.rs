@@ -681,6 +681,31 @@ impl Backend for OpenCodeBackend {
             .any(|item| item["id"].as_str() == Some(backend_message_id));
         Ok(Some(found))
     }
+    async fn skills(&self, session: &Session) -> Result<Vec<crate::NativeSkill>> {
+        let cwd = session
+            .cwd
+            .as_ref()
+            .filter(|_| session.backend == "opencode")
+            .ok_or_else(|| {
+                Error::invalid("cwd", "OpenCode commands require a session directory")
+            })?;
+        let c = self.connection().await?;
+        let query = [("location[directory]", cwd.clone())];
+        let mut list = vec![];
+        // The name of a skill is for display, its ID is what one types.
+        for (path, name) in [("/api/command", "name"), ("/api/skill", "id")] {
+            let answer = c.json(Method::GET, path, &query, None).await?;
+            let rows = answer["data"]
+                .as_array()
+                .filter(|_| answer["location"]["directory"] == **cwd)
+                .ok_or_else(|| Error::incompatible("opencode", path))?;
+            list.extend(rows.iter().take(512).filter_map(|row| {
+                let description = row["description"].as_str().unwrap_or_default();
+                util::native_skill(row[name].as_str()?, description, false)
+            }));
+        }
+        Ok(list)
+    }
     async fn live_text(&self, session: &Session) -> Result<tokio::sync::mpsc::Receiver<LiveText>> {
         native_id(&session.id)?;
         let client = self.sse_client.clone().ok_or_else(unavailable)?;

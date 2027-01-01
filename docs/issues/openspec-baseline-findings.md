@@ -32,6 +32,11 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   little after `done`, and one at work reports its next status anyway. The title has the same limit. To
   see it, let a job report `done`, print 1.3 MB and sleep, restart the daemon and wait for the job. A
   remedy would keep the last status beside the session, as the registration of Codex is kept.
+- **A query for the commands of Claude Code can start in a folder that was just replaced** (2027-01-02,
+  `agent-command-lists`). The host looks for the folder of the conversation right before it starts the process,
+  but by its path (`Store::ask` in `crates/splitty-agent/src/host/commands.rs`). Replaced in the instant between,
+  the new folder's settings are loaded. That takes write access to the parent folder as the same user. To rule it
+  out, start the process from an open handle of the folder. Check with a replacement right after the look.
 - **Most commands of Codex act on the pane that started its service** (2027-01-01, `wait-for-jobs`).
   Codex runs the commands of all its terminals in one background service, with the environment of the
   terminal that started it. `split`, `open`, `review`, `comments`, `download` and the other commands

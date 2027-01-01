@@ -353,6 +353,16 @@ pub(super) fn codex(name: &str, description: &str, project: bool) -> Option<Skil
     hint("$", name, description, project)
 }
 
+/// A command as its CLI names it. OpenCode names one in a folder with a path.
+pub(super) fn slash(native: &libagentctl::NativeSkill) -> Option<Skill> {
+    let (folder, name) = match native.name.rsplit_once('/') {
+        Some((folder, name)) if folder.split('/').all(valid_name) => (format!("/{folder}/"), name),
+        Some(_) => return None,
+        None => ("/".into(), native.name.as_str()),
+    };
+    hint(&folder, name, &native.description, native.project)
+}
+
 fn hint(prefix: &str, name: &str, description: &str, project: bool) -> Option<Skill> {
     if !valid_name(name) || prefix.len() + name.len() > 96 {
         return None;

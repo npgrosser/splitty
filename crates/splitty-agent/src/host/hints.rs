@@ -210,40 +210,33 @@ fn project_cwd(target: &Target, s: &Session) -> Option<std::path::PathBuf> {
 }
 
 async fn skill_list(host: Arc<Host>, owner: Target, session: Session, tx: &watch::Sender<Values>) {
+    // OpenCode starts to read a folder when it is asked about it.
+    let mut soon = if session.backend == "opencode" { 2 } else { 0 };
+    let mut first = true;
     loop {
         let t = owner.clone();
         let s = session.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !t.automatic() {
-                return vec![];
+                return (None, vec![]);
             }
             let cwd = project_cwd(&t, &s);
-            skills::discover(&s.backend, cwd.as_deref())
+            let found = skills::discover(&s.backend, cwd.as_deref());
+            (cwd, found)
         })
         .await;
-        let Ok(mut list) = result else { return };
-        // Codex can make /proc/<pid>/cwd unreadable. Ask its own service about
-        // its verified thread directory. Never use that value for a file scan.
-        if session.backend == "codex" && session.state.source == Some(StateSource::Direct) {
-            if let Some(backend) = host.adapter("codex") {
-                if let Ok(Ok(native)) =
-                    tokio::time::timeout(Duration::from_secs(2), backend.skills(&session)).await
-                {
-                    // A supported provider is authoritative even for an empty list.
-                    list.retain(|hint| !hint.token.starts_with('$'));
-                    list.extend(
-                        native
-                            .into_iter()
-                            .filter_map(|row| skills::codex(&row.name, &row.description, false)),
-                    );
-                }
-            }
+        let Ok((cwd, found)) = result else { return };
+        if std::mem::take(&mut first) {
+            // The CLI can take seconds to answer.
+            tx.send_modify(|v| v.skills.clone_from(&found));
         }
-        let mut seen = BTreeSet::new();
-        list.retain(|hint| seen.insert(hint.token.clone()));
-        list.truncate(128);
+        let (t, s) = (owner.clone(), session.clone());
+        let folder = move || project_cwd(&t, &s);
+        let list = commands::list(&host, &session, cwd.as_deref(), found, folder).await;
         tx.send_modify(|v| v.skills = list);
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        let pause = if soon > 0 { 3 } else { 60 };
+        soon -= i32::from(soon > 0);
+        tokio::time::sleep(Duration::from_secs(pause)).await;
     }
 }
 

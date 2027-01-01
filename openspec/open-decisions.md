@@ -879,3 +879,7 @@ Each point names what holds now, the alternative, and where it is recorded.
 
 - 2027-01-01, show-own-daemon-version SOD-1 (provisional, tbd). The notice of an old daemon on this computer leads to the list of hosts, where its update is offered and confirmed like that of any host. The alternative is a dialog that opens by itself once the daemon has answered.
 - 2027-01-01, show-own-daemon-version SOD-2 (provisional, tbd). A daemon without Screens is in the list of hosts also when it is up to date, and not in the drawer. The alternative is to show it only while it is old, which leaves open whether one runs.
+
+- 2027-01-01, agent-command-lists ACL-1 (provisional, tbd). The host starts Claude Code to ask for its commands, which takes about a second. The alternative is to read its plugin folders, whose layout and rules belong to Claude Code.
+- 2027-01-01, agent-command-lists ACL-2 (provisional, tbd). An answer counts for ten minutes per folder or until command files, plugins or user settings change. The alternative is to ask once a minute.
+- 2027-01-01, agent-command-lists ACL-3 (provisional, tbd). The query follows the user's telemetry setting, since Claude Code leaves out some commands without telemetry. The alternative is a shorter list without telemetry of the query.

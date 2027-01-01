@@ -253,6 +253,18 @@ session records follow each turn without a query. Frames carry the plan, the
 windows and the time of the numbers, never the answer itself, and only for a
 conversation the host is sure of. Names from a CLI pass a filter in the adapter.
 
+**Commands and skills.** `host/commands.rs` decides where the list for the menu of a
+chat comes from. `host/skills.rs` reads the metadata files below the folders of the
+account and the project once a minute. Codex and OpenCode are then asked through
+their running services. Claude Code starts a process for the question, like the one
+for usage limits but in the folder of the conversation, so its answer is kept per
+folder for ten minutes or until these files, the list of installed plugins or the
+settings of the user change. Claude Code records a session only
+after its folder is trusted, and only the folder of a verified process counts.
+Antigravity names its commands only to a conversation, so the files have to do.
+Without an answer they do for the others too. The desktop adds the built-in commands
+that no CLI reports (`workspace::agent::chat::provider`).
+
 **Desktop.** The Agents overview subscribes when a terminal is attached, and
 open chats reuse its catalog. The history is a cached view: typing, the caret
 and the sign of a working agent redraw only the composer. An optional model

@@ -89,6 +89,7 @@ impl Backend for AgyBackend {
     async fn limits(&self) -> Result<crate::NativeLimits> {
         let program = self.options.executable.as_deref();
         let question = limits::Question {
+            directory: Path::new("/"),
             backend: "agy",
             program: program.ok_or_else(|| Error::unavailable("agy"))?,
             // Without it a shared server can start and stay.

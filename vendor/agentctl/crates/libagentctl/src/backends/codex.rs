@@ -1299,15 +1299,6 @@ fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<crate::NativeSkill>
             if skill["enabled"] != true {
                 return None;
             }
-            let name = skill["name"].as_str()?;
-            if name.is_empty()
-                || name.len() > 128
-                || !name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
-            {
-                return None;
-            }
             let description = [
                 &skill["interface"]["shortDescription"],
                 &skill["shortDescription"],
@@ -1318,15 +1309,7 @@ fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<crate::NativeSkill>
             .map(str::trim)
             .find(|s| !s.is_empty())
             .unwrap_or_default();
-            let description = truncate_chars(description, 240)
-                .replace(char::is_control, " ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            Some(crate::NativeSkill {
-                name: name.into(),
-                description,
-            })
+            util::native_skill(skill["name"].as_str()?, description, false)
         })
         .take(512)
         .collect())

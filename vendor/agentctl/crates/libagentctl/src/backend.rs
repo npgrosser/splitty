@@ -402,9 +402,9 @@ pub enum LiveStep {
     Ended,
 }
 
-/// One enabled skill advertised by a native service. Both strings are display
-/// data. Neither the source path nor the skill's instructions are requested
-/// from the filesystem.
+/// One enabled skill or command advertised by a native CLI or its service. Both
+/// strings are display data. Neither the source path nor the instructions are
+/// requested from the filesystem.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct NativeSkill {
@@ -412,6 +412,8 @@ pub struct NativeSkill {
     pub name: String,
     /// A short, single-line description, or empty when unavailable.
     pub description: String,
+    /// The backend says that it belongs to the project of the session.
+    pub project: bool,
 }
 
 impl std::fmt::Debug for NativeSkill {
@@ -601,8 +603,11 @@ pub trait Backend: Send + Sync {
     async fn goal(&self, _session: &Session) -> Result<Option<Goal>> {
         Ok(None)
     }
-    /// Experimental, read-only skill metadata for the session's workspace.
-    /// An empty native list is distinct from an unsupported operation.
+    /// Experimental, read-only metadata of the skills and commands for the
+    /// session's workspace. Claude starts a process in that directory for it,
+    /// which loads the settings of the project: only ask where the user already
+    /// runs Claude. An empty native list is distinct from an unsupported
+    /// operation.
     async fn skills(&self, _session: &Session) -> Result<Vec<NativeSkill>> {
         Err(crate::Error::new(
             ErrorCode::Unsupported,

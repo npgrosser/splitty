@@ -31,6 +31,8 @@ impl Setting {
 
 pub(super) struct Provider {
     pub name: &'static str,
+    /// What a CLI does not report itself, the most useful ones first. A menu
+    /// prefers these descriptions to those of the host.
     pub commands: &'static [(&'static str, &'static str)],
     pub shortcuts: &'static [&'static str],
     pub settings: &'static [Setting],

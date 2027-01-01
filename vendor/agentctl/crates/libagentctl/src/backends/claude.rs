@@ -49,7 +49,7 @@ pub struct ClaudeOptions {
     pub config_dir: Option<PathBuf>,
     /// Bounds each subprocess and transport operation; default 5 seconds.
     pub timeout: Duration,
-    /// Bounds a query for the usage limits; default 15 seconds.
+    /// Bounds a query for the usage limits or the commands; default 15 seconds.
     pub limits_timeout: Duration,
 }
 impl Default for ClaudeOptions {
@@ -108,6 +108,20 @@ impl ClaudeBackend {
         self.children
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// For a process that answers one question.
+    fn question_env(&self) -> Result<Vec<(&'static str, OsString)>> {
+        let root = self.root()?;
+        let mut env = vec![
+            ("DISABLE_AUTOUPDATER", "1".into()),
+            ("DISABLE_ERROR_REPORTING", "1".into()),
+        ];
+        // Set, even to the default directory, it selects another login.
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if home.is_none_or(|home| root != home.join(".claude")) {
+            env.push(("CLAUDE_CONFIG_DIR", root.into()));
+        }
+        Ok(env)
     }
     fn root(&self) -> Result<&Path> {
         if self.options.timeout.is_zero() || self.options.executable.as_os_str().is_empty() {
@@ -613,6 +627,36 @@ fn find_transcript(projects: &Path, root_id: &str, child: Option<&str>) -> Resul
     }
     found.ok_or(missing)
 }
+/// The question that [`commands`] reads the answer to. It starts no turn.
+const COMMANDS: &str = concat!(
+    r#"{"type":"control_request","request_id":"commands","#,
+    r#""request":{"subtype":"initialize"}}"#,
+    "\n"
+);
+
+/// What Claude would offer itself: its own commands, and those of the user, the
+/// project and plugins. Those that exist only in its terminal are missing.
+fn commands(line: &[u8]) -> Option<Result<Vec<crate::NativeSkill>>> {
+    let answer: Value = serde_json::from_slice(line).ok()?;
+    let response = &answer["response"];
+    if answer["type"] != "control_response" || response["request_id"] != "commands" {
+        return None;
+    }
+    let Some(list) = response["response"]["commands"].as_array() else {
+        return Some(Err(Error::incompatible("claude", "commands")));
+    };
+    let list = list.iter().filter_map(|command| {
+        let description = [&command["menuDescription"], &command["description"]];
+        let description = description.into_iter().find_map(Value::as_str);
+        util::native_skill(
+            command["name"].as_str()?,
+            description.unwrap_or_default(),
+            command["source"] == "project",
+        )
+    });
+    Some(Ok(list.take(512).collect()))
+}
+
 #[async_trait::async_trait]
 impl Backend for ClaudeBackend {
     fn kind(&self) -> &str {
@@ -622,18 +666,10 @@ impl Backend for ClaudeBackend {
         true
     }
     async fn limits(&self) -> Result<crate::NativeLimits> {
-        let root = self.root()?;
-        let mut env = vec![
-            ("DISABLE_AUTOUPDATER", "1".into()),
-            ("DISABLE_TELEMETRY", "1".into()),
-            ("DISABLE_ERROR_REPORTING", "1".into()),
-        ];
-        // Set, even to the default directory, it selects another login.
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if home.is_none_or(|home| root != home.join(".claude")) {
-            env.push(("CLAUDE_CONFIG_DIR", root.into()));
-        }
+        let mut env = self.question_env()?;
+        env.push(("DISABLE_TELEMETRY", "1".into()));
         let question = limits::Question {
+            directory: Path::new("/"),
             backend: "claude",
             program: &self.options.executable,
             args: &[
@@ -656,6 +692,41 @@ impl Backend for ClaudeBackend {
             limit: self.options.limits_timeout,
         };
         question.ask(limits::claude).await
+    }
+    async fn skills(&self, session: &Session) -> Result<Vec<crate::NativeSkill>> {
+        let directory = session.cwd.as_deref().map(Path::new);
+        let directory = directory
+            .filter(|cwd| session.backend == "claude" && cwd.is_absolute())
+            .ok_or_else(|| Error::invalid("cwd", "Claude commands require a session directory"))?;
+        // Without telemetry Claude leaves out some of its commands, so that is
+        // up to the settings of the user.
+        let question = limits::Question {
+            backend: "claude",
+            program: &self.options.executable,
+            // Plugins count, but no MCP server starts and no hook runs, except
+            // one that an administrator has put into every start of Claude.
+            args: &[
+                "--print",
+                "--no-session-persistence",
+                "--session-id",
+                &limits::query_id(),
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--strict-mcp-config",
+                "--settings",
+                r#"{"disableAllHooks":true}"#,
+                "--tools",
+                "",
+            ],
+            env: self.question_env()?,
+            directory,
+            input: Some(COMMANDS),
+            limit: self.options.limits_timeout,
+        };
+        question.ask(commands).await
     }
     fn supports_direct_lookup(&self, id: &str) -> bool {
         if let Some((root, child)) = id.split_once("/subagent/") {

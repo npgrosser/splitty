@@ -12,6 +12,7 @@ use time::format_description::well_known::Rfc3339;
 mod activity;
 mod branch;
 mod claude;
+mod commands;
 #[cfg(target_os = "macos")]
 mod darwin;
 mod hints;
@@ -48,6 +49,7 @@ struct Host {
     store: receipts::Store,
     status: tokio::sync::Mutex<Option<watch::Sender<Catalog>>>,
     limits: limits::Store,
+    commands: commands::Store,
     writing: Arc<writing::Store>,
     carrier: bool,
 }
@@ -64,6 +66,7 @@ impl Host {
             carrier: false,
             status: Default::default(),
             limits: Default::default(),
+            commands: Default::default(),
             writing: Default::default(),
         })
     }

@@ -119,6 +119,14 @@ fn control(cli: &str, draft: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'))
 }
 
+/// The name of a command can contain what otherwise marks a path.
+fn reported(frame: &Frame, draft: &str) -> bool {
+    let token = draft.split_whitespace().next().unwrap_or_default();
+    token.starts_with('/')
+        && draft.starts_with(token)
+        && frame.skills.iter().any(|skill| skill.token == token)
+}
+
 impl Panel {
     pub(in crate::workspace::agent) fn native_draft(&self, cx: &App) -> bool {
         self.is_command(&self.draft.read(cx).value())
@@ -127,7 +135,8 @@ impl Panel {
     /// Judged by what reaches the CLI.
     pub(in crate::workspace::agent) fn is_command(&self, draft: &str) -> bool {
         let text = crate::workspace::agent::typing::clean(draft);
-        self.cli().is_some_and(|cli| control(cli, &text))
+        self.cli()
+            .is_some_and(|cli| control(cli, &text) || reported(&self.frame, &text))
     }
 
     fn suggestions(&self, cx: &App) -> Vec<Choice<'_>> {
@@ -288,6 +297,37 @@ mod tests {
         };
         assert!(is("!pwd") && is("\u{7}!pwd") && is("/model") && is("\u{7}/model"));
         assert!(!is(" !pwd") && !is("\n!pwd") && !is("a !pwd"));
+    }
+
+    #[test]
+    fn a_reported_command_is_none_of_the_paths() {
+        let frame = Frame {
+            skills: ["/team/review", "$report"]
+                .map(|token| worker::Skill {
+                    token: token.into(),
+                    description: String::new(),
+                    project: true,
+                })
+                .into(),
+            ..Default::default()
+        };
+        for text in ["/team/review", "/team/review now"] {
+            assert!(!control("opencode", text) && super::reported(&frame, text));
+        }
+        for text in ["/team/reviews", "/team", " /team/review", "$report x", ""] {
+            assert!(!super::reported(&frame, text), "{text}");
+        }
+        for (cli, text) in [
+            ("claude", "/exi"),
+            ("claude", "/backg"),
+            ("claude", "/bg"),
+            ("codex", "/exi"),
+            ("agy", "/exi"),
+            ("opencode", "/exi"),
+        ] {
+            let first = &choices(&frame, cli, text)[0];
+            assert!(["/exit", "/background"].contains(&&*first.token), "{text}");
+        }
     }
 
     use super::{choices, control, worker, Address, Frame, Session, Status};

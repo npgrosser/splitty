@@ -30,6 +30,8 @@ struct State {
     context: crate::NativeContext,
     limits: Option<Result<crate::NativeLimits>>,
     limit_queries: usize,
+    skills: Option<Vec<crate::NativeSkill>>,
+    skill_queries: Vec<Option<String>>,
     live: Option<tokio::sync::mpsc::Receiver<crate::LiveText>>,
 }
 enum Record {
@@ -162,7 +164,18 @@ impl FakeBackend {
     pub fn set_limits(&self, limits: Option<Result<crate::NativeLimits>>) {
         self.state.lock().unwrap().limits = limits;
     }
-    /// Let such queries wait until the guard is dropped.
+    /// Set the names that a query for skills and commands gets. None for no
+    /// answer.
+    pub fn set_skills(&self, names: Option<&[&str]>) {
+        let skill = |name: &&str| super::util::native_skill(name, "", false);
+        let skills = names.map(|names| names.iter().filter_map(skill).collect());
+        self.state.lock().unwrap().skills = skills;
+    }
+    /// The directories of these queries.
+    pub fn skill_queries(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().skill_queries.clone()
+    }
+    /// Let queries for usage limits wait until the guard is dropped.
     pub fn hold_limits(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.limits_gate.clone().try_lock_owned().unwrap()
     }
@@ -204,6 +217,12 @@ impl Backend for FakeBackend {
     ) -> Result<tokio::sync::mpsc::Receiver<crate::LiveText>> {
         let live = self.state.lock().unwrap().live.take();
         live.ok_or_else(|| Error::unavailable(&self.kind))
+    }
+    async fn skills(&self, session: &Session) -> Result<Vec<crate::NativeSkill>> {
+        let mut state = self.state.lock().unwrap();
+        state.skill_queries.push(session.cwd.clone());
+        let skills = state.skills.clone();
+        skills.ok_or_else(|| Error::unavailable(&self.kind))
     }
     fn reports_limits(&self) -> bool {
         self.state.lock().unwrap().limits.is_some()

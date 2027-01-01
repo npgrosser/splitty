@@ -100,6 +100,11 @@ Keep these additions when refreshing:
   `NativeContext.limits` carries what its session file recorded. Sessions whose
   ID begins like that of a Claude query are never listed. Nothing that names an
   account leaves the module, and names pass a filter there.
+- `Backend::skills` also answers for Claude and OpenCode, with commands besides
+  skills. Claude is started for one `initialize` question, with the process
+  handling and the session ID of a query for limits, but in the directory of
+  the session and with the user's plugins. OpenCode's service names the
+  directory it answers for. `NativeSkill.project` carries Claude's own word.
 - `Backend::live_text` streams the text of an answer while it is written. Codex
   rejoins a loaded thread as a further client and never answers a request on
   that connection. OpenCode reads its event stream. `Debug` never prints text.

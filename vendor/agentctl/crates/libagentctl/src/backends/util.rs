@@ -282,3 +282,23 @@ pub(super) fn native_id(address: &Address, backend: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// The names and descriptions of a list come from files of the user, of a
+/// project and of plugins.
+pub(super) fn native_skill(
+    name: &str,
+    description: &str,
+    project: bool,
+) -> Option<crate::NativeSkill> {
+    let plain = |c: char| c.is_alphanumeric() || "-_:./".contains(c);
+    if name.is_empty() || name.len() > 128 || !name.chars().all(plain) {
+        return None;
+    }
+    let description: String = description.chars().take(240).collect();
+    let description = description.replace(char::is_control, " ");
+    Some(crate::NativeSkill {
+        name: name.into(),
+        description: description.split_whitespace().collect::<Vec<_>>().join(" "),
+        project,
+    })
+}
