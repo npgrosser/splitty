@@ -74,7 +74,7 @@ impl Voice {
         let voice = Self::get(cx);
         // Every Splitty of the user has the same settings and the same store.
         let lock = voice.file.path().with_file_name("plan.lock");
-        let (plan, mut wishes) = Plan::new(voice.provider.clone(), account, Some(lock));
+        let (plan, mut wishes) = Plan::new(voice.provider.clone(), account, Some(lock), is_kept);
         // It ends with the plan.
         cx.spawn(async move |cx| {
             let mut was_kept = is_kept;
@@ -100,6 +100,10 @@ impl Voice {
                             cx.refresh_windows();
                         });
                         let _ = done.send(is_done);
+                    }
+                    Store::Changed => {
+                        cx.update(|cx| Self::get(cx).membership = Membership::Unknown);
+                        Self::find_membership(cx).await;
                     }
                 }
             }
@@ -150,6 +154,14 @@ impl Voice {
         };
         let is_saved = cx.update(|cx| Self::change(|settings| settings.plan = false, cx));
         let left = plan.sign_out().await;
+        cx.update(|cx| {
+            // Also where nobody has carried out what the plan wants.
+            let membership = &mut Self::get(cx).membership;
+            if matches!(membership, Membership::In { .. }) {
+                *membership = Membership::Out(None);
+            }
+            cx.refresh_windows();
+        });
         match (left.there, left.here) {
             (true, true) => Err(
                 "OpenAI could not be told, and the keyring of this system still has your sign-in. \
@@ -158,6 +170,11 @@ impl Voice {
             (true, false) => Err(
                 "You are signed out here, but OpenAI could not be told. Disconnect Splitty in the \
                  settings of ChatGPT.",
+            ),
+            // It is good for nothing any more.
+            (false, true) => Err(
+                "You are signed out, but the keyring of this system did not let the entry \
+                 “splitty://auth.openai.com” go. You can remove it there.",
             ),
             _ if is_saved.is_err() => {
                 Err("You are signed out. Who pays instead was not saved, so choose that here.")

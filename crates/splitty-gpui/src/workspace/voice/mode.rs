@@ -722,7 +722,10 @@ impl Workspace {
             let payer = Voice::find_payer(cx).await;
             let _ = this.update_in(cx, |this, window, cx| match payer {
                 Some(payer) => {
-                    this.begin_mind(payer, window, cx);
+                    // Another window may have been sooner with the answer.
+                    if this.voice.conversation.is_none() {
+                        this.begin_mind(payer, window, cx);
+                    }
                     let mode = this.voice.mode.as_ref();
                     if mode.is_some_and(|mode| mode.listens() || !mode.unheard.is_empty()) {
                         this.begin_scribe(window, cx);
@@ -753,9 +756,11 @@ impl Workspace {
             }
             // Nobody pays any more, and nobody is there to go on.
             let _ = this.update(cx, |this, cx| {
-                this.assistant_drops_all();
+                this.stop_assistant(cx);
+                if Voice::payer(cx).is_none() {
+                    this.assistant_goes_quiet(cx);
+                }
                 this.voice.conversation = None;
-                cx.notify();
             });
         });
         self.voice.conversation = Some(Talk {
@@ -799,6 +804,7 @@ impl Workspace {
                 this.assistant_fails(NO_EAR.into(), false, cx);
                 if let Some(mode) = &mut this.voice.mode {
                     mode.unheard.clear();
+                    mode.pieces.clear();
                 }
             });
         }));

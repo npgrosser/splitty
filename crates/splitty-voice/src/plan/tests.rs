@@ -380,6 +380,7 @@ fn keeps(mut wishes: UnboundedReceiver<Store>, kept: Arc<Shared<Account>>, can_w
                     }
                     let _ = done.send(can_write);
                 }
+                Store::Changed => {}
             }
         }
     });
@@ -402,7 +403,7 @@ async fn a_token_is_renewed_once_for_all_who_need_it() {
     let account = signs_in(&fake).await;
     fake.forms();
     let kept = Arc::new(Shared::new(account.clone()));
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), None);
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), None, true);
     keeps(wishes, kept.clone(), true);
     fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
     let (one, two) = tokio::join!(plan.access(), plan.access());
@@ -447,7 +448,7 @@ async fn a_new_token_is_kept_when_nobody_waits_for_it_any_more() {
     let fake = Fake::start().await;
     let account = signs_in(&fake).await;
     let kept = Arc::new(Shared::new(account.clone()));
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None, true);
     keeps(wishes, kept.clone(), true);
     fake.answers(200, renewed("eyJ-the-second-token", "rt-2"));
     let gives_up = tokio::time::timeout(Duration::ZERO, plan.access()).await;
@@ -470,7 +471,7 @@ async fn two_splittys_never_use_the_same_token() {
     let kept = Arc::new(Shared::new(account.clone()));
     let [one, two] = [(), ()].map(|()| {
         let lock = Some(directory.path().join("plan.lock"));
-        let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), lock);
+        let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), lock, true);
         keeps(wishes, kept.clone(), true);
         plan
     });
@@ -489,7 +490,7 @@ async fn a_store_that_is_behind_signs_nobody_out() {
     let account = signs_in(&fake).await;
     fake.forms();
     let kept = Arc::new(Shared::new(account.clone()));
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None, true);
     keeps(wishes, kept, false);
     for refresh in ["rt-2", "rt-3"] {
         fake.answers(200, renewed("eyJ-the-next-token", refresh));
@@ -505,13 +506,34 @@ async fn a_store_that_is_behind_signs_nobody_out() {
     assert_eq!(plan.sign_out().await, left);
 }
 
+/// What the user has done in another Splitty holds here as well.
+#[tokio::test]
+async fn a_sign_out_in_another_splitty_is_not_undone() {
+    let fake = Fake::start().await;
+    let account = signs_in(&fake).await;
+    fake.forms();
+    let somebody = Account {
+        client: "oaiapp_2".into(),
+        ..account.clone()
+    };
+    for other in [account.signed_out(), somebody] {
+        let kept = Arc::new(Shared::new(other.clone()));
+        let (plan, wishes) = Plan::new(fake.provider.clone(), account.clone(), None, true);
+        keeps(wishes, kept.clone(), true);
+        assert_eq!(plan.access().await, Err(Failure::SignedOut));
+        Payer::Plan(plan.clone()).is_over().await;
+        assert!(fake.forms().is_empty());
+        assert!(*kept.lock().unwrap() == other, "the store stays as it is");
+    }
+}
+
 #[tokio::test]
 async fn whoever_signs_out_is_signed_out_at_openai() {
     let fake = Fake::start().await;
     let account = signs_in(&fake).await;
     fake.forms();
     let kept = Arc::new(Shared::new(account.clone()));
-    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None);
+    let (plan, wishes) = Plan::new(fake.provider.clone(), account, None, true);
     keeps(wishes, kept.clone(), true);
     fake.answers(200, json!({}));
     let left = Left {

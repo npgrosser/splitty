@@ -167,6 +167,18 @@ pub enum Store {
     Read(oneshot::Sender<Option<Account>>),
     /// The answer is whether the store is like that from now on.
     Write(Account, oneshot::Sender<bool>),
+    /// Another Splitty has signed out there, or signed somebody else in. This
+    /// plan is over.
+    Changed,
+}
+
+/// What the store has beside what is known here.
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    Same,
+    /// Another Splitty has renewed it.
+    Newer,
+    Gone,
 }
 
 /// What of a sign-in may still be good after signing out.
@@ -186,8 +198,9 @@ struct Access {
 struct Session {
     account: Account,
     access: Option<Access>,
-    /// What was replaced. Where the store has one of these, it is behind.
-    spent: Vec<String>,
+    /// The store has had this account as it is here. Otherwise it is behind,
+    /// and says nothing.
+    is_kept: bool,
 }
 
 impl Session {
@@ -220,18 +233,20 @@ impl fmt::Debug for Plan {
 
 impl Plan {
     /// The application carries out what comes from the second part. Every
-    /// Splitty that uses the same store names the same `lock`.
+    /// Splitty that uses the same store names the same `lock`. `is_kept` says
+    /// that the account is from there.
     pub fn new(
         provider: Provider,
         account: Account,
         lock: Option<PathBuf>,
+        is_kept: bool,
     ) -> (Self, UnboundedReceiver<Store>) {
         static IDS: AtomicU64 = AtomicU64::new(1);
         let (store, wishes) = unbounded_channel();
         let session = Session {
             account,
             access: None,
-            spent: Vec::new(),
+            is_kept,
         };
         let inner = Inner {
             id: IDS.fetch_add(1, Ordering::Relaxed),
@@ -254,7 +269,7 @@ impl Plan {
             email: "user@example.com".into(),
             refresh: None,
         };
-        let (plan, _) = Self::new(Provider::local(9), account, None);
+        let (plan, _) = Self::new(Provider::local(9), account, None, false);
         let access = Access {
             token: Key::token(token).expect("a token"),
             until: Instant::now() + Duration::from_secs(3600),
@@ -291,21 +306,29 @@ impl Plan {
         }
         session.access = None;
         let _alone = self.alone().await?;
-        self.reads_again(&mut session).await;
+        let mut kept = self.reads_again(&mut session).await;
         loop {
+            if kept == Kept::Gone {
+                session.account.refresh = None;
+                self.0.is_over.send_replace(true);
+                let _ = self.0.store.send(Store::Changed);
+                return Err(Failure::SignedOut);
+            }
             let refresh = session.account.refresh.clone().ok_or(Failure::SignedOut)?;
             match self.renew(&session.account, &refresh).await {
                 Ok((account, access)) => {
-                    session.spent.push(refresh);
                     session.account = account.clone();
-                    self.writes(account).await;
+                    session.is_kept = self.writes(account).await;
                     let token = access.token.clone();
                     session.access = Some(access);
                     return Ok(token);
                 }
-                // Where nothing can be locked another one may be sooner.
-                Err(Failure::SignedOut) if self.reads_again(&mut session).await => {}
                 Err(Failure::SignedOut) => {
+                    // Where nothing can be locked another one may be sooner.
+                    kept = self.reads_again(&mut session).await;
+                    if kept != Kept::Same {
+                        continue;
+                    }
                     session.account.refresh = None;
                     self.0.is_over.send_replace(true);
                     self.writes(session.account.clone()).await;
@@ -345,21 +368,24 @@ impl Plan {
         self.0.session.lock().await.access = None;
     }
 
-    /// Whether the store has another token than this.
-    async fn reads_again(&self, session: &mut Session) -> bool {
+    /// Takes over what another Splitty has put into the store.
+    async fn reads_again(&self, session: &mut Session) -> Kept {
+        if !session.is_kept {
+            return Kept::Same;
+        }
         let (answer, kept) = oneshot::channel();
         let _ = self.0.store.send(Store::Read(answer));
         let Ok(Some(kept)) = kept.await else {
-            return false;
+            return Kept::Same;
         };
-        let is_newer = |token: &String| !session.spent.contains(token);
-        let is_other = kept.client == session.account.client
-            && kept.refresh != session.account.refresh
-            && kept.refresh.as_ref().is_some_and(is_newer);
-        if is_other {
-            session.account = kept;
+        if kept.client != session.account.client || kept.refresh.is_none() {
+            return Kept::Gone;
         }
-        is_other
+        if kept.refresh == session.account.refresh {
+            return Kept::Same;
+        }
+        session.account = kept;
+        Kept::Newer
     }
 
     async fn writes(&self, account: Account) -> bool {
@@ -373,9 +399,9 @@ impl Plan {
         let plan = self.clone();
         let (done, result) = oneshot::channel();
         worker::spawn(async move {
-            let session = plan.0.session.lock().await;
+            let mut session = plan.0.session.lock().await;
             let _alone = plan.alone().await;
-            plan.writes(session.account.clone()).await;
+            session.is_kept = plan.writes(session.account.clone()).await;
             let _ = done.send(());
         });
         async move {
@@ -416,9 +442,12 @@ impl Plan {
             let mut session = plan.0.session.lock().await;
             let alone = plan.alone().await;
             session.access = None;
-            plan.reads_again(&mut session).await;
+            let kept = plan.reads_again(&mut session).await;
             let refresh = session.account.refresh.take();
-            let here = !plan.writes(session.account.clone()).await;
+            let here = match kept {
+                Kept::Gone => plan.0.store.send(Store::Changed).is_err(),
+                _ => !plan.writes(session.account.clone()).await,
+            };
             drop(alone);
             let there = match refresh {
                 Some(refresh) => plan

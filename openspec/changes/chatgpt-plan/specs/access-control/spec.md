@@ -24,6 +24,10 @@ What lasts of a sign-in SHALL be in the credential store of the system and nowhe
 - **WHEN** two Splittys of the same user need a new token at the same time
 - **THEN** one waits for the other and goes on from what that one got, and the user stays signed in
 
+#### Scenario: Signed out in another application
+- **WHEN** the user signs out in one Splitty while another one of theirs still works on the plan
+- **THEN** the other one ends as well when it needs a new token, and signs nobody in again
+
 #### Scenario: The network is away
 - **WHEN** the sign-in cannot be renewed because OpenAI is not reached, or something else answers in its place
 - **THEN** the user stays signed in
