@@ -311,7 +311,9 @@ impl Observer {
                     .execute(effects, &state.client_state.env)
                     .await;
                 // Job lifecycle already publishes its own ordered spawn/nudge batch.
-                for (screen, _) in screens.into_iter().filter(|_| !managed) {
+                // Only the folder of its program concerns the windows besides.
+                let moved = !info.cwd.is_empty() && entry.cwd.as_ref() != Some(&info.cwd);
+                for (screen, _) in screens.into_iter().filter(|_| !managed || moved) {
                     state.client_state.notify_tx.send(&ServerEvent::mux_nudge(
                         "session_metadata".into(),
                         Some(screen.to_string()),

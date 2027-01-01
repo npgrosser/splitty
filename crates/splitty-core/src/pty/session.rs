@@ -1155,7 +1155,7 @@ impl SessionHandle for Session {
             Some(info) => TitleInfo {
                 pid: pgrp,
                 proc: info.name,
-                cwd: info.cwd,
+                cwd: conversation_folder(shell_pid).unwrap_or(info.cwd),
                 cmdline: info.cmdline,
                 base_shell: pgrp == shell_pid,
             },
@@ -1473,6 +1473,19 @@ fn dirs_or_home() -> String {
         .unwrap_or_default()
 }
 
+/// Codex can work in another folder than the one its process is in.
+fn conversation_folder(shell: u32) -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return super::codex::folder(shell);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = shell;
+        None
+    }
+}
+
+/// Where a terminal for `dir` starts. Of a folder that is gone, such as a
+/// deleted worktree, the nearest one that is left.
 fn resolve_dir(dir: &str, home: &str) -> String {
     if dir.is_empty() {
         return home.to_string();
@@ -1489,11 +1502,18 @@ fn resolve_dir(dir: &str, home: &str) -> String {
         }
     }
 
-    // Fall back to home if dir doesn't exist
-    match std::fs::metadata(&resolved) {
-        Ok(m) if m.is_dir() => resolved,
-        _ => home.to_string(),
+    let path = std::path::Path::new(&resolved);
+    if path.is_dir() {
+        return resolved;
     }
+    let mut above = path.ancestors().skip(1).filter(|_| path.is_absolute());
+    // The root is above everything and says nothing.
+    above
+        .find(|dir| dir.is_dir())
+        .filter(|dir| dir.parent().is_some())
+        .and_then(|dir| dir.to_str())
+        .unwrap_or(home)
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -1505,6 +1525,36 @@ mod tests {
     use crate::pty::testing::{pty_available, sh_opts, wait_until};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// terminal-sessions, Working Directory.
+    #[test]
+    fn a_terminal_starts_in_the_nearest_folder_that_is_left() {
+        let root = tempfile::tempdir().expect("fixture");
+        let at = |path: &str| {
+            let path = root.path().join(path);
+            path.to_str().expect("path").to_owned()
+        };
+        let home = at("home");
+        for dir in ["home/code", "trees"] {
+            std::fs::create_dir_all(at(dir)).expect("folder");
+        }
+        std::fs::write(at("trees/PLAN.md"), "").expect("file");
+        let missing = format!("/no-such-{}", uuid::Uuid::new_v4());
+        for (dir, expected) in [
+            (at("trees"), at("trees")),
+            (at("trees/fix/src"), at("trees")),
+            (at("trees/PLAN.md"), at("trees")),
+            ("~/code".into(), at("home/code")),
+            ("~/code/gone".into(), at("home/code")),
+            ("~".into(), home.clone()),
+            (String::new(), home.clone()),
+            (format!("{missing}/src"), home.clone()),
+            (missing, home.clone()),
+            ("no/such/folder".into(), home.clone()),
+        ] {
+            assert_eq!(resolve_dir(&dir, &home), expected, "{dir}");
+        }
+    }
 
     #[cfg(unix)]
     fn available_cli_fixture() -> (tempfile::TempDir, std::path::PathBuf) {

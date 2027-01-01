@@ -6732,6 +6732,49 @@ fn subagent_results_have_a_place_between_steps_and_can_be_hidden_or_folded() {
     });
 }
 
+/// agent-session-view, The branch of a conversation: in sight in a wide and in
+/// a narrow chat, whatever its length, and gone outside of a repository.
+#[test]
+fn the_chat_names_the_branch_where_its_agent_works() {
+    use gpui_kit::{px, size};
+    use splitty_client_core::agent::Checkout;
+    with_view(|window, view| {
+        let mut receiver = setup(window, &view, attached_model());
+        let mut cli = Cli::default();
+        let (panel, _terminal, _requests) = open_chat(window, &view, &mut receiver, &mut cli);
+        let show = |window: &mut VisualTestContext, place: Option<(&str, bool)>| {
+            let checkout = place.map(|(name, detached)| Checkout {
+                name: name.into(),
+                detached,
+            });
+            window.update(|window, cx| {
+                panel.update(cx, |p, cx| {
+                    p.frame_fixture(|frame| frame.checkout = checkout, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.debug_bounds("agent-checkout")
+        };
+        assert!(show(window, None).is_none());
+        let long = "fix/everything-about-this-change-in-one-name".repeat(4);
+        for width in [1300., 420.] {
+            window.simulate_resize(size(px(width), px(700.)));
+            for place in [("fix/export", false), ("export-tree", true), (&long, false)] {
+                let shown = show(window, Some(place)).expect("branch");
+                let chat = window.debug_bounds("agent-panel").expect("chat");
+                assert!(
+                    shown.left() >= chat.left() && shown.right() <= chat.right(),
+                    "{width}: {shown:?} in {chat:?}"
+                );
+                assert!(shown.size.width > px(30.), "{width}: {shown:?}");
+            }
+        }
+        assert!(show(window, None).is_none());
+    });
+}
+
 #[test]
 fn a_subagent_opens_in_the_chat_and_takes_no_message() {
     use super::agent::TestRequest;

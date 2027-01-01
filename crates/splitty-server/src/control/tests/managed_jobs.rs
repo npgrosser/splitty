@@ -371,6 +371,83 @@ async fn a_job_tells_about_its_program_and_where_it_was_started_from() {
     backend.close_all();
 }
 
+/// mux-protocol, Folder Of A Terminal (The program of a job changes the folder,
+/// The worktree is deleted), workspace-model, Split Session Inheritance (Split
+/// beside an agent in a worktree) and terminal-sessions, Working Directory
+/// (Deleted worktree).
+#[tokio::test]
+async fn a_split_beside_a_job_starts_where_its_program_is() {
+    if !pty_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("path");
+    let tree = root.join("trees/fix");
+    std::fs::create_dir_all(&tree).expect("folder");
+    let state = job_state(&root);
+    let app = super::super::build_control_router(state.service.clone());
+    let script = "read line; cd trees/fix; read line";
+    let (_, job) = call(&app, "POST", "/api/jobs", Some(&launch(&root, script))).await;
+    let id = |name: &str| job[name].as_str().expect("id").to_owned();
+    let backend = state.client_state.dispatcher.backend();
+    let session = backend.get(&id("sessionId")).expect("session");
+    let (sender, mut events) = crate::client_session::sender::ClientSender::channel();
+    let bus = &state.client_state.notify_tx;
+    let _subscription = bus.subscribe(Arc::new(sender));
+    let mut nudged = || {
+        let mut count = 0;
+        while let Ok(event) = events.try_recv() {
+            let crate::client_session::Message::Text(text) = &event.value else {
+                panic!("text event");
+            };
+            let event: serde_json::Value = serde_json::from_str(text).expect("event");
+            count += usize::from(event["reason"] == "session_metadata");
+        }
+        count
+    };
+    let mut observer = crate::service::pane_state::Observer::default();
+    let mut look = async || {
+        let now = std::time::Instant::now();
+        observer.refresh(&state.service, now).await;
+        let screen = state.mux_store.get_screen(&id("screenId").into());
+        let screen = screen.expect("screen");
+        let pane = &screen.panes[&id("paneId").into()];
+        let folder = pane.cwd.clone().expect("folder");
+        let entry = &screen.sessions[&id("sessionId").into()];
+        assert_eq!(entry.cwd.as_deref(), Some(folder.as_str()));
+        std::path::PathBuf::from(folder)
+    };
+    let split = async || {
+        let op = json!({"type":"split_pane","paneId":job["paneId"],"axis":"horizontal"});
+        let body = json!({"screenId":job["screenId"],"op":op});
+        let (status, answer) = call(&app, "POST", "/api/mux/op", Some(&body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let created = answer["created"][0]["sessionId"].as_str();
+        let session = backend.get(created.expect("session")).expect("session");
+        std::path::PathBuf::from(session.title().cwd)
+    };
+    assert_eq!(look().await, root);
+    assert_eq!(nudged(), 0, "nothing has moved");
+
+    let input = json!({"data":"\n"});
+    let path = format!("/api/jobs/{}", id("jobId"));
+    call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
+    let there = || std::path::Path::new(&session.title().cwd) == tree;
+    assert!(wait_until(WAIT, there).await);
+    assert_eq!(look().await, tree);
+    assert_eq!(look().await, tree);
+    assert_eq!(nudged(), 1, "the windows hear of it once");
+    let (_, record) = call(&app, "GET", &path, None).await;
+    assert_eq!(record["cwd"], json!(root), "the launch stays what it was");
+    assert_eq!(split().await, tree);
+
+    std::fs::remove_dir(&tree).expect("remove");
+    assert_eq!(look().await, tree, "its path stays");
+    assert_eq!(split().await, root.join("trees"));
+    state.client_state.jobs.shutdown().await;
+    backend.close_all();
+}
+
 #[tokio::test]
 async fn managed_grant_socket_is_private_resumable_and_never_promotes_to_owner() {
     if !pty_available() {

@@ -84,11 +84,13 @@ pub fn reduce_workspace(
                 .values_mut()
                 .filter(|p| p.session_id.as_ref() == Some(&session_id))
             {
+                // A split beside it starts where its program is now.
+                if !cwd.is_empty() {
+                    pane.cwd = Some(cwd.clone());
+                }
+                // A job keeps its name, and its pane after the end.
                 if !managed && pane.job_id.is_none() {
                     pane.title = Some(display_title.clone());
-                    if !cwd.is_empty() {
-                        pane.cwd = Some(cwd.clone());
-                    }
                     if exited && close {
                         close_panes.push(pane.id.clone());
                     }
@@ -2279,11 +2281,25 @@ mod tests {
         )
         .expect("metadata");
         assert!(effects.is_empty());
-        assert_eq!(
-            state.screens[&ScreenId::from("screen1")].panes[&PaneId::from("p1")]
-                .title
-                .as_deref(),
-            Some("Build")
+        let pane = &state.screens[&ScreenId::from("screen1")].panes[&PaneId::from("p1")];
+        assert_eq!(pane.title.as_deref(), Some("Build"));
+        // mux-protocol, Folder Of A Terminal: it follows the program, which can
+        // be gone by now.
+        assert_eq!(pane.cwd.as_deref(), Some("/work"));
+        let split = ScreenOp::SplitPane {
+            pane_id: "p1".into(),
+            axis: Axis::Horizontal,
+            new_pane_index: None,
+            new_pane_id: None,
+            resulting_sizes: None,
+            cwd: None,
+            shell_profile_id: None,
+        };
+        let screen = state.screens[&ScreenId::from("screen1")].clone();
+        let (_, effects) = reduce_screen(screen, split).expect("split");
+        assert!(
+            matches!(&effects[..], [Effect::SpawnSession { cwd: Some(cwd), .. }] if cwd == "/work"),
+            "{effects:?}"
         );
     }
 

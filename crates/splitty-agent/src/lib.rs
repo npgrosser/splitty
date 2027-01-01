@@ -234,6 +234,15 @@ pub enum Age {
     Earlier,
 }
 
+/// A repository or worktree, by its branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkout {
+    /// The branch, or the name of the folder where none is checked out.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Frame {
     /// Absent for hosts that do not take `Facts`.
@@ -256,6 +265,10 @@ pub struct Frame {
     /// Absent while the history is still read and where nobody can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<Age>,
+    /// What is checked out in the folder of the conversation. Absent outside a
+    /// repository and for hosts that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
     /// The host sends a picture of this frame in full size on request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pictures: bool,

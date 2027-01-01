@@ -138,6 +138,43 @@ fn fill_view(info: &worker::SessionContext, cx: &App) -> Option<Div> {
     Some(view.child(caption(cx).flex_none().child(text)))
 }
 
+/// Where the agent works, by the branch there. It stays in a narrow chat too:
+/// who talks to several agents tells them apart by it.
+fn checkout_view(checkout: &worker::Checkout, folder: Option<&str>, cx: &App) -> Stateful<Div> {
+    let folder = folder.unwrap_or_default();
+    let (icon, tip) = match checkout.detached {
+        true => (
+            IconName::Folder,
+            format!("No branch is checked out in {folder}"),
+        ),
+        false => (
+            IconName::GitBranch,
+            format!("Branch {} in {folder}", checkout.name),
+        ),
+    };
+    row()
+        .id("agent-checkout")
+        .debug_selector(|| "agent-checkout".into())
+        .min_w_0()
+        .max_w(chrome_rems(220.))
+        .gap_1()
+        .child(
+            Icon::new(icon)
+                .flex_none()
+                .size(chrome_rems(12.))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(
+            caption(cx)
+                .min_w_0()
+                .truncate()
+                .child(checkout.name.clone()),
+        )
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+}
+
 fn section(label: impl Into<SharedString>, cx: &App) -> Div {
     caption(cx)
         .pt_1()
@@ -1077,6 +1114,8 @@ impl Panel {
                     .child(text.clone()),
             );
         }
+        let checkout = self.frame.checkout.as_ref();
+        bar = bar.children(checkout.map(|c| checkout_view(c, s.cwd.as_deref(), cx)));
         bar = bar.children(context.and_then(|info| fill_view(info, cx)));
         bar = bar.children(self.limits_toggle(cx));
         if !self.details {

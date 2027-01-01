@@ -127,10 +127,19 @@ pub fn process_info(pid: u32) -> Option<ProcessInfo> {
 
     let cwd = fs::read_link(format!("/proc/{}/cwd", pid))
         .ok()
-        .and_then(|p| p.to_str().map(String::from))
+        .and_then(|p| p.to_str().map(folder))
         .unwrap_or_default();
 
     Some(ProcessInfo { name, cmdline, cwd })
+}
+
+/// The folder behind a link of `/proc`, which marks one that was deleted. A
+/// folder that is there can have a name that ends like the mark.
+#[cfg(target_os = "linux")]
+fn folder(link: &str) -> String {
+    let gone = link.strip_suffix(" (deleted)");
+    let gone = gone.filter(|_| !std::path::Path::new(link).exists());
+    gone.unwrap_or(link).to_owned()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -163,6 +172,29 @@ pub fn read_rss(_pid: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mux-protocol, Folder Of A Terminal (The worktree is deleted).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_deleted_folder_keeps_its_path_and_no_mark() {
+        let home = tempfile::tempdir().expect("fixture");
+        for name in ["fix", "odd (deleted)"] {
+            let path = home.path().join(name);
+            std::fs::create_dir(&path).expect("folder");
+            let mut program = std::process::Command::new("sleep")
+                .arg("30")
+                .current_dir(&path)
+                .spawn()
+                .expect("program");
+            let seen = || process_info(program.id()).expect("process").cwd;
+            let path = path.to_str().expect("path");
+            assert_eq!(seen(), path, "while it is there");
+            std::fs::remove_dir(path).expect("remove");
+            assert_eq!(seen(), path, "after that");
+            program.kill().expect("kill");
+            program.wait().expect("wait");
+        }
+    }
 
     #[test]
     fn test_cmdline_matches_comm_direct() {

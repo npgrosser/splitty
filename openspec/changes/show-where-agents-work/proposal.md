@@ -28,7 +28,7 @@ None.
 
 `splitty-core` (process metadata, PTY registration of Codex, mux reducer), `splitty-agent` (a field of the chat's frames that older desktops ignore), `splitty-gpui` (the chat's line above the composer), `docs/architecture.md`, `docs/agent-sessions.md`. Terminals kept by an older session keeper learn nothing new about Codex until they are started again.
 
-Out of scope: a command or a setting that creates, copies or removes worktrees. `claude -w`, `codex --worktree` and `git worktree` do that. Also where an agent works that stays in one folder and edits files in another, and the folder of a Codex with full disk access, which reports no conversation to its terminal. Its chat still has the branch.
+Out of scope: a command or a setting that creates, copies or removes worktrees. `claude -w`, `codex --worktree` and `git worktree` do that. Also where an agent works that stays in one folder and edits files in another, and the folder of a Codex that was started with options for its permissions or its configuration, which reports no conversation to its terminal. Its chat still has the branch.
 
 **Architecture impact**: none in the model. `docs/architecture.md` describes the two sources of a terminal's folder and the branch in a frame.
 

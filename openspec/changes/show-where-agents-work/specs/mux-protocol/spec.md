@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Folder Of A Terminal
-The working directory of a session and of its pane, a managed job's included, SHALL be that of the program in the foreground, refreshed like the other values of Pane State From Session Snapshots. While a Codex in the foreground reports a conversation with the registration token of its terminal (see `agent-session-view`, Associate by evidence), the folder of that conversation SHALL take its place. A folder that is deleted below a program SHALL keep its path, without a suffix that the platform adds. What a job's record names as `cwd` SHALL stay the folder it was launched in.
+The working directory of a session and of its pane, a managed job's included, SHALL be that of the program in the foreground, refreshed like the other values of Pane State From Session Snapshots. While a Codex in the foreground reports a conversation with the registration token of its terminal (see `agent-session-view`, Associate by evidence), the folder of that conversation SHALL take its place, provided that it existed on this machine when it was reported. A folder that is deleted below a program SHALL keep its path, without a suffix that the platform adds. What a job's record names as `cwd` SHALL stay the folder it was launched in.
 
 #### Scenario: The program of a job changes the folder
 - **WHEN** the program of a managed job started in `/w/app` changes to `/w/app/.claude/worktrees/fix`

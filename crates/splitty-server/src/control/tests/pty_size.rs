@@ -206,6 +206,7 @@ async fn pane_spawn_resolves_its_directory_and_reports_profile_fallback() {
             Path::new(""),
             &home,
         ),
+        // What is left of a folder that is gone.
         (
             "missing",
             "p3",
@@ -213,7 +214,7 @@ async fn pane_spawn_resolves_its_directory_and_reports_profile_fallback() {
             "missing",
             "absent",
             root.as_path(),
-            &home,
+            &root,
         ),
     ] {
         let command = r#"printf 'cwd=%s pane=%s screen=%s\n' "$(pwd -P)" "$SPLITTY_PANE_ID" "$SPLITTY_SCREEN_ID""#;

@@ -10,6 +10,7 @@ use std::{
 };
 use time::format_description::well_known::Rfc3339;
 mod activity;
+mod branch;
 mod claude;
 #[cfg(target_os = "macos")]
 mod darwin;
@@ -826,6 +827,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
     let mut last_inspection = None;
     let mut sampler = activity::Sampler::default();
     let mut hints = None;
+    let mut place = None;
     let mut feed = None;
     let reading = Arc::new(tokio::sync::Semaphore::new(1));
     let mut resume_sequence = 0u64;
@@ -925,6 +927,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                 force_inspect = true;
             }
             hints::Hints::project(&mut hints, &host, &mut frame);
+            branch::Place::project(&mut place, &mut frame);
             writing::Feed::update(&mut feed, &host, &frame, facts.writing);
             limits::project(&host, &mut frame);
             if !sure {
@@ -1013,6 +1016,8 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     frame.delivery.clone_from(&last.delivery);
                 }
                 frame.writing = writing::Feed::unrecorded(&mut feed, &frame);
+                // The history takes longer than the first look at the folder.
+                branch::Place::project(&mut place, &mut frame);
             }
             frame.history_read = Some(frame.ready);
         }
@@ -1032,6 +1037,7 @@ async fn panel(mut client: Client, host: Arc<Host>, mut events: watch::Receiver<
                     // agent. Pictures can be read again.
                     drop(events);
                     hints = None;
+                    place = None;
                     writing::Feed::rest(&mut feed);
                     shelf = images::Shelf::default();
                     tokio::select!{

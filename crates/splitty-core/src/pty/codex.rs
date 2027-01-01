@@ -5,6 +5,7 @@ use crate::config::PrivateDir;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nix::{fcntl::OFlag, sys::stat::Mode, unistd::geteuid};
 use portable_pty::CommandBuilder;
+use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -117,27 +118,49 @@ pub fn codex_binding(shell: u32) -> Option<(u32, u64, Option<String>)> {
 }
 
 fn read_binding(dir: &PrivateDir, shell: u32) -> Option<(u32, u64, Option<String>)> {
-    let file = dir
-        .open_file(
-            key(shell)?.as_ref(),
-            OFlag::O_RDONLY | OFlag::O_NONBLOCK,
-            Mode::empty(),
-        )
-        .ok()?;
+    let record: (u32, u64, Option<String>) = read(dir, &key(shell)?, 128)?;
+    let (pid, start, id) = record;
+    if let Some(thread) = &id {
+        thread_id(thread)?;
+    }
+    (identity(pid, shell, true)? == start).then_some((pid, start, id))
+}
+
+/// Where the conversation works that Codex reports in the foreground of this
+/// terminal. Its process stays where it was started, also when it works in
+/// another worktree.
+pub(super) fn folder(shell: u32) -> Option<String> {
+    let dir = PrivateDir::open(&directory()?, false).ok()?;
+    read_folder(&dir, shell)
+}
+
+fn read_folder(dir: &PrivateDir, shell: u32) -> Option<String> {
+    let (pid, start, thread) = read_binding(dir, shell)?;
+    let record: Folder = read(dir, &folder_key(&key(shell)?), 4 * MAX_FRAME as u64)?;
+    // An older version that took over the terminal leaves this file as it was.
+    (record.0 == pid && record.1 == start && Some(record.2) == thread).then_some(record.3)
+}
+
+/// A file of its own beside the registration, in which older versions accept no
+/// further field: process, its start, thread and folder.
+type Folder = (u32, u64, String, String);
+
+fn folder_key(key: &str) -> String {
+    format!("{key}.cwd")
+}
+
+fn read<T: DeserializeOwned>(dir: &PrivateDir, name: &str, limit: u64) -> Option<T> {
+    let flags = OFlag::O_RDONLY | OFlag::O_NONBLOCK;
+    let file = dir.open_file(name.as_ref(), flags, Mode::empty()).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file()
-        || meta.len() >= 128
+        || meta.len() >= limit
         || meta.uid() != geteuid().as_raw()
         || meta.mode() & 0o077 != 0
     {
         return None;
     }
-    let (pid, start, id): (u32, u64, Option<String>) =
-        serde_json::from_reader(file.take(128)).ok()?;
-    if let Some(thread) = &id {
-        thread_id(thread)?;
-    }
-    (identity(pid, shell, true)? == start).then_some((pid, start, id))
+    serde_json::from_reader(file.take(limit)).ok()
 }
 
 struct Registration {
@@ -148,21 +171,34 @@ struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         let _ = self.dir.remove_file(self.key.as_ref());
+        let _ = self.dir.remove_file(folder_key(&self.key).as_ref());
     }
 }
 
 impl Registration {
-    fn publish(&self, pid: u32, start: u64, id: Option<Uuid>) -> io::Result<()> {
+    /// The folder goes first. It counts only together with its thread.
+    fn publish(&self, report: &Report, start: u64) -> io::Result<()> {
+        let id = report.thread.map(|id| id.to_string());
+        let name = folder_key(&self.key);
+        match id.as_ref().zip(report.folder.as_ref()) {
+            Some((id, folder)) => self.write(&name, &(report.pid, start, id, folder))?,
+            None => {
+                let _ = self.dir.remove_file(name.as_ref());
+            }
+        }
+        self.write(&self.key, &(report.pid, start, id))
+    }
+
+    fn write(&self, name: &str, data: &impl Serialize) -> io::Result<()> {
         let tmp = Uuid::new_v4().to_string();
         let mut file = self.dir.open_file(
             tmp.as_ref(),
             OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_WRONLY,
             Mode::S_IRUSR | Mode::S_IWUSR,
         )?;
-        let data = (pid, start, id.map(|id| id.to_string()));
-        let result = serde_json::to_writer(&mut file, &data)
+        let result = serde_json::to_writer(&mut file, data)
             .map_err(io::Error::from)
-            .and_then(|_| self.dir.rename(tmp.as_ref(), self.key.as_ref()));
+            .and_then(|_| self.dir.rename(tmp.as_ref(), name.as_ref()));
         if result.is_err() {
             let _ = self.dir.remove_file(tmp.as_ref());
         }
@@ -173,6 +209,15 @@ impl Registration {
 struct Report {
     pid: u32,
     thread: Option<Uuid>,
+    folder: Option<String>,
+}
+
+/// A folder of this machine whose path a window can show. Codex can also work
+/// on another one.
+fn usable(path: Vec<u8>) -> Option<String> {
+    let path = String::from_utf8(path).ok()?;
+    let plain = !path.chars().any(char::is_control);
+    (plain && Path::new(&path).is_dir()).then_some(path)
 }
 
 // Codex 0.179 tui/src/app/terminal_resume.rs (Reporter::publish). Never
@@ -193,14 +238,20 @@ fn parse(payload: &[u8], nonce: &str, now: u64) -> Option<Report> {
         return None;
     }
     if action == "clear=1" {
-        return Some(Report { pid, thread: None });
+        return Some(Report {
+            pid,
+            thread: None,
+            folder: None,
+        });
     }
     let argv = action.strip_prefix("argv=")?;
-    let argv = match argv.split_once(":cwd=") {
-        Some((argv, cwd)) if STANDARD.decode(cwd).ok()?.starts_with(b"/") => argv,
-        Some(_) => return None,
-        None => argv,
+    let (argv, cwd) = match argv.split_once(":cwd=") {
+        Some((argv, cwd)) => (argv, Some(STANDARD.decode(cwd).ok()?)),
+        None => (argv, None),
     };
+    if cwd.as_ref().is_some_and(|cwd| !cwd.starts_with(b"/")) {
+        return None;
+    }
     let mut args = argv.split(',');
     if !STANDARD.decode(args.next()?).ok()?.starts_with(b"/")
         || STANDARD.decode(args.next()?).ok()? != b"resume"
@@ -217,6 +268,7 @@ fn parse(payload: &[u8], nonce: &str, now: u64) -> Option<Report> {
     Some(Report {
         pid,
         thread: Some(thread),
+        folder: cwd.and_then(usable),
     })
 }
 
@@ -301,11 +353,7 @@ fn register(current: &mut Option<Registration>, path: &Path, shell: u32, report:
         });
     }
     if let Some(registration) = current {
-        if registration.key != key
-            || registration
-                .publish(report.pid, start, report.thread)
-                .is_err()
-        {
+        if registration.key != key || registration.publish(&report, start).is_err() {
             *current = None;
         }
     }
@@ -356,6 +404,8 @@ mod tests {
             let registration = parse(payload, "test-key", 80).unwrap();
             assert_eq!(registration.pid, 123);
             assert_eq!(registration.thread, Some(id));
+            let folder = valid.contains(":cwd=").then(|| "/".to_owned());
+            assert_eq!(registration.folder, folder);
             assert!(parse(payload, "wrong", 80).is_none());
             assert!(parse(payload, "test-key", 141).is_none());
             assert!(parse(payload, "test-key", 19).is_none());
@@ -365,11 +415,38 @@ mod tests {
             format!("{args},ZXhlYw=="),
             "argv=Lw==,cmVzdW1l,dGVzdA==".into(),
             "clear=1:argv=".into(),
+            format!("{args}:cwd={}", STANDARD.encode("relative")),
+            format!("{args}:cwd=no base64"),
         ] {
             let bad = frame(123, 80, &invalid);
             let payload = &bad.as_bytes()[PREFIX.len()..bad.len() - 2];
             assert!(parse(payload, "test-key", 80).is_none());
         }
+    }
+
+    /// mux-protocol, Folder Of A Terminal: a folder that does not help is no
+    /// reason to refuse the conversation.
+    #[test]
+    fn a_report_names_a_folder_only_if_it_is_one_here() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = |name: &str| home.path().join(name).to_str().unwrap().to_owned();
+        std::fs::create_dir(folder("trees ö")).unwrap();
+        std::fs::create_dir(folder("two\nlines")).unwrap();
+        std::fs::write(folder("file"), []).unwrap();
+        let reported = |cwd: &[u8]| {
+            let action = format!("{}:cwd={}", action(Uuid::new_v4()), STANDARD.encode(cwd));
+            let frame = frame(123, 80, &action);
+            let payload = &frame.as_bytes()[PREFIX.len()..frame.len() - 2];
+            let report = parse(payload, "test-key", 80).unwrap();
+            assert!(report.thread.is_some());
+            report.folder
+        };
+        let good = folder("trees ö");
+        assert_eq!(reported(good.as_bytes()), Some(good.clone()));
+        for other in ["gone", "file", "two\nlines"] {
+            assert_eq!(reported(folder(other).as_bytes()), None, "{other}");
+        }
+        assert_eq!(reported(b"/\xff"), None);
     }
 
     #[test]
@@ -440,7 +517,17 @@ mod tests {
             spec.env = vec![("OSC7577_TOKEN".into(), "from-the-server".into())];
             let mut pty = terminal::spawn(&spec).unwrap();
             let mut output = Vec::new();
-            let _ = pty.reader.read_to_end(&mut output);
+            let mut part = [0; 256];
+            loop {
+                match pty.reader.read(&mut part) {
+                    Ok(n @ 1..) => output.extend_from_slice(&part[..n]),
+                    // That of a managed terminal does not wait for output.
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok(_) | Err(_) => break,
+                }
+            }
             let _ = pty.child.wait();
             let output = String::from_utf8_lossy(&output).into_owned();
             let token = output.split(['<', '>']).nth(1).unwrap_or_default();
@@ -473,10 +560,18 @@ mod tests {
         };
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        for (command, expected) in [
-            (action(first), Some(first)),
-            ("clear=1".into(), None),
-            (action(second), Some(second)),
+        let work = dir.path().join("tree").to_str().unwrap().to_owned();
+        std::fs::create_dir(&work).unwrap();
+        let other = dir.path().to_str().unwrap();
+        let at = |cwd: &str| format!(":cwd={}", STANDARD.encode(cwd));
+        for (command, expected, folder) in [
+            (action(first), Some(first), None),
+            (action(first) + &at(&work), Some(first), Some(work.as_str())),
+            (action(first) + &at(other), Some(first), Some(other)),
+            (action(first), Some(first), None),
+            (action(first) + &at(&work), Some(first), Some(&work)),
+            ("clear=1".into(), None, None),
+            (action(second) + &at(&work), Some(second), Some(&work)),
         ] {
             let bytes = frame(shell, now, &command).into_bytes();
             observer.inner = Box::new(io::Cursor::new(bytes.clone()));
@@ -488,11 +583,25 @@ mod tests {
             assert_eq!(pid, shell);
             assert_eq!(Some(start), identity(pid, shell, true));
             assert_eq!(thread, expected.map(|id| id.to_string()));
+            assert_eq!(read_folder(&dir, shell).as_deref(), folder);
         }
         let dir = PrivateDir::open(&cache, false).unwrap();
         let name = key(shell).unwrap();
-        let path = cache.join(name);
-        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        let path = cache.join(&name);
+        let beside = cache.join(folder_key(&name));
+        for path in [&path, &beside] {
+            assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        }
+        // The worktree can go while Codex still works there.
+        std::fs::remove_dir(&work).unwrap();
+        assert_eq!(read_folder(&dir, shell), Some(work));
+        // The folder of another conversation is not that of this one.
+        let registration = observer.current.as_ref().unwrap();
+        let start = identity(shell, shell, true).unwrap();
+        let stale = (shell, start, first.to_string(), "/");
+        registration.write(&folder_key(&name), &stale).unwrap();
+        assert_eq!(read_folder(&dir, shell), None);
+        assert!(read_binding(&dir, shell).is_some());
         let mut other = terminal::spawn(&terminal_spec()).unwrap();
         let foreign = other.pid.unwrap();
         let start = identity(foreign, foreign, true).unwrap();
@@ -503,7 +612,7 @@ mod tests {
         std::fs::write(&path, format!("[{shell},0,null]")).unwrap();
         assert!(read_binding(&dir, shell).is_none());
         drop(observer);
-        assert!(!path.exists());
+        assert!(!path.exists() && !beside.exists());
         let _ = pty.child.kill();
         let _ = pty.child.wait();
     }
@@ -580,6 +689,7 @@ mod tests {
             Report {
                 pid,
                 thread: Some(thread),
+                folder: Some("/".into()),
             },
         );
         let dir = PrivateDir::open(&cache, false).unwrap();
@@ -587,6 +697,7 @@ mod tests {
             read_binding(&dir, shell),
             Some((pid, start, Some(thread.to_string())))
         );
+        assert_eq!(read_folder(&dir, shell).as_deref(), Some("/"));
         fs::remove_file(job).unwrap();
         assert!(
             testing::wait_until(timeout, || {
@@ -597,6 +708,7 @@ mod tests {
         );
         assert!(identity(shell, shell, true).is_some());
         assert!(read_binding(&dir, shell).is_none());
+        assert!(read_folder(&dir, shell).is_none());
         fs::remove_file(hold).unwrap();
         assert!(
             testing::wait_until(timeout, || pty.child.try_wait().unwrap().is_some()).await,

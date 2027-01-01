@@ -2270,6 +2270,7 @@ async fn process_snapshots_group_task_streams_and_reject_wrong_or_stale_owners()
     assert!(sampler.snapshot(&frame).await.is_none());
     let legacy = serde_json::to_value(&frame).unwrap();
     assert!(legacy.get("processes").is_none() && legacy.get("context").is_none());
+    assert!(legacy.get("checkout").is_none());
     let mut restored: Frame = serde_json::from_value(legacy).unwrap();
     assert!(restored.resume_sequence.is_none() && restored.active_goal.is_none());
     assert!(
@@ -2321,6 +2322,46 @@ fn used(used: u8) -> libagentctl::NativeLimits {
             at: OffsetDateTime::now_utc().unix_timestamp(),
         }],
     }
+}
+
+/// agent-session-view, The branch of a conversation (Another branch is checked
+/// out, No repository): the frames of an open chat say what is checked out in
+/// the folder of its conversation, and follow both.
+#[tokio::test]
+async fn frames_name_the_branch_where_the_conversation_works() {
+    let home = tempfile::tempdir().unwrap();
+    let head = home.path().join(".git/HEAD");
+    std::fs::create_dir(head.parent().unwrap()).unwrap();
+    let switch = |branch: &str| {
+        let line = format!("ref: refs/heads/{branch}\n");
+        std::fs::write(&head, line).unwrap();
+    };
+    switch("main");
+    let (_, fake, mut s, _) = fixture();
+    s.cwd = home.path().to_str().map(str::to_owned);
+    fake.upsert(s.clone());
+    let host = Host::new(vec![Arc::new(fake.clone())], receipts::Store(None)).unwrap();
+    let (panel, mut frames) = open(&Arc::new(host), None).await;
+    let choose = Request::Choose(Some(s.address.clone()));
+    panel.send(choose).await.unwrap();
+    let on = |branch: &'static str| {
+        move |frame: &Arc<Frame>| {
+            let checkout = frame.checkout.as_ref();
+            checkout.is_some_and(|place| place.name == branch && !place.detached)
+        }
+    };
+    let limit = Duration::from_secs(20);
+    for branch in ["main", "fix/export"] {
+        switch(branch);
+        let shown = tokio::time::timeout(limit, frames.wait_for(on(branch))).await;
+        assert!(shown.is_ok_and(|frame| frame.is_ok()), "{branch}");
+    }
+    // The conversation goes on outside of any repository.
+    s.cwd = Some("/".into());
+    fake.upsert(s);
+    let none = |frame: &Arc<Frame>| frame.selected().is_some() && frame.checkout.is_none();
+    let shown = tokio::time::timeout(limit, frames.wait_for(none)).await;
+    assert!(shown.is_ok_and(|frame| frame.is_ok()));
 }
 
 fn limits_where(test: impl Fn(&Limits) -> bool) -> impl Fn(&Arc<Frame>) -> bool {
