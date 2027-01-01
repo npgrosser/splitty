@@ -12,6 +12,8 @@
 - [x] 2.1 Keep the sign-in in the credential store, and offer signing in and out and who pays in the settings of the assistant. View tests cover the address that opens, giving up, the choice, a plan that has gone, and signing out.
 - [x] 2.2 Let the assistant work without a key. A view test covers a plan without a key: why it does not listen, an answer to what was typed, and the end of both with a sign-out.
 
+- [x] 2.3 Show what the plan has covered beside the costs, by purpose. A unit test covers the sums, and a view test that it has a part of its own.
+
 ## 3. Documentation
 
 - [x] 3.1 Describe it in `docs/assistant.md`, the connections in `docs/networking.md`, and the sign-in in `SECURITY.md`. Add the provisional decisions to `openspec/open-decisions.md`.
@@ -25,5 +27,6 @@
   - The rechecks found overlaps of two Splittys of the same user, and a conversation that outlived its plan. Those are fixed as well.
   - Kept as it is: on a file system without locks, or after 30 seconds behind a lock, the sign-in goes on without it. Signing out writes to a store that it cannot read at that moment, also where another Splitty has signed somebody else in meanwhile: whoever signs out expects that nothing is left.
   - The lead then ran the built code against the real service with an account that has a plan. Renewing, a call and a verdict worked. A search came back empty, since the last event has no parts there. That is fixed.
-- [ ] 4.2 Try it with a real account in the built window: sign in, a task with a check, a search, and sign out.
+- [x] 4.2 Try it with a real account in the built window: sign in, a task with a check, a search, and sign out.
+  - With a real account: signing in and tasks in the built window on Windows, and a renewal, a check and a search with the built code. Signing out in the middle of a question in the built window on Linux, with a stand-in for OpenAI.
 - [ ] 4.3 Run the full checks of `AGENTS.md` once, including the GPUI view tests, and `openspec validate --specs`.

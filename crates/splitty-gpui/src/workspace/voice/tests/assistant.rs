@@ -19,6 +19,7 @@ use splitty_client_core::templates::{
 };
 use splitty_client_core::workspace::{CloseImpact, ScreenKey, SourceToken};
 use splitty_voice::capture::Sound;
+use splitty_voice::costs::{self, Amount, Item, Usage};
 use splitty_voice::plan::{Payer, Plan, Provider};
 use splitty_voice::settings::Asks;
 use splitty_voice::settings::{Place, Spot};
@@ -4176,6 +4177,39 @@ fn a_plan_pays_for_it_without_a_key() {
         assert!(update(window, &view, |w, _, _| w.voice.mode.is_none()));
     });
     script.join().unwrap();
+}
+
+/// What the plan has paid for is beside the costs, and not in them.
+#[test]
+fn the_costs_say_what_the_plan_has_covered() {
+    with_view(|window, view| {
+        let _receiver = setup(window, &view, two_screens());
+        let settings = VoiceSettings {
+            costs: true,
+            ..typing()
+        };
+        let _directory = speech(window, &Service::local(9), Some(key()), settings);
+        shows_page(window, &view);
+        for tier in ["default", costs::PLAN] {
+            assert!(!is_in_view(window, "voice-costs-plan"));
+            window.update(|_, cx| {
+                let usage = Usage {
+                    item: Item::Tasks,
+                    model: "gpt-6.1-terra".into(),
+                    tier: tier.into(),
+                    amount: Amount {
+                        input: 1_000_000,
+                        ..Amount::default()
+                    },
+                };
+                Voice::costs(cx).add(&crate::voice::today(), &usage);
+            });
+            window.refresh().unwrap();
+            pass(window, 0);
+            assert!(is_in_view(window, "voice-costs-table"));
+        }
+        assert!(is_in_view(window, "voice-costs-plan"));
+    });
 }
 
 #[test]

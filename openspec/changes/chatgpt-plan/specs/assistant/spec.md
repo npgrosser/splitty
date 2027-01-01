@@ -24,9 +24,9 @@ With a plan that pays, the assistant SHALL work without an API key for whoever t
 - **WHEN** the assistant opens, would listen, and there is a plan and no key
 - **THEN** the microphone closes, the user is told why, and what they type is answered
 
-### Requirement: What A Plan Pays Costs Nothing More
-The estimate of costs SHALL count what a plan pays for as nothing, and the settings SHALL lead to the usage at OpenAI.
+### Requirement: What A Plan Covers Is Not A Cost
+While costs are added up, the app SHALL keep what a plan pays for apart from what the key pays for, by the same purposes, and SHALL NOT add it to the costs. It SHALL show it as what the same would cost with a key, and SHALL say that nobody bills it. The settings SHALL lead to the usage at OpenAI.
 
 #### Scenario: Costs with a plan
-- **WHEN** costs are added up and a plan pays for a task
-- **THEN** the sum does not grow by it
+- **WHEN** costs are added up, and a task was paid for by the key and another one by the plan
+- **THEN** the costs have the first one alone, and the other one is beside them with its purpose

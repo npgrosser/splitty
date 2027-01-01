@@ -12,7 +12,7 @@ The assistant is paid by use: the model, the checks of a second model and the se
 - **The plan pays for the model of the assistant**: its tasks, the checks and the searches. The model, its instructions and everything that waits for the user stay the same.
 - **The user decides who pays.** Where they have a plan and a key, a setting chooses. Nothing changes from one to the other by itself, also not when a plan is used up.
 - **No key is needed for typing.** Listening and dictation still need one, and say so.
-- **What a plan pays for counts as nothing** in the estimate of costs, and the settings lead to the usage at OpenAI.
+- **What a plan pays for is no cost.** The estimate shows it apart, by the same purposes, as what it would cost with a key. The settings lead to the usage at OpenAI.
 
 Out of scope:
 

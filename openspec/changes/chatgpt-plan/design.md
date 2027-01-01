@@ -38,6 +38,8 @@ The assistant talks to a model over one WebSocket (`assistant`, H1 to H7), with 
 
 **P10. Between two payers.** A conversation has one payer from its beginning to its end. After a change the next words begin a new one, as soon as nothing is under way any more: a verdict or a search of the old one must not be taken for one of the new one.
 
+**P11. What the plan covers, in dollars.** (provisional, tbd) OpenAI names no amount of a plan that a request takes, only tokens, and tokens of different kinds do not add up to anything that a reader can judge. So the use on a plan gets the prices of the key, always those of the standard tier since the service reports no other, and stands beside the costs under a name of its own.
+
 ## Risks / Trade-offs
 
 - **It is a preview.** OpenAI can change or end it. → The key stays a way of its own, and nothing depends on the plan.
@@ -52,4 +54,4 @@ The assistant talks to a model over one WebSocket (`assistant`, H1 to H7), with 
 
 ## Provisional decisions
 
-- 2027-01-01: P6, P7.
+- 2027-01-01: P6, P7, P11.

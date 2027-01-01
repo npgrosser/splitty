@@ -153,6 +153,18 @@ fn purpose(item: Item) -> &'static str {
     }
 }
 
+/// All purposes together, for each of the times.
+fn sum(rows: &[(&str, [Cost; 3])]) -> [Cost; 3] {
+    let mut sums = [Cost::default(); 3];
+    for (_, costs) in rows {
+        for (sum, cost) in sums.iter_mut().zip(costs) {
+            sum.dollars += cost.dollars;
+            sum.is_more |= cost.is_more;
+        }
+    }
+    sums
+}
+
 /// An amount of dollars. The sign behind it says that there is more.
 fn amount(cost: Cost) -> String {
     let more = if cost.is_more { " + ?" } else { "" };
@@ -199,16 +211,12 @@ pub(super) trait ShowsCosts: Sized + 'static {
         }
         let unwritten = file.unwritten().map(str::to_owned);
         let times = [&today[..], &today[..7], ""];
-        let of = |item| times.map(|date| file.cost(item, date));
-        let rows = Item::ALL.map(|item| (purpose(item), of(item)));
-        let mut sums = [Cost::default(); 3];
-        for (_, costs) in &rows {
-            for (sum, cost) in sums.iter_mut().zip(costs) {
-                sum.dollars += cost.dollars;
-                sum.is_more |= cost.is_more;
-            }
-        }
+        let rows = Item::ALL.map(|item| (purpose(item), times.map(|date| file.cost(item, date))));
+        let covered =
+            Item::ALL.map(|item| (purpose(item), times.map(|date| file.covered(item, date))));
+        let (sums, covers) = (sum(&rows), sum(&covered));
         let is_used = |costs: &[Cost; 3]| costs[2] != Cost::default();
+        let has_plan = is_used(&covers);
         let line = |name: &'static str, cells: [String; 3]| {
             let cells = cells.map(|cell| div().w(px(58.)).flex_none().text_right().child(cell));
             let name = div().flex_1().min_w_0().truncate().child(name);
@@ -221,7 +229,7 @@ pub(super) trait ShowsCosts: Sized + 'static {
             .into_iter()
             .filter(|(_, costs)| is_used(costs))
             .collect();
-        let more = match sums[2].is_more {
+        let more = match sums[2].is_more || covers[2].is_more {
             true => " No price is known for “?”.",
             false => "",
         };
@@ -230,6 +238,20 @@ pub(super) trait ShowsCosts: Sized + 'static {
              the exact amount.",
             splitty_voice::costs::PRICES_OF
         );
+        let note = match has_plan {
+            true => format!(
+                "{note} What your plan has covered is not billed. It is shown as what it would \
+                 cost with a key at the Standard speed."
+            ),
+            false => note,
+        };
+        let total = |name, sums: [Cost; 3]| {
+            line(name, sums.map(amount))
+                .pt_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .font_weight(FontWeight::SEMIBOLD)
+        };
         let table = div()
             .debug_selector(|| "voice-costs-table".into())
             .flex()
@@ -249,13 +271,21 @@ pub(super) trait ShowsCosts: Sized + 'static {
                     .child(div().pt_1().text_color(muted).child("Assistant"))
                     .children(rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2()))
             })
-            .child(
-                line("Total", sums.map(amount))
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(total(if has_plan { "Paid by key" } else { "Total" }, sums))
+            .when(has_plan, |table| {
+                let rows = covered.into_iter().filter(|(_, costs)| is_used(costs));
+                let rows = rows.map(|(name, costs)| line(name, costs.map(amount)).pl_2());
+                let plan = div()
+                    .debug_selector(|| "voice-costs-plan".into())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_2()
+                    .child(div().text_color(muted).child("ChatGPT plan"))
+                    .children(rows)
+                    .child(total("Covered by plan", covers));
+                table.child(plan)
+            })
             .child(
                 div()
                     .w_full()

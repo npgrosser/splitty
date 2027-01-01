@@ -138,8 +138,11 @@ struct Price {
 /// The day on which the prices were last compared with those of the service.
 pub const PRICES_OF: &str = "2027-01-01";
 
-/// The tier of what the plan of the user pays for.
-pub(crate) const PLAN: &str = "plan";
+/// The tier of what the plan of the user pays for. Nobody bills that.
+pub const PLAN: &str = "plan";
+/// What the same would cost with a key: the service does not say which tier it
+/// was.
+const SAME_AS_PLAN: &str = "default";
 
 const FREE: Price = Price {
     model: "",
@@ -156,13 +159,7 @@ const FREE: Price = Price {
 
 /// A new price is a new line with its day, below the one it replaces. That also
 /// puts days right that were counted before it was known here.
-const PRICES: [Price; 4] = [
-    Price {
-        model: "gpt-6.1-terra",
-        tiers: &[PLAN],
-        search: 0.,
-        ..FREE
-    },
+const PRICES: [Price; 3] = [
     Price {
         model: "gpt-6.1-terra",
         tiers: &["fast", "priority"],
@@ -193,8 +190,11 @@ const PRICES: [Price; 4] = [
 
 /// None where nobody knows a price.
 fn dollars(row: &Row, day: &str) -> Option<f64> {
-    let is_its =
-        |price: &&Price| price.model == row.model && price.tiers.contains(&row.tier.as_str());
+    let tier = match row.tier.as_str() {
+        PLAN => SAME_AS_PLAN,
+        tier => tier,
+    };
+    let is_its = |price: &&Price| price.model == row.model && price.tiers.contains(&tier);
     let mut prices = PRICES.iter().filter(is_its);
     let first = prices.clone().next();
     let price = prices.rfind(|price| price.from <= day).or(first)?;
@@ -356,6 +356,16 @@ impl CostFile {
 
     /// What it has cost on the days whose dates begin like this.
     pub fn cost(&self, item: Item, date: &str) -> Cost {
+        self.sum(item, date, false)
+    }
+
+    /// What the plan of the user has paid for on these days, as if it had been
+    /// their key.
+    pub fn covered(&self, item: Item, date: &str) -> Cost {
+        self.sum(item, date, true)
+    }
+
+    fn sum(&self, item: Item, date: &str, by_plan: bool) -> Cost {
         let days = self
             .all
             .days
@@ -363,7 +373,8 @@ impl CostFile {
             .filter(|(day, _)| day.starts_with(date));
         let rows = days.flat_map(|(day, rows)| rows.iter().map(move |row| (day, row)));
         let mut cost = Cost::default();
-        for (day, row) in rows.filter(|(_, row)| row.item == item) {
+        let is_its = |row: &Row| row.item == item && (row.tier == PLAN) == by_plan;
+        for (day, row) in rows.filter(|(_, row)| is_its(row)) {
             match dollars(row, day) {
                 Some(dollars) => cost.dollars += dollars,
                 None => cost.is_more = true,
@@ -440,6 +451,24 @@ mod tests {
         assert!(close(file.cost(Item::Checks, ""), 0.));
         let text = std::fs::read_to_string(path).unwrap();
         assert!(!text.contains("secret"), "{text}");
+    }
+
+    #[test]
+    fn what_a_plan_covers_is_kept_apart_from_costs() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut file = CostFile::open(directory.path().join(FILE_NAME));
+        let by_key = Usage::of(&answer("mind", "default"), Item::Tasks, "").unwrap();
+        let by_plan = Usage {
+            tier: PLAN.into(),
+            ..by_key.clone()
+        };
+        file.add("2027-01-01", &by_plan);
+        assert!(close(file.cost(Item::Tasks, ""), 0.));
+        file.add("2027-01-01", &by_key);
+        // The same use at the same price.
+        let cost = file.cost(Item::Tasks, "");
+        assert!(cost.dollars > 0. && file.covered(Item::Tasks, "") == cost);
+        assert!(close(file.covered(Item::Checks, ""), 0.));
     }
 
     #[test]

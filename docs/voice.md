@@ -59,6 +59,10 @@ which day they are. Once a later version knows a new price, the days since then
 are right as well. Your OpenAI dashboard has the exact amount. What is used while
 the switch is off, or in an answer that was broken off, is missing here.
 
+What a [ChatGPT plan](assistant.md) pays for is not billed and not in these sums.
+It has a part of its own below them, by the same purposes: what the same would
+cost with a key at the Standard speed.
+
 It is kept in `voice-costs.json` beside your settings: for each day and purpose
 the model, the number of requests, tokens, seconds and searches. Nothing that was
 said, no names and no times are in it. *Reset costs* deletes it.

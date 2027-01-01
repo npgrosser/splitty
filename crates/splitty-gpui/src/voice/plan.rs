@@ -74,7 +74,8 @@ impl Voice {
     fn joins(account: Account, is_kept: bool, cx: &mut App) -> Plan {
         let email = account.email.clone();
         let voice = Self::get(cx);
-        // Every Splitty of the user has the same settings and the same store.
+        // One with settings of its own does not see it. The store tells both
+        // what the other one has done.
         let lock = voice.file.path().with_file_name("plan.lock");
         let (plan, mut wishes) = Plan::new(voice.provider.clone(), account, Some(lock), is_kept);
         // It ends with the plan.
