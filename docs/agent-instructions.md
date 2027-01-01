@@ -9,17 +9,16 @@ agent reads its instructions:
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` |
 | Claude Code | `CLAUDE.md` | `~/.claude/CLAUDE.md` |
 
-Name the occasion and the command, and say that everything else stays as it is:
+Name the occasion and point to the guide, and say that everything else stays as it is:
 
 ```markdown
-Show me reports, diagrams and screenshots with `splitty open FILE` instead of only
-naming them. For anything else, use your usual tools.
-`splitty agent guide` explains the commands.
+Show me reports, diagrams and screenshots in Splitty instead of only naming them.
+Read `splitty agent guide` first. For anything else, use your usual tools.
 ```
 
-The guide comes with your installed version, so the last line saves you from
-describing options that may change. It explains the commands and asks for
-nothing by itself.
+`splitty agent guide` comes with your installed version. It tells the agent which
+commands there are and how to use them well, so you need not describe either. It asks
+for nothing by itself.
 
 For a single task you need no file. Say it in the prompt:
 
@@ -27,17 +26,20 @@ For a single task you need no file. Say it in the prompt:
 
 ## A frontend that is always in view
 
-The first session starts the dev server and opens the page beside its terminal.
-Every later one finds both and leaves them as they are.
+```markdown
+When you work on the frontend, keep its page open in Splitty beside your terminal.
+```
+
+The guide describes the rest. The first session starts the dev server and opens the page.
+Every later one finds both and leaves them as they are. A dev server that you have
+started yourself is used as well.
+
+Name the command and the address where the agent cannot know them, or where you want
+them always the same:
 
 ```markdown
-When you work on the frontend, keep its dev server running in Splitty and the page
-open beside your terminal:
-
-- Look in `splitty jobs --json` for a running job named `frontend`. Only if there is
-  none, run `splitty run --tab --background --name frontend --json -- npm run dev`.
-- Show the page with `splitty open --split http://localhost:5173`.
-- Leave both open when you are done.
+When you work on the frontend, keep its page open in Splitty beside your terminal.
+The dev server is the job `frontend`, started with `npm run dev -- --port 5173`.
 ```
 
 - The name is how an agent finds its server again. It is also the title of the

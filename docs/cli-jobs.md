@@ -48,6 +48,8 @@ record also has its `processId`. `title` is the last title that it set for its w
 - Arguments after `--` are literal. There is no implicit login shell or startup
   command injection. Shell syntax is explicit: `-- sh -lc 'your pipeline'`.
   PATH and environment come from the server, not the invoking shell's virtualenv.
+  For a program that only your shell finds, pass its `PATH` on:
+  `splitty run -- env "PATH=$PATH" npm run dev`.
 - `--request-id <UUID>` makes retries refer to one launch attempt. Transport errors
   after sending a launch report that ID and an unknown outcome. Retry with the same
   ID and arguments, or list existing jobs; do not blindly start a new copy.

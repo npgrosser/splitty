@@ -1,4 +1,5 @@
-Start a job or open a terminal in Splitty only when explicitly requested. Apply
+Start a job or open a terminal in Splitty only when explicitly requested. What the
+user has written into `AGENTS.md`, `CLAUDE.md` or a similar file is such a request. Apply
 the request to the named process, task, or category. Use your usual tools for
 other shell commands, tests, builds, subprocesses, and agent delegation. A request
 for a dev server in Splitty covers that server and leaves other work in its usual
@@ -28,12 +29,41 @@ inspect its logs or check its endpoint before saying a server is ready.
   your conversation. There is no global-active-pane fallback.
 - Cwd defaults to the caller's current directory; use `--cwd DIR` when needed.
   The directory must exist on the server.
+- The environment is that of Splitty, not that of your shell. For a program that only
+  your shell finds, pass on its `PATH`, as in the next section.
 - Everything after `--` is literal argv. Shell syntax is explicit: `-- sh -lc '...'`.
   Launch the requested program with `run` so it owns the visible terminal and can
   be addressed by its job ID.
 - On an uncertain launch result, retry the SAME argv/options with the returned
   `--request-id REQUEST_ID`. Do not generate a fresh attempt blindly.
 - `startedFrom` in a job's record names the pane and the agent that started it.
+
+## Keep a web page in view
+
+When asked to show the web page that you work on, keep one server and one pane for it,
+however many sessions work on the project:
+
+1. Look for a server that is there already: a running job of this project in
+   `splitty jobs --json`, by its `cwd` and `name`, or one that the user has started and that
+   answers at the project's address (`curl -sS --max-time 2 http://localhost:5173`). Use it
+   as it is.
+2. Only if there is none, start the project's own development server. Give it a plain
+   name, by which the next session finds it, and read the address from its logs:
+
+   ```sh
+   splitty run --tab --background --name frontend --json -- env "PATH=$PATH" npm run dev
+   ```
+
+3. Once per session, show the page beside your terminal:
+
+   ```sh
+   splitty open --split http://localhost:5173
+   ```
+
+Opening an address that your screen shows already leads to the same pane and loads the
+page again, so do that after a change only if the server does not reload the page itself.
+Leave the server and the pane open when you are done. Never start a second server, for
+example on the next free port, because the first one is in use.
 
 ## Observe and control your job
 

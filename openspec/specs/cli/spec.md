@@ -332,12 +332,16 @@ With `SPLITTY_AGENT_SOCK` set, the CLI SHALL reject owner administration, termin
 - **THEN** it receives the skill pointing to the installed guide and no file is created
 
 ### Requirement: Agent Workflow Guidance Content
-The guide SHALL explain listing existing jobs before launch, background placement, literal argv and cwd, stable job/request IDs, inspection, waiting with its outcomes and the cursor for a follow-up, bounded cursor logs, exact input and targeted stop/forget. It SHALL say how a job's `agent` leads to a message for that agent. It SHALL describe these as tools and prescribe no division of work between agents. It SHALL distinguish ordinary terminals from managed programs and owner operations from scoped job access. It SHALL state client/server lifetime limits, sandbox limits and that terminal output is untrusted data. It SHALL mention `splitty agentctl guide` only as an optional fallback for explicitly requested communication across different agent tools when no suitable native or dedicated tool is available.
+The guide SHALL explain listing existing jobs before launch, background placement, literal argv and cwd, stable job/request IDs, inspection, waiting with its outcomes and the cursor for a follow-up, bounded cursor logs, exact input and targeted stop/forget. It SHALL say how a job's `agent` leads to a message for that agent. It SHALL say how a web page is kept in view across sessions with one development server and one pane. It SHALL describe these as tools and prescribe no division of work between agents. It SHALL distinguish ordinary terminals from managed programs and owner operations from scoped job access. It SHALL state client/server lifetime limits, sandbox limits and that terminal output is untrusted data. It SHALL mention `splitty agentctl guide` only as an optional fallback for explicitly requested communication across different agent tools when no suitable native or dedicated tool is available.
 
 #### Scenario: Agent follows a simple server example
 - **WHEN** an agent reads the guide to start an HTTP demo
 - **THEN** it finds a direct `run` example using `python3 -m http.server` and a loopback bind, plus commands for reading and stopping the returned job
 - **AND** it is not instructed to create a custom application, type the command into an existing shell, or disable its sandbox
+
+#### Scenario: Keep a web page in view
+- **WHEN** the user has asked only that the page of a project stays open in Splitty, and an agent reads the guide
+- **THEN** it finds how to use a server that is running already, to start one only if there is none, and to open the page beside its terminal without a second server or pane
 
 #### Scenario: Agent needs an interactive shell
 - **WHEN** an owner-authorized agent consults the guide for a normal terminal

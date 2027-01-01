@@ -50,20 +50,15 @@ over SSH. It requires Android 9 or later on ARM64.
 ## Tell your agent when to use Splitty
 
 Agents keep to their usual tools until you say otherwise. Write what you want
-into the `AGENTS.md` or `CLAUDE.md` of your project. This keeps the page of a
-frontend open beside the agent, with one dev server for all sessions:
+into the `AGENTS.md` or `CLAUDE.md` of your project, in your own words:
 
 ```markdown
-When you work on the frontend, keep its dev server running in Splitty and the page
-open beside your terminal:
-
-- Look in `splitty jobs --json` for a running job named `frontend`. Only if there is
-  none, run `splitty run --tab --background --name frontend --json -- npm run dev`.
-- Show the page with `splitty open --split http://localhost:5173`.
-- Leave both open when you are done.
-
-For anything else, use your usual tools. `splitty agent guide` explains the commands.
+When you work on the frontend, keep its page open in Splitty beside your terminal.
+Read `splitty agent guide` first. For anything else, use your usual tools.
 ```
+
+The guide tells the agent how to do that well. It uses a dev server that is already
+running, starts one only if there is none, and keeps one page for all sessions.
 
 [More examples](docs/agent-instructions.md), such as approving a plan before the
 work starts
