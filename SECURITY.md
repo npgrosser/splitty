@@ -121,6 +121,13 @@ operations use their assigned connection role.
 The desktop draws its own interface. Code from a host or pane never runs as
 part of that interface. Web pages and trusted HTML files use separate engines.
 
+- **Editing a file** in a viewer pane writes only the file that the pane names,
+  or a new one in a folder that it names, and only on the save of the user in
+  that window. The control socket, agent grants and programs in a pane have no
+  way to it. A save names the version that the user has seen, and another one is
+  refused. The new text is never in a log, and a temporary file has the
+  permissions of the old one before it holds any of it. Unsaved text stays in the
+  memory of the app.
 - **Viewer panes** open HTML and Markdown without scripts or local file loads.
   A file or folder grant in the window allows static local resources for HTML.
   A file grant uses its parent tree. A directory grant covers all HTML files

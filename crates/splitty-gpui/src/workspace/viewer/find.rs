@@ -298,7 +298,7 @@ impl Workspace {
                 return false;
             };
             let file = describe(&record.source, entry.pictures.at);
-            if location && !file.file || !location && entry.text.is_none() {
+            if location && !file.file || !location && entry.text.is_none() || self.is_edited(key) {
                 return false;
             }
             let name = self
@@ -454,6 +454,9 @@ impl Workspace {
         };
         let primary = primary && !m.alt && !m.shift && command.is_none();
         let find = command == Some(KeyCommand::Find) || primary && key.key == "f";
+        if let Some(is_taken) = self.edit_key(&pane, key, (primary, find), window, cx) {
+            return is_taken;
+        }
         if (command.is_none() || find)
             && !self.field_focused(window, cx)
             && self.folder_key(&pane, key, find, window, cx)

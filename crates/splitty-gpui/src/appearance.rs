@@ -1373,6 +1373,12 @@ impl NativeAppearance {
                     };
                 }
             }
+            // A file that is edited looks like one that is shown. Its line numbers
+            // stay opaque, since long lines scroll away below them.
+            let mut highlight = (*theme.highlight_theme).clone();
+            highlight.style.editor_gutter_background = Some(rgb(self.surface).into());
+            highlight.style.editor_active_line = Some(rgba(self.hover_overlay).into());
+            theme.highlight_theme = highlight.into();
             theme.font_family = self.font_family.clone().into();
             theme.font_size = px(16. * self.zoom.window_scale());
             theme.bevel = self.bevel.map(|bevel| gpui_kit::component::bevel::Bevel {

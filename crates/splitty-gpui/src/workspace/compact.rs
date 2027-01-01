@@ -695,7 +695,7 @@ impl Workspace {
         let ready = self.execution_token(pane.source_id()).is_some();
         let title = title.map_or_else(|| "Terminal".into(), hosts::display);
         let (icon, label) = split_title_icon(&title);
-        let mark = if viewer {
+        let mark = if viewer && !self.is_unsaved(pane) {
             Icon::new(IconName::FileText).into_any_element()
         } else {
             self.render_tab_mark(pane, icon, cx)

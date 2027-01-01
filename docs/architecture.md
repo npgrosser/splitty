@@ -1546,6 +1546,17 @@ creates a standalone viewer or a terminal with a structured working directory.
 Saving captures the complete file bytes when the dialog opens and publishes
 a new local file without replacing an existing entry.
 
+With `viewer-write-v1` a `viewer.write` saves the file that a pane names, or
+makes a new one in the folder of one (`client_session/viewer/write.rs`). It
+names the version that the window has changed. The text goes to a file beside
+the old one, with its permissions, and takes its name. Files with several names,
+another owner or an access list are written in place, what needs room first, and
+restored after a failure. The window (`workspace/viewer/edit.rs`) keeps its text
+apart from the document that it still reads every two seconds: a new version
+under unsaved text becomes a question, and a save without an answer is looked up
+in the file. Text whose pane goes without a question is kept for the whole app
+by host and path, in memory alone.
+
 With `viewer-changes-v1` a `viewer.read` carrying `changes` compares the
 pane's file, or the folder or child that `browse` names, with the last
 commit. The service (`client_session/viewer/changes.rs`, `git.rs`) uses the

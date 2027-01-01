@@ -1,0 +1,1039 @@
+//! Changing a small text file where it is shown. The user saves, and nothing
+//! else does; the service writes only what they have seen (`viewer.write`).
+//! Agents change the same files, so the text of the user and that of the file
+//! can part: then the user chooses.
+//!
+//! What is not saved is kept as long as the application runs: with its pane,
+//! and where that is closed elsewhere or its Screen goes to another window,
+//! by its host and path until a pane shows the file again.
+mod colors;
+#[cfg(all(test, feature = "ui-test-support"))]
+mod tests;
+mod view;
+
+use super::*;
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, Search, TabSize};
+use splitty_client_core::document::{
+    Browse, Editable, TextForm, ViewerWrite, ViewerWritten, WriteFailed, WritePlace,
+    VIEWER_WRITE_LIMIT,
+};
+
+/// So long a file that is to be edited may take until a pane shows it.
+const OPENS: Duration = Duration::from_secs(15);
+/// A draft that another window has not taken by then is told of.
+const PARKS: Duration = Duration::from_secs(1);
+
+/// A file: its host, none for this computer, and its path there.
+type Place = (Option<String>, String);
+
+/// What the user edits in this window.
+#[derive(Default)]
+pub(in crate::workspace) struct Edits {
+    panes: HashMap<PaneKey, Edit>,
+    /// Files to edit as soon as a pane shows them.
+    wanted: Vec<(Place, Instant)>,
+    /// What this window could not keep in a pane, until it was told.
+    parked: Vec<(Place, Instant)>,
+    new_file: Option<NewFile>,
+}
+
+struct Edit {
+    place: Place,
+    field: Entity<EditorState>,
+    form: TextForm,
+    /// Some lines of the file end in another way than the first.
+    is_mixed: bool,
+    /// The version that the text was made from, and the text of that.
+    version: String,
+    saved: SharedString,
+    is_changed: bool,
+    /// The user has agreed to lose the changes with what they have closed.
+    is_given_up: bool,
+    /// What the last save has replaced. The pane shows it until the next read.
+    before: Vec<String>,
+    /// The file has become another one, at this version.
+    newer: Option<String>,
+    saving: Option<Saving>,
+    /// This was sent, and no answer has come.
+    unsure: Option<(SharedString, Instant)>,
+    trouble: Option<Trouble>,
+    _events: Subscription,
+}
+
+struct Saving {
+    id: uuid::Uuid,
+    source: SourceToken,
+    text: SharedString,
+    since: Instant,
+    /// The mode ends with it.
+    ends: bool,
+}
+
+struct Trouble {
+    says: String,
+    /// The file is not there any more.
+    is_gone: bool,
+}
+
+impl Trouble {
+    fn new(says: impl Into<String>) -> Self {
+        Self {
+            says: says.into(),
+            is_gone: false,
+        }
+    }
+
+    fn of(failed: &WriteFailed) -> Self {
+        let says = match failed.code.as_str() {
+            "changed" => "Not saved: the file has changed meanwhile.",
+            "not_found" => "Not saved: the file is not there any more.",
+            "read_only" => "Not saved: this file may not be written.",
+            "no_space" => "Not saved: there is no room left.",
+            "too_large" => "Not saved: files above 1 MiB are not edited here.",
+            _ if failed.error.is_empty() => "Not saved.",
+            _ => "",
+        };
+        Self {
+            says: match says {
+                "" => format!("Not saved: {}", hosts::display(&failed.error)),
+                says => says.to_owned(),
+            },
+            is_gone: failed.code == "not_found",
+        }
+    }
+}
+
+/// A file that is about to be made in a shown folder.
+struct NewFile {
+    pane: PaneKey,
+    directory: String,
+    input: Entity<InputState>,
+    asked: Option<(uuid::Uuid, Browse, Instant)>,
+    error: Option<String>,
+    _events: Subscription,
+}
+
+/// Unsaved text without a pane.
+struct Draft {
+    place: Place,
+    form: TextForm,
+    version: String,
+    saved: SharedString,
+    text: SharedString,
+}
+
+/// Those of all windows.
+#[derive(Default)]
+struct Drafts(Vec<Draft>);
+
+impl gpui_kit::Global for Drafts {}
+
+fn file_name(place: &Place) -> String {
+    let name = place.1.rsplit('/').next().unwrap_or(&place.1);
+    hosts::display(name)
+}
+
+/// “a”, “b” and 2 more files have changes that are not saved.
+fn says_unsaved(names: &[String]) -> Option<String> {
+    let quoted = |name: &String| format!("“{name}”");
+    let have = "changes that are not saved";
+    Some(match names {
+        [] => return None,
+        [one] => format!("{} has {have}.", quoted(one)),
+        [one, two] => format!("{} and {} have {have}.", quoted(one), quoted(two)),
+        [one, two, more @ ..] => format!(
+            "{}, {} and {} more have {have}.",
+            quoted(one),
+            quoted(two),
+            more.len()
+        ),
+    })
+}
+
+/// How the lines of this text are indented, so that new ones are as well.
+fn tab_size(text: &str) -> TabSize {
+    let indents = text.lines().take(2000).filter_map(|line| {
+        let rest = line.trim_start_matches([' ', '\t']);
+        let indent = &line[..line.len() - rest.len()];
+        (!indent.is_empty() && !rest.is_empty()).then_some(indent)
+    });
+    let mut least = None;
+    for indent in indents {
+        if indent.starts_with('\t') {
+            return TabSize {
+                tab_size: 4,
+                hard_tabs: true,
+            };
+        }
+        if indent.len() > 1 {
+            least = Some(least.unwrap_or(8).min(indent.len()));
+        }
+    }
+    TabSize {
+        tab_size: least.unwrap_or(4),
+        hard_tabs: false,
+    }
+}
+
+impl Edit {
+    /// The file holds this at `version`, and the field goes on from there.
+    fn follows(&mut self, file: &Editable, version: &str) {
+        self.version = version.to_owned();
+        self.saved = file.text.clone().into();
+        (self.form, self.is_mixed) = (file.form, file.is_mixed);
+        (self.newer, self.trouble) = (None, None);
+        self.before.clear();
+    }
+}
+
+impl Workspace {
+    fn place_of(&self, key: &PaneKey) -> Option<Place> {
+        let host = self.model_for_source(key.source_id())?.target();
+        let (_, _, record) = self.viewer_record(key)?;
+        match &record.source {
+            ViewerSource::File { path, more } if more.is_empty() => {
+                Some((host.map(str::to_owned), path.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_edited(&self, key: &PaneKey) -> bool {
+        self.edits.panes.contains_key(key)
+    }
+
+    /// The pane has text that the file does not have yet.
+    pub(in crate::workspace) fn is_unsaved(&self, key: &PaneKey) -> bool {
+        self.edits
+            .panes
+            .get(key)
+            .is_some_and(|edit| edit.is_changed)
+    }
+
+    /// The document in this pane, or the one that it previews, can be edited.
+    fn can_edit(&self, key: &PaneKey) -> bool {
+        let model = self.model_for_source(key.source_id());
+        let Some(entry) = self.viewers.get(key) else {
+            return false;
+        };
+        let bytes = entry.original.as_ref();
+        model.is_some_and(|model| model.writes_supported())
+            && entry.failure.is_none()
+            && entry.text.is_some()
+            && entry.pictures.place().is_none()
+            && bytes.is_some_and(|bytes| bytes.len() <= VIEWER_WRITE_LIMIT)
+    }
+
+    /// The user wants to edit what this pane shows. A file that a folder
+    /// previews gets a tab of its own, where nothing else takes its place.
+    fn edit_document(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let previewed = self.viewers.get(key).and_then(|entry| {
+            entry.folder.as_ref()?;
+            entry.name.clone()
+        });
+        if let Some(path) = previewed {
+            self.edit_when_shown(key, path, cx);
+        } else if self.start_edit(key, None, window, cx) {
+            self.use_pane(key, window, cx);
+            self.focus_edit(window, cx);
+        }
+    }
+
+    /// Open this file beside the folder in `key`, and edit it there.
+    fn edit_when_shown(&mut self, key: &PaneKey, path: String, cx: &mut Context<Self>) {
+        let Some(model) = self.model_for_source(key.source_id()) else {
+            return;
+        };
+        let place = (model.target().map(str::to_owned), path.clone());
+        let now = cx.background_executor().now();
+        self.edits.wanted.push((place, now));
+        self.open_folder_file(key, path, true, cx);
+    }
+
+    fn start_edit(
+        &mut self,
+        key: &PaneKey,
+        draft: Option<Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(place) = self.place_of(key).filter(|_| self.can_edit(key)) else {
+            return false;
+        };
+        let ansi = self.appearance.terminal.ansi;
+        let muted = self.appearance.muted;
+        let Some(entry) = self.viewers.get_mut(key) else {
+            return false;
+        };
+        let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
+            return false;
+        };
+        let file = match Editable::of(bytes) {
+            Ok(file) => file,
+            Err(reason) => {
+                self.status = reason.reason().into();
+                cx.notify();
+                return false;
+            }
+        };
+        let (form, version, saved, text) = match draft {
+            Some(draft) => (draft.form, draft.version, draft.saved, draft.text),
+            None => {
+                let text = SharedString::from(file.text);
+                (file.form, version.clone(), text.clone(), text)
+            }
+        };
+        // Its source is covered by the field, also where it runs.
+        (entry.show_source, entry.show_changes) = (true, false);
+        let name = place.1.clone();
+        let is_prose = matches!(
+            extension(&name).as_str(),
+            "md" | "markdown" | "mdown" | "txt" | ""
+        );
+        let field = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .tab_size(tab_size(&text))
+                .soft_wrap(is_prose)
+                .language(name)
+                .default_value(text.clone());
+            state.set_highlighter_factory(colors::factory(ansi, muted), cx);
+            state
+        });
+        let pane = key.clone();
+        let events =
+            cx.subscribe_in(
+                &field,
+                window,
+                move |this, field, event, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(edit) = this.edits.panes.get_mut(&pane) {
+                            edit.is_changed = field.read(cx).value() != edit.saved;
+                            edit.is_given_up = false;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Focus => this.use_pane(&pane, window, cx),
+                    _ => {}
+                },
+            );
+        let edit = Edit {
+            place,
+            field,
+            form,
+            is_mixed: file.is_mixed,
+            version,
+            is_changed: text != saved,
+            saved,
+            is_given_up: false,
+            before: Vec::new(),
+            newer: None,
+            saving: None,
+            unsure: None,
+            trouble: None,
+            _events: events,
+        };
+        self.edits.panes.insert(key.clone(), edit);
+        if self.viewer_bar.as_ref().is_some_and(|bar| bar.key == *key) {
+            self.clear_field(cx);
+        }
+        self.follow_edit(key, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Show the document again as it is in the file.
+    fn end_edit(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edits.panes.remove(key).is_none() {
+            return;
+        }
+        if let Some(entry) = self.viewers.get_mut(key) {
+            entry.show_source = false;
+        }
+        self.focus_current(window, cx);
+        cx.notify();
+    }
+
+    /// The user is done. What is not saved is asked about first.
+    fn finish_edit(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.edits.panes.get(key) else {
+            return;
+        };
+        if !edit.is_changed {
+            return self.end_edit(key, window, cx);
+        }
+        let detail = says_unsaved(&[file_name(&edit.place)]).unwrap_or_default();
+        prompt::set_theme(&self.appearance, cx);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Save your changes?",
+            Some(&detail),
+            &["Keep editing", "Save", "Discard changes"],
+            cx,
+        );
+        let key = key.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok();
+            let _ = this.update_in(cx, |this, window, cx| match answer {
+                Some(1) => this.save_edit(&key, false, true, window, cx),
+                Some(2) => this.end_edit(&key, window, cx),
+                _ => {
+                    this.focus_edit(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Send the text to the file. `over` replaces what the user was told of:
+    /// another version, or that the file has gone.
+    fn save_edit(
+        &mut self,
+        key: &PaneKey,
+        over: bool,
+        ends: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = cx.background_executor().now();
+        let source = self
+            .model_for_source(key.source_id())
+            .map(SourceWorkspace::source_token);
+        let is_connected = source.is_some() && self.execution_token(key.source_id()) == source;
+        let Some(edit) = self.edits.panes.get_mut(key) else {
+            return;
+        };
+        if edit.saving.is_some() || (edit.newer.is_some() && !over) {
+            return;
+        }
+        let is_gone = edit.trouble.as_ref().is_some_and(|it| it.is_gone);
+        if !edit.is_changed && !is_gone {
+            if ends {
+                self.end_edit(key, window, cx);
+            }
+            return;
+        }
+        let text = edit.field.read(cx).value();
+        let written = edit.form.write(&text);
+        let place = match (over, &edit.newer) {
+            (true, Some(newer)) => WritePlace::Version(newer.clone()),
+            (true, None) if is_gone => WritePlace::Again,
+            _ => WritePlace::Version(edit.version.clone()),
+        };
+        let trouble = if written.len() > VIEWER_WRITE_LIMIT {
+            Some("Not saved: files above 1 MiB are not edited here.".to_owned())
+        } else if let Some(source) = source.filter(|_| is_connected) {
+            let id = uuid::Uuid::new_v4();
+            let write = ViewerWrite {
+                id,
+                pane: key.pane_id().to_owned(),
+                text: written.into(),
+                place,
+            };
+            let command = WorkerCommand::new(source, Command::WriteViewer(write));
+            match self.commands.try_send(command) {
+                Ok(()) => {
+                    edit.saving = Some(Saving {
+                        id,
+                        source,
+                        text,
+                        since: now,
+                        ends,
+                    });
+                    None
+                }
+                Err(error) => Some(format!("Not saved: {error}")),
+            }
+        } else {
+            Some("Not saved: the host is not connected. Your text stays here.".to_owned())
+        };
+        edit.trouble = trouble.map(Trouble::new);
+        cx.notify();
+    }
+
+    /// What has become of a save, or of a new file.
+    pub(in crate::workspace) fn viewer_written(
+        &mut self,
+        written: ViewerWritten,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.new_file_made(&written, cx) {
+            return;
+        }
+        let mut edits = self.edits.panes.iter_mut();
+        let Some((key, edit)) = edits.find(|(_, edit)| {
+            let saving = edit.saving.as_ref();
+            saving.is_some_and(|saving| saving.id == written.id)
+        }) else {
+            return;
+        };
+        let key = key.clone();
+        let saving = edit.saving.take().expect("found by it");
+        let has_ended = match &written.result {
+            Ok(version) => {
+                let replaced = std::mem::replace(&mut edit.version, version.clone());
+                edit.before = edit.newer.take().into_iter().chain([replaced]).collect();
+                edit.saved = saving.text;
+                edit.is_changed = edit.field.read(cx).value() != edit.saved;
+                (edit.trouble, edit.is_mixed) = (None, false);
+                saving.ends && !edit.is_changed
+            }
+            Err(failed) => {
+                edit.trouble = Some(Trouble::of(failed));
+                false
+            }
+        };
+        // What is there now is read at once.
+        if let Some(entry) = self.viewers.get_mut(&key) {
+            (entry.reading, entry.last_read) = (false, None);
+        }
+        if has_ended {
+            self.end_edit(&key, window, cx);
+        }
+        self.sync_viewers(cx);
+        cx.notify();
+    }
+
+    /// The user gives up their text for what the file holds now.
+    fn take_file(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((entry, edit)) = self.viewers.get(key).zip(self.edits.panes.get_mut(key)) else {
+            return;
+        };
+        let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
+            return;
+        };
+        let Ok(file) = Editable::of(bytes) else {
+            edit.trouble = Some(Trouble::new("The file is no text any more."));
+            return cx.notify();
+        };
+        let cursor = edit.field.read(cx).cursor_position();
+        edit.field.update(cx, |field, cx| {
+            let has_keyboard = field.focus_handle(cx).is_focused(window);
+            field.set_value(file.text.clone(), window, cx);
+            if has_keyboard {
+                field.set_cursor_position(cursor, window, cx);
+            }
+        });
+        edit.follows(&file, version);
+        edit.is_changed = false;
+        cx.notify();
+    }
+
+    /// See what the file has become since the text was made from it.
+    fn follow_edit(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let token = self
+            .model_for_source(key.source_id())
+            .map(SourceWorkspace::source_token);
+        let Some((entry, edit)) = self.viewers.get(key).zip(self.edits.panes.get_mut(key)) else {
+            return;
+        };
+        if let Some(saving) = &edit.saving {
+            let is_lost = Some(saving.source) != token;
+            if !is_lost && now.saturating_duration_since(saving.since) < ANSWER_TIMEOUT {
+                return;
+            }
+            edit.unsure = Some((saving.text.clone(), now));
+            edit.saving = None;
+            edit.trouble = Some(Trouble::new(
+                "No answer has come to the save. Looking at the file…",
+            ));
+            cx.notify();
+        }
+        let (Some(bytes), Some(version)) = (&entry.original, &entry.version) else {
+            return;
+        };
+        if let Some((sent, since)) = &edit.unsure {
+            // Only what was read after that says anything.
+            if entry.reading || entry.last_read.is_none_or(|at| at < *since) {
+                return;
+            }
+            let file = Editable::of(bytes).ok().filter(|file| file.text == **sent);
+            edit.trouble = (file.is_none() && *version == edit.version)
+                .then(|| Trouble::new("Not saved: the connection was lost. Save it again."));
+            edit.unsure = None;
+            cx.notify();
+            if let Some(file) = file {
+                // They may have gone on writing since.
+                edit.follows(&file, version);
+                edit.is_changed = edit.field.read(cx).value() != edit.saved;
+                return;
+            }
+        }
+        let is_known = *version == edit.version
+            || edit.before.contains(version)
+            || edit.newer.as_ref() == Some(version);
+        if is_known {
+            return;
+        }
+        let text = edit.field.read(cx).value();
+        match Editable::of(bytes) {
+            // Somebody has written the same, or this window has.
+            Ok(file) if file.text == *text => {
+                edit.follows(&file, version);
+                edit.is_changed = false;
+            }
+            Ok(_) if !edit.is_changed => return self.take_file(key, window, cx),
+            _ => {
+                edit.newer = Some(version.clone());
+                edit.trouble = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keep what is edited with what is shown: each time the window has taken
+    /// its updates.
+    pub(in crate::workspace) fn sync_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_drafts = |cx: &App| {
+            let drafts = cx.try_global::<Drafts>();
+            drafts.is_some_and(|drafts| !drafts.0.is_empty())
+        };
+        let edits = &self.edits;
+        if edits.panes.is_empty()
+            && edits.wanted.is_empty()
+            && edits.parked.is_empty()
+            && edits.new_file.is_none()
+            && !has_drafts(cx)
+        {
+            return;
+        }
+        let now = cx.background_executor().now();
+        for key in self.edits.panes.keys().cloned().collect::<Vec<_>>() {
+            let model = self.model_for_source(key.source_id());
+            let is_there = model.is_some_and(|model| model.screen_for(key.pane_id()).is_some());
+            let place = self.place_of(&key);
+            let edited = &self.edits.panes[&key].place;
+            // While its Screen has yet to come, nobody knows what it shows.
+            if is_there && place.as_ref().is_none_or(|place| place == edited) {
+                self.follow_edit(&key, window, cx);
+            } else {
+                self.park_edit(&key, cx);
+            }
+        }
+        self.follow_new_file(now, cx);
+        let waits = |since: &Instant| now.saturating_duration_since(*since) < OPENS;
+        self.edits.wanted.retain(|(_, since)| waits(since));
+        if !self.edits.wanted.is_empty() || has_drafts(cx) {
+            self.edit_what_waits(window, cx);
+        }
+        let is_due = |since: &Instant| now.saturating_duration_since(*since) >= PARKS;
+        for (place, _) in self.edits.parked.extract_if(.., |(_, since)| is_due(since)) {
+            let drafts = cx.try_global::<Drafts>();
+            let is_left = drafts.is_some_and(|all| all.0.iter().any(|it| it.place == place));
+            if is_left {
+                self.status = format!(
+                    "{} was closed with changes that are not saved. They are back when you open it \
+                     again.",
+                    file_name(&place)
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    /// Edit the shown files that the user has opened for that, and those with
+    /// text that had no pane.
+    fn edit_what_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<PaneKey> = self
+            .viewers
+            .iter()
+            .filter(|(key, entry)| {
+                entry.folder.is_none() && entry.original.is_some() && !self.is_edited(key)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in shown {
+            let Some(place) = self.place_of(&key).filter(|_| self.can_edit(&key)) else {
+                continue;
+            };
+            let drafts = &mut cx.default_global::<Drafts>().0;
+            let draft = drafts.iter().position(|draft| draft.place == place);
+            let draft = draft.map(|at| drafts.remove(at));
+            let mut wanted = self.edits.wanted.iter();
+            let wanted = wanted.position(|(wanted, _)| *wanted == place);
+            if let Some(at) = wanted {
+                self.edits.wanted.remove(at);
+            }
+            if draft.is_none() && wanted.is_none() {
+                continue;
+            }
+            if self.start_edit(&key, draft, window, cx) && wanted.is_some() {
+                self.use_pane(&key, window, cx);
+                self.focus_edit(window, cx);
+            }
+        }
+    }
+
+    /// Its pane has gone. Text that is not saved stays with the application.
+    fn park_edit(&mut self, key: &PaneKey, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(edit) = self.edits.panes.remove(key) else {
+            return;
+        };
+        if let Some(entry) = self.viewers.get_mut(key) {
+            entry.show_source = false;
+        }
+        if !edit.is_changed || edit.is_given_up {
+            return;
+        }
+        let draft = Draft {
+            place: edit.place.clone(),
+            form: edit.form,
+            version: edit.version,
+            saved: edit.saved,
+            text: edit.field.read(cx).value(),
+        };
+        cx.default_global::<Drafts>().0.push(draft);
+        self.edits.parked.push((edit.place, now));
+        cx.notify();
+    }
+
+    /// The window goes, and what it holds goes to another one.
+    pub(in crate::workspace) fn park_edits(&mut self, cx: &mut Context<Self>) {
+        for key in self.edits.panes.keys().cloned().collect::<Vec<_>>() {
+            self.park_edit(&key, cx);
+        }
+    }
+
+    /// The edited panes that close with this.
+    fn edits_in(&self, plan: &ClosePlan) -> Vec<PaneKey> {
+        let source = plan.source_token().map(|source| source.source_id());
+        let is_in = |key: &PaneKey| match &plan.target {
+            CloseTarget::Window => true,
+            CloseTarget::Pane { pane, .. } => {
+                Some(key.source_id()) == source && key.pane_id() == pane
+            }
+            CloseTarget::Screen { screen } => {
+                Some(key.source_id()) == source
+                    && self
+                        .model_for_source(key.source_id())
+                        .and_then(|model| model.screen_for(key.pane_id()))
+                        == Some(screen)
+            }
+        };
+        let panes = self.edits.panes.keys();
+        panes.filter(|key| is_in(key)).cloned().collect()
+    }
+
+    /// What is lost with these closes, in a sentence. The end of the
+    /// application takes the other windows along.
+    pub(in crate::workspace) fn unsaved_with<'a>(
+        &self,
+        plans: impl IntoIterator<Item = &'a ClosePlan>,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let unsaved = |this: &Self, key: &PaneKey| {
+            let edit = this.edits.panes.get(key)?;
+            edit.is_changed.then(|| file_name(&edit.place))
+        };
+        let mut names = Vec::new();
+        for plan in plans {
+            names.extend(
+                self.edits_in(plan)
+                    .iter()
+                    .filter_map(|key| unsaved(self, key)),
+            );
+            if plan.target == CloseTarget::Window {
+                let own = cx.entity_id();
+                for view in crate::windows::Windows::views(cx) {
+                    if view.entity_id() != own {
+                        let view = view.read(cx);
+                        names.extend(view.edits.panes.keys().filter_map(|key| unsaved(view, key)));
+                    }
+                }
+                let drafts = cx.try_global::<Drafts>();
+                names.extend(
+                    drafts
+                        .iter()
+                        .flat_map(|all| &all.0)
+                        .map(|it| file_name(&it.place)),
+                );
+            }
+        }
+        names.sort();
+        names.dedup();
+        says_unsaved(&names)
+    }
+
+    /// The user has agreed that these close with what is not saved.
+    pub(in crate::workspace) fn give_up_edits(&mut self, plan: &ClosePlan) {
+        for key in self.edits_in(plan) {
+            if let Some(edit) = self.edits.panes.get_mut(&key) {
+                edit.is_given_up = true;
+            }
+        }
+    }
+
+    /// Ask before the application ends without its service, or starts again.
+    /// `ends` does that once they have agreed. False where nothing is lost.
+    pub(in crate::workspace) fn asks_before_end(
+        &mut self,
+        ends: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let whole = ClosePlan::startup_window(0);
+        let Some(detail) = self.unsaved_with([&whole], cx) else {
+            return false;
+        };
+        prompt::set_theme(&self.appearance, cx);
+        let answers = &["Keep open", "Close"];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            CLOSES_UNSAVED,
+            Some(&detail),
+            answers,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(1) {
+                let _ = this.update_in(cx, ends);
+            }
+        })
+        .detach();
+        true
+    }
+
+    pub(in crate::workspace) fn edit_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let Some(key) = self.focused_viewer_key() else {
+            return false;
+        };
+        let new_file = self.edits.new_file.as_ref().filter(|it| it.pane == key);
+        let edit = self.edits.panes.get(&key);
+        // The panel that searches the text is a part of the field.
+        edit.is_some_and(|edit| edit.field.focus_handle(cx).contains_focused(window, cx))
+            || new_file.is_some_and(|it| it.input.focus_handle(cx).is_focused(window))
+    }
+
+    fn focused_viewer_key(&self) -> Option<PaneKey> {
+        let model = self.selected_model()?;
+        Some(model.pane_key(model.focused_pane()?))
+    }
+
+    /// Give the keyboard to the text of the focused pane. False without one.
+    pub(in crate::workspace) fn focus_edit(&self, window: &mut Window, cx: &mut App) -> bool {
+        let edit = self
+            .focused_viewer_key()
+            .and_then(|key| self.edits.panes.get(&key));
+        if let Some(edit) = edit {
+            edit.field.update(cx, |field, cx| field.focus(window, cx));
+        }
+        edit.is_some()
+    }
+
+    /// A key for the pane with an edited text. Some(false) leaves it to the
+    /// field, and none to the document.
+    pub(super) fn edit_key(
+        &mut self,
+        pane: &PaneKey,
+        key: &Keystroke,
+        (is_primary, finds): (bool, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let new_file = self.edits.new_file.as_ref().filter(|it| it.pane == *pane);
+        if new_file.is_some_and(|it| it.input.focus_handle(cx).is_focused(window)) {
+            if key.key == "escape" {
+                self.edits.new_file = None;
+                self.focus_current(window, cx);
+                cx.notify();
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if !self.is_edited(pane) {
+            return None;
+        }
+        if is_primary && key.key == "s" {
+            self.save_edit(pane, false, false, window, cx);
+            return Some(true);
+        }
+        if finds && !(is_primary && key.key == "f") {
+            self.focus_edit(window, cx);
+            window.dispatch_action(Box::new(Search), cx);
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// Ask for the name of a new file in the folder that `key` shows.
+    pub(super) fn name_new_file(
+        &mut self,
+        key: &PaneKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_open = self.edits.new_file.take().is_some_and(|it| it.pane == *key);
+        let directory = self.folder_path(key).map(str::to_owned);
+        let Some(directory) = directory.filter(|_| !is_open) else {
+            self.focus_current(window, cx);
+            return cx.notify();
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the new file"));
+        let events = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+            InputEvent::PressEnter { .. } => this.make_new_file(cx),
+            InputEvent::Change => {
+                if let Some(new_file) = &mut this.edits.new_file {
+                    new_file.error = None;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.edits.new_file = Some(NewFile {
+            pane: key.clone(),
+            directory,
+            input,
+            asked: None,
+            error: None,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn make_new_file(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(new_file) = &self.edits.new_file else {
+            return;
+        };
+        let name = new_file.input.read(cx).value().trim().to_owned();
+        if new_file.asked.is_some() || name.is_empty() {
+            return;
+        }
+        let target = Browse {
+            directory: new_file.directory.clone(),
+            name: Some(name),
+        };
+        let key = new_file.pane.clone();
+        let source = self
+            .model_for_source(key.source_id())
+            .map(SourceWorkspace::source_token)
+            .filter(|source| self.execution_token(key.source_id()) == Some(*source));
+        let id = uuid::Uuid::new_v4();
+        let sent = if target.path().is_none() {
+            Err("This name does not work here".to_owned())
+        } else if let Some(source) = source {
+            let write = ViewerWrite {
+                id,
+                pane: key.pane_id().to_owned(),
+                text: "".into(),
+                place: WritePlace::New(target.clone()),
+            };
+            let command = WorkerCommand::new(source, Command::WriteViewer(write));
+            self.commands.try_send(command).map_err(|it| it.to_string())
+        } else {
+            Err("The host is not connected".to_owned())
+        };
+        if let Some(new_file) = &mut self.edits.new_file {
+            match sent {
+                Ok(()) => new_file.asked = Some((id, target, now)),
+                Err(error) => new_file.error = Some(error),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The answer to a new file. It is edited at once.
+    fn new_file_made(&mut self, written: &ViewerWritten, cx: &mut Context<Self>) -> bool {
+        let asked = |new_file: &NewFile| {
+            let asked = new_file.asked.as_ref();
+            asked.is_some_and(|(id, ..)| *id == written.id)
+        };
+        let Some(new_file) = self.edits.new_file.as_mut().filter(|it| asked(it)) else {
+            return false;
+        };
+        let (_, target, _) = new_file.asked.take().expect("just seen");
+        match (&written.result, target.path()) {
+            (Ok(_), Some(path)) => {
+                let key = new_file.pane.clone();
+                self.edits.new_file = None;
+                if let Some(folder) = self.viewers.get_mut(&key).and_then(|it| it.folder.as_mut()) {
+                    folder.refresh();
+                }
+                self.edit_when_shown(&key, path, cx);
+                self.sync_viewers(cx);
+            }
+            (Err(failed), _) => {
+                new_file.error = Some(match failed.code.as_str() {
+                    "exists" => "There is something with this name already".into(),
+                    "read_only" => "No files can be made in this folder".into(),
+                    "invalid" => "This name does not work here".into(),
+                    _ if failed.error.is_empty() => "The file was not made".into(),
+                    _ => hosts::display(&failed.error),
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// The field for the name goes with its folder, and waits only so long.
+    fn follow_new_file(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(new_file) = &self.edits.new_file else {
+            return;
+        };
+        if self.folder_path(&new_file.pane) != Some(&new_file.directory) {
+            self.edits.new_file = None;
+            return cx.notify();
+        }
+        let Some(new_file) = &mut self.edits.new_file else {
+            return;
+        };
+        let since = new_file.asked.as_ref().map(|(.., since)| *since);
+        if since.is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_TIMEOUT) {
+            new_file.asked = None;
+            new_file.error = Some("No answer has come. Refresh the folder to see".into());
+            cx.notify();
+        }
+    }
+}
+
+/// The question where nothing but unsaved text is lost.
+pub(in crate::workspace) const CLOSES_UNSAVED: &str = "Close without saving?";
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn unsaved_files_are_named_in_a_sentence() {
+        let says = |names: &[&str]| {
+            says_unsaved(
+                &names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(says(&[]), None);
+        assert_eq!(says(&["a"]).unwrap(), "“a” has changes that are not saved.");
+        assert_eq!(
+            says(&["a", "b"]).unwrap(),
+            "“a” and “b” have changes that are not saved."
+        );
+        assert_eq!(
+            says(&["a", "b", "c", "d"]).unwrap(),
+            "“a”, “b” and 2 more have changes that are not saved."
+        );
+    }
+
+    #[test]
+    fn new_lines_are_indented_like_the_others() {
+        for (text, size, hard) in [
+            ("", 4, false),
+            ("a\nb", 4, false),
+            ("all:\n\tmake x", 4, true),
+            ("a:\n  b:\n    c", 2, false),
+            ("fn a() {\n    b\n        c", 4, false),
+            // The stars of a comment say nothing.
+            ("/**\n * a\n */\nfn a() {\n    b", 4, false),
+        ] {
+            let tab = tab_size(text);
+            assert_eq!((tab.tab_size, tab.hard_tabs), (size, hard), "{text:?}");
+        }
+    }
+}

@@ -150,7 +150,7 @@ Ideen und Features, nicht fest eingeplant, aber vorsortiert. Ausgearbeitete Vorh
 | 113 | [Mikrofon für Hosts](../openspec/changes/remote-microphone/proposal.md) | Draft | Milestone 7 + 8 |
 | 114 | [Terminal-Bell](../openspec/changes/terminal-bell/proposal.md) | Draft | — |
 | 115 | [Weitere Renderer](../openspec/changes/viewer-renderers/proposal.md) | Draft | 105 |
-| 116 | [Dateien schnell bearbeiten](../openspec/changes/viewer-quick-edit/proposal.md) | Draft | 105 |
+| 116 | [Dateien schnell bearbeiten](../openspec/changes/viewer-quick-edit/proposal.md) | In Arbeit | 105 |
 | 117 | [Diffs reviewen](../openspec/specs/viewer-panes/spec.md) | ✅ Umgesetzt (2026-12-29) für Git, `.diff` und `.patch` | 105 + 111 |
 | 118 | [HTML mit Skripten in einer Sandbox](../openspec/specs/viewer-panes/spec.md) | ✅ Umgesetzt für Windows und macOS (2026-12-24), Linux offen | 105 |
 | 119 | [Web-View für Dev-Server](../openspec/specs/page-panes/spec.md) | ✅ Umgesetzt für Windows und macOS (2026-12-25), Linux offen | 105 + Milestone 7 |

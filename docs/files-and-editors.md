@@ -40,6 +40,9 @@ sends directory arguments to the configured external editor.
 - Click another file or use the arrow keys to change the preview. In a narrow
   split use the list or file button to switch views. Escape closes the preview.
   Double-click a file or choose **Open in tab** to keep it in a separate tab.
+- Use the button with the sheet and plus to make a file in the displayed
+  folder. Enter a name, and the empty file opens for editing in a tab. **Edit**
+  above a preview opens that file in the same way.
 - Use the search button to filter the current list and the eye to include
   hidden names. Backspace goes to the parent folder. Alt+Left and Alt+Right
   move through history. A partial list means the scan reached a limit
@@ -87,6 +90,13 @@ Markdown and HTML are rendered, other text files are shown as source with line n
 **Copy text.** Drag across the text and press `Ctrl+C`. Use `Ctrl+A` to select the entire source, including lines outside the pane. On macOS use `⌘C` and `⌘A`. Tabs and blank lines are preserved. Line numbers stay out of the clipboard and remain available for comments.
 
 **File paths.** Click the copy icon for the full path, including the current file in an image series. Click the path or press `Ctrl+L` (`⌘L` on macOS) to select it. Enter an absolute path or a path relative to the file's directory. `Tab` completes a known path on that host. `Enter` opens the file in the same tab group and `Esc` cancels. The host resolves the path. Shell variables and commands are never expanded.
+
+**Edit.** **Edit** in the pane's bar turns a text file of up to 1 MiB into a field with line numbers, colors, undo and search (`Ctrl+F`). `Ctrl+S` (`⌘S` on macOS) or **Save** writes it, also on an SSH host, and **Done** shows the document again. Nothing is saved by itself. Until then the pane, its tab and its row in the drawer have a mark.
+
+- If something else changes the file meanwhile, such as an agent, your text stays as it is and the pane says so. **Discard mine** takes the file as it is now, **Save mine over it** replaces it. A save never replaces a version that you were not told of.
+- Closing the pane, its Screen or Splitty asks first. If a command closes the pane, or its Screen goes to another window, your text is back as soon as you open the file again. It is only in memory, so it ends with Splitty.
+- The file keeps its line ends, its permissions and its place behind a link. Files that are not UTF-8 are only shown.
+- The host needs a current Splitty. Without it there is no **Edit**.
 
 **Find.** Press `Ctrl+F` (`⌘F` on macOS). Static documents show matches in their source, including Markdown links. Use `Enter` and `Shift+Enter` to move between matches and `Esc` to return. Running HTML and web pages use the system engine's own find service where available.
 

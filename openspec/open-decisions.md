@@ -14,6 +14,10 @@ Each point names what holds now, the alternative, and where it is recorded.
   - **SFC-3** Compare a folder on listing and refresh and a shown file every five seconds. Polling folders would run Git over the whole tree again and again.
   - **SFC-4** Start files from the list of changed files with their diff, others with the document and its marks.
 
+- **[Editing files in viewer panes](changes/viewer-quick-edit/design.md) QE-1, QE-3 and QE-6** (2027-01-01, provisional, tbd)
+  - **QE-1** One message writes the whole file, up to 1 MiB. Alternative: chunks as in reading.
+  - **QE-3** A save puts a new file in the place of the old one, and writes in place only where that would change more than the content. Alternative: always in place, where a crash can leave half a file.
+  - **QE-6** Unsaved text stays in memory and ends with the app. Alternative: drafts on disk, which would spread the content of files that may hold secrets.
 - **[Messaging and skill export](changes/bundle-agentctl/design.md) BA-1 and BA-2** (2026-12-31, provisional, tbd)
   - **BA-1** Include the messaging subset in `splitty agentctl` with exact addresses and no session resume. A separate binary could shadow standalone installations and needs its own packaging.
   - **BA-2** Print a small skill on stdout. Installing it automatically would require choosing an agent and deciding how to handle existing instructions.

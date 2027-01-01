@@ -1405,6 +1405,14 @@ fn impact_extras(assessment: &CloseAssessment, after_count: bool) -> String {
     let lead = if after_count { ". " } else { " " };
     format!("{lead}{}", parts.join(" "))
 }
+/// What a close ends, led by the files with changes that are not saved.
+fn with_unsaved(unsaved: Option<String>, detail: String) -> String {
+    match unsaved {
+        Some(unsaved) if detail.is_empty() => unsaved,
+        Some(unsaved) => format!("{unsaved} {detail}"),
+        None => detail,
+    }
+}
 /// How many tabs of a stopped multi-tab close remain open.
 fn tabs_stayed_open(count: usize) -> String {
     if count == 1 {
@@ -1441,6 +1449,7 @@ pub struct Workspace {
     /// The documents of the viewer panes that were shown, by pane.
     viewer_bar: Option<viewer::find::Bar>,
     viewers: HashMap<PaneKey, viewer::ViewerPane>,
+    edits: viewer::Edits,
     html_trust: viewer::HtmlTrust,
     pages: HashMap<PaneKey, viewer::PagePane>,
     /// The picture of a viewer pane over the whole window.
@@ -2124,6 +2133,7 @@ impl Workspace {
             activity_serial: 0,
             viewer_bar: None,
             viewers: HashMap::new(),
+            edits: Default::default(),
             html_trust: Default::default(),
             pages: HashMap::new(),
             picture: None,
@@ -2294,6 +2304,7 @@ impl Workspace {
     }
     /// Park every terminal view for the window that takes this one's Screens.
     fn park_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.park_edits(cx);
         for (pane, mut view) in self.panes.drain() {
             let chat = view.leave(window, cx);
             crate::windows::Windows::park(pane, view.route, view.terminal, chat, cx);
@@ -3207,11 +3218,12 @@ impl Workspace {
             total.scratchpads += assessment.scratchpads;
             total.annotations = total.annotations.saturating_add(assessment.annotations);
         }
+        let unsaved = self.unsaved_with(&plans, cx);
         let needs_confirmation = plans.iter().any(ClosePlan::needs_confirmation);
         let Some(first) = plans.pop_front() else {
             return;
         };
-        if !needs_confirmation {
+        if !needs_confirmation && unsaved.is_none() {
             for screen in remotes {
                 self.detach_remote_screen(screen, cx);
             }
@@ -3222,13 +3234,16 @@ impl Workspace {
             1 => "Its Screen closes".to_owned(),
             count => format!("Its {count} Screens close"),
         };
-        let detail = if unresolved != 0 {
+        let detail = if !needs_confirmation {
+            format!("{screens}.")
+        } else if unresolved != 0 {
             format!("{screens}. Session state is still loading.")
         } else if unknown {
             format!("{screens}. {UNKNOWN_CLOSE_IMPACT}")
         } else {
             format!("{screens}. {}", impact_detail(&total))
         };
+        let detail = with_unsaved(unsaved, detail);
         let request_id = first.request_id;
         self.pending_close = Some(PendingClose {
             plan: first,
@@ -3330,7 +3345,9 @@ impl Workspace {
                 || self.service_has_ended()
                 || (self.model.is_none() && self.startup.preparing()))
         {
-            self.end_application(cx);
+            if !self.asks_before_end(|this, _, cx| this.end_application(cx), window, cx) {
+                self.end_application(cx);
+            }
             return;
         }
         if self.close_blocks(&target) {
@@ -3514,8 +3531,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let unsaved = self.unsaved_with([&plan], cx);
         if !plan.needs_confirmation() {
-            self.submit_close(plan, false, cx);
+            let Some(detail) = unsaved else {
+                self.submit_close(plan, false, cx);
+                return;
+            };
+            let prompt = ClosePrompt {
+                title: viewer::CLOSES_UNSAVED,
+                detail: &detail,
+                answers: &["Keep open", "Close"],
+            };
+            self.prompt_close(plan, VecDeque::new(), prompt, window, cx);
             return;
         }
         let target = plan.target.clone();
@@ -3537,6 +3564,7 @@ impl Workspace {
                     format!("{comments} with its documents."),
                 ),
             };
+            let detail = with_unsaved(unsaved, detail);
             self.prompt_close(
                 plan,
                 VecDeque::new(),
@@ -3621,6 +3649,7 @@ impl Workspace {
             } else {
                 lost
             };
+        let detail = with_unsaved(unsaved, detail);
         self.prompt_close(
             plan,
             VecDeque::new(),
@@ -3808,15 +3837,18 @@ impl Workspace {
                 );
             }
         }
+        let unsaved = self.unsaved_with(&plans, cx);
         let needs_confirmation = plans.iter().any(ClosePlan::needs_confirmation);
         let Some(first) = plans.pop_front() else {
             return;
         };
-        if !needs_confirmation {
+        if !needs_confirmation && unsaved.is_none() {
             self.submit_close_queued(first, false, plans, cx);
             return;
         }
-        let title = if count == 1 {
+        let title = if !needs_confirmation {
+            viewer::CLOSES_UNSAVED.to_owned()
+        } else if count == 1 {
             "Close terminal pane?".to_owned()
         } else {
             format!("Close {count} tabs?")
@@ -3827,7 +3859,9 @@ impl Workspace {
             && total.starting == 0
             && total.scratchpads == 0
             && total.annotations != 0;
-        let detail = if only_notes {
+        let detail = if !needs_confirmation {
+            String::new()
+        } else if only_notes {
             format!(
                 "{} with these documents.",
                 comments_end(total.annotations as usize)
@@ -3853,6 +3887,7 @@ impl Workspace {
         } else {
             impact_detail(&total)
         };
+        let detail = with_unsaved(unsaved, detail);
         self.prompt_close(
             first,
             plans,
@@ -3954,6 +3989,11 @@ impl Workspace {
     ) {
         match admit_close(&self.commands, plan, confirmed) {
             Ok(mut pending) => {
+                if confirmed {
+                    for plan in std::iter::once(&pending.plan).chain(&queued) {
+                        self.give_up_edits(plan);
+                    }
+                }
                 pending.queued = queued;
                 if pending.plan.target == CloseTarget::Window {
                     self.cancel_remote_create_follow();
@@ -4716,6 +4756,8 @@ impl Workspace {
             || self.field_focused(window, cx)
             || self.folder_filter_focused(window, cx)
             || self.viewer_field_has_keyboard(window, cx)
+            || self.edit_has_keyboard(window, cx)
+            || self.focus_edit(window, cx)
             || self.page_field_has_keyboard(window, cx)
         {
             return;
@@ -5454,6 +5496,7 @@ impl Workspace {
                     self.host_management_result(result, window, cx);
                 }
                 Update::Viewer(update) => self.viewer_update(update, cx),
+                Update::ViewerWritten(written) => self.viewer_written(written, window, cx),
                 Update::InputRefused { source } => self.tell_away(source.source_id(), cx),
                 Update::ReviewAnswered(answer) => self.review_answered(answer, cx),
                 Update::ViewerAnchors(update) => self.viewer_anchors(update, cx),
@@ -5820,6 +5863,7 @@ impl Workspace {
             self.follow_hosts(cx);
         }
         self.sync_viewers(cx);
+        self.sync_edits(window, cx);
         self.sync_running(window, cx);
         self.sync_pages(window, cx);
         self.sync_web_looks(cx);

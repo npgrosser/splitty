@@ -4,8 +4,10 @@
 //! in a trusted HTML document, which runs apart from the window ([`running`]).
 mod changes;
 mod diff;
+mod edit;
 pub(super) mod find;
 mod folder;
+pub(super) use edit::{Edits, CLOSES_UNSAVED};
 mod trust;
 pub(super) use trust::HtmlTrust;
 mod notes;
@@ -1246,6 +1248,9 @@ impl Workspace {
         {
             return self.render_page(&key, cx);
         }
+        if let Some(edited) = self.render_edit(&key, cx) {
+            return edited;
+        }
         let entry = self.viewers.get(&key);
         let in_view = entry.map_or(0, |entry| entry.pictures.at);
         let file = matches!(source, Some(ViewerSource::File { .. }));
@@ -1301,6 +1306,7 @@ impl Workspace {
             .children(self.render_picture_place(&key, cx))
             .children(self.trust_button(&key, cx))
             .children(self.render_run_toggle(&key, cx))
+            .children(self.edit_button(&key, cx))
             .children(self.mode_controls(&key, front, cx));
         {
             let notes_key = key.clone();

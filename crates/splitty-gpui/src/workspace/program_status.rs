@@ -216,6 +216,10 @@ impl Workspace {
         icon: Option<char>,
         cx: &App,
     ) -> Option<AnyElement> {
+        if self.is_unsaved(pane) {
+            let id = format!("tab-unsaved-{}", pane.pane_id());
+            return Some(render_dot(id, cx.theme().warning, NOT_SAVED));
+        }
         if self.document_waits(pane) {
             let id = format!("tab-waiting-{}", pane.pane_id());
             let color = super::unread::severity_color(Severity::Info, cx);
@@ -277,6 +281,9 @@ impl Workspace {
 
 /// What the mark of a document says that was not in front yet.
 pub(super) const NEW_DOCUMENT: &str = "New document";
+
+/// What the mark of a file says that the user has changed.
+pub(super) const NOT_SAVED: &str = "Not saved";
 
 pub(super) fn render_dot(id: String, color: Hsla, says: impl Into<SharedString>) -> AnyElement {
     let says = says.into();

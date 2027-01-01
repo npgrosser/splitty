@@ -75,6 +75,7 @@ enum Action {
     Terminal,
     SwitchView,
     Open,
+    New,
 }
 
 fn parent(path: &str) -> Option<&str> {
@@ -727,6 +728,7 @@ impl Workspace {
                     preview.list_in_front = !preview.list_in_front;
                 }
             }
+            Action::New => return self.name_new_file(key, window, cx),
             Action::Terminal => {
                 if folder.listing.is_none() {
                     return;

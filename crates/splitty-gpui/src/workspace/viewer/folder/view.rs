@@ -30,6 +30,7 @@ fn action_button(key: &PaneKey, action: Action, cx: &mut Context<Workspace>) -> 
         Action::Filter => ("filter", IconName::Search, "Filter files"),
         Action::Changed => ("changed", IconName::GitCompare, "Show only changed files"),
         Action::Hidden => ("hidden", IconName::Eye, "Show hidden files"),
+        Action::New => ("new", IconName::FilePlus, "New file in this folder"),
         Action::Terminal => ("terminal", IconName::Terminal, "Open in terminal"),
         Action::ClosePreview => ("close", IconName::X, "Close preview"),
         Action::Open => ("open", IconName::SquareArrowOutUpRight, "Open in new tab"),
@@ -332,6 +333,7 @@ impl Workspace {
                 .edged_subtle(colors, Relief::Etched, Sides::BOTTOM)
         };
         let remote = self.selected_model().and_then(|s| s.target());
+        let can_write = self.selected_model().is_some_and(|s| s.writes_supported());
         let toolbar = bar()
             .child(action_button(key, Action::Back, cx).disabled(folder.back.is_empty()))
             .when(!compact, |bar| {
@@ -413,6 +415,11 @@ impl Workspace {
                         )
                     },
                 )
+                .when(can_write && !folder.only_changed, |bar| {
+                    bar.child(
+                        action_button(key, Action::New, cx).disabled(folder.listing.is_none()),
+                    )
+                })
                 .when(!folder.only_changed, |bar| {
                     bar.child(action_button(key, Action::Hidden, cx).selected(folder.hidden))
                 })
@@ -433,6 +440,7 @@ impl Workspace {
                 })
                 .when(!sidebar, |list| list.flex_1())
                 .child(options)
+                .children(self.render_new_file(key, cx))
                 .when_some(
                     folder.error.filter(|_| !folder.visible.is_empty()),
                     |list, message| {
@@ -472,6 +480,7 @@ impl Workspace {
                         }),
                 )
                 .children(self.pdf_controls(key, cx))
+                .children(self.edit_button(key, cx))
                 .children(self.save_copy_button(key, width >= 620., cx))
                 .child(
                     action_button(key, Action::Open, cx)

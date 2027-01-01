@@ -245,11 +245,19 @@ impl Workspace {
                     .h(chrome_rems(24.))
                     .label(label)
                     .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| match &target {
+                    .on_click(cx.listener(move |this, _, window, cx| match &target {
                         Some(host) => {
                             this.host_action(hosts::HostAction::Retry(host.clone()), cx);
                         }
-                        None => this.start_again(cx),
+                        None => {
+                            let starts =
+                                |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                                    this.start_again(cx)
+                                };
+                            if !this.asks_before_end(starts, window, cx) {
+                                this.start_again(cx);
+                            }
+                        }
                     }))
             }));
         let place = div()

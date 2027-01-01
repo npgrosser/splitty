@@ -6,10 +6,10 @@ Next to a coding agent, the files a developer edits by hand are often small: an 
 
 ## What Changes
 
-- **An edit mode** in a file pane, a folder's preview included: *Edit* turns the source into a text field with everything that a field of the app can do. The pane, its tab and the drawer mark unsaved changes.
+- **An edit mode** in a file pane: *Edit* turns the source into a text field with line numbers, colors, search and undo. A file that a folder previews opens in a tab of its own for that. The pane, its tab and the drawer mark unsaved changes.
 - **Saving on the user's command**, over the window's connection and only into the file that the pane shows. It is refused when the file has changed since it was loaded, since an agent may be editing it as well. The user then keeps their text and chooses: take the file as it is now, or save theirs over it.
 - **New files** in a folder that a pane shows: a name, and the empty file opens for editing. Nothing that exists is replaced by that.
-- **Nothing is lost silently.** Closing the pane, its Screen or the window asks while there are unsaved changes. The pane does not follow the file while it is edited, but says when that has changed.
+- **Nothing is lost silently.** Closing the pane, its Screen or the application asks while there are unsaved changes. Where a pane goes without a question, closed by a command or handed to another window, the text is back once its file is shown again. The pane does not follow the file while it is edited, but says when that has changed.
 - Deliberately without language servers, extensions, project-wide search, renaming or deleting; beyond that, the editor hand-over applies.
 
 ## Capabilities

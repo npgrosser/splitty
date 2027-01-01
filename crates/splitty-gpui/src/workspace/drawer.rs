@@ -4090,7 +4090,14 @@ impl Workspace {
                             } else {
                                 self.appearance.muted
                             });
-                            let glyph: AnyElement = if is_viewer {
+                            let is_unsaved = window_model
+                                .source(key.source_id())
+                                .is_some_and(|source| self.is_unsaved(&source.pane_key(pane_id)));
+                            let glyph: AnyElement = if is_unsaved {
+                                let id = format!("drawer-unsaved-{pane_id}");
+                                let color = cx.theme().warning;
+                                program_status::render_dot(id, color, program_status::NOT_SAVED)
+                            } else if is_viewer {
                                 Icon::new(if is_page {
                                     IconName::Globe
                                 } else {

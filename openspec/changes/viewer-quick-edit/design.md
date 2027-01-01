@@ -14,7 +14,7 @@ Coding agents change the same files. An editor here has to expect that, more tha
 
 ## Decisions
 
-**QE-1. One message writes the whole file.** (provisional, tbd) `viewer.write` carries `requestId`, `paneId`, `text` and the `version` that the window has loaded, and for a file in a shown folder the same `browse` as its read. The answer is `viewer.written` with the new version, or `viewer.failed`. The limit is 1 MiB of text: larger files are no work for a field, and one message needs no state between chunks. Alternative: chunks as in reading, which would leave half a write behind when a connection ends.
+**QE-1. One message writes the whole file.** (provisional, tbd) `viewer.write` carries `requestId`, `paneId`, `text` and the `version` that the window has loaded. The answer is `viewer.written` with the new version, or `viewer.failed`. The limit is 1 MiB of text: larger files are no work for a field, and one message needs no state between chunks. Alternative: chunks as in reading, which would leave half a write behind when a connection ends.
 
 **QE-2. The version decides.** The service opens the file, compares its version and answers `changed` when it is another one. It compares once more right before the new content takes its place. What happens in the moment between cannot be excluded without locks that no agent knows of. To save over a changed file the window reads that version first and then names it, so that the user has decided about what is there and not about what was there.
 
@@ -24,11 +24,15 @@ Coding agents change the same files. An editor here has to expect that, more tha
 
 **QE-5. Only the user saves.** No other message, no automatic saving, no control API, no socket of a program in a pane. A pane names the file, and only the window of that pane writes. The assistant gets no action for it, and keys of the app do nothing there without the field having the keyboard.
 
-**QE-6. The draft belongs to the window.** (provisional, tbd) It is kept in memory with the pane, also while another tab is in front or the connection is gone, and is not written anywhere. Closing asks. A crash loses it. Alternative: keep drafts on disk, which would spread the content of files that may hold secrets.
+**QE-6. The draft belongs to the application.** (provisional, tbd) It is kept in memory with the pane, also while another tab is in front or the connection is gone, and is not written anywhere. Closing asks, in the same question as for running programs. A pane can also go without one: a command closes it, or its Screen moves to another window. Then the text is kept by host and path, and the next pane that shows the file has it again. A crash loses it. Alternative: keep drafts on disk, which would spread the content of files that may hold secrets.
 
-**QE-7. A new file is a write with no version.** `viewer.write` with `create: true` and a `browse` that names a child that does not exist. It fails with `exists` otherwise. The name is a plain one, as in a listing: no separator, not `.` or `..`. Folders are not created.
+**QE-7. A new file is a write with no version.** `viewer.write` with `create: true` and a `browse` that names a child that does not exist. It fails with `exists` otherwise. The name is a plain one, as in a listing: no separator, not `.` or `..`. The folder is the one that the message names, as in a read: only the window knows where the user is, since going up and down is its own matter. Without `browse` it writes the file of the pane again after that has gone. Folders are not created.
 
-**QE-8. The field is that of the library.** It has selection, undo, clipboard, search and line numbers. Syntax colors stay those of the viewer where the field takes them, and are left out otherwise: correct editing comes first.
+**QE-8. The field is that of the library.** It has selection, undo, clipboard, search and line numbers. The colors are those of the source view: a line is colored by itself while it is typed in, and the whole text once the user pauses, since the parser always begins at the top.
+
+**QE-9. A lost answer is looked up.** When the connection ends during a save, nobody knows whether it was written. The window reads the file again: if it holds what was sent, it was saved. Otherwise the user is told to save again.
+
+**QE-10. One place to edit.** A preview in a folder is replaced with each click on a name. So *Edit* opens the file in a tab, and no draft hangs on a row of a list.
 
 ## Risks / Trade-offs
 
