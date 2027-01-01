@@ -447,7 +447,7 @@ impl Shown {
                     Shows::Document(Rc::new(Served::new(document, None, environment, reports)))
                 }
                 Content::Player(player) => Shows::Document(Rc::new(Served::new(
-                    player.page(),
+                    player.page().into(),
                     Some(player),
                     environment,
                     reports,

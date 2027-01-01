@@ -740,6 +740,7 @@ mod tests {
             "viewer-pages-v1",
             "viewer-diffs-v1",
             "viewer-html-assets-v1",
+            "viewer-html-assets-v2",
             "viewer-folders-v1",
             "viewer-ranges-v1",
             "viewer-changes-v1",

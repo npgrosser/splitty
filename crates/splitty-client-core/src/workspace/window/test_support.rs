@@ -685,6 +685,12 @@ impl WindowWorkspace {
         self.source_mut(id).unwrap().set_html_assets_supported(true);
     }
 
+    /// The source's service reads each resource of an HTML file by itself.
+    #[doc(hidden)]
+    pub fn ui_test_html_files(&mut self, id: SourceId) {
+        self.source_mut(id).unwrap().set_html_files_supported(true);
+    }
+
     /// Give the documents that have arrived their places, as the worker does
     /// while `written` are written in.
     #[doc(hidden)]

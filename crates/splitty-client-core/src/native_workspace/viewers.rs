@@ -161,6 +161,18 @@ fn changes_data(
     .ok_or_else(|| "invalid".into())
 }
 
+/// What a supplement of an HTML file brought.
+#[derive(Clone, Debug)]
+pub enum HtmlAsset {
+    /// The sources that the service had, as a JSON map.
+    Map(Arc<[u8]>),
+    /// The one file that was asked for. It counts as the connection's until the
+    /// window has taken it over.
+    File(Arc<crate::Document>),
+    /// That file is still the version the window has.
+    Unchanged,
+}
+
 /// What a read of a viewer pane's document brought.
 #[derive(Clone, Debug)]
 pub enum ViewerContent {
@@ -175,7 +187,7 @@ pub enum ViewerContent {
     HtmlAssets {
         request: crate::document::HtmlAssets,
         /// Preserve the failure code so a rewritten report is read afresh.
-        bytes: Result<Arc<[u8]>, String>,
+        result: Result<HtmlAsset, String>,
     },
     Media {
         offset: usize,
@@ -291,7 +303,7 @@ impl Viewers {
                     },
                     (_, Some(request)) => ViewerContent::HtmlAssets {
                         request,
-                        bytes: Err("not_sent".into()),
+                        result: Err("not_sent".into()),
                     },
                     _ => ViewerContent::Failed {
                         code: "not_sent".into(),
@@ -602,14 +614,22 @@ impl Viewers {
                     },
                 }
             } else if let Some(request) = read.html_assets {
-                let bytes = match outcome {
-                    ReadOutcome::Document(document) if document.version().starts_with("a-") => {
-                        Ok(Arc::from(document.bytes()))
+                let result = match (outcome, &request.file) {
+                    (ReadOutcome::Document(document), None)
+                        if document.version().starts_with("a-") =>
+                    {
+                        Ok(HtmlAsset::Map(Arc::from(document.bytes())))
                     }
-                    ReadOutcome::Failed { code, .. } => Err(code),
+                    (ReadOutcome::Document(document), Some(_))
+                        if document.version().starts_with("f-") =>
+                    {
+                        Ok(HtmlAsset::File(Arc::new(document)))
+                    }
+                    (ReadOutcome::Unchanged, Some(_)) => Ok(HtmlAsset::Unchanged),
+                    (ReadOutcome::Failed { code, .. }, _) => Err(code),
                     _ => Err("invalid".into()),
                 };
-                ViewerContent::HtmlAssets { request, bytes }
+                ViewerContent::HtmlAssets { request, result }
             } else {
                 match outcome {
                     ReadOutcome::Document(document) if read.media.is_some() => {

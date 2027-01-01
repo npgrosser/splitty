@@ -127,7 +127,34 @@ fn a_command_with_its_capability_or_without_a_need_passes() {
     assert!(refusal(&plain, &[], false).is_none());
 }
 
-use crate::document::{Browse, FolderRead};
+use crate::document::{html_assets, Browse, FolderRead};
+
+#[test]
+fn a_single_resource_needs_a_capability_of_its_own() {
+    let read = |file| CommandKind::ReadViewer {
+        pane: "p".into(),
+        picture: 0,
+        media: None,
+        if_version: None,
+        browse: None,
+        html_assets: Some(Box::new(html_assets::Request {
+            document: "/dir/a.html".into(),
+            document_version: "1".into(),
+            root: "/dir".into(),
+            sources: Vec::new(),
+            file,
+            ticket: Default::default(),
+        })),
+    };
+    let single = html_assets::Single {
+        source: "a.png".into(),
+        max_bytes: 1,
+    };
+    let (several, one) = (read(None), read(Some(single)));
+    let old = [capability::VIEWER_HTML_ASSETS.to_owned()];
+    assert!(admits(&several, &old) && !admits(&one, &old));
+    assert!(admits(&one, &[capability::VIEWER_HTML_FILES.into()]));
+}
 
 #[test]
 fn only_the_negotiated_folder_read_can_carry_a_directory() {

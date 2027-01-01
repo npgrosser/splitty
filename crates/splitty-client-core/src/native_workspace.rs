@@ -66,7 +66,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 pub use viewers::{
-    AnnotationOp, ChangesData, FolderData, ReviewAnswered, ViewerAnchors, ViewerContent,
+    AnnotationOp, ChangesData, FolderData, HtmlAsset, ReviewAnswered, ViewerAnchors, ViewerContent,
     ViewerReviewed, ViewerUpdate, ViewerWritten,
 };
 
@@ -261,7 +261,7 @@ pub enum CommandKind {
     /// place, unless it still is `if_version`.
     ReadViewer {
         browse: Option<crate::document::FolderRead>,
-        html_assets: Option<crate::document::HtmlAssets>,
+        html_assets: Option<Box<crate::document::HtmlAssets>>,
         media: Option<Box<crate::document::MediaPosition>>,
         pane: String,
         picture: usize,

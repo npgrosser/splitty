@@ -24,9 +24,12 @@ pub(super) fn required_capability(kind: &CommandKind) -> Option<&'static str> {
             browse: Some(_), ..
         } => Some(capability::VIEWER_FOLDERS),
         CommandKind::ReadViewer {
-            html_assets: Some(_),
+            html_assets: Some(request),
             ..
-        } => Some(capability::VIEWER_HTML_ASSETS),
+        } => Some(match request.file {
+            Some(_) => capability::VIEWER_HTML_FILES,
+            None => capability::VIEWER_HTML_ASSETS,
+        }),
         CommandKind::ReadChanges { .. } => Some(capability::VIEWER_CHANGES),
         CommandKind::WriteViewer(_) => Some(capability::VIEWER_WRITE),
         CommandKind::OpenDiff { .. } => Some(capability::VIEWER_DIFFS),

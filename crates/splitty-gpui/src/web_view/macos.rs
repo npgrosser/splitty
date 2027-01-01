@@ -227,7 +227,7 @@ pub(super) fn open(
         let shown = match content {
             Content::Document(document) => document::open(main, document, None, reports).await?,
             Content::Player(player) => {
-                document::open(main, player.page(), Some(player), reports).await?
+                document::open(main, player.page().into(), Some(player), reports).await?
             }
             Content::Page(site) => page::open(main, site, reports)?,
         };

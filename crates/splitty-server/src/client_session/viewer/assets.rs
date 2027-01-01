@@ -1,19 +1,22 @@
-//! An HTML resource supplement is a separate, bounded read. The document name
-//! must match the pane, and every open is relative to an already open directory.
+//! An HTML resource supplement is a separate, bounded read: of several files in
+//! one answer, or of a single one. The document name must match the pane, and
+//! every open is relative to an already open directory.
 use super::{chunk, viewer_path_is_valid, Answer, Code, ConnectionBudget, Position};
-use splitty_core::protocol::html_assets::{self, Request};
+#[cfg(unix)]
+use nix::errno::Errno;
+use splitty_core::protocol::html_assets::{self, Request, Single};
 #[cfg(unix)]
 use std::fs::File;
 
 #[cfg(unix)]
-fn child(parent: &File, name: &str, directory: bool) -> Option<File> {
+fn child(parent: &File, name: &str, directory: bool) -> Result<File, Errno> {
     use nix::{
         fcntl::{openat, OFlag},
         sys::stat::Mode,
     };
     use std::os::fd::{AsRawFd, FromRawFd};
     if name.is_empty() || matches!(name, "." | "..") || name.contains('/') {
-        return None;
+        return Err(Errno::EINVAL);
     }
     let mut flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
     if directory {
@@ -31,32 +34,34 @@ fn child(parent: &File, name: &str, directory: bool) -> Option<File> {
     } else {
         flags |= OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
     }
-    let fd = openat(Some(parent.as_raw_fd()), name, flags, Mode::empty()).ok()?;
+    let fd = openat(Some(parent.as_raw_fd()), name, flags, Mode::empty())?;
     // SAFETY: openat returned a new descriptor owned by this File alone.
-    Some(unsafe { File::from_raw_fd(fd) })
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 #[cfg(unix)]
-fn open_below(root: &File, path: &str, directory: bool) -> Option<File> {
-    let mut dir = root.try_clone().ok()?;
+fn open_below(root: &File, path: &str, directory: bool) -> Result<File, Errno> {
+    let mut dir = root.try_clone().map_err(|_| Errno::last())?;
     let mut components = path.split('/').peekable();
     while let Some(part) = components.next() {
         dir = child(&dir, part, directory || components.peek().is_some())?;
     }
-    Some(dir)
+    Ok(dir)
 }
 
+/// The granted directory, and the document's path below it once that is the
+/// version the request names.
 #[cfg(unix)]
-fn supplement(request: &Request) -> Result<Vec<u8>, Code> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use std::collections::BTreeMap;
+fn verified(request: &Request) -> Result<(File, &str), Code> {
     let Request {
         document,
         document_version,
         root,
         sources,
+        file,
         ..
     } = request;
+    let is_too_long = |source: &String| source.len() > html_assets::SRC_LIMIT;
     if !viewer_path_is_valid(root)
         || root.ends_with('/')
         || !viewer_path_is_valid(document)
@@ -65,7 +70,10 @@ fn supplement(request: &Request) -> Result<Vec<u8>, Code> {
             ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
         })
         || sources.len() > html_assets::COUNT
-        || sources.iter().any(|s| s.len() > html_assets::SRC_LIMIT)
+        || sources.iter().any(is_too_long)
+        || file
+            .as_ref()
+            .is_some_and(|file| !sources.is_empty() || is_too_long(&file.source))
     {
         return Err(Code::Invalid);
     }
@@ -74,22 +82,32 @@ fn supplement(request: &Request) -> Result<Vec<u8>, Code> {
         &root[1..],
         true,
     )
-    .ok_or(Code::Unreadable)?;
+    .map_err(|_| Code::Unreadable)?;
     let relative = &document[root.len() + 1..];
     let metadata = open_below(&dir, relative, false)
+        .ok()
         .and_then(|f| f.metadata().ok())
         .filter(|m| m.is_file())
         .ok_or(Code::Unreadable)?;
     if super::file_version(&metadata) != *document_version {
         return Err(Code::Changed);
     }
+    Ok((dir, relative))
+}
+
+/// The files of `sources` that can be had, as a JSON map.
+#[cfg(unix)]
+fn supplement(request: &Request) -> Result<Vec<u8>, Code> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::collections::BTreeMap;
+    let (dir, relative) = verified(request)?;
     let mut assets = BTreeMap::new();
     let mut left = html_assets::TOTAL;
-    for src in sources {
-        let Some(path) = resolve(relative, src) else {
+    for src in &request.sources {
+        let Ok(path) = html_assets::locate(relative, src) else {
             continue;
         };
-        let Some(file) = open_below(&dir, &path, false) else {
+        let Ok(file) = open_below(&dir, &path, false) else {
             continue;
         };
         let Ok(meta) = file.metadata() else {
@@ -109,33 +127,57 @@ fn supplement(request: &Request) -> Result<Vec<u8>, Code> {
     serde_json::to_vec(&assets).map_err(|_| Code::Unreadable)
 }
 
-/// Resolve the reference lexically within the grant, before touching disk.
+/// A chunk of one file. The whole file is read and checked for each: nothing is
+/// kept in between, and its content decides whether any of it may be returned.
 #[cfg(unix)]
-fn resolve(document: &str, src: &str) -> Option<String> {
-    let path = src.trim().split(['?', '#']).next()?;
-    let path = percent_encoding::percent_decode_str(path)
-        .decode_utf8()
-        .ok()?;
-    if path.starts_with('/')
-        || path.contains([':', '?', '#', '\\'])
-        || path.chars().any(char::is_control)
-    {
-        return None;
+fn single(
+    at: &Position,
+    request: &Request,
+    file: &Single,
+    budget: &ConnectionBudget,
+) -> Result<Answer, Code> {
+    let (dir, relative) = verified(request)?;
+    let path = html_assets::locate(relative, &file.source).map_err(|_| Code::Invalid)?;
+    let opened = open_below(&dir, &path, false).map_err(|error| match error {
+        Errno::ENOENT => Code::NotFound,
+        _ => Code::Unreadable,
+    })?;
+    let metadata = opened.metadata().map_err(|_| Code::Unreadable)?;
+    if !metadata.is_file() {
+        return Err(Code::NotAFile);
     }
-    let mut parts: Vec<_> = document.split('/').collect();
-    parts.pop();
-    for part in path.split('/') {
-        match part {
-            ".." => {
-                parts.pop()?;
-            }
-            "." => {}
-            "" => return None,
-            _ => parts.push(part),
-        }
+    let size = metadata.len();
+    if size > file.max_bytes.min(html_assets::FILE_BYTES as u64) {
+        return Err(Code::TooLarge);
     }
-    let path = parts.join("/");
-    html_assets::kind(&path).map(|_| path)
+    let version = super::file_version(&metadata);
+    if at.offset == 0 && at.if_version.as_deref() == Some(version.as_str()) {
+        return Ok(Answer::Unchanged { version });
+    }
+    let _whole = usize::try_from(size)
+        .ok()
+        .and_then(|size| budget.reserve(size, false).ok())
+        .ok_or(Code::Busy)?;
+    let bytes = super::files::read_at(&opened, 0, size).map_err(|error| match error.kind() {
+        std::io::ErrorKind::UnexpectedEof => Code::Changed,
+        _ => Code::Unreadable,
+    })?;
+    let after = opened.metadata().map_err(|_| Code::Unreadable)?;
+    if super::file_version(&after) != version {
+        return Err(Code::Changed);
+    }
+    if html_assets::mime(&path, &bytes).is_none() {
+        return Err(Code::Invalid);
+    }
+    Ok(chunk(at, size, version, budget, |offset, len| {
+        let start = offset as usize;
+        Ok(bytes[start..start + len as usize].to_vec())
+    }))
+}
+
+#[cfg(not(unix))]
+fn single(_: &Position, _: &Request, _: &Single, _: &ConnectionBudget) -> Result<Answer, Code> {
+    Err(Code::Invalid)
 }
 
 #[cfg(not(unix))]
@@ -145,6 +187,9 @@ fn supplement(_: &Request) -> Result<Vec<u8>, Code> {
 
 pub(super) fn read(at: &Position, request: &Request, budget: &ConnectionBudget) -> Answer {
     use sha2::{Digest, Sha256};
+    if let Some(file) = &request.file {
+        return single(at, request, file, budget).unwrap_or_else(Answer::Failed);
+    }
     let Ok(_lease) = budget.reserve(4 * html_assets::TOTAL, false) else {
         return Answer::Failed(Code::Busy);
     };
@@ -177,7 +222,7 @@ mod tests {
             false,
         );
         fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(resource.is_some());
+        assert!(resource.is_ok());
     }
 
     #[test]
@@ -195,32 +240,12 @@ mod tests {
             document_version: super::super::file_version(&std::fs::metadata(&file).unwrap()),
             root: root.to_str().unwrap().into(),
             sources: vec!["a.js".into(), "b.css".into(), "c.woff".into()],
-            generation: 1,
+            file: None,
+            ticket: Default::default(),
         };
         let reply = supplement(&read).unwrap();
         let assets: serde_json::Value = serde_json::from_slice(&reply).unwrap();
         assert!(assets["a.js"].is_string() && assets["b.css"].is_string());
         assert!(assets.get("c.woff").is_none());
-    }
-
-    #[test]
-    fn only_relative_references_beneath_the_grant() {
-        for src in [
-            "../../a.png",
-            "%2e%2e/../a.png",
-            "//host/a.png",
-            "%2Fetc/a.png",
-            "file:a.png",
-            "a.svg",
-            "a.js%3Fother.txt",
-            r"..\a.png",
-            "https://host/a.png",
-        ] {
-            assert_eq!(resolve("reports/a.htm", src), None, "{src}");
-        }
-        assert_eq!(
-            resolve("reports/a.htm", "../art/a%20b.PNG?v=2#x").as_deref(),
-            Some("art/a b.PNG")
-        );
     }
 }

@@ -1627,9 +1627,23 @@ checks the pane and document version, walks directories without following symlin
 and returns a JSON map of permitted resources under the normal chunk and budget
 limits. A second read can include the raster images and fonts of a linked stylesheet.
 
+With `viewer-html-assets-v2` the map is only the document's verification. The window
+(`viewer/trust/resources.rs`) then reads the named files one after the other, each as an
+ordinary versioned file, and adds what a stylesheet names. It counts the 32 MiB that one
+document may hold and passes what is left with each request, since a connection has too
+little room for all of them in one answer. The service reads and checks the whole file for
+each chunk and keeps nothing between them. For another version of the document the files
+are asked for with `ifVersion`. What is missing stays listed with its reason.
+
 The window matches the source, record, version, pending generation and live grant.
-It resolves inert images in memory and embeds static resources as bounded data URLs
-in the isolated engine's copy. The engine gets no path access. Revocation and
+The document's text stays as it is. The engine gets it with the files in memory
+(`web_view/html.rs`) and loads it from a random private origin, at its path below the
+granted folder, so references and a policy of `'self'` mean what they mean in a browser.
+The app answers every request to that origin: a file that was read, 404 for another name
+of a resource type, and otherwise the document, which may move itself to another address.
+The response policy admits `'self'` for images, scripts, styles and fonts, and leaves
+fetching closed. The rendered view takes its images from the same files. The engine gets
+no path access. Revocation and
 disconnect discard supplements and stop all affected engines, including hidden ones.
 No grant, asset or replacement HTML enters a snapshot, source selection or review.
 

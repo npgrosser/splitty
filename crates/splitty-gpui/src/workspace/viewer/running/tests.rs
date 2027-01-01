@@ -13,9 +13,14 @@ use crate::workspace::{
 };
 use gpui_kit::{Entity, VisualTestContext};
 use splitty_client_core::appearance::{test_support::settings_snapshot_for_html, ColorScheme};
-use splitty_client_core::native_workspace::{ViewerContent, ViewerUpdate};
+use splitty_client_core::native_workspace::{HtmlAsset, ViewerContent, ViewerUpdate};
 use std::rc::Rc;
 use tokio::sync::mpsc;
+
+/// A service's map of the files it was asked for.
+fn map(json: &[u8]) -> HtmlAsset {
+    HtmlAsset::Map(json.into())
+}
 
 /// The viewer pane `p1`, to the right of the terminal `p0`.
 struct Viewer<'a> {
@@ -194,9 +199,9 @@ impl Viewer<'_> {
                     let key = view.selected_model().unwrap().pane_key(pane);
                     let entry = view.viewers.get_mut(&key).unwrap();
                     if let Some(request) =
-                        entry.asset_request(&view.html_trust, cx.background_executor().now())
+                        entry.asset_request(&view.html_trust, false, cx.background_executor().now())
                     {
-                        entry.accept_assets(&request, Some(b"{}"), cx);
+                        entry.accept_assets(&request, false, Ok(map(b"{}")), cx);
                     }
                 }
             });
@@ -1420,7 +1425,7 @@ fn images_require_permission_and_revocation_drops_late_answers() {
         let asked = |viewer: &mut Viewer<'_>| {
             std::iter::from_fn(|| viewer.sent.try_recv().ok()).find_map(|command| {
                 match command.kind() {
-                    Command::ReadViewer { html_assets, .. } => html_assets.clone(),
+                    Command::ReadViewer { html_assets, .. } => html_assets.as_deref().cloned(),
                     _ => None,
                 }
             })
@@ -1436,31 +1441,28 @@ fn images_require_permission_and_revocation_drops_late_answers() {
         let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         let answer = ViewerContent::HtmlAssets {
             request,
-            bytes: Ok(serde_json::to_vec(&serde_json::json!({"../photo.png":png}))
-                .unwrap()
-                .into()),
+            result: Ok(map(&serde_json::to_vec(
+                &serde_json::json!({"../photo.png":png}),
+            )
+            .unwrap())),
         };
         viewer.read(answer.clone());
         viewer.window.update(|_, cx| {
             let pane = viewer.view.read(cx).viewers.values().next().unwrap();
             assert_eq!(pane.text.as_deref(), Some(html));
-            assert_eq!(pane.assets.images.len(), 1);
-            assert!(pane
-                .assets
-                .embedded
-                .as_ref()
-                .unwrap()
-                .contains("data:image/png;base64,"));
+            assert!(pane.assets.files["photo.png"].image().is_some());
         });
         let document = viewer.run();
-        assert!(document.versions.borrow()[0].contains("data:image/png;base64,"));
+        assert_eq!(*document.versions.borrow(), [html]);
+        let given = document.html.borrow().clone().unwrap();
+        assert_eq!(&*given.path, "pages/view.html");
+        assert!(given.files.contains_key("photo.png"));
         viewer.click("html-trust");
         viewer.click("html-revoke");
         viewer.read(answer);
         viewer.window.update(|_, cx| {
             let pane = viewer.view.read(cx).viewers.values().next().unwrap();
-            assert!(pane.assets.images.is_empty());
-            assert!(pane.assets.embedded.is_none());
+            assert!(pane.assets.files.is_empty());
             assert!(pane.running.is_none());
         });
         viewer.click("html-trust");
@@ -1473,7 +1475,7 @@ fn images_require_permission_and_revocation_drops_late_answers() {
         viewer.click("html-revoke");
         viewer.read(ViewerContent::HtmlAssets {
             request: late,
-            bytes: Ok(br#"{"../photo.png":"iVBORw0KGgo="}"#.to_vec().into()),
+            result: Ok(map(br#"{"../photo.png":"iVBORw0KGgo="}"#)),
         });
         viewer.window.update(|_, cx| {
             assert!(viewer
@@ -1484,7 +1486,7 @@ fn images_require_permission_and_revocation_drops_late_answers() {
                 .next()
                 .unwrap()
                 .assets
-                .images
+                .files
                 .is_empty())
         });
     });
@@ -1504,7 +1506,7 @@ impl Viewer<'_> {
         self.window
             .update(|_, cx| self.view.update(cx, |v, cx| v.sync_viewers(cx)));
         std::iter::from_fn(|| self.sent.try_recv().ok()).find_map(|command| match command.kind() {
-            Command::ReadViewer { html_assets, .. } => html_assets.clone(),
+            Command::ReadViewer { html_assets, .. } => html_assets.as_deref().cloned(),
             _ => None,
         })
     }
@@ -1516,7 +1518,7 @@ impl Viewer<'_> {
     ) {
         self.read(ViewerContent::HtmlAssets {
             request,
-            bytes: Ok(serde_json::to_vec(&data).unwrap().into()),
+            result: Ok(map(&serde_json::to_vec(&data).unwrap())),
         });
     }
 }
@@ -1579,20 +1581,20 @@ fn trusted_scripts_wait_for_stylesheet_resources_and_keep_the_original_source() 
         let document = v.shown();
         let versions = document.versions.borrow();
         assert_eq!(versions.len(), 1);
-        let sheet = css.replace(
-            "../fonts/main.woff2",
-            &format!("data:font/woff2;base64,{}", STANDARD.encode("wOF2face")),
+        assert_eq!(versions[0], html);
+        let given = document.html.borrow().clone().unwrap();
+        let files = given.files.iter();
+        let files: Vec<_> = files
+            .map(|(path, file)| (path.as_str(), file.bytes()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("fonts/main.woff2", &b"wOF2face"[..]),
+                ("lib.js", b"run()"),
+                ("styles/main.css", css.as_bytes())
+            ]
         );
-        let expected = html
-            .replace(
-                "lib.js",
-                &format!("data:text/javascript;base64,{}", STANDARD.encode("run()")),
-            )
-            .replace(
-                "styles/main.css",
-                &format!("data:text/css;base64,{}", STANDARD.encode(sheet)),
-            );
-        assert_eq!(versions[0], expected);
         v.window.update(|_, cx| {
             let pane = v.view.read(cx).viewers.values().next().unwrap();
             assert_eq!(pane.text.as_deref(), Some(html));
@@ -1611,6 +1613,226 @@ fn trusted_scripts_wait_for_stylesheet_resources_and_keep_the_original_source() 
     });
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+fn one_file(version: &str, bytes: &[u8]) -> HtmlAsset {
+    HtmlAsset::File(splitty_client_core::Document::ui_test_chunk(version, bytes).into())
+}
+
+/// A service that reads each file by itself.
+struct Host {
+    /// By the path that the document names: the version and the content.
+    files: std::collections::HashMap<&'static str, (&'static str, Vec<u8>)>,
+    /// What it was asked for, with the version that the window had.
+    asked: Vec<(String, Option<String>)>,
+}
+
+impl Host {
+    fn new(files: &[(&'static str, &'static str, &[u8])]) -> Self {
+        let files = files.iter();
+        Self {
+            files: files
+                .map(|(name, version, bytes)| (*name, (*version, bytes.to_vec())))
+                .collect(),
+            asked: Vec::new(),
+        }
+    }
+
+    /// Answers until the window asks for nothing more.
+    fn serve(&mut self, v: &mut Viewer<'_>) {
+        self.asked.clear();
+        while let Some((request, known)) = v.asks_for_files() {
+            let Some(file) = &request.file else {
+                assert!(request.sources.is_empty());
+                v.verified(request, serde_json::json!({}));
+                continue;
+            };
+            self.asked.push((file.source.clone(), known.clone()));
+            let result = match self.files.get(file.source.as_str()) {
+                None => Err("not_found".into()),
+                Some((_, bytes)) if bytes.len() as u64 > file.max_bytes => Err("too_large".into()),
+                Some((version, _)) if known.as_deref() == Some(*version) => {
+                    Ok(HtmlAsset::Unchanged)
+                }
+                Some((version, bytes)) => Ok(one_file(version, bytes)),
+            };
+            v.read(ViewerContent::HtmlAssets { request, result });
+        }
+    }
+}
+
+impl Viewer<'_> {
+    fn trusts_folder_of_newer_host(&mut self) {
+        self.enable_html_verification();
+        self.window.update(|_, cx| {
+            self.view.update(cx, |v, _| {
+                let source = v.selected_model().unwrap().source_token();
+                v.model
+                    .as_mut()
+                    .unwrap()
+                    .ui_test_html_files(source.source_id());
+                v.html_trust.trust_test_folder(source, "/reports");
+            })
+        });
+    }
+
+    fn asks_for_files(
+        &mut self,
+    ) -> Option<(splitty_client_core::document::HtmlAssets, Option<String>)> {
+        self.window
+            .update(|_, cx| self.view.update(cx, |v, cx| v.sync_viewers(cx)));
+        std::iter::from_fn(|| self.sent.try_recv().ok()).find_map(|command| match command.kind() {
+            Command::ReadViewer {
+                html_assets: Some(request),
+                if_version,
+                ..
+            } => Some((request.as_ref().clone(), if_version.clone())),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn a_report_gets_all_its_screenshots_and_keeps_them_when_it_is_edited() {
+    with_viewer("/reports/day/view.html", |v| {
+        v.trusts_folder_of_newer_host();
+        v.runs_html(true);
+        let names: Vec<&'static str> = (0..13)
+            .map(|i| &*format!("../shots/{i}.png").leak())
+            .collect();
+        let mut image = PNG.to_vec();
+        image.resize(600 * 1024, 0);
+        let files: Vec<_> = names.iter().map(|name| (*name, "f-1", &*image)).collect();
+        let mut host = Host::new(&files);
+        let page = |title: &str| {
+            let images = names.iter().map(|name| format!("<img src='{name}'>"));
+            format!("<h1>{title}</h1>{}</html>", images.collect::<String>())
+        };
+        v.arrive("1", &page("One"));
+        host.serve(v);
+        assert_eq!(host.asked.len(), 13);
+        let document = v.shown();
+        assert_eq!(*document.versions.borrow(), [page("One")]);
+        let given = document.html.borrow().clone().unwrap();
+        assert_eq!(&*given.path, "day/view.html");
+        assert_eq!(given.files.len(), 13);
+        assert_eq!(given.files["shots/12.png"].bytes(), image);
+        // Another text and one other image.
+        host.files.insert(names[3], ("f-2", PNG.to_vec()));
+        v.arrive("2", &page("Two"));
+        host.serve(v);
+        assert!(host
+            .asked
+            .iter()
+            .all(|(_, known)| known.as_deref() == Some("f-1")));
+        v.rests(SETTLED);
+        assert_eq!(*document.versions.borrow(), [page("One"), page("Two")]);
+        let given = document.html.borrow().clone().unwrap();
+        assert_eq!(given.files.len(), 13);
+        assert_eq!(given.files["shots/3.png"].bytes(), PNG);
+        // The same text with another image is another version as well.
+        host.files.insert(names[4], ("f-2", PNG.to_vec()));
+        v.arrive("3", &page("Two"));
+        host.serve(v);
+        v.rests(SETTLED);
+        let given = document.html.borrow().clone().unwrap();
+        assert_eq!(given.files["shots/4.png"].bytes(), PNG);
+        // Nothing of it outlasts the grant.
+        v.click("html-trust");
+        v.click("html-revoke");
+        assert!(Document::all().is_empty());
+        v.click("html-trust");
+        v.click("html-folder");
+        host.serve(v);
+        assert!(host.asked.iter().all(|(_, known)| known.is_none()));
+    });
+}
+
+#[test]
+fn a_page_runs_without_the_files_that_are_missing_and_names_them() {
+    with_viewer("/reports/view.html", |v| {
+        v.trusts_folder_of_newer_host();
+        v.runs_html(true);
+        let mut large = PNG.to_vec();
+        large.resize(9 * 1024 * 1024, 0);
+        let mut host = Host::new(&[
+            ("main.css", "f-1", b"p{background:url(art/dot.png)}"),
+            ("art/dot.png", "f-1", PNG),
+            ("large.png", "f-1", &large),
+            ("wrong.png", "f-1", b"<svg>"),
+        ]);
+        v.arrive(
+            "1",
+            "<link rel=stylesheet href=main.css><img src=gone.png><img src=large.png>
+             <img src=wrong.png><img src=chart.svg><img src=../up.png>",
+        );
+        host.serve(v);
+        let document = v.shown();
+        let given = document.html.borrow().clone().unwrap();
+        let files: Vec<_> = given.files.keys().map(String::as_str).collect();
+        assert_eq!(files, ["art/dot.png", "main.css"]);
+        v.window.update(|_, cx| {
+            let pane = v.view.read(cx).viewers.values().next().unwrap();
+            assert_eq!(
+                pane.assets.missing(),
+                [
+                    ("chart.svg", "this kind of file is not loaded"),
+                    ("../up.png", "outside the trusted folder"),
+                    ("gone.png", "not found"),
+                    ("large.png", "larger than 8 MiB"),
+                    ("wrong.png", "its content does not match its name"),
+                ]
+            );
+        });
+        v.click("html-trust");
+        assert!(v.is_shown("html-missing"));
+    });
+}
+
+#[test]
+fn a_busy_service_is_asked_again_and_a_late_file_changes_nothing() {
+    with_viewer("/reports/view.html", |v| {
+        v.trusts_folder_of_newer_host();
+        v.runs_html(true);
+        v.arrive("1", "<img src=a.png>");
+        let (document, _) = v.asks_for_files().unwrap();
+        v.verified(document, serde_json::json!({}));
+        let later = |v: &mut Viewer<'_>| {
+            v.window.update(|_, cx| {
+                v.view.update(cx, |view, _| {
+                    let entry = view.viewers.values_mut().next().unwrap();
+                    entry.last_read = entry.last_read.and_then(|at| at.checked_sub(REREAD));
+                })
+            });
+        };
+        for _ in 0..3 {
+            let (request, _) = v.asks_for_files().expect("the file once more");
+            assert!(request.file.is_some() && Document::all().is_empty());
+            v.read(ViewerContent::HtmlAssets {
+                request,
+                result: Err("busy".into()),
+            });
+            later(v);
+        }
+        // It runs without the file in the end.
+        assert_eq!(Document::all().len(), 1);
+        v.arrive("2", "<img src=b.png>");
+        let (document, _) = v.asks_for_files().unwrap();
+        v.verified(document, serde_json::json!({}));
+        let (request, _) = v.asks_for_files().unwrap();
+        v.click("html-trust");
+        assert!(!request.ticket.is_given_up());
+        v.click("html-revoke");
+        // A transfer that has begun asks for no further chunk.
+        assert!(request.ticket.is_given_up());
+        v.read(ViewerContent::HtmlAssets {
+            request,
+            result: Ok(one_file("f-1", PNG)),
+        });
+        assert!(Document::all().is_empty() && v.asks_for_files().is_none());
+    });
+}
+
 #[test]
 fn failed_verification_never_enables_manual_start() {
     with_viewer("/reports/view.html", |v| {
@@ -1622,7 +1844,7 @@ fn failed_verification_never_enables_manual_start() {
         let request = v.supplement().unwrap();
         v.read(ViewerContent::HtmlAssets {
             request,
-            bytes: Err("unreadable".into()),
+            result: Err("unreadable".into()),
         });
         assert!(!v.is_shown("viewer-run") && Document::all().is_empty());
         v.window.update(|window, cx| {
@@ -1650,7 +1872,7 @@ fn a_rewrite_during_verification_requests_new_html_and_keeps_manual_start() {
         assert_eq!(second.document_version, "2");
         v.read(ViewerContent::HtmlAssets {
             request: second,
-            bytes: Err("changed".into()),
+            result: Err("changed".into()),
         });
         v.window
             .update(|_, cx| v.view.update(cx, |v, cx| v.sync_viewers(cx)));

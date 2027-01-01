@@ -82,6 +82,9 @@ pub const VIEWER_REVIEWS: &str = "viewer-reviews-v1";
 pub const VIEWER_PAGES: &str = "viewer-pages-v1";
 /// Verify a trusted HTML file version and read its bounded local resources.
 pub const VIEWER_HTML_ASSETS: &str = "viewer-html-assets-v1";
+/// Read each of these resources by itself (`viewer-panes`, HTML resource
+/// supplement).
+pub const VIEWER_HTML_FILES: &str = "viewer-html-assets-v2";
 /// Repository comparisons and side-aware annotations on unified patches.
 pub const VIEWER_DIFFS: &str = "viewer-diffs-v1";
 /// Bounded listings and child previews on a directory's viewer connection.
@@ -119,7 +122,7 @@ const LOCAL_HUB: [&str; 4] = [
 ];
 
 /// What every connection is told after the hub's capabilities.
-const SESSION: [&str; 22] = [
+const SESSION: [&str; 23] = [
     EDITOR_OPEN,
     FILE_OFFER,
     PTY_SIZE,
@@ -135,6 +138,7 @@ const SESSION: [&str; 22] = [
     VIEWER_PAGES,
     VIEWER_DIFFS,
     VIEWER_HTML_ASSETS,
+    VIEWER_HTML_FILES,
     VIEWER_FOLDERS,
     VIEWER_RANGES,
     VIEWER_CHANGES,

@@ -312,7 +312,10 @@ impl DocumentRead {
         match MessageType::of(value) {
             MessageType::ViewerUnchanged => {
                 self.finished = true;
-                if (self.browse.is_some() || self.media.is_some() || self.changes.is_some())
+                if (self.browse.is_some()
+                    || self.media.is_some()
+                    || self.html_assets.is_some()
+                    || self.changes.is_some())
                     && (self.document.is_some()
                         || self.if_version.is_none()
                         || value["version"].as_str() != self.if_version.as_deref())
@@ -361,8 +364,12 @@ impl DocumentRead {
         match result {
             Ok(Some(document)) => Ok(Some(document)),
             Ok(None) => {
-                self.send(client)?;
-                Ok(None)
+                let sent = self.send(client);
+                if sent.is_err() {
+                    self.finished = true;
+                    self.document = None;
+                }
+                sent.map(|()| None)
             }
             Err(error) => {
                 self.finished = true;
@@ -376,6 +383,10 @@ impl DocumentRead {
         if self.finished {
             return Err(invalid("document read already finished"));
         }
+        let ticket = self.html_assets.as_ref().map(|request| &request.ticket);
+        if ticket.is_some_and(html_assets::Ticket::is_given_up) {
+            return Err(invalid("nobody waits for the resource any more"));
+        }
         let offset = self.document.as_ref().map_or(0, |doc| doc.bytes.len());
         let version = self.document.as_ref().map(|doc| doc.version.as_str());
         let (offset, version) = match &self.media {
@@ -388,6 +399,7 @@ impl DocumentRead {
                 + request.document_version.len()
                 + request.root.len()
                 + request.sources.iter().map(String::len).sum::<usize>()
+                + request.file.as_ref().map_or(0, |file| file.source.len())
         });
         let target = match (&self.browse, &self.changes) {
             (Some(read), _) => Some(&read.target),
@@ -593,6 +605,32 @@ mod tests {
     }
 
     #[test]
+    fn a_single_resource_comes_in_chunks_of_one_version() {
+        let budget = ConnectionBudget::default();
+        let mut pending = read(&budget);
+        pending.html_assets = Some(HtmlAssets {
+            document: "/dir/a.html".into(),
+            document_version: "f-9".into(),
+            root: "/dir".into(),
+            sources: Vec::new(),
+            file: Some(html_assets::Single {
+                source: "a.png".into(),
+                max_bytes: 4,
+            }),
+            ticket: Default::default(),
+        });
+        let sent = serde_json::to_value(pending.html_assets.as_ref().unwrap()).unwrap();
+        assert_eq!(sent["file"], json!({"source": "a.png", "maxBytes": 4}));
+        assert!(pending
+            .consume(&chunk(0, 4, "f-1", b"ab", false), &budget)
+            .unwrap()
+            .is_none());
+        let whole = pending.consume(&chunk(2, 4, "f-1", b"cd", true), &budget);
+        let whole = whole.unwrap().unwrap();
+        assert_eq!((whole.bytes(), whole.version()), (&b"abcd"[..], "f-1"));
+    }
+
+    #[test]
     fn range_metadata_and_seeks_are_bounded_even_at_zero() {
         let budget = ConnectionBudget::default();
         let size = 800 * MAX_CHUNK_BYTES;
@@ -692,6 +730,36 @@ mod tests {
         assert!(pending
             .consume(&chunk(0, MAX_DOCUMENT_BYTES + 1, "v", b"a", false), &budget)
             .is_err());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn a_resource_that_is_given_up_asks_for_no_further_chunk() {
+        let (runtime, _) = crate::appearance::local::tests::fixture();
+        let service = crate::EmbeddedService::from_runtime(runtime);
+        let client = service.connect().await.unwrap();
+        let request = HtmlAssets {
+            document: "/dir/a.html".into(),
+            document_version: "f-9".into(),
+            root: "/dir".into(),
+            sources: Vec::new(),
+            file: Some(html_assets::Single {
+                source: "a.png".into(),
+                max_bytes: 4,
+            }),
+            ticket: Default::default(),
+        };
+        let start = || client.read_preview("p", 0, None, None, Some(request.clone()), None);
+        let mut read = start().unwrap();
+        let budget = client.sender().context().budget;
+        let first = chunk(0, 4, "f-1", b"ab", false);
+        assert!(read.consume(&first, &budget).unwrap().is_none());
+        assert!(read.send(&client).is_ok());
+        request.ticket.give_up();
+        assert!(read.send(&client).is_err() && start().is_err());
+        drop(read);
+        client.finish().await.unwrap();
+        service.close().await.unwrap();
     }
 
     #[cfg(not(target_os = "windows"))]

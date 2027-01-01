@@ -4,8 +4,8 @@
 //! beneath the window's own content, so menus and dialogs stay in front of what
 //! it shows. Each surface has rules of its own:
 //!
-//! - A document. Its scripts run, and reach nothing but the document: no address
-//!   exists for them but its own. It may do what [`policy`] says, and each engine
+//! - A document. Its scripts run, and reach nothing but the document and the files
+//!   the app has read for it: no address exists for them but its own. It may do what [`policy`] says, and each engine
 //!   refuses the rest once more by itself.
 //! - A built-in player. Its only resource is the selected recording.
 //! - A web page. It is loaded from its address as in a browser, and stays in its
@@ -15,17 +15,19 @@
 //! title, whether its server answers, and what the user has clicked that leads
 //! out of it.
 use gpui_kit::{prelude::*, *};
+use html::HtmlDocument;
 use sha2::{Digest, Sha256};
 use splitty_client_core::{
     external_links::WebUrl,
     keymap::{Category, Chord, Command},
     pages::Home,
 };
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 use tokio::sync::mpsc;
 
 #[cfg(all(test, feature = "ui-test-support"))]
 pub(crate) mod fake;
+pub(crate) mod html;
 #[cfg(all(target_os = "macos", not(all(test, feature = "ui-test-support"))))]
 mod macos;
 #[cfg_attr(
@@ -66,7 +68,7 @@ use windows as engine;
 /// What the engine shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Content {
-    Document(Arc<str>),
+    Document(HtmlDocument),
     Player(media::Player),
     Page(Site),
 }
@@ -384,7 +386,7 @@ impl WebView {
     }
 
     /// Shows another version of the document in place of this one.
-    pub(crate) fn load(&mut self, document: Arc<str>, cx: &mut Context<Self>) {
+    pub(crate) fn load(&mut self, document: HtmlDocument, cx: &mut Context<Self>) {
         let content = Content::Document(document);
         if self.content != content {
             self.show(content, cx);

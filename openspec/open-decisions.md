@@ -868,6 +868,9 @@ Each point names what holds now, the alternative, and where it is recorded.
 - HI-1 (2026-12-29, provisional, tbd, trusted-html-images). Window and connection scoped file or directory grants for report images, optionally including a chosen parent directory.
 - HI-2 (2026-12-29, provisional, tbd, trusted-html-images). Static relative img sources on Unix hosts, PNG, JPEG, GIF and WebP. 32 references, 2 MiB each, 4 MiB total.
 - HT-1 (2026-12-29, provisional, tbd, trust-html-documents). Require document verification on the owning service before running scripts, including inline-only pages.
+- SHR-1 (2027-01-01, provisional, tbd, serve-html-resources). A running document gets its local files from its private origin, at their paths below the granted folder, and keeps its text. The alternatives are data URLs, which a document's own policy can block, and invented names in a rewritten document.
+- SHR-2 (2027-01-01, provisional, tbd, serve-html-resources). Each file is read by itself with its own version, by a second capability. The alternative is a larger map, for which a connection has no room.
+- SHR-3 (2027-01-01, provisional, tbd, serve-html-resources). 128 files, 8 MiB per file and 32 MiB for one document, in place of the limits of HI-2 where the host supports it. The alternatives are other limits or a setting.
 - HT-2 (2026-12-29, provisional, tbd, trust-html-documents). Extend HI-2 to literal scripts, stylesheets and CSS references to fonts and images within bounded data URLs.
 
 - 2026-12-31, extend-palette-commands EPC-1 (provisional, tbd). Screenshots come from the renderer of the window, so nothing of other programs can be in them and no permission of the system is needed. macOS has none yet, and pages drawn by the engine of the system are missing. The alternative is the screenshot function of the system, which has both and also what lies over the window.

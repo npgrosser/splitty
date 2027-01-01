@@ -27,9 +27,13 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use web_view::{Content, Look, WebView};
+use web_view::{
+    html::{File, HtmlDocument},
+    Content, Look, WebView,
+};
 
 const HOSTILE: &str = include_str!("web_view/hostile.html");
+const RESOURCES: &str = include_str!("web_view/resources.html");
 const LIGHT: Look = Look {
     dark: false,
     background: Hsla {
@@ -63,6 +67,8 @@ fn main() {
             let end = pages::check(cx, &mut wrong).await;
             wrong.extend(end.err());
             println!("the pages are done");
+            wrong.extend(check_resources(cx).await.err());
+            println!("the resources are done");
             // Its engine runs beside the one for pages.
             let end = check(&listeners, cx, &mut wrong).await;
             wrong.extend(end.err());
@@ -75,6 +81,65 @@ fn main() {
     });
     eprintln!("the app ended before the test");
     std::process::exit(1);
+}
+
+/// A document in a folder gets the files that were read for it, also where its
+/// own policy admits `'self'` only, and nothing else of its folder.
+async fn check_resources(cx: &mut AsyncApp) -> Result<(), String> {
+    let image = include_bytes!("web_view/dot.png");
+    let font = include_bytes!("web_view/box.ttf");
+    let sheet = b"@font-face { font-family: own; src: url('../fonts/box.ttf') }
+        #styled { width: 123px; background: url('dot%20one.png') }";
+    let files = [
+        ("art/dot one.png", &image[..]),
+        ("art/main.css", sheet),
+        ("fonts/box.ttf", font),
+        ("pages/lib.js", b"window.ran = 'ran'"),
+        ("pages/module.js", b"window.module = 'ran'"),
+    ];
+    let files = files.iter().map(|(path, bytes)| {
+        let file = File::new(path, bytes).ok_or(format!("no file: {path}"))?;
+        Ok((path.to_string(), file))
+    });
+    let document = HtmlDocument {
+        text: RESOURCES.into(),
+        path: "pages/\u{dc}bersicht 1.html".into(),
+        files: Arc::new(files.collect::<Result<_, String>>()?),
+    };
+    let window = cx
+        .update(|cx| {
+            let bounds = WindowBounds::centered(None, size(px(500.), px(400.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            };
+            let document = document.clone();
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| WebView::new(Content::Document(document), LIGHT, window, cx))
+            })
+        })
+        .await
+        .map_err(|error| format!("no window: {error}"))?;
+    let all = json!({
+        "version": 1, "image": "load", "script": "ran", "module": "ran", "sheet": "123px",
+        "font": "loaded", "missing": "error", "unread": "error", "data": "refused",
+        "place": "/pages/%C3%9Cbersicht%201.html"
+    });
+    let first = comes_to(&window, cx, &all).await;
+    // Another version has other files.
+    let mut next = document;
+    next.text = RESOURCES.replace("version: 1", "version: 2").into();
+    let files = Arc::make_mut(&mut next.files);
+    files.remove("art/dot one.png");
+    window
+        .update(cx, |view, _, cx| view.load(next, cx))
+        .map_err(|error| error.to_string())?;
+    let changed = json!({"version": 2, "image": "error", "script": "ran"});
+    let second = comes_to(&window, cx, &changed).await;
+    let closed = window.update(cx, |_, window, _| window.remove_window());
+    first
+        .and(second)
+        .and(closed.map_err(|error| error.to_string()))
 }
 
 /// Notes all that is `wrong`, because one run on another system takes long.

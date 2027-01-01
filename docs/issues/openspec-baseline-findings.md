@@ -40,11 +40,16 @@ Line numbers in the original findings refer to the tree at commit `b495e1c`.
   let the second one run `splitty split`. `splitty run` already looks for the pane that shows the
   calling conversation (`place` in `crates/splitty-server/src/cli/jobs/agents.rs`).
 
-- **HTML resource spelling and repeats** (2026-12-29, `trusted-html-images`, `trust-html-documents`).
-  An HTML entity in a filename such as `a&amp;b.png` is requested literally. Repeated
-  uses share one read, but many copies of one image can exhaust the running view's
-  8 MiB embedding budget. Compare both views with that filename and five occurrences
-  of a 1.5 MiB image. Keep the memory bound when handling repeated references.
+- **HTML resources by rare names** (2026-12-29, `trusted-html-images`, `trust-html-documents`; narrowed
+  2027-01-01 by `serve-html-resources`). Numeric entities and `&amp;`, `&lt;`, `&gt;`, `&quot;` and
+  `&apos;` in a filename are resolved, and a file that is used several times is held once. Other
+  named entities are not: `<img src="caf&eacute;.png">` is listed as missing beside an existing
+  `café.png`. Written as UTF-8 the name works.
+
+- **A running document that changes its folder in the address misses its files after an edit**
+  (2027-01-01, `serve-html-resources`). A script calls `history.pushState(null, '', '/chapter/2')`, then the
+  file changes: the new version is loaded at `/chapter/2` and resolves `x.js` to `/chapter/x.js`, which
+  is refused. Running it again helps. Check with that order of steps in `tests/web_view.rs`.
 
 - **A start on an overloaded Windows machine can end at "native handshake timed out"** (2026-12-24, seen
   once). The window then shows "Splitty could not start" and "Starting the backend in 'Ubuntu'". Memory and
