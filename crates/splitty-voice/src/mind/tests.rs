@@ -1,6 +1,6 @@
 use super::*;
 use crate::plan::Plan;
-use crate::testing::{call, completed, incomplete, key, said, told, Fake, Session};
+use crate::testing::{call, completed, incomplete, key, looked_up, said, told, Fake, Session};
 
 fn setup() -> Setup {
     Setup {
@@ -588,12 +588,12 @@ async fn a_search_waits_for_nobody_either() {
         link("https://github.com/a/b"),
         link("https://a.test/?x=1&utm_source=openai"),
     ];
-    let output = json!([
-        {"type": "web_search_call"},
-        {"type": "message", "content": [{"text": text, "annotations": links}]},
-    ]);
-    let completed = json!({"type": "response.completed", "response": {"output": output}});
-    pages.send(completed).await;
+    for event in looked_up([
+        json!({"type": "web_search_call"}),
+        json!({"type": "message", "content": [{"text": text, "annotations": links}]}),
+    ]) {
+        pages.send(event).await;
+    }
     let found = Found {
         text: "It is 16.0.0 [LTS]. (github.com)".into(),
         links: vec![
@@ -612,9 +612,10 @@ async fn a_search_waits_for_nobody_either() {
     mind.search(3, search("fd"));
     let mut pages = fake.accept().await;
     pages.asked().await;
-    let output = json!([{"type": "message", "content": [{"text": "It is 9."}]}]);
-    let completed = json!({"type": "response.completed", "response": {"output": output}});
-    pages.send(completed).await;
+    let remembers = json!({"type": "message", "content": [{"text": "It is 9."}]});
+    for event in looked_up([remembers]) {
+        pages.send(event).await;
+    }
     assert_eq!(next(&mut events).await, Some(Event::Found(3, None)));
     // One that nobody waits for any more does not go out.
     let mut open = Vec::new();

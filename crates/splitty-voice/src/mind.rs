@@ -1166,10 +1166,13 @@ async fn look_up(service: &Service, payer: &Payer, search: &Search) -> Option<Fo
         request.remove("max_output_tokens");
     }
     connection.send(&request);
+    // With a plan the last event has none of them.
+    let mut items = Vec::new();
     loop {
-        let event = connection.next().await.ok()?;
+        let mut event = connection.next().await.ok()?;
         match event["type"].as_str() {
-            Some("response.completed") => return found(&event["response"]),
+            Some("response.output_item.done") => items.push(event["item"].take()),
+            Some("response.completed") => return found(&items),
             Some("response.failed" | "response.incomplete" | "error") => return None,
             _ => {}
         }
@@ -1194,13 +1197,12 @@ fn searching(search: &Search) -> Value {
 
 /// The answer of a search, and the pages that it names. None where the model
 /// has answered without one, from what it remembers.
-fn found(response: &Value) -> Option<Found> {
-    let mut items = response["output"].as_array()?.iter();
-    if !items.any(|item| item["type"] == "web_search_call" && item["status"] != "failed") {
+fn found(items: &[Value]) -> Option<Found> {
+    let is_look = |item: &Value| item["type"] == "web_search_call" && item["status"] != "failed";
+    if !items.iter().any(is_look) {
         return None;
     }
-    let items = response["output"].as_array()?.iter();
-    let messages = items.filter(|item| item["type"] == "message");
+    let messages = items.iter().filter(|item| item["type"] == "message");
     let parts = messages.flat_map(|item| item["content"].as_array().into_iter().flatten());
     let (mut text, mut links) = (String::new(), Vec::<String>::new());
     for part in parts {

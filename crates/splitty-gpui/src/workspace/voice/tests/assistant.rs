@@ -5520,13 +5520,13 @@ fn it_looks_something_up_while_it_does_something_else() {
             .await;
         are_found.recv().unwrap();
         let link = json!({"type": "url_citation", "url": "https://nodejs.org/en"});
-        web.send(json!({
-            "type": "response.completed",
-            "response": {"output": [{"type": "web_search_call"}, {"type": "message", "content": [
-                {"text": "26.15.1", "annotations": [link]},
-            ]}]},
-        }))
-        .await;
+        let text = json!([{"text": "26.15.1", "annotations": [link]}]);
+        for event in splitty_voice::testing::looked_up([
+            json!({"type": "web_search_call"}),
+            json!({"type": "message", "content": text}),
+        ]) {
+            web.send(event).await;
+        }
         let told = told(&mind.asked().await);
         assert!(told.iter().any(|it| it.contains("26.15.1")), "{told:?}");
         let early = told.iter().find(|it| it.starts_with("c5")).unwrap();

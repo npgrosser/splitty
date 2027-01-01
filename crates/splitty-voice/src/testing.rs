@@ -216,6 +216,14 @@ pub fn completed(id: &str, tokens: u64) -> Value {
     }})
 }
 
+/// What a search sends: each part by itself, and none of them in the end.
+pub fn looked_up(parts: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    let parts = parts.into_iter();
+    let done = parts.map(|item| json!({"type": "response.output_item.done", "item": item}));
+    done.chain([json!({"type": "response.completed", "response": {"output": []}})])
+        .collect()
+}
+
 /// The response ends before the model has said all.
 pub fn incomplete() -> Value {
     json!({"type": "response.incomplete", "response": {

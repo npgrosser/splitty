@@ -108,11 +108,7 @@ impl Render for PlanField {
                     },
                 )),
             ),
-            (_, Membership::In { email, .. }) => row
-                .child(text(match email.is_empty() {
-                    true => "Using ChatGPT plan".into(),
-                    false => format!("Using ChatGPT plan of {email}"),
-                }))
+            (_, Membership::In { .. }) => row
                 .child(
                     button("assistant-plan-usage", "Manage usage")
                         .on_click(|_, _, cx| cx.open_url(USAGE)),
@@ -166,6 +162,10 @@ impl Render for PlanField {
             ),
         };
         let note = note.to_owned();
+        let user = match &membership {
+            Membership::In { email, .. } => Some(email.clone()),
+            _ => None,
+        };
         // Also where what was chosen is missing.
         let has_choice = match uses_plan {
             true => Voice::key(cx).is_some(),
@@ -177,10 +177,15 @@ impl Render for PlanField {
             .flex_col()
             .gap_1()
             .w_full()
+            .children(user.map(|email| {
+                let email = div().min_w_0().truncate().text_color(muted).child(email);
+                let uses = div().flex_none().child("Using ChatGPT plan");
+                div().flex().gap_2().text_sm().child(uses).child(email)
+            }))
             .child(row)
             .when(has_choice, |field| {
                 let choice = Self::render_choice(cx);
-                let label = div().text_sm().text_color(muted).child("Pays");
+                let label = div().text_sm().text_color(muted).child("Paid by");
                 let row = div().flex().items_center().gap_2();
                 field.child(row.child(label).child(choice))
             })
