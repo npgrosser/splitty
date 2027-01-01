@@ -476,6 +476,12 @@ Hardening candidates, not open holes.
 
 ### packaging and releases
 
+- **A release takes 50 to 93 minutes** (2027-01-01, the runs of v0.7.18, v0.7.19 and v0.8.0-rc.1). Every app
+  waits for the job that first tests the workspace and then builds the server payloads (14 to 43 minutes, in one run
+  13 of 29 for the tests). The app for Intel Macs comes last with 32 to 48 minutes, while the one for Apple silicon
+  takes 15 to 25. Two candidates, neither tried: run the tests beside the payloads and let only the publication wait
+  for both, and build the Intel app on a runner with Apple silicon. The second still needs the agent sessions and the
+  signed app's update offers checked on that architecture. `gh run view ID --json jobs` has the times.
 - **Fixed (2026-10-15): every build was version 0.1.0.** A host keeps the server of the client's version once
   installed (`~/.local/share/splitty/remote/<version>/`) and only flags a daemon of *another* version, so an updated
   client went on using a host's older server of the same version without a word. The Windows setup also saw no
