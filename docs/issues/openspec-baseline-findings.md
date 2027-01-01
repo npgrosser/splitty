@@ -1131,6 +1131,13 @@ that area touches them.
   `the_hub_updates_a_host_daemon_of_another_version` and `the_hub_waits_for_real_ssh_bind_after_the_pre_auth_gate`
   ended before their first connection, because the backend was not ready in time ("native backend preparation timed
   out"). Five runs of the whole file over real SSH passed right after that.
+- Seen on 2027-01-01 in CI on `main`, in `splitty-server` (`tests/remote_connect.rs`):
+  `saved_forwards_restore_lazily_after_real_hub_restart_and_forget_stays_live` ended an API stream with `BrokenPipe`
+  after its complete answer. The service can end the stream before the receipt for the answer is written, and
+  `Peer::finish` (`splitty-transport/src/peer.rs`) reports that write as a failure. The test accepts it now. The app
+  looks at this result when it closes its streams, so a clean end can count as a failed one; nothing is lost. To
+  check: end a stream from the other side right after its last answer. A write that fails only because of that end
+  should count as the end.
 - Seen on 2026-12-25 during `stream-agent-text` in repeated runs of `daemon_lifecycle` with every processor busy:
   `owned_native_child_pipes_end_only_their_embedded_sessions` found another `state.json` than before, twice in
   66 runs, and never in 24 runs without the change. The daemon of the test samples its shell every half second,

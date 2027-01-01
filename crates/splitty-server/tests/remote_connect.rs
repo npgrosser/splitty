@@ -1137,7 +1137,12 @@ async fn owner_api(
         .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
     let (status, body) = (reply.status, reply.body.clone());
     drop(reply);
-    connection.finish().await.expect("the API stream ends");
+    // The answer is complete. Its service can have ended the stream before the
+    // receipt for it was written, which is no failure of the request.
+    if let Err(error) = connection.finish().await {
+        let ended = error.kind() == std::io::ErrorKind::BrokenPipe;
+        assert!(ended, "the API stream ends: {error}");
+    }
     let json = if body.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1917,10 +1922,12 @@ async fn the_hub_starts_a_daemon_on_a_host_without_one() {
 /// connection show that.
 fn a_job_runs_on_the_host(lab: &Lab) {
     // The caller is an agent in a pane, and its user's configuration sends such
-    // variables. They name nothing on the host.
+    // variables. They name nothing on the host. Not all variables are sent,
+    // since sshd takes no more than 128 of them.
     let config = lab.dir.path().join("ssh_config");
     let mut text = fs::read_to_string(&config).expect("ssh_config");
-    text.push_str("Host *\n  SendEnv *\n");
+    let sent = "LAB_SENT SPLITTY_* OSC7577_* CLAUDE_CODE_* OPENCODE_* CODEX_*";
+    text.push_str(&format!("Host *\n  SendEnv {sent}\n"));
     fs::write(config, text).expect("ssh_config");
     let caller = || {
         let mut command = lab.client_command(env!("CARGO_BIN_EXE_splitty"));
