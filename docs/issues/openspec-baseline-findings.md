@@ -427,6 +427,14 @@ Hardening candidates, not open holes.
   A daemon's client endpoint answers so; the owner backend (`native/helper/owner.rs`) closes the
   stream with the plain message "invalid owner host target". No SSH starts either way, and the
   desktop app validates targets before it opens a stream.
+- Two gaps in the reservation of shared ports (`tunnel/exposure/registry.rs`), found in review on 2027-01-01 and not
+  fixed; both need a rare moment and weaken Forwarding Reservation Lifetime:
+  - `Share::start` takes every error of `Worker::spawn` as proof that no process exists. Tokio can also fail after it
+    started the process (registering its pipes, a runtime that shuts down); the `ssh` then lives on without a
+    reservation. To check: start a worker while the runtime shuts down. Clear the generation only where no process started.
+  - `Registry::conflict` compares a share only with gateways. After a crash between start and publication a second
+    share of the same port is admitted, although the spec refuses it until the first `ssh` is known to have ended.
+    Sharing one port with several hosts at the same time must stay possible or be decided against.
 
 ### packaging and releases
 
