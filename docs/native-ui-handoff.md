@@ -471,15 +471,25 @@ Each source keeps the root records (OSC 7501) its current connection reports
 once its `mux.welcome` listed `program-status-v1`
 (`crates/splitty-client-core/src/workspace/program_status.rs`); a host that is
 older or not connected shows nothing. The window
-(`crates/splitty-gpui/src/workspace/program_status.rs`) draws a pane's state
-as a monochrome glyph before the title, on the pane's tab and on its row in the
-Drawer: pulsing for a working program, in the warning color for a waiting one,
-a check or a cross for a done or failed one; on the tab the state and the
-record's message are its tooltip. A program at rest shows a muted glyph there
-unless the title starts with an icon of its own, which then stays; a state to
-notice takes the place of the title's icon (`title_mark`). The glyphs come from
-the terminal face the app carries. A Drawer Screen and a host group caption show
-a waiting pane, also for a host's Screens the window has not opened; the host's
+(`crates/splitty-gpui/src/workspace/program_status.rs`) draws a pane's state as
+a monochrome glyph before the title, on the pane's tab and on its row in the
+Drawer: pulsing between its colors at work and at rest for a working program, in
+the warning color for a waiting one, a check or a cross for a done or failed
+one; on the tab the state and the record's message are its tooltip. A program at
+rest shows a muted glyph there unless the title starts with an icon of its own,
+which then stays; a state to notice takes the place of the title's icon
+(`title_mark`). An agent's glyph has the color of its tool: in full while the
+agent works, halfway faded into the muted text at rest (`SignColors`, for tabs
+and the Drawer alike), so that agents at work and states to notice stand out. An
+agent without a record counts as working while a spinner turns in its title. A
+plain terminal has a dot in the Drawer alone, in the color of the row's text
+while a program runs and a ring at the prompt. A rail beside the Drawer's rows
+joins the tabs of one group; the rows of all groups start at the same place. A
+Screen shows no unread count: the dots of its rows say what is unread, and one
+dot on the Screen in the color of the worst, or of a waiting program before all,
+stands for them while the rows are folded away. The glyphs come from the
+terminal face the app carries. A Drawer Screen and a host group caption show a
+waiting pane, also for a host's Screens the window has not opened; the host's
 panel and the Hosts list word such a Screen as "Waiting". A done or failed mark
 goes once the pane is seen (a second in view on the shown Screen of the focused
 window, or at once in the watched pane), the same rule as for unread

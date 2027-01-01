@@ -152,9 +152,19 @@ fn notification_badges_follow_panes_in_view_and_deliberate_pane_activation() {
                 Some(event(&rt, owner, id, session, severity)),
             );
         }
-        let selector: &'static str =
-            Box::leak(format!("drawer-unread-{screen}-3").into_boxed_str());
-        assert!(window.debug_bounds(selector).is_some());
+        // The rows in sight carry the marks. The Screen has one of its own only
+        // while they are folded away.
+        let mark = || format!("drawer-unread-{screen}");
+        assert!(has(window, format!("drawer-pane-unread-{screen}-p0-error")));
+        assert!(has(
+            window,
+            format!("drawer-pane-unread-{screen}-p1-warning")
+        ));
+        assert!(!has(window, mark()));
+        fold(window, &view, &screen, true);
+        assert!(has(window, mark()));
+        fold(window, &view, &screen, false);
+        assert!(!has(window, mark()));
         window.update(|_, cx| {
             let workspace = view.read(cx);
             assert_eq!(
@@ -166,6 +176,11 @@ fn notification_badges_follow_panes_in_view_and_deliberate_pane_activation() {
                     .notifications
                     .severity(&model.local_source().pane_key("p0")),
                 Some(Severity::Error)
+            );
+            assert_eq!(
+                workspace.notifications.screen_severity(&screen),
+                Some(Severity::Error),
+                "the dot of a folded Screen has the color of the worst"
             );
         });
         assert!(
@@ -704,6 +719,25 @@ fn has(window: &mut VisualTestContext, selector: String) -> bool {
         .is_some()
 }
 
+/// Fold the rows of `screen` away in the Drawer, or show them.
+fn fold(
+    window: &mut VisualTestContext,
+    view: &Entity<Workspace>,
+    screen: &ScreenKey,
+    folded: bool,
+) {
+    window.update(|_, cx| {
+        view.update(cx, |workspace, cx| {
+            workspace.drawer_collapsed.clear();
+            workspace
+                .drawer_collapsed
+                .extend(folded.then(|| screen.clone()));
+            cx.notify();
+        });
+    });
+    redraw(window);
+}
+
 /// viewer-panes, A Document Comes To The Front (While a line is written): the
 /// window tells where somebody writes, and marks the document that waits.
 #[test]
@@ -782,6 +816,12 @@ fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
             [has(window, "tab-waiting-v1".into()), has(window, drawer)]
         };
         assert_eq!(marks(window), [true, true]);
+        // Folded away, the row leaves its mark to the Screen.
+        let on_screen = || format!("drawer-unread-{screen}");
+        assert!(!has(window, on_screen()));
+        fold(window, &view, &screen, true);
+        assert!(has(window, on_screen()));
+        fold(window, &view, &screen, false);
         redraw(window);
         let mark = window.debug_bounds("tab-waiting-v1").unwrap();
         let bar_ends = window.debug_bounds("group-new-tab-right").unwrap();
@@ -790,9 +830,28 @@ fn a_document_behind_a_line_that_is_written_has_a_mark_until_it_is_chosen() {
         window.simulate_click(tab.center(), Modifiers::default());
         redraw(window);
         assert_eq!(marks(window), [false, false]);
+        fold(window, &view, &screen, true);
+        assert!(!has(window, on_screen()));
         window.update(|_, cx| {
             let shown = view.read(cx).selected_model().unwrap().displayed_panes();
             assert_eq!(shown, ["p0", "v1"]);
+        });
+    });
+}
+
+/// Tabs and the Drawer take the colors from here, so they agree.
+#[test]
+fn an_agent_at_rest_fades_and_one_at_work_keeps_its_color() {
+    use crate::workspace::{program_status::SignColors, shell_profiles::agent_color};
+    with_view(|window, _| {
+        window.update(|_, cx| {
+            let sign = |cli| SignColors::of_agent(cli, 0x6c7280, cx);
+            for cli in ["claude", "codex", "agy"] {
+                assert_eq!(sign(cli).work, agent_color(cli, cx));
+                assert_ne!(sign(cli).rest, sign(cli).work, "{cli} at rest");
+            }
+            let (claude, codex) = (sign("claude").rest, sign("codex").rest);
+            assert_ne!(claude, codex, "the tools are told apart at rest too");
         });
     });
 }

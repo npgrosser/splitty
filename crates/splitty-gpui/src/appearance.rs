@@ -476,6 +476,15 @@ impl NativeAppearance {
         Self::on_highlight(color, self.active, self.active_text, self.text)
     }
 
+    /// The color of a mark as it reads on `active`; see `on_active`.
+    pub fn mark_on_active(&self, color: Hsla) -> Hsla {
+        let plain = solid(color, self.active);
+        match self.on_active(plain) {
+            reads if reads == plain => color,
+            lifted => rgb(lifted).into(),
+        }
+    }
+
     /// `color` as it reads on the highlighted row of a menu; see `on_active`.
     pub fn on_menu_hover(&self, color: u32) -> u32 {
         Self::on_highlight(color, self.menu_hover, self.menu_hover_text, self.text)
@@ -2348,6 +2357,10 @@ mod tests {
         let lifted: Hsla = rgb(navy.on_active(0x404040)).into();
         assert!(contrast(lifted, rgb(0x000080).into()) >= 3.);
         assert_eq!(navy.on_menu_hover(0x404040), navy.on_active(0x404040));
+        // A mark in the color of the selection itself stays in sight.
+        let (mark, yellow): (Hsla, Hsla) = (rgb(0x000080).into(), rgb(0xffff00).into());
+        assert!(contrast(navy.mark_on_active(mark), mark) >= 3.);
+        assert_eq!(navy.mark_on_active(yellow), yellow);
         // Every theme that shipped before the shape tokens keeps its text on
         // selected entries and highlighted rows.
         for theme in catalog.ui_themes() {

@@ -53,10 +53,6 @@ const INDEX_WIDTH: f32 = 14.;
 const INDEX_TEXT: f32 = 10.5;
 /// `.drawer-screen-actions`: `gap: 1px` between the 24 px buttons.
 const ACTION_GAP: f32 = 1.;
-/// `.drawer-screen-badge`: a 16 px pill, `padding: 0 5px`, 10px weight 600.
-const BADGE_HEIGHT: f32 = 16.;
-const BADGE_PADDING_X: f32 = 5.;
-const BADGE_TEXT: f32 = 10.;
 /// A Screen's own status ("Loading", "Offline"), sized as `.drawer-host-note`.
 pub(super) const NOTE_TEXT: f32 = 10.5;
 /// `.drawer-screen-input`: `padding: 2px 6px; border-radius: 4px`.
@@ -77,19 +73,18 @@ const PANE_DOT: f32 = 5.;
 const PANE_ICON_TEXT: f32 = 10.;
 const PANE_RUNNING_ICON_TEXT: f32 = 12.;
 const PANE_DOC_ICON: f32 = 10.;
-/// A running pane's title icon glows in its own color, as the web client's
-/// `drop-shadow(0 0 2px currentColor)`: a soft round light behind the glyph.
-const PANE_GLOW_CORE: f32 = 6.;
-const PANE_GLOW_BLUR: f32 = 4.;
-const PANE_GLOW_OPACITY: f32 = 0.6;
 /// `.drawer-pane-badge`: a 6 px unread dot.
 pub(super) const PANE_BADGE: f32 = 6.;
-/// `.drawer-pane-stack`: `padding-left: 9px` after the pane indent, with a
-/// 1.5 px rail inset 4 px from both ends and rounded by 1 px.
-const STACK_PADDING_LEFT: f32 = 9.;
-const STACK_RAIL_WIDTH: f32 = 1.5;
+/// The rail beside the tabs of one pane group, inset 4 px from both ends and
+/// rounded by 1 px. It stands in the space before the pane indent: the rows of
+/// every group start at the same place, since an indented one reads as a child
+/// of the row above it. It alone shows the group, so it is no hairline, but
+/// fainter than the text beside it.
+const STACK_RAIL_LEFT: f32 = 23.;
+const STACK_RAIL_WIDTH: f32 = 2.;
 const STACK_RAIL_INSET: f32 = 4.;
 const STACK_RAIL_RADIUS: f32 = 1.;
+const STACK_RAIL_OPACITY: f32 = 0.5;
 /// `.drawer-new`: `margin: 4px 8px 0`, 32 px tall, radius 6, `gap: 8px`, and
 /// a 14 px plus in a 14 px slot.
 /// `.drawer-spacer`: `min-height: 8px`.
@@ -216,10 +211,6 @@ impl Render for ScreenDragPreview {
 pub(super) enum WheelTarget {
     Screens,
     Slot { screen: String, slot: String },
-}
-
-fn chrome_px(base: f32, window_scale: f32) -> Pixels {
-    px(base * window_scale)
 }
 
 impl Workspace {
@@ -816,12 +807,77 @@ mod view_tests {
                 px(1. + 30.),
                 "panes follow the row",
             );
+            assert_near(single.left(), first.left(), "a pane indents inside");
             assert_near(
-                stacked.left() - first.left(),
-                px(30. + 9.),
-                "a stacked pane sits past the indent and the rail",
+                stacked.left(),
+                single.left(),
+                "a stacked pane starts where a single one does",
             );
-            assert_near(single.left(), first.left(), "a single pane indents inside");
+            let rail = bounds(window, format!("drawer-pane-rail-{}-p0", keys[0]));
+            assert_near(
+                rail.left() - first.left(),
+                px(23.),
+                "rail before the indent",
+            );
+            assert_near(rail.size.width, px(2.), "rail width");
+            assert_near(rail.top() - stacked.top(), px(4.), "rail inset");
+            assert_near(
+                rail.size.height,
+                px(2. * 21. - 2. * 4.),
+                "the rail covers the tabs of its group alone",
+            );
+        });
+    }
+
+    #[test]
+    fn a_rail_joins_the_tabs_of_one_group_and_leaves_single_tabs_alone() {
+        with_view(|window, view| {
+            let mut model = WindowWorkspace::new(Uuid::new_v4());
+            let keys = model
+                .ui_test_screen_order_fixture(&[("a", "A"), ("b", "B")], None)
+                .unwrap();
+            let owner = model.lifecycle_token();
+            // The same two panes, as the tabs of one group and side by side.
+            let tabs = json!({"type":"slot","id":"slot-a","paneIds":["a0","a1"]});
+            let split = json!({"type":"split","id":"split-b","axis":"horizontal",
+            "sizes":[0.5,0.5],"children":[
+                {"type":"slot","id":"left","paneIds":["b0"]},
+                {"type":"slot","id":"right","paneIds":["b1"]}
+            ]});
+            for (screen, root) in [("a", tabs), ("b", split)] {
+                let panes = [0, 1].map(|at| format!("{screen}{at}"));
+                let panes: serde_json::Map<_, _> = panes
+                    .into_iter()
+                    .map(|id| (id.clone(), json!({ "id": id })))
+                    .collect();
+                model
+                    .source_mut(owner.source_id())
+                    .unwrap()
+                    .apply_snapshot(
+                        owner.connection_id(),
+                        &json!({"type":"mux.screen_snapshot","screen":{
+                            "id":screen,"revision":1,"root":root,"panes":panes,"sessions":{}
+                        }}),
+                    )
+                    .unwrap();
+            }
+            window.update(|window, cx| {
+                view.update(cx, |workspace, _| {
+                    workspace.model = Some(model);
+                    workspace.destination = Destination::Screens;
+                });
+                window.draw(cx).clear(cx);
+            });
+            let mut shown = |selector: String| {
+                window
+                    .debug_bounds(Box::leak(selector.into_boxed_str()))
+                    .is_some()
+            };
+            assert!(shown(format!("drawer-pane-rail-{}-a0", keys[0])));
+            for pane in ["b0", "b1"] {
+                assert!(shown(format!("drawer-pane-{}-{pane}", keys[1])));
+                assert!(!shown(format!("drawer-pane-rail-{}-{pane}", keys[1])));
+            }
         });
     }
 
@@ -3191,6 +3247,14 @@ impl Workspace {
                     self.appearance.text
                 };
                 let card_muted: Hsla = rgb(on_card(self.appearance.muted)).into();
+                let mark_color = |severity, cx: &App| {
+                    let color = super::unread::severity_color(severity, cx);
+                    if active {
+                        self.appearance.mark_on_active(color)
+                    } else {
+                        color
+                    }
+                };
                 let unreachable = remote
                     && self
                         .host_indicator(window_model, key.source_id())
@@ -3530,36 +3594,29 @@ impl Workspace {
                             });
                     row = row.child(div().flex_1().min_w_0().child(select_button));
                 }
+                // Rows in sight say themselves what is unread. One dot on the
+                // Screen stands for them while they are folded away.
+                let rows_hidden = screen_snapshot.is_none() || self.drawer_collapsed.contains(&key);
+                let new_document = window_model
+                    .source(key.source_id())
+                    .zip(screen_snapshot)
+                    .is_some_and(|(source, screen)| {
+                        let mut panes = screen.panes.iter();
+                        panes.any(|(id, _)| source.document_waits(id.as_str()))
+                    });
+                let unread = self
+                    .notifications
+                    .screen_severity(&key)
+                    .or(new_document.then_some(Severity::Info))
+                    .filter(|_| rows_hidden);
                 if self.screen_blocked(&key) {
                     row = row.child(self.render_blocked_mark(format!("drawer-blocked-{key}"), cx));
-                }
-                if let Some(summary) = unread_summary {
-                    let count = self.notifications.unread_count(&key);
-                    row = row.child(
-                        div()
-                            .id(SharedString::from(format!("drawer-unread-{key}")))
-                            .when(cfg!(all(test, feature = "ui-test-support")), |badge| {
-                                badge.debug_selector(|| format!("drawer-unread-{key}-{count}"))
-                            })
-                            .flex_none()
-                            .h(chrome_rems(BADGE_HEIGHT))
-                            .min_w(chrome_rems(BADGE_HEIGHT))
-                            .px(chrome_rems(BADGE_PADDING_X))
-                            .rounded(chrome_rems(BADGE_HEIGHT / 2.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(self.appearance.accent))
-                            .text_color(rgb(self.appearance.surface))
-                            .text_size(chrome_rems(BADGE_TEXT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(chrome_rems(BADGE_HEIGHT))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(summary.clone())
-                                    .build(window, cx)
-                            })
-                            .child(count.to_string()),
-                    );
+                } else if let Some(severity) = unread {
+                    row = row.child(program_status::render_dot(
+                        format!("drawer-unread-{key}"),
+                        mark_color(severity, cx),
+                        unread_summary.unwrap_or_else(|| program_status::NEW_DOCUMENT.into()),
+                    ));
                 }
                 if let Some(state) = state {
                     row = row.child(
@@ -3896,7 +3953,6 @@ impl Workspace {
                     .child(row);
                 if let Some(screen) = screen_snapshot {
                     let groups = drawer_pane_groups(screen);
-                    let multiple_groups = groups.len() > 1;
                     let pane_source = window_model.execution_token(key.source_id());
                     let collapsed = self.drawer_collapsed.contains(&key);
                     let pane_count = groups.iter().map(Vec::len).sum::<usize>();
@@ -3924,25 +3980,25 @@ impl Workspace {
                         .source(key.source_id())
                         .and_then(|source| source.screen(key.screen_id()));
                     for group in groups {
-                        let stacked = multiple_groups && group.len() > 1;
-                        let mut group_view = div().flex().flex_col().flex_none();
-                        if stacked {
-                            group_view = group_view
-                                .relative()
-                                .ml(chrome_rems(PANE_INDENT))
-                                .pl(chrome_rems(STACK_PADDING_LEFT))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top(chrome_rems(STACK_RAIL_INSET))
-                                        .bottom(chrome_rems(STACK_RAIL_INSET))
-                                        .w(chrome_rems(STACK_RAIL_WIDTH))
-                                        .rounded(chrome_rems(
-                                            self.appearance.corner(STACK_RAIL_RADIUS),
-                                        ))
-                                        .bg(self.appearance.border_rgba()),
-                                );
+                        let mut group_view = div().relative().flex().flex_col().flex_none();
+                        if let [first, _, ..] = group.as_slice() {
+                            group_view = group_view.child(
+                                div()
+                                    .when(cfg!(all(test, feature = "ui-test-support")), |rail| {
+                                        rail.debug_selector(|| {
+                                            format!("drawer-pane-rail-{key}-{first}")
+                                        })
+                                    })
+                                    .absolute()
+                                    .left(chrome_rems(STACK_RAIL_LEFT))
+                                    .top(chrome_rems(STACK_RAIL_INSET))
+                                    .bottom(chrome_rems(STACK_RAIL_INSET))
+                                    .w(chrome_rems(STACK_RAIL_WIDTH))
+                                    .rounded(chrome_rems(self.appearance.corner(STACK_RAIL_RADIUS)))
+                                    // A border color disappears on the
+                                    // selected card of some themes.
+                                    .bg(card_muted.opacity(STACK_RAIL_OPACITY)),
+                            );
                         }
                         for pane_id in group {
                             let Some((_, pane)) =
@@ -3992,14 +4048,21 @@ impl Workspace {
                             let agent = window_model
                                 .source(key.source_id())
                                 .and_then(|source| self.pane_agent(&source.pane_key(pane_id), cx));
-                            let mark = self
-                                .pane_title_mark(key.source_id(), pane_id, leading_icon)
-                                .or(agent.map(|_| program_status::TitleMark::Idle));
-                            let agent =
-                                agent.map(|cli| super::shell_profiles::agent_color(cli, cx));
-                            let glows = busy
-                                && !is_viewer
-                                && matches!(mark, Some(program_status::TitleMark::Icon(_)));
+                            let mark = self.pane_title_mark(
+                                key.source_id(),
+                                pane_id,
+                                leading_icon,
+                                agent.is_some(),
+                            );
+                            let agent = agent.map(|cli| {
+                                let muted = self.appearance.muted;
+                                program_status::SignColors::of_agent(cli, muted, cx)
+                            });
+                            let text = on_card(if is_viewer || (busy && !minimized) {
+                                self.appearance.secondary
+                            } else {
+                                self.appearance.muted
+                            });
                             let glyph: AnyElement = if is_viewer {
                                 Icon::new(if is_page {
                                     IconName::Globe
@@ -4031,19 +4094,18 @@ impl Workspace {
                                     } else {
                                         PANE_ICON_TEXT
                                     }))
-                                    .when(busy, |icon| icon.text_color(rgb(card_text)))
                                     .child(program_status::title_mark_glyph(mark, agent, cx))
                                     .into_any_element()
                             } else {
-                                div()
-                                    .size(chrome_rems(PANE_DOT))
-                                    .rounded_full()
-                                    .bg(if busy {
-                                        rgb(card_text).into()
-                                    } else {
-                                        card_muted
-                                    })
-                                    .into_any_element()
+                                // No brighter than the row's text: a plain
+                                // terminal asks for no attention.
+                                let dot = div().size(chrome_rems(PANE_DOT)).rounded_full();
+                                if busy {
+                                    dot.bg(rgb(text))
+                                } else {
+                                    dot.border(chrome_rems(1.)).border_color(card_muted)
+                                }
+                                .into_any_element()
                             };
                             group_view = group_view.child(
                                 div().id(SharedString::from(format!("drawer-pane-hover-{key}-{pane_id}")))
@@ -4091,7 +4153,7 @@ impl Workspace {
                                 .xsmall()
                                 .w_full()
                                 .h(chrome_rems(PANE_HEIGHT))
-                                .pl(chrome_rems(if stacked { 0. } else { PANE_INDENT }))
+                                .pl(chrome_rems(PANE_INDENT))
                                 .pr(chrome_rems(PANE_PADDING_RIGHT))
                                 .justify_start()
                                 .font(font(mono.clone()))
@@ -4110,14 +4172,10 @@ impl Workspace {
                                             // A viewer keeps its color on
                                             // hover, as the web rule order
                                             // has it.
-                                            rgb(if is_viewer {
-                                                on_card(self.appearance.secondary)
-                                            } else if pane_hovered {
+                                            rgb(if pane_hovered && !is_viewer {
                                                 card_text
-                                            } else if busy && !minimized {
-                                                on_card(self.appearance.secondary)
                                             } else {
-                                                on_card(self.appearance.muted)
+                                                text
                                             })
                                             .into(),
                                             hover_transition.clone(),
@@ -4133,28 +4191,6 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .when(glows, |slot| {
-                                                    slot.child(
-                                                        div()
-                                                            .absolute()
-                                                            .left(chrome_rems(
-                                                                (PANE_GLYPH_SLOT - PANE_GLOW_CORE) / 2.,
-                                                            ))
-                                                            .top(chrome_rems(
-                                                                (PANE_HEIGHT - PANE_GLOW_CORE) / 2.,
-                                                            ))
-                                                            .size(chrome_rems(PANE_GLOW_CORE))
-                                                            .rounded_full()
-                                                            .shadow(vec![BoxShadow {
-                                                                color: Hsla::from(rgb(card_text))
-                                                                    .opacity(PANE_GLOW_OPACITY),
-                                                                offset: point(px(0.), px(0.)),
-                                                                blur_radius: chrome_px(PANE_GLOW_BLUR, self.appearance.zoom.window_scale()),
-                                                                spread_radius: px(0.),
-                                                                inset: false,
-                                                            }]),
-                                                    )
-                                                })
                                                 .child(glyph),
                                         )
                                         .child(
@@ -4186,7 +4222,7 @@ impl Workspace {
                                                 .flex_none()
                                                 .size(chrome_rems(PANE_BADGE))
                                                 .rounded_full()
-                                                .bg(super::unread::severity_color(severity, cx))
+                                                .bg(mark_color(severity, cx))
                                         )),
                                 )
                                 .on_click(

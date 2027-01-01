@@ -82,7 +82,7 @@ Unread state SHALL belong to one client window and SHALL never submit a workspac
 - **THEN** unread records captured for the old session are pruned and do not appear on the replacement pane or its Screen
 
 ### Requirement: Unread Projection
-A native window SHALL expose the unread count for each Screen and the highest severity of unread items for each pane from the same source. Error SHALL outrank warning, then success, then info. A Screen's unread titles SHALL be available newest first for an accessible summary; reading a pane SHALL update both pane and Screen summaries together.
+A native window SHALL show the highest severity of unread items for each pane, and for a Screen while the rows of its panes are out of sight, unless the Screen shows that a pane in it waits. The unread count of a Screen SHALL come from the same source and be part of its accessible summary, not a number in sight. Error SHALL outrank warning, then success, then info. A Screen's unread titles SHALL be available newest first for that summary; reading a pane SHALL update both pane and Screen summaries together.
 
 #### Scenario: Multiple unread events
 - **WHEN** a pane has unread info and error events and another pane on its Screen has one unread event

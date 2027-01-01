@@ -288,17 +288,25 @@ impl NotificationCenter {
         self.unread_titles(screen).count()
     }
     pub fn unread_titles<'a>(&'a self, screen: &'a ScreenKey) -> impl Iterator<Item = &'a str> {
-        self.records
-            .iter()
+        self.unread_on(screen)
             .rev()
-            .filter(move |record| {
-                !record.read
-                    && record
-                        .binding
-                        .as_ref()
-                        .is_some_and(|binding| &binding.screen == screen)
-            })
             .map(|record| record.title.as_str())
+    }
+    /// The highest severity among the unread items of a Screen's panes.
+    pub fn screen_severity(&self, screen: &ScreenKey) -> Option<Severity> {
+        self.unread_on(screen).map(|record| record.severity).max()
+    }
+    fn unread_on<'a>(
+        &'a self,
+        screen: &'a ScreenKey,
+    ) -> impl DoubleEndedIterator<Item = &'a Record> {
+        self.records.iter().filter(move |record| {
+            !record.read
+                && record
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| &binding.screen == screen)
+        })
     }
     pub fn severity(&self, pane: &PaneKey) -> Option<Severity> {
         self.records

@@ -45,24 +45,28 @@ impl Clock {
     }
 }
 
-/// A glyph that brightens and fades.
+/// A glyph that fades from its bright color to the one it has at rest and
+/// back. It is never fainter than the same glyph at rest.
 #[derive(IntoElement)]
 pub(super) struct Pulse {
     pub glyph: Div,
     pub period: Duration,
-    pub low: f32,
+    pub bright: Hsla,
+    pub rest: Hsla,
 }
 
-fn brightness(step: usize, period: Duration, low: f32) -> f32 {
+/// How much of its bright color a pulse shows, from 1 down to 0 and back.
+fn brightness(step: usize, period: Duration) -> f32 {
     let steps = usize::try_from(period.as_nanos() / STEP.as_nanos()).unwrap_or(1);
     let phase = (step % steps.max(1)) as f32 / steps.max(1) as f32;
-    low + (1. - low) * (1. + (phase * std::f32::consts::TAU).cos()) / 2.
+    (1. + (phase * std::f32::consts::TAU).cos()) / 2.
 }
 
 impl RenderOnce for Pulse {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let step = Clock::read(window, cx);
-        self.glyph.opacity(brightness(step, self.period, self.low))
+        let bright = self.bright.opacity(brightness(step, self.period));
+        self.glyph.text_color(self.rest.blend(bright))
     }
 }
 
@@ -286,11 +290,11 @@ mod tests {
     #[test]
     fn a_pulse_starts_bright_and_returns_after_its_period() {
         let period = STEP * 16;
-        assert_eq!(brightness(0, period, 0.4), 1.);
-        assert!((brightness(8, period, 0.4) - 0.4).abs() < 1e-6);
-        assert_eq!(brightness(16, period, 0.4), 1.);
+        assert_eq!(brightness(0, period), 1.);
+        assert!(brightness(8, period).abs() < 1e-6);
+        assert_eq!(brightness(16, period), 1.);
         // A period below one step stays bright.
-        assert_eq!(brightness(3, STEP / 2, 0.4), 1.);
+        assert_eq!(brightness(3, STEP / 2), 1.);
     }
     #[test]
     fn every_step_of_the_turning_sign_looks_different() {

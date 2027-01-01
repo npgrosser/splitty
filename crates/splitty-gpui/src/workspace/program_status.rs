@@ -18,9 +18,8 @@ const TAB_STATUS_DOT: f32 = super::drawer::PANE_BADGE;
 const GLYPH_PROGRAM: &str = "\u{2736}";
 const GLYPH_DONE: &str = "\u{2713}";
 const GLYPH_ERROR: &str = "\u{2715}";
-/// One breath of a working program's glyph, and how far it fades.
+/// One breath of a working program's glyph.
 const WORKING_PULSE: std::time::Duration = std::time::Duration::from_millis(1600);
-const WORKING_PULSE_LOW: f32 = 0.35;
 
 /// What the icon place before a pane's title shows, on its tab and on its
 /// row in the Drawer.
@@ -37,11 +36,13 @@ pub(super) enum TitleMark {
 /// The mark of a pane whose session holds a record in `record`, `unseen`
 /// when that record still shows, and whose title starts with `icon`. A
 /// state the user has to notice takes the place; at rest the title's own
-/// icon keeps it.
+/// icon keeps it. An agent has a mark without a record as well: a spinner in
+/// its title, a Braille pattern, says that it works.
 pub(super) fn title_mark(
     record: Option<ProgramState>,
     unseen: bool,
     icon: Option<char>,
+    is_agent: bool,
 ) -> Option<TitleMark> {
     match record {
         Some(state @ (ProgramState::Working | ProgramState::Blocked)) => {
@@ -50,8 +51,11 @@ pub(super) fn title_mark(
         Some(state @ (ProgramState::Done | ProgramState::Error)) if unseen => {
             Some(TitleMark::Status(state))
         }
-        Some(_) => Some(icon.map_or(TitleMark::Idle, TitleMark::Icon)),
-        None => icon.map(TitleMark::Icon),
+        None if is_agent && matches!(icon, Some('\u{2800}'..='\u{28ff}')) => {
+            Some(TitleMark::Status(ProgramState::Working))
+        }
+        None if !is_agent => icon.map(TitleMark::Icon),
+        _ => Some(icon.map_or(TitleMark::Idle, TitleMark::Icon)),
     }
 }
 
@@ -59,21 +63,23 @@ pub(super) fn title_mark(
 /// tab is known at a glance while the sign keeps its own shape and motion.
 /// Other icons of a title have the color of their surroundings. What the user
 /// has to notice keeps the color of its state.
-pub(super) fn title_mark_glyph(mark: TitleMark, agent: Option<Hsla>, cx: &App) -> AnyElement {
+pub(super) fn title_mark_glyph(mark: TitleMark, agent: Option<SignColors>, cx: &App) -> AnyElement {
+    let sign = agent.unwrap_or(SignColors {
+        work: cx.theme().foreground,
+        rest: cx.theme().muted_foreground,
+    });
     let (glyph, color) = match mark {
         TitleMark::Icon(icon) => {
             return div()
-                .when_some(agent, |icon, color| icon.text_color(color))
+                .when_some(agent, |icon, agent| icon.text_color(agent.rest))
                 .when_some(super::drawer::title_icon_family(), |icon, family| {
                     icon.font_family(family)
                 })
                 .child(icon.to_string())
                 .into_any_element();
         }
-        TitleMark::Idle => (GLYPH_PROGRAM, agent.unwrap_or(cx.theme().muted_foreground)),
-        TitleMark::Status(ProgramState::Working) => {
-            (GLYPH_PROGRAM, agent.unwrap_or(cx.theme().foreground))
-        }
+        TitleMark::Idle => (GLYPH_PROGRAM, sign.rest),
+        TitleMark::Status(ProgramState::Working) => (GLYPH_PROGRAM, sign.work),
         TitleMark::Status(state) => (
             match state {
                 ProgramState::Done => GLYPH_DONE,
@@ -91,11 +97,31 @@ pub(super) fn title_mark_glyph(mark: TitleMark, agent: Option<Hsla>, cx: &App) -
         super::working::Pulse {
             glyph,
             period: WORKING_PULSE,
-            low: WORKING_PULSE_LOW,
+            bright: sign.work,
+            rest: sign.rest,
         }
         .into_any_element()
     } else {
         glyph.into_any_element()
+    }
+}
+
+/// The colors of a program's sign, at work and at rest.
+#[derive(Clone, Copy)]
+pub(super) struct SignColors {
+    pub work: Hsla,
+    pub rest: Hsla,
+}
+
+impl SignColors {
+    /// An agent's colors, the same in a tab and in the Drawer. The tool's own
+    /// color means that the agent works. At rest it fades halfway into
+    /// `muted`, the theme's quiet text: the tool is still known by it, and
+    /// among many agents those at work and the states to notice stand out.
+    pub(super) fn of_agent(cli: &str, muted: u32, cx: &App) -> Self {
+        let work = super::shell_profiles::agent_color(cli, cx);
+        let rest = Hsla::from(rgb(muted)).blend(work.opacity(0.5));
+        Self { work, rest }
     }
 }
 
@@ -166,6 +192,7 @@ impl Workspace {
         source: SourceId,
         pane: &str,
         icon: Option<char>,
+        is_agent: bool,
     ) -> Option<TitleMark> {
         let record = self
             .model
@@ -177,6 +204,7 @@ impl Workspace {
             record,
             self.shown_program_status(source, pane).is_some(),
             icon,
+            is_agent,
         )
     }
 
@@ -190,7 +218,8 @@ impl Workspace {
     ) -> Option<AnyElement> {
         if self.document_waits(pane) {
             let id = format!("tab-waiting-{}", pane.pane_id());
-            return Some(render_dot(id, Severity::Info, NEW_DOCUMENT, cx));
+            let color = super::unread::severity_color(Severity::Info, cx);
+            return Some(render_dot(id, color, NEW_DOCUMENT));
         }
         if self.folder_path(pane).is_some() {
             return Some(
@@ -201,12 +230,9 @@ impl Workspace {
             );
         }
         let agent = self.pane_agent(pane, cx);
-        let mark = self
-            .pane_title_mark(pane.source_id(), pane.pane_id(), icon)
-            // An agent that gives no sign of its own.
-            .or(agent.map(|_| TitleMark::Idle))?;
-        let color = agent.map(|cli| super::shell_profiles::agent_color(cli, cx));
-        let glyph = title_mark_glyph(mark, color, cx);
+        let mark = self.pane_title_mark(pane.source_id(), pane.pane_id(), icon, agent.is_some())?;
+        let colors = agent.map(|cli| SignColors::of_agent(cli, self.appearance.muted, cx));
+        let glyph = title_mark_glyph(mark, colors, cx);
         let (TitleMark::Status(_) | TitleMark::Idle) = mark else {
             return Some(glyph);
         };
@@ -235,7 +261,8 @@ impl Workspace {
 
     /// The Drawer's mark for a Screen or a host group with a waiting pane.
     pub(super) fn render_blocked_mark(&self, id: String, cx: &App) -> AnyElement {
-        render_dot(id, Severity::Warning, "A program is waiting for you", cx)
+        let color = super::unread::severity_color(Severity::Warning, cx);
+        render_dot(id, color, "A program is waiting for you")
     }
 
     /// Whether a document has arrived behind the tab that its group shows.
@@ -251,7 +278,8 @@ impl Workspace {
 /// What the mark of a document says that was not in front yet.
 pub(super) const NEW_DOCUMENT: &str = "New document";
 
-fn render_dot(id: String, severity: Severity, says: &'static str, cx: &App) -> AnyElement {
+pub(super) fn render_dot(id: String, color: Hsla, says: impl Into<SharedString>) -> AnyElement {
+    let says = says.into();
     div()
         .id(SharedString::from(id.clone()))
         .when(cfg!(all(test, feature = "ui-test-support")), |mark| {
@@ -260,9 +288,9 @@ fn render_dot(id: String, severity: Severity, says: &'static str, cx: &App) -> A
         .flex_none()
         .size(chrome_rems(TAB_STATUS_DOT))
         .rounded_full()
-        .bg(super::unread::severity_color(severity, cx))
+        .bg(color)
         .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(says).build(window, cx)
+            gpui_kit::component::tooltip::Tooltip::new(says.clone()).build(window, cx)
         })
         .into_any_element()
 }
@@ -273,6 +301,12 @@ mod tests {
 
     #[test]
     fn a_state_to_notice_takes_the_icon_place_and_rest_leaves_it_to_the_title() {
+        // The same for an agent and any other program.
+        let title_mark = |record, unseen, icon| {
+            let marks = [false, true].map(|agent| title_mark(record, unseen, icon, agent));
+            assert_eq!(marks[0], marks[1]);
+            marks[0]
+        };
         for state in [ProgramState::Working, ProgramState::Blocked] {
             for unseen in [true, false] {
                 assert_eq!(
@@ -304,6 +338,19 @@ mod tests {
             title_mark(None, false, Some('⚡')),
             Some(TitleMark::Icon('⚡'))
         );
-        assert_eq!(title_mark(None, false, None), None);
+    }
+
+    #[test]
+    fn an_agent_without_a_report_has_a_sign_and_works_while_its_title_spins() {
+        let working = Some(TitleMark::Status(ProgramState::Working));
+        assert_eq!(title_mark(None, false, None, true), Some(TitleMark::Idle));
+        assert_eq!(title_mark(None, false, Some('⠋'), true), working);
+        // What it reports outweighs its title.
+        let idle = Some(ProgramState::Idle);
+        let spins = Some(TitleMark::Icon('⠋'));
+        assert_eq!(title_mark(idle, false, Some('⠋'), true), spins);
+        // Other programs keep what their title shows.
+        assert_eq!(title_mark(None, false, Some('⠋'), false), spins);
+        assert_eq!(title_mark(None, false, None, false), None);
     }
 }
