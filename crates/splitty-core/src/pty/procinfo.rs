@@ -23,17 +23,16 @@ const ANCESTRY: usize = 32;
 
 /// Where the shell stands that the program `front` was started from: the
 /// innermost one at or above it in the terminal whose first process is `root`.
-/// A shell whose folder cannot be read, as that of another user, is passed
-/// over. Without any shell it is the folder of `root`, which may be one of a
-/// name that is not known. Nothing is known while `front` itself is gone.
+/// Without any shell it is the folder of `root`, which may be one of a name
+/// that is not known. Nothing is known while `front` itself is gone or the
+/// folder of that shell cannot be read, as when another user runs it.
 pub fn shell_folder(front: u32, root: u32) -> Option<super::ShellFolder> {
     let mut pid = front;
     let (mut name, mut parent) = name_and_parent(pid)?;
     for _ in 0..ANCESTRY {
         if super::shell_name(&name).is_some() {
-            if let Some(path) = folder_of(pid) {
-                return Some(super::ShellFolder { path, known: true });
-            }
+            let path = folder_of(pid)?;
+            return Some(super::ShellFolder { path, known: true });
         }
         if pid == root || parent <= 1 {
             break;
@@ -279,27 +278,32 @@ mod tests {
         for name in ["outer", "inner", "tree"] {
             std::fs::create_dir(home.join(name)).expect("folder");
         }
-        let run = |program: &str, args: &[&str], folder: &str| {
-            std::process::Command::new(program)
-                .args(args)
-                .current_dir(home.join(folder))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .expect("program")
-        };
         let shell = |path: &str, known| {
             let path = home.join(path).to_str().expect("path").to_owned();
             Some(super::super::ShellFolder { path, known })
         };
-        let inner = "cd ../inner; (cd ../tree; exec sleep 30) & echo $!; wait";
+        let inner = "cd ../inner; (cd ../tree; exec sleep 30) & echo $!; wait; \
+                     cd \"$(printf \"../\\\\377\")\" && echo $$; read line";
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = std::ffi::OsStr::from_bytes(b"\xff");
+            std::fs::create_dir(home.join(odd)).expect("folder");
+        }
         let outer = format!("sh -c '{inner}'; true");
-        let mut root = run("sh", &["-c", &outer], "outer");
-        let mut line = String::new();
-        std::io::BufReader::new(root.stdout.take().expect("output"))
-            .read_line(&mut line)
-            .expect("process ID");
-        let program: u32 = line.trim().parse().expect("process ID");
+        let mut root = std::process::Command::new("sh")
+            .args(["-c", &outer])
+            .current_dir(home.join("outer"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("program");
+        let mut lines = std::io::BufReader::new(root.stdout.take().expect("output")).lines();
+        let mut process = || -> u32 {
+            let line = lines.next().expect("line").expect("output");
+            line.parse().expect("process ID")
+        };
+        let program = process();
         // It is a shell itself until it has become the program.
         let named = || name_and_parent(program).is_some_and(|(name, _)| name == "sleep");
         for _ in 0..500 {
@@ -316,10 +320,18 @@ mod tests {
             nix::sys::signal::Signal::SIGKILL,
         )
         .expect("kill");
+        // The outer shell does not stand in for one whose folder has no text.
+        #[cfg(target_os = "linux")]
+        assert_eq!(shell_folder(process(), root.id()), None);
+        // The end of its input ends the inner shell, and that the outer one.
         root.wait().expect("wait");
         assert_eq!(shell_folder(program, root.id()), None, "both are gone");
 
-        let mut alone = run("sleep", &["30"], "tree");
+        let mut alone = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(home.join("tree"))
+            .spawn()
+            .expect("program");
         assert_eq!(shell_folder(alone.id(), alone.id()), shell("tree", false));
         alone.kill().expect("kill");
         alone.wait().expect("wait");

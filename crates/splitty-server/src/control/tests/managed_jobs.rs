@@ -373,29 +373,21 @@ async fn a_job_tells_about_its_program_and_where_it_was_started_from() {
 
 /// mux-protocol, Folder Of A Terminal (The program of a job changes the folder,
 /// The worktree is deleted), workspace-model, Split Session Inheritance (Split
-/// beside a job without a shell) and terminal-sessions, Working Directory
-/// (Deleted worktree).
+/// beside a shell that moved, Split beside a job without a shell) and
+/// terminal-sessions, Working Directory (Deleted worktree).
 #[tokio::test]
 async fn a_split_beside_a_job_starts_where_its_shell_is_or_where_it_was_launched() {
     if !pty_available() {
         return;
     }
-    // The shell goes to the worktree itself, or becomes a program there.
-    beside_a_job("read line", ["trees/fix", "trees"]).await;
-    beside_a_job("exec cat", ["", ""]).await;
-}
-
-/// Splits beside a job that goes to `trees/fix` and runs `then` start in the
-/// folders of `beside`: while that folder is there, and after it is deleted.
-async fn beside_a_job(then: &str, beside: [&str; 2]) {
     let dir = tempfile::tempdir().expect("fixture");
     let root = dir.path().canonicalize().expect("path");
     let tree = root.join("trees/fix");
     std::fs::create_dir_all(&tree).expect("folder");
     let state = job_state(&root);
     let app = super::super::build_control_router(state.service.clone());
-    let script = format!("read line; cd trees/fix; {then}");
-    let (_, job) = call(&app, "POST", "/api/jobs", Some(&launch(&root, &script))).await;
+    let script = "read line; cd trees/fix; read line; exec cat";
+    let (_, job) = call(&app, "POST", "/api/jobs", Some(&launch(&root, script))).await;
     let id = |name: &str| job[name].as_str().expect("id").to_owned();
     let backend = state.client_state.dispatcher.backend();
     let session = backend.get(&id("sessionId")).expect("session");
@@ -442,26 +434,23 @@ async fn beside_a_job(then: &str, beside: [&str; 2]) {
     let input = json!({"data":"\n"});
     let path = format!("/api/jobs/{}", id("jobId"));
     call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
-    let running = then.rsplit(' ').next().expect("program");
-    let there = || {
-        let title = session.title();
-        std::path::Path::new(&title.cwd) == tree && (title.is_shell() || title.proc == running)
-    };
+    let there = || std::path::Path::new(&session.title().cwd) == tree;
     assert!(wait_until(WAIT, there).await);
     assert_eq!(look().await, tree);
     assert_eq!(look().await, tree);
     assert_eq!(nudged(), 1, "the windows hear of it once");
     let (_, record) = call(&app, "GET", &path, None).await;
     assert_eq!(record["cwd"], json!(root), "the launch stays what it was");
-    let [present, deleted] = beside.map(|folder| match folder {
-        "" => root.clone(),
-        folder => root.join(folder),
-    });
-    assert!(split_starts_in(&present).await);
+    assert!(split_starts_in(&tree).await);
 
     std::fs::remove_dir(&tree).expect("remove");
     assert_eq!(look().await, tree, "its path stays");
-    assert!(split_starts_in(&deleted).await);
+    assert!(split_starts_in(&root.join("trees")).await);
+
+    call(&app, "POST", &format!("{path}/input"), Some(&input)).await;
+    assert!(wait_until(WAIT, || session.title().proc == "cat").await);
+    assert_eq!(look().await, tree);
+    assert!(split_starts_in(&root).await, "the shell is gone");
     state.client_state.jobs.shutdown().await;
     backend.close_all();
 }
