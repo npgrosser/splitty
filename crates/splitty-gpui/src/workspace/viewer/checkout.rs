@@ -96,7 +96,7 @@ fn commits(count: u32) -> String {
 
 fn changed_files(count: usize, is_partial: bool) -> String {
     let files = match count {
-        0 if is_partial => return "Not everything can be read".into(),
+        0 if is_partial => return "Some changes may be missing".into(),
         0 => return "No changed files".into(),
         1 => "1 changed file".into(),
         _ => format!("{count} changed files"),
@@ -635,7 +635,7 @@ mod tests {
             (0, false, "No changed files"),
             (1, false, "1 changed file"),
             (12, false, "12 changed files"),
-            (0, true, "Not everything can be read"),
+            (0, true, "Some changes may be missing"),
             (1, true, "At least 1 changed file"),
             (2048, true, "At least 2048 changed files"),
         ] {
