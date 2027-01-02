@@ -182,6 +182,6 @@ mod tests {
             let named = names.take(folder, name, is_folder);
             assert_eq!(named.as_deref(), Some(expected));
         }
-        assert_eq!(names.take("", "..", true), None);
+        assert_eq!(names.take("", "", true), None);
     }
 }

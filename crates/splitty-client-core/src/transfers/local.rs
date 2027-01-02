@@ -217,15 +217,25 @@ fn free<T>(
             _ => folder.join(numbered(name, number, is_folder)),
         };
         match make(&path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) if is_taken(&error, &path) => {}
             result => return result.map(|made| (path, made)),
         }
     }
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// A hidden folder beside the place of a download. What has not left it is
-/// gone with it.
+/// Whether making `path` has failed because something has the name. Windows
+/// denies a file the name of a folder without saying that.
+fn is_taken(error: &io::Error, path: &Path) -> bool {
+    match error.kind() {
+        ErrorKind::AlreadyExists => true,
+        ErrorKind::PermissionDenied => cfg!(windows) && path.symlink_metadata().is_ok(),
+        _ => false,
+    }
+}
+
+/// A folder beside the place of a download, hidden where a dot does that. What
+/// has not left it is gone with it.
 pub(super) struct Staging {
     folder: PathBuf,
     into: PathBuf,
@@ -331,6 +341,10 @@ mod tests {
             make_folder(folder.path(), "a.txt").unwrap(),
             folder.path().join("a.txt (2)")
         );
+        // Of a folder as well.
+        make_folder(folder.path(), "build").unwrap();
+        let (path, _) = make_file(folder.path(), "build").unwrap();
+        assert_eq!(path, folder.path().join("build (2)"));
         let staging = Staging::new(folder.path()).unwrap();
         let (staged, _) = make_file(staging.path(), "a.txt").unwrap();
         fs::write(&staged, "new").unwrap();
@@ -338,7 +352,7 @@ mod tests {
         assert_eq!(path, folder.path().join("a (4).txt"));
         assert_eq!(fs::read_to_string(path).unwrap(), "new");
         drop(staging);
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 5);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 7);
     }
 
     #[cfg(unix)]

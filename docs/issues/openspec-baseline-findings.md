@@ -767,6 +767,20 @@ Hardening candidates, not open holes.
   with very large branches only. Next check: measure a release build. Possible fix: keep the last patch of a connection
   until its last part has been read.
 
+- **Names that only Windows makes difficult for a transfer** (2027-01-02, `transfer-files-in-explorer`, measured on
+  Windows). In `\\wsl.localhost` a `:` in a name arrives as U+F03A, and a file chosen there is uploaded with that
+  character. Names that end in a dot or a space fail one by one with "It is no longer there", and a named pipe passes
+  for a file, so that opening one could wait. A host's reserved name of full length, such as `con.` with 251 more
+  characters, gets one too long and is refused. Impact: rare names, each of them told. Possible fix: turn the
+  characters U+F001 to U+F07F of such a path back, and shorten a name that gets an underscore.
+
+- **The unit tests of `splitty-client-core` do not compile on Windows** (2027-01-02, as on earlier versions). Some use
+  the embedded service, which exists on Linux and macOS only, and `tempfile` is a test dependency only outside
+  Windows. CI builds the app there, without these tests. So names, the walk over folders and the staging of downloads
+  are tested on Linux alone, although Windows answers differently: a file that is to get the name of a folder is denied
+  there. Possible fix: keep the tests with a service off Windows, add `tempfile`, and run `cargo test -p
+  splitty-client-core --lib` in the job `native-windows`.
+
 - **Files copied in a file manager cannot be pasted under X11** (2027-01-02, `transfer-files-in-explorer`). The
   clipboard of `vendor/gpui_platform_linux` reads `text/uri-list` under Wayland only, so the explorer and a terminal
   get the names as text. A drop and the dialog work. Possible fix: read the list in `x11/clipboard.rs` as well, with
