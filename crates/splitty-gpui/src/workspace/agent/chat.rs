@@ -487,6 +487,12 @@ impl Panel {
             .when(mine, |row| row.justify_end());
         let pictures = (count > 0).then_some(pictures);
         if mine {
+            // Paler until the agent takes it up. The text stays easy to read, as
+            // it can still be changed.
+            let waits = self
+                .pending
+                .iter()
+                .any(|p| p.entry.id == e.id && self.waits(p));
             let bubble = column()
                 .flex_1()
                 .items_end()
@@ -502,10 +508,15 @@ impl Panel {
                             .bg(cx.theme().info.opacity(
                                 if self.flash.is_some() && self.anchor.as_ref() == Some(&e.id) {
                                     0.40
+                                } else if waits {
+                                    0.06
                                 } else {
                                     0.15
                                 },
-                            )),
+                            ))
+                            .when(waits, |bubble| {
+                                bubble.debug_selector(|| "agent-bubble-waits".into())
+                            }),
                     )
                 })
                 .child(meta);

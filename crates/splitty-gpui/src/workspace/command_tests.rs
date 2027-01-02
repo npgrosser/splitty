@@ -6053,9 +6053,13 @@ fn a_message_that_waits_can_go_out_now() {
         for _ in 0..3 {
             cli.run(window, &mut receiver, &terminal);
         }
+        // It is paler only where it has to wait, not on its way.
+        assert!(window.debug_bounds("agent-pending").is_some());
+        assert!(window.debug_bounds("agent-bubble-waits").is_none());
         std::thread::sleep(std::time::Duration::from_millis(1600));
         window.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
         pass(window, 0);
+        assert!(window.debug_bounds("agent-bubble-waits").is_some());
         // The CLI reads this key in the newer key protocol only.
         window.update(|_, cx| terminal.update(cx, |t, cx| t.feed(b"\x1b[>1u", false, cx)));
         window.simulate_keystrokes("n e x t");
@@ -6077,6 +6081,9 @@ fn a_message_that_waits_can_go_out_now() {
         assert_eq!(draft, "next");
         pass(window, 0);
         assert!(window.debug_bounds("agent-send-now").is_none());
+        window.update(|window, cx| panel.update(cx, |p, cx| p.record_fixture("wait", window, cx)));
+        pass(window, 0);
+        assert!(window.debug_bounds("agent-bubble-waits").is_none());
 
         // An Enter waits until the CLI has reacted.
         let enter = |window: &mut VisualTestContext| {
